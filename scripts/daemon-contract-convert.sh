@@ -128,8 +128,6 @@
 # Its test: scripts/daemon-contract-convert.test.sh.
 set -euo pipefail
 
-# The test whose `-update` writes the fixture of each entry that has none, and whose
-# `-update-entry=<id>` writes that entry's again (entry_fixtures_test.go).
 UPDATE_RUN='^TestEntryFixtures$'
 
 die() {
@@ -138,7 +136,6 @@ die() {
 }
 
 report=0
-# The ref the branch merges, and the name messages give it: main, or the ref --base names.
 onto=refs/remotes/origin/main
 onto_name=main
 rev=
@@ -162,14 +159,6 @@ cd "$root"
 onto_sha=$(git rev-parse --verify -q "$onto^{commit}") || die "cannot read $onto"
 head_sha=$(git rev-parse --verify -q "${rev:-HEAD}^{commit}") || die "cannot read ${rev:-HEAD}"
 
-# convert_py runs the conversion's reading and writing, one phase per call:
-#   analyze report|convert HEAD MAIN NAME STATE REQUESTS REQUESTS_AT
-#                                                  steps 1 to 4 over the merge base of HEAD and
-#                                                  MAIN, the ref the branch merges, which messages
-#                                                  call NAME (convert writes them, STATE, and the
-#                                                  entries' request parts at REQUESTS, which is
-#                                                  `git rev-parse --git-path REQUESTS_AT`)
-#   finish STATE                                   step 6 and the commit message, after the merge
 convert_py() {
   python3 - "$@" <<'PY'
 import bisect
@@ -191,20 +180,20 @@ STATE_GOLDENS = (f"{FIXTURES}/state.json", f"{FIXTURES}/state-narrowed-repositor
 REQUEST_SHAPES = f"{FIXTURES}/request-shapes.json"
 WHOLE_COPIES = tuple(f"{FIXTURES}/{name}" for name in (
     "version.json", "contract-shapes.json", "request-shapes.json", "answers.json", "enumerated-fields.json"))
-# An entry's slug: words of lowercase letters and digits joined by hyphens.
+
 SLUG_WORDS = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 SLUG = re.compile(rf"^{SLUG_WORDS}$")
 ENTRY_FILE = re.compile(rf"(?:^|/)contract_\d{{14}}_{SLUG_WORDS}(?:_test)?\.go$")
 HEADER = re.compile(r"^// (\d+): (.*)$")
-# The first line of an entry file's text, as entry_file and scripts/daemon-contract-entry.sh write it.
+
 ENTRY_HEADER = re.compile(rf"^// \d{{14}} {SLUG_WORDS}:(?: (.*))?$")
-# An entry file's declaration of its entry's constant, whose value is the entry's id.
+
 ENTRY_CONST = re.compile(r"^const (\w+) = \d{14}$", re.M)
 CONST_LINE = re.compile(r"^const DaemonAPIVersion = (\d+)\s*$", re.M)
 
-# Each frozen table of the base, by the variable it is (or, for the rows enumeratedFields()
-# appends, the function), and the field of contractEntry its rows move to. valueStrips' rows name
-# no contract, so none moves; a row the branch added there is a line left for the author.
+
+
+
 TABLES = {
     "stateNarrowings": "bands",
     "valueStrips": None,
@@ -216,7 +205,7 @@ TABLES = {
     "RemovedRoutes": "removedRoutes",
 }
 TABLE_FILES = (ANSWERS_GO, SHAPING_GO, REQUESTS_GO)
-# contractEntry's fields in the order the entry file writes them, with each one's Go type.
+
 FIELDS = (
     ("bands", "[]stateNarrowing"),
     ("answers", "[]Answer"),
@@ -261,7 +250,7 @@ def read_blobs(specs):
     return texts
 
 
-# ---- Go source, read as far as the frozen tables need: tokens, brackets and declarations. ----
+
 
 TOKEN = re.compile(r"""
     (?P<space>\s+)
@@ -333,8 +322,8 @@ class Source:
                     depth -= 1
                 elif kind == "ident" and depth == 0 and word in ("var", "const", "func", "type", "import") \
                         and (start == 0 or self.text[start - 1] == "\n"):
-                    # A declaration of the file starts its line, as gofmt writes it; a `func` at
-                    # depth 0 elsewhere is the type of a variable (`var hook func(string)`).
+
+
                     keywords.append(i)
             self._decls = []
             for n, kw in enumerate(keywords):
@@ -405,7 +394,7 @@ class Element:
         self.block_start = src.line_start(src.tokens[self.lead][2])
         self.block_end = src.line_end(tail)
         rest = src.text[tail:self.block_end].strip()
-        # A row moves as whole lines: it leads its first line and its comma ends its last.
+
         self.whole_lines = comma is not None and src.leads_line(self.lead) and rest == "" and (
             after is None or after >= len(src.tokens) or src.line(src.tokens[after][2]) > src.line(tail))
         self.line = src.line(self.start)
@@ -524,7 +513,7 @@ def identity(table, row):
     elif table == "RemovedRoutes":
         key = row.norm.split(" : ")[0]
     else:
-        # A band names its own contract, so a band that names an entry is a new row.
+
         return row.norm
     return key or row.norm
 
@@ -563,7 +552,7 @@ def selectors(src, start, end):
     return names
 
 
-# ---- The entries the branch adds to version.go. ----
+
 
 def numbered(text):
     lines = text.split("\n")
@@ -799,7 +788,7 @@ class Edits:
         text = self.text
         for start, end, new in sorted(self.spans, reverse=True):
             text = text[:start] + new + text[end:]
-            # A declaration cut from between two blank lines leaves one of them.
+
             if not new and text[max(0, start - 2):start] == "\n\n" and text[start:start + 1] == "\n":
                 text = text[:start] + text[start + 1:]
         return text
@@ -825,9 +814,9 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
     bases = merge_bases(head, main)
     version_specs = read_blobs([f"{rev}:{VERSION_GO}" for rev in (head, main, *bases[:1])])
     head_version, main_version = (version_specs[f"{rev}:{VERSION_GO}"] for rev in (head, main))
-    # The entry files call registerEntry, which a tree from before the cutover does not define, so the
-    # ref the branch merges must hold the cutover; a version.go that git cannot read shows no cutover,
-    # and is refused too.
+
+
+
     if main_version is None:
         die(f"{main_name} ({main[:10]}) holds no {VERSION_GO} that git can read")
     if CONST_LINE.search(main_version):
@@ -835,9 +824,9 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             "cutover, and the entry files would call registerEntry, which it does not define. Where it is main, "
             "fetch main. Where it is the base branch of a stacked branch, that branch has not merged the cutover "
             "yet: convert it if it adds a numbered entry, else merge main into it, then run this with --base naming it")
-    # Which entries are the branch's own is read over its merge base with the ref. Where they have more
-    # than one, git picks which it prints, so the branch is refused. That comes after the check of the
-    # cutover above: before_cutover names a commit only a ref that has merged the cutover holds.
+
+
+
     if not bases:
         die(f"{head[:10]} and {main_name} share no commit")
     if len(bases) > 1:
@@ -876,7 +865,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
     base_src = {p: Source(p, texts[f"{base}:{p}"]) for p in TABLE_FILES if texts.get(f"{base}:{p}") is not None}
     edits = {p: Edits(s.text) for p, s in head_src.items()}
 
-    # Step 2's constants: each `const <x>Contract = <n>` of package api the base does not declare.
+
     for e in entries:
         e.update(const=None, const_path=None, const_line=None, doc=[], rows={f: [] for f, _ in FIELDS},
                  decls=[], imports=set())
@@ -919,16 +908,16 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
                         start, end, doc = decl.start, decl.end, decl.doc_lines()
                     entry.update(const=code[0][1], const_path=path, const_line=src.line(src.tokens[first][2]),
                                  const_span=(start, end), doc=[re.sub(r"^\s*", "", line) for line in doc])
-    # Which entries are the branch's own: no check below writes anything, and a convert refuses what
-    # any finds. An entry whose text main holds under a number of its own is main's change, which this
-    # branch carries from another branch it was stacked on and main took as a squash before the
-    # cutover: the branch has to merge main as it was before the cutover first. An entry whose text
-    # opens an entry file of main is such a change main took after the cutover, after which GitHub
-    # retargets the branch to main: over its merge base with main the branch would convert it again
-    # under another id, as a second entry file of one change. The entries left are named, and an entry
-    # file of main that declares an entry's constant holds it too: such an entry is main's change, or
-    # the branch's own, whose name another change took. An entry held so takes no name from the ones
-    # after it, so the entries left are named again, until a naming finds no more held.
+
+
+
+
+
+
+
+
+
+
     on_main = {summary(e): e["number"] for e in numbered(main_version)[2]}
     stale = {e["number"]: on_main[summary(e)] for e in entries if summary(e) in on_main}
     for number, theirs in sorted(stale.items()):
@@ -955,7 +944,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
         die(held_refusal(by_text, by_constant, entries, main_name))
     entries = own
     if not entries:
-        # An entry held by its constant can be the branch's own, whose name another change took.
+
         if not by_constant:
             print(f"{head[:10]} adds no numbered entry of its own to {VERSION_GO}: nothing to convert")
         return None
@@ -965,7 +954,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             edits[e["const_path"]].replace(*e["const_span"])
     owner = {e["const"]: e for e in entries if e["const_path"]}
 
-    # Step 3: the rows of the frozen tables that name an entry's constant.
+
     moved_answers = {}
     pending_lists = {}
     lists_at = {}
@@ -1004,8 +993,8 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
                 if len(named) != 1 or identity(name, row) in base_ids:
                     continue
                 if not row.whole_lines:
-                    # The last argument of append(), which its `)` closes: it moves with the comma
-                    # of the row before it, where it starts a line of its own.
+
+
                     prior = [r for r in table.rows if r.comma is not None and r.end <= row.start]
                     if row.comma is not None or not prior or not src.leads_line(row.lead):
                         continue
@@ -1023,9 +1012,9 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
                 if name == "Answers":
                     moved_answers[identity(name, row)] = entry
 
-    # The list of values the branch declared for a moved EnumeratedField row: every value of it
-    # arrived at the entry, so it is the entry's, and code elsewhere in the package still reads it
-    # by name.
+
+
+
     for name, entry in pending_lists.items():
         path, decl = lists_at[name]
         if edits[path].replace(decl.start, decl.end):
@@ -1033,7 +1022,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             entry["imports"] |= {(path, n) for n in selectors(head_src[path], decl.start, decl.end)}
             moves.append((path, head_src[path].line(head_src[path].tokens[decl.kw][2]), "declaration", entry["const"]))
 
-    # A moved answer's AnswerID, where the branch declared it, and its place in the identity case.
+
     if moved_answers and ANSWERS_GO in head_src:
         src = head_src[ANSWERS_GO]
         base_text = base_src[ANSWERS_GO].text if ANSWERS_GO in base_src else ""
@@ -1071,7 +1060,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
                         moves.append((SHAPING_GO, src.line(src.tokens[ours[0]][2]), "identityAnswers",
                                       moved_answers[w]["const"]))
 
-    # Step 4: the derived copies.
+
     undo = []
     version = edits.setdefault(VERSION_GO, Edits(head_version))
     offsets = [0]
@@ -1110,9 +1099,9 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             written[path] = None
             undo.append((path, "back to the base's"))
 
-    # Step 6's lines, read at HEAD: what names an entry, or holds its number, outside what moves.
-    # A line inside a frozen table (rows) is a row TestNoFrozenRowNamesAnEntry reads, or one the
-    # entry's fixture records: no fixture of that entry can be written until it moves.
+
+
+
     spans = {}
     for path in TABLE_FILES:
         if path in head_src:
@@ -1170,7 +1159,7 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             print(f"{path}:{line}: {text}")
         return None
 
-    # Convert: write steps 1 to 4 into the working tree.
+
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     existing = set(git("ls-tree", "--name-only", main, f"{API}/").decode().split("\n")) | \
         set(git("ls-tree", "--name-only", head, f"{API}/").decode().split("\n"))
@@ -1194,8 +1183,8 @@ def analyze(mode, head, main, main_name, state_path, requests_path="", requests_
             with open(path, "w") as out:
                 out.write(edit.apply())
             touched.append(path)
-    # Each entry's request part, read from the branch's request-shapes.json before step 4 puts the
-    # file back, for step 5's `-update -entry-requests` (request_parts).
+
+
     parts = request_parts(read_blobs([f"{head}:{REQUEST_SHAPES}"])[f"{head}:{REQUEST_SHAPES}"], base_number, numbers)
     os.makedirs(os.path.dirname(requests_path), exist_ok=True)
     with open(requests_path, "w") as out:
@@ -1237,7 +1226,7 @@ def entry_file(e, head_src):
             specs.add(spec)
     out = ["package api", ""]
     if specs:
-        # The standard library's first, then the module's, as goimports groups them.
+
         path_of = lambda s: s.split()[-1].strip('"`')
         std = sorted((s for s in specs if "." not in path_of(s).split("/")[0]), key=path_of)
         rest = sorted((s for s in specs if "." in path_of(s).split("/")[0]), key=path_of)
@@ -1320,7 +1309,7 @@ def finish(state_path):
         out.write(subject + "\n\n" + "\n".join(body) + "\n")
     with open(state_path + ".left", "w") as out:
         out.write("".join(f"{path}:{line}: {text}\n" for (path, line), text in sorted(left.items())))
-    # How many of the lines are rows of a frozen table, which no entry fixture can be written past.
+
     with open(state_path + ".rows", "w") as out:
         out.write(f"{sum(1 for item in state['left'] if item[3])}\n")
 
@@ -1352,8 +1341,6 @@ command -v go >/dev/null || die "go is not on PATH: step 5 runs go test ./intern
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 state=$work/state.json
-# Each entry's request part (step 4), kept in the git directory: the `-update` an author runs after
-# moving a row or merging main by hand reads it too, after this run's own files are gone.
 requests_at=daemon-contract-convert/$branch/entry-requests.json
 requests=$(git rev-parse --path-format=absolute --git-path "$requests_at")
 
@@ -1401,8 +1388,6 @@ if [ "$update_ok" = 0 ]; then
   grep -E '^(---|FAIL|ok|panic)|_test.go:[0-9]+:' "$work/update.txt" | head -40 >&2 || true
   rows=$(cat "$state.rows")
   if [ "$rows" -gt 0 ]; then
-    # A row of a frozen table that names an entry is the entry's, so the fixture written now would
-    # be wrong: TestEntryFixtures refuses to write it, and the author writes it once the rows move.
     echo "== no entry fixture yet: $rows row(s) of a frozen table above name an entry, and the entry's fixture records them;"
     echo "   move each into its entry file, then run go test ./internal/api -run '$UPDATE_RUN' -update -entry-requests=$requests in packages/daemon"
     exit 0

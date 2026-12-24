@@ -1,0 +1,21 @@
+-- 20261130131133_pull_request_reads_owed_unreadable.up.sql
+--
+-- Which owed read of a link is recorded as unreadable.
+--
+--   pull_request_reads_owed.unreadable_revision  the revision of the row when GitHub refused its
+--                                                read because the App is not installed on the
+--                                                repository and a link by hand alone owed the
+--                                                read. Null on each other row, and on every row
+--                                                stored before this migration.
+--
+-- A row whose unreadable_revision is its revision is one GitHub refused at that revision. Any
+-- later owe gives the row a new revision (20261130131123), and a value of a sequence never comes
+-- back, so after it the two columns differ. The row stays: the record of which pull request was
+-- owed a read is kept.
+--
+-- No stored row can fail the statement: the column is nullable with no default, so the statement
+-- writes the catalog alone. The release before this migration names
+-- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
+-- image rollback alone.
+-- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:767f4c7df39a3b78105d67811ac5ce16c1bde72282e661bed25a25c68a54a03d
+alter table pull_request_reads_owed add column unreadable_revision bigint;

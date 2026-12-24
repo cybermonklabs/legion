@@ -4,23 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// consumerRegistrationIn is consumerRegistration with a directory: the body a session in consumer
-// mode at epoch, running in dir and following topics, sends to the listener it registers through.
-// It names no port, as every shipped plugin's registration does. The directory and the handling
-// listener's own machine id are what the interest row records, and the sender stamp of every
-// message the session sends reads them from that row wherever it can read the row (senderStamp),
-// so a session that registers again through another listener, from another directory, is stamped
-// with the registration it has now only if the row moved with it.
 func consumerRegistrationIn(t *testing.T, sessionID, epoch, dir string, topics ...string) string {
 	t.Helper()
 	body, err := json.Marshal(listenerwire.SubscribeRequest{
@@ -36,64 +29,28 @@ func consumerRegistrationIn(t *testing.T, sessionID, epoch, dir string, topics .
 	return string(body)
 }
 
-// captureLaneForwards subscribes to sessionID's agent subject on a NATS connection of the session's
-// own, as a plugin in consumer mode holds one beside its relay subject, and returns every role
-// forward that arrives there: a frame whose envelope names another topic. It answers nothing, as
-// no session does - a forward is published into the stream for the holder's consumer, and the only
-// answer on that publish is the server's acknowledgement, which the sender reads. The session's
-// own messages arrive on this subject too and are not returned: their envelope names the subject
-// itself.
-//
-// The message reaches the session as a frame of its consumer, which the stream's stored copy of
-// the forward feeds, so a role message counted once here and counted once on the relay subject
-// reached the session once on each lane, as it does in production.
-func captureLaneForwards(t *testing.T, url, sessionID string) <-chan contracts.Envelope {
+func captureAgentLane(t *testing.T, url, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	agent := contracts.LegacyAgentSubject(sessionID)
-	forwards := make(chan contracts.Envelope, 16)
+	items := make(chan contracts.Envelope, 16)
 	if _, err := conn.Subscribe(agent, func(msg *natsgo.Msg) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Errorf("decode what %s received on %s: %v", sessionID, agent, err)
 			return
 		}
-		if item.Topic == agent {
-			return
-		}
-		forwards <- item
+		items <- item
 	}); err != nil {
 		t.Fatalf("subscribe %s to %s: %v", sessionID, agent, err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the subscription of %s to %s: %v", sessionID, agent, err)
 	}
-	return forwards
+	return items
 }
 
-// requireOneForward fails the test unless exactly one forward, on topic, arrived within the window.
-func requireOneForward(t *testing.T, forwards <-chan contracts.Envelope, topic string, within time.Duration) contracts.Envelope {
-	t.Helper()
-	var first contracts.Envelope
-	select {
-	case first = <-forwards:
-	case <-time.After(within):
-		t.Fatalf("no forward on %s reached the session within %s", topic, within)
-	}
-	if first.Topic != topic {
-		t.Fatalf("the forward carries topic %s, want %s", first.Topic, topic)
-	}
-	select {
-	case again := <-forwards:
-		t.Fatalf("a second forward reached the session: %s on %s", again.EventID, again.Topic)
-	case <-time.After(500 * time.Millisecond):
-	}
-	return first
-}
-
-// subscribeCore subscribes to subject on a connection of the test's own, apart from any listener's,
-// so a message published there is read where any session holding its own connection reads it.
 func subscribeCore(t *testing.T, url, subject string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -109,17 +66,6 @@ func subscribeCore(t *testing.T, url, subject string) *natsgo.Subscription {
 	return subscription
 }
 
-// A session that registered through one listener and then through another, from another directory,
-// belongs to the second registration in every way, and the first listener stopping takes nothing of
-// it: a message on a stored topic it follows, a message to a role it holds and a message to its own
-// agent subject each reach it once through the second listener, and a message it sends through that
-// listener is stamped with the second registration's machine and directory.
-//
-// The stamp is the part that moves with the session only once the interest row does
-// (internal/store's mergeForUpsert): senderStamp reads sender.Machine and sender.Cwd from that row
-// wherever it reads the row, and a row pinned to the first registration names a listener the
-// session no longer registers through and a directory it no longer runs in. The deliveries read the
-// session's entry, which every registration rewrites, so they follow the session already.
 func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThroughThatRegistration(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -145,7 +91,7 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	ownTopic := "notifications.team.current-registration-" + run
 
 	standIn := startSessionStandIn(t, uri, sessionID, answerDone)
-	forwards := captureLaneForwards(t, uri, sessionID)
+	agentLane := captureAgentLane(t, uri, sessionID)
 	consumers := observeConsumers(t, uri)
 	publisher := connectPublisher(t, uri)
 	ownMessages := subscribeCore(t, uri, ownTopic)
@@ -153,10 +99,11 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	postListener(t, first.port, "/v1/interests/subscribe", consumerRegistrationIn(t, sessionID, "epoch-1", firstDir, followed))
 	through := newEnvelope("agent", agent, "through the first listener")
 	publish(t, publisher, through)
-	frames := standIn.collect(t, 1, 10*time.Second)
+	if got := testwait.Receive(t, "the first agent message on the agent lane", agentLane); got.EventID != through.EventID {
+		t.Fatalf("the agent lane received %s on %s, want %s on %s", got.EventID, got.Topic, through.EventID, through.Topic)
+	}
+	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, through)
-	// The session wrote it, so the relay the second listener starts, at the ack floor, sends it no
-	// second time.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 
 	postListener(t, second.port, "/v1/interests/subscribe", consumerRegistrationIn(t, sessionID, "epoch-1", secondDir, followed))
@@ -164,34 +111,39 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	first.awaitSessionMachine(t, sessionID, "relay-second")
 	postListener(t, second.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
 
-	// The listener the session registered through first stops, as the task that held it is replaced.
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
 	followedItem := newEnvelope("dispatch", comment, "a comment on the issue the session follows")
 	publish(t, publisher, followedItem)
-	requireFrames(t, standIn.collect(t, 1, 15*time.Second), followedItem)
+	requireFrames(t, standIn.receive(t, 1), followedItem)
 
 	postListener(t, second.port, "/v1/messages/publish",
 		`{"topic":"`+roleTopic+`","message":"a message for the role's holder","source":"agent","source_session":"ses_role_sender_`+run+`"}`)
-	forwarded := requireOneForward(t, forwards, roleTopic, 10*time.Second)
-	roleFrame := standIn.collect(t, 1, 15*time.Second)[0]
+	forwarded := testwait.Receive(t, "the forward on "+roleTopic, agentLane)
+	if forwarded.Topic != roleTopic {
+		t.Fatalf("the forward carries topic %s, want %s", forwarded.Topic, roleTopic)
+	}
+	inbox := newEnvelope("agent", agent, "a message for this session alone")
+	publish(t, publisher, inbox)
+	if next := testwait.Receive(t, "the agent-lane marker "+inbox.EventID, agentLane); next.EventID != inbox.EventID {
+		t.Fatalf("another message reached the agent lane before marker %s: %s on %s", inbox.EventID, next.EventID, next.Topic)
+	}
+	roleFrame := standIn.receive(t, 1)[0]
 	if roleFrame.item.EventID != forwarded.EventID || roleFrame.item.Topic != roleTopic {
 		t.Fatalf("the frame after the role message is %s on %s, want the forwarded %s on %s",
 			roleFrame.item.EventID, roleFrame.item.Topic, forwarded.EventID, roleTopic)
 	}
 
-	inbox := newEnvelope("agent", agent, "a message for this session alone")
-	publish(t, publisher, inbox)
-	requireFrames(t, standIn.collect(t, 1, 15*time.Second), inbox)
-	standIn.none(t, 2*time.Second)
+	requireFrames(t, standIn.receive(t, 1), inbox)
+	standIn.noneThroughPublishedMarker(t, publisher, agent, "end of the relay delivery check")
 
 	status, answer := callListener(t, second.port, http.MethodPost, "/v1/messages/publish",
 		`{"topic":"`+ownTopic+`","message":"a message the session sends","source":"agent","source_session":"`+sessionID+`"}`)
 	if status != http.StatusOK {
 		t.Fatalf("the session's publish through the second listener: status %d: %s", status, answer)
 	}
-	message, err := ownMessages.NextMsg(10 * time.Second)
+	message, err := ownMessages.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the message the session sent on %s: %v", ownTopic, err)
 	}

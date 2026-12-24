@@ -1,37 +1,27 @@
-import { parseBlockPointerValue } from "@legion/contracts";
-import type { DOMOutputSpec, Node as ProseMirrorNode } from "prosemirror-model";
-
-import type { AskOption, AskUrgency, BlockTypeSchema } from "../../api/types";
 import {
-  askBlockTint,
-  askUrgencyAccent,
-  borderDefault,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+  askOpenerAttributes,
+  askOpenerLines,
+  askOpeners,
+  parseBlockPointerValue,
+} from "@legion/contracts/dispatch-block-ref";
+import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
+
+import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
+import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 
-/**
- * `blockId` is the block's own identity rather than one of its schema attributes, so it is the
- * one name this function knows. Everything else it hides comes from the block type's own
- * schema: a hand-written list is a copy of that flag that goes stale the moment a type gains a
- * server-owned attribute (LEGION-67).
- */
 const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
+
+export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
+
+const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
 
 function attributeValue(value: unknown): string {
   return Array.isArray(value) ? JSON.stringify(value) : String(value);
 }
 
-/**
- * One block a pointer names, as a link to it: the reference's short form as its words, the app
- * path as its `href`, and the reference itself as `data-dispatch-href`, which is how a link
- * drawn inside a document reaches the router and the hover card (`ProofDocument`'s click
- * handler and `RefPreview`'s trigger, the same pair `pictureView` writes for). A pointer that
- * names nothing, or names something with no page of this dashboard - a person (R5) - is the
- * text it is.
- */
 function pointerLink(reference: string): DOMOutputSpec {
   const route = parseNodeReference(reference);
   if (route === undefined) {
@@ -44,20 +34,11 @@ function pointerLink(reference: string): DOMOutputSpec {
   return ["a", { "data-dispatch-href": reference, href }, shortForm(route)];
 }
 
-/** One attribute the header draws: its name, and the children its value draws as - a spec per
- *  element, or the plain text a text node carries, which `DOMOutputSpec` itself excludes. */
 interface DrawnAttribute {
   readonly children: readonly (DOMOutputSpec | string)[];
   readonly name: string;
 }
 
-/**
- * The attributes of `node` the header draws, in the node's own order: the author's own, each
- * with the children its value draws as. A `block[]` attribute draws the blocks it points at,
- * one link each, separated as its value separates them; one that points at no block draws
- * nothing at all, since an empty pointer list is not a fact a reader came for the way a check's
- * blank negative control is. Every other kind draws its value's text.
- */
 function drawnAttributes(
   node: ProseMirrorNode,
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
@@ -75,12 +56,6 @@ function drawnAttributes(
     if (type?.attributes[name]?.kind !== "block[]") {
       return [{ children: [attributeValue(value)], name }];
     }
-    // The node's value is the array the editor's own parser made of the attribute as markdown
-    // wrote it (`parseAttribute`, `@legion/proof-editor`), and markdown and HTML carry those
-    // same references joined by exactly one space, so reading the joined value serves either
-    // shape through the parser the editor, the document service and the Plan tab share, and
-    // accepts exactly the values a writer is allowed to store. One it refuses, which no stored
-    // block holds, points at nothing.
     const pointers =
       parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
     return pointers.length === 0
@@ -96,29 +71,16 @@ function drawnAttributes(
   });
 }
 
-/**
- * Draws a document's host-owned typed blocks other than `ask`, which `AskBlockView` owns: the
- * block's kind and the author's own attributes as a header the reader sees, above its content.
- * The header reads as a label rather than a dump: the block's name is an eyebrow, a `kind` is a
- * badge beside it, a `title` is the header's own text, and any other attribute the author wrote
- * follows as a quiet name/value pair, a `block[]` one as a link to each block it points at
- * (`drawnAttributes`). What the author did not write never appears - the block's
- * identity, and every attribute the type's schema marks `server`, which is where the parser's
- * complaint and a decision's recorded state live. `type` is that schema entry; without one
- * (a node whose type the schema no longer describes) only the identity is hidden, and a
- * `block[]` attribute of such a type reads as the value it is. In the editor
- * it is the node view's drawing (`typedBlockView`), never the node's `toDOM`: HTML of the
- * document - a copy, a drag, or the editor's plain-text paste, which renders the markdown it
- * parsed through `toDOM` - carries only the block's section and content, which is all its parse
- * rule reads. In the read-only text engine (a comment, ask or message body) it is the schema's
- * `toDOM`, through the headless engine's `renderBlock` option; the parse rule still reads only
- * the content hole `[data-proof-block-content]`, so a paste of a body stays exact.
- */
 export function renderTypedBlock(
   node: ProseMirrorNode,
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DOMOutputSpec {
   const shown = drawnAttributes(node, type);
+  const identity = node.attrs[BLOCK_IDENTITY_ATTRIBUTE];
+  const naming: DOMOutputSpec[] =
+    NAMED_BY_IDENTITY[node.type.name] === true && typeof identity === "string" && identity !== ""
+      ? [["span", { "data-proof-block-title": "" }, identity]]
+      : [];
   const title = shown.find((attribute) => attribute.name === "title");
   const kind = shown.find((attribute) => attribute.name === "kind");
   const rest = shown.filter((attribute) => attribute.name !== "title" && attribute.name !== "kind");
@@ -159,12 +121,13 @@ export function renderTypedBlock(
     "section",
     {
       class: `proof-typed-block proof-typed-block-${node.type.name}`,
-      "data-proof-block-type": node.type.name,
+      [TYPED_BLOCK_TYPE_ATTRIBUTE]: node.type.name,
     },
     [
       "header",
       { contenteditable: "false", "data-proof-block-summary": "" },
-      ["span", { "data-proof-block-name": "" }, node.type.name],
+      ["span", { "data-proof-block-name": "" }, node.type.name.replaceAll("_", " ")],
+      ...naming,
       ...badge,
       ...heading,
       ...others,
@@ -173,17 +136,12 @@ export function renderTypedBlock(
   ];
 }
 
-/** What an `ask` node says about itself, read once per render from its attributes and content. */
 export interface AskBlockFacts {
   readonly answerText: string;
   readonly answeredAt: string | undefined;
   readonly answeredBy: string;
   readonly blockId: string;
-  /** The ask on another document this block is a copy of and that document's `dispatch://`
-   *  address, which settlement names in `copied_from` and `copied_from_document`; the copy has no
-   *  ask of its own and is answered on that document. */
   readonly copiedFrom: { readonly ask: string; readonly document: string } | undefined;
-  /** Why the block cannot be answered as written, or undefined when it parses. */
   readonly malformedReason: string | undefined;
   readonly multiple: boolean;
   readonly options: AskOption[];
@@ -193,11 +151,19 @@ export interface AskBlockFacts {
   readonly urgency: AskUrgency;
 }
 
-export function askBlockFacts(node: ProseMirrorNode): AskBlockFacts {
+export type ServedAsk =
+  | { readonly ask: Ask; readonly copiedFrom?: string }
+  | { readonly rendered: AnswerFacts };
+
+export function askBlockFacts(node: ProseMirrorNode, served?: ServedAsk): AskBlockFacts {
   const options: AskOption[] = [];
   let blankOption: number | undefined;
-  if (node.lastChild?.type.name === "bullet_list") {
-    node.lastChild.forEach((item, _offset, index) => {
+  const own = node.children.filter(
+    (child) => (child.type.spec.parents as readonly string[] | undefined)?.includes("ask") !== true
+  );
+  const list = own.at(-1);
+  if (list?.type.name === "bullet_list") {
+    list.forEach((item, _offset, index) => {
       const text = item.textContent;
       const separator = text.indexOf(": ");
       const label = (separator < 0 ? text : text.slice(0, separator)).trim();
@@ -215,18 +181,15 @@ export function askBlockFacts(node: ProseMirrorNode): AskBlockFacts {
       : undefined;
   const question =
     node.firstChild?.type.name === "bullet_list" ? "" : (node.firstChild?.textContent.trim() ?? "");
+  const recorded =
+    served === undefined
+      ? recordedAnswer(node.attrs)
+      : "rendered" in served
+        ? served.rendered
+        : servedAnswer(served);
   return {
-    answerText: typeof node.attrs.answer === "string" ? node.attrs.answer.trim() : "",
-    answeredAt: typeof node.attrs.answered_at === "string" ? node.attrs.answered_at : undefined,
-    answeredBy: String(node.attrs.answered_by ?? ""),
+    ...recorded,
     blockId: String(node.attrs.blockId),
-    copiedFrom:
-      typeof node.attrs.copied_from === "string" &&
-      node.attrs.copied_from !== "" &&
-      typeof node.attrs.copied_from_document === "string" &&
-      node.attrs.copied_from_document !== ""
-        ? { ask: node.attrs.copied_from, document: node.attrs.copied_from_document }
-        : undefined,
     malformedReason:
       invalid ??
       (question === ""
@@ -237,46 +200,136 @@ export function askBlockFacts(node: ProseMirrorNode): AskBlockFacts {
     multiple: node.attrs.multiple === true,
     options,
     question,
-    selected: Array.isArray(node.attrs.selected)
-      ? node.attrs.selected.filter((value): value is string => typeof value === "string")
-      : [],
-    state: String(node.attrs.state),
     urgency: node.attrs.urgency in URGENCY_LABELS ? (node.attrs.urgency as AskUrgency) : "med",
   };
 }
 
-/** A mounted decision block: the React card portals into its two slots. A new object is issued
- * on every node change so a host list in React state re-renders. */
+type AnswerFacts = Pick<
+  AskBlockFacts,
+  "answerText" | "answeredAt" | "answeredBy" | "copiedFrom" | "selected" | "state"
+>;
+
+function servedAnswer({ ask, copiedFrom }: Extract<ServedAsk, { ask: Ask }>): AnswerFacts {
+  const answer = ask.state === "answered" ? ask.answer : null;
+  return {
+    answerText: answer?.text?.trim() ?? "",
+    answeredAt: answer?.at,
+    answeredBy: answer?.user ?? "",
+    copiedFrom: copiedFrom === undefined ? undefined : { ask: ask.id, document: copiedFrom },
+    selected: answer?.selected ?? [],
+    state: ask.state,
+  };
+}
+
+function recordedAnswer(attrs: Readonly<Record<string, unknown>>): AnswerFacts {
+  return {
+    answerText: typeof attrs.answer === "string" ? attrs.answer.trim() : "",
+    answeredAt: typeof attrs.answered_at === "string" ? attrs.answered_at : undefined,
+    answeredBy: String(attrs.answered_by ?? ""),
+    copiedFrom:
+      typeof attrs.copied_from === "string" &&
+      attrs.copied_from !== "" &&
+      typeof attrs.copied_from_document === "string" &&
+      attrs.copied_from_document !== ""
+        ? { ask: attrs.copied_from, document: attrs.copied_from_document }
+        : undefined,
+    selected: Array.isArray(attrs.selected)
+      ? attrs.selected.filter((value): value is string => typeof value === "string")
+      : [],
+    state: typeof attrs.state === "string" ? attrs.state : "open",
+  };
+}
+
+export function servedAskOf(
+  asks: readonly Ask[],
+  artifactId: string,
+  blockId: string
+): ServedAsk | undefined {
+  const own = asks.find(
+    (candidate) => candidate.block_id === blockId && candidate.block_artifact?.id === artifactId
+  );
+  return own === undefined ? undefined : { ask: own };
+}
+
+// kept for one release: release-before-text
+export function renderedAskOf(
+  markdown: string | undefined,
+  blockId: string
+): ServedAsk | undefined {
+  const openers = markdown === undefined ? [] : askOpeners(askOpenerLines(markdown), blockId);
+  const ask = openers.length === 1 ? askOpenerAttributes(openers[0]) : undefined;
+  return ask?.state === undefined ? undefined : { rendered: recordedAnswer(ask) };
+}
+
+function liveAskOf(
+  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
+  blockId: string
+): ServedAsk | undefined {
+  // kept for one release: release-before-text
+  if (text?.asks === undefined || text.asks === null) {
+    return renderedAskOf(text?.markdown, blockId);
+  }
+  const entries = text.asks.filter((entry) => entry.block_id === blockId);
+  const entry = entries.length === 1 ? entries[0] : undefined;
+  if (entry?.state === undefined) {
+    return undefined;
+  }
+  return {
+    rendered: {
+      answerText: entry.answer?.trim() ?? "",
+      answeredAt: entry.answered_at,
+      answeredBy: entry.answered_by ?? "",
+      copiedFrom:
+        entry.copied_from === undefined || entry.copied_from_document === undefined
+          ? undefined
+          : { ask: entry.copied_from, document: entry.copied_from_document },
+      selected: entry.selected ?? [],
+      state: entry.state,
+    },
+  };
+}
+
+export function servedAskOfBlock(
+  asks: readonly Ask[],
+  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
+  artifactId: string,
+  blockId: string
+): ServedAsk | undefined {
+  const own = servedAskOf(asks, artifactId, blockId);
+  if (own !== undefined) return own;
+  const live = liveAskOf(text, blockId);
+  const copied = live !== undefined && "rendered" in live ? live.rendered.copiedFrom : undefined;
+  if (copied === undefined) return live;
+  const source = asks.find((ask) => ask.id === copied.ask);
+  return source === undefined ? live : { ask: source, copiedFrom: copied.document };
+}
+
+export function recordsAnswerState(attrs: Readonly<Record<string, unknown>>): boolean {
+  return (
+    typeof attrs.state === "string" &&
+    (attrs.state !== "answered" ||
+      Array.isArray(attrs.selected) ||
+      typeof attrs.answer === "string")
+  );
+}
+
 export interface AskBlockHost {
-  /** Stable per mounted view in the editor, for React keys; on the text path, the block's index
-   * in the body. */
   readonly key: number;
   readonly node: ProseMirrorNode;
   readonly header: HTMLElement;
   readonly footer: HTMLElement;
 }
 
-/** The attributes every decision shell stamps on its frame, wherever it is drawn: its urgency,
- * its state, and `data-dispatch-ask-malformed`, `"true"` while the block is malformed and
- * `undefined` otherwise. The key is always present so one loop writes every stamp: a static spec
- * skips an undefined attribute (prosemirror-model's `renderSpec`), and `applyAskBlockShell`
- * removes it. */
 type AskBlockStamps = {
   readonly "data-dispatch-ask-urgency": AskUrgency;
   readonly "data-dispatch-ask-state": string;
   readonly "data-dispatch-ask-malformed": "true" | undefined;
 };
 
-/** How a decision block's shell presents itself: the frame's classes (the card frame with its
- * urgency accent and tint), the content hole's classes, the attributes the frame stamps, and
- * whether a mounted card folds the source option list. */
 interface AskBlockShell {
   readonly frameClass: string;
   readonly contentClass: string;
   readonly stamps: AskBlockStamps;
-  /** Whether the frame takes `data-dispatch-ask-options="rows"` where a card is mounted into it:
-   * the card's rows render the options, so the source list folds, except while the block is
-   * malformed, when the list is what the reader fixes. */
   readonly foldsOptions: boolean;
 }
 
@@ -294,46 +347,23 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
   };
 }
 
-/**
- * The decision block's shell as a static spec: the frame, a header slot, the content hole, and a
- * footer slot. The editor's `AskBlockView` and the read-only text engine (a comment, ask or
- * message body) both draw this one spec, so the two shells cannot drift apart. The slots hold the
- * app's own card, not document text: `not-prose` keeps the surrounding Typography (`prose`, from
- * the editor's library theme or a body's `markdownClassName`) off everything React renders into
- * them, in every state of the card. The frame carries the shell's `stamps`. Three attributes are
- * absent on purpose. `data-dispatch-ask-options` folds the source option list, so
- * `applyAskBlockShell` adds it, as the shell's `foldsOptions` says, only where a card whose rows
- * render the options is mounted; without it the list stays visible. `AskBlockView` adds the two
- * identity attributes: `data-dispatch-ask-block` marks a live decision under the editor root, and
- * a body rendered inside a document's decision footer (a reply, an answer note) would otherwise
- * add a second decision id there; `data-block-id` is the schema's own wrapper's to add.
- */
 export function renderAskBlockShell(node: ProseMirrorNode): DOMOutputSpec {
   const shell = askBlockShell(askBlockFacts(node));
   return [
     "section",
-    { class: shell.frameClass, "data-proof-block-type": "ask", ...shell.stamps },
+    { class: shell.frameClass, [TYPED_BLOCK_TYPE_ATTRIBUTE]: "ask", ...shell.stamps },
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-header": "" }],
     ["div", { class: shell.contentClass, "data-proof-block-content": "" }, 0],
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-footer": "" }],
   ];
 }
 
-/** A decision shell's own three slots: the header and footer the card portals into, and the
- * content hole. */
 export interface AskShellSlots {
   readonly header: HTMLElement;
   readonly content: HTMLElement;
   readonly footer: HTMLElement;
 }
 
-/**
- * The slots of the decision shell `frame` (`renderAskBlockShell`): its own direct children
- * marked `data-dispatch-ask-header`, `data-proof-block-content` and `data-dispatch-ask-footer`,
- * never the slots of a decision nested in its content. It answers `undefined` when any is missing
- * rather than throwing, because the text path must show a body without a card rather than crash
- * its layout effect; the editor's node view throws on that answer itself.
- */
 export function askShellSlots(frame: HTMLElement): AskShellSlots | undefined {
   const header = frame.querySelector<HTMLElement>(":scope > [data-dispatch-ask-header]");
   const content = frame.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
@@ -344,16 +374,6 @@ export function askShellSlots(frame: HTMLElement): AskShellSlots | undefined {
   return { content, footer, header };
 }
 
-/**
- * Writes `node`'s shell (`askBlockShell`) over the drawn decision shell `frame` and its content
- * hole `content`: the frame's class, every stamp (an undefined one removed), the fold, and the
- * content's class. The shell's class is this writer's. It is called only where a card is mounted
- * into the shell (the editor's node view always; the text path only under the `TextAskCard`
- * provider), so the static spec stays card-less, with no fold, and a body with no card keeps its
- * options as the source list. Where it folds, the card renders the options as rows; the source
- * list still shows while the block is malformed (no fold), or, in the editor, while the caret is
- * inside the block (`askBlockEditingPlugin`).
- */
 export function applyAskBlockShell(
   frame: HTMLElement,
   content: HTMLElement,

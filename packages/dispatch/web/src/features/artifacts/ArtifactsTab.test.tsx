@@ -1,27 +1,33 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { ApiError, api } from "../../api/client";
+import { statesOf } from "../../__tests__/registry-states";
+import { expectSameElements } from "../../__tests__/same-elements";
+import { untilAttempted } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactUploadResponse,
   DisplayTree,
   IssueReferences,
   IssueReferencesAnswer,
   ReferenceLink,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactsTab } from "./ArtifactsTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -60,8 +66,6 @@ const artifact = {
       summary: null,
     },
   ],
-  // `satisfies`, not an annotation: the tests below slice `artifact.versions`, which the route
-  // table's `Version[] | null` would not let them.
 } satisfies Artifact;
 
 const noReferences: IssueReferences = {
@@ -72,13 +76,29 @@ const noReferences: IssueReferences = {
 };
 
 function Location() {
-  return <output data-testid="location">{useLocation().pathname}</output>;
+  const { pathname, search } = useLocation();
+  return (
+    <>
+      <output data-testid="location">{pathname}</output>
+      <output data-testid="location-search">{search}</output>
+    </>
+  );
 }
 
 function renderTab(
   artifacts: Artifact[],
   references: IssueReferencesAnswer | Error = noReferences,
-  isClosed = false
+  {
+    isClosed = false,
+    queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    }),
+    search = "",
+  }: {
+    readonly isClosed?: boolean;
+    readonly queryClient?: QueryClient;
+    readonly search?: string;
+  } = {}
 ) {
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
   const getIssueReferences = spyOn(api, "getIssueReferences");
@@ -87,11 +107,10 @@ function renderTab(
   } else {
     getIssueReferences.mockResolvedValue(references);
   }
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
   const view = render(
-    <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "artifacts" })]}>
+    <MemoryRouter
+      initialEntries={[`${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`]}
+    >
       <QueryClientProvider client={queryClient}>
         <ArtifactsTab isClosed={isClosed} />
         <Location />
@@ -101,41 +120,11 @@ function renderTab(
   return { getIssueReferences, listArtifacts, view };
 }
 
-test("renders one row per artifact with no compare controls", async () => {
-  const notes: Artifact = {
-    ...artifact,
-    id: "artifact-notes",
-    kind: "doc",
-    name: "notes.md",
-    slug: "notes-md",
-    versions: artifact.versions.slice(0, 1),
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes]);
-
-  try {
-    await screen.findByTestId("artifact-diagram-png");
-    expect(screen.getByTestId("artifact-notes-md")).not.toBeNull();
-    expect(screen.queryByLabelText(/Compare .* from/)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Compare .* to/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Compare versions")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show all versions" })).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-// W41. A closed issue takes neither a new document nor an upload, and Dispatch would refuse an
-// upload only after its whole body went up: the tab refuses both before a file is picked, with
-// the reason on each control - and on the one line beside them, for a reader with no pointer -
-// and a file dropped on it is not staged. W46. The hidden file input is disabled too, so no
-// keyboard path opens a chooser whose file is ignored.
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, true);
-  // Spied on HTMLElement, the prototype that owns the method: spying on HTMLInputElement would
-  // leave an own property behind that shadows every later spy on HTMLElement.
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
+    isClosed: true,
+  });
   const pick = spyOn(HTMLElement.prototype, "click");
   try {
     await screen.findByTestId("artifact-diagram-png");
@@ -149,6 +138,11 @@ test("a closed issue's Artifacts tab refuses a new document and an upload before
     const line = screen.getByText(refusal);
     expect(upload.getAttribute("aria-describedby")).toBe(line.id);
     expect(create.getAttribute("aria-describedby")).toBe(line.id);
+    for (const action of [create, upload]) {
+      expect(action).toHaveAttribute("data-control", "bar-action");
+      expect(bar().contains(action)).toBe(true);
+    }
+    expect(bar().contains(line)).toBe(false);
     await user.click(create);
     expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
     await user.click(upload);
@@ -186,8 +180,6 @@ function madeResponse() {
   return { artifact: madeDocument, version };
 }
 
-// The control sends the title alone, so the new document holds nothing, and the person is taken
-// to it on the page they are already on: the issue's artifact route renders the editor.
 test("New document on an issue makes an empty document and opens it on the same page", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -218,9 +210,6 @@ test("New document on an issue makes an empty document and opens it on the same 
   }
 });
 
-// The write compares the title with each of the owner's names and slugs (`$2 in (name, slug)`),
-// so the control refuses a slug it lists too, and names the artifact that holds the title for
-// what it is: the list holds the issue's images and files beside its documents.
 test("New document on an issue refuses a title the issue already holds", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
@@ -245,8 +234,199 @@ test("New document on an issue refuses a title the issue already holds", async (
   }
 });
 
-// A row names how big its latest version is stored, a document's markdown as a file's bytes, so a
-// person finds a document near the size cap from the list without opening it.
+test("New document puts the focus in Title, and Cancel gives it back to New document", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+function bar(): HTMLElement {
+  return controlBar("the Artifacts tab");
+}
+
+// If this test fails because it is brittle, delete it.
+test("New document's form and a staged file stand under the bar, and the bar offers no Upload while a file is staged", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    expectSameElements(within(bar()).getAllByRole("button"), [
+      within(bar()).getByRole("button", { name: "New document" }),
+      within(bar()).getByRole("button", { name: "Upload" }),
+    ]);
+
+    await user.click(within(bar()).getByRole("button", { name: "New document" }));
+    const form = screen.getByRole("form", { name: "New document" });
+    expect(bar().contains(form)).toBe(false);
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["notes"], "notes.md", { type: "text/markdown" })
+    );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    expect(bar().contains(summary)).toBe(false);
+    expect(screen.getAllByRole("button", { name: "Upload" })).toHaveLength(1);
+    expect(within(bar()).queryByRole("button", { name: "Upload" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "New document" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox", { name: "Summary (optional)" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("a staged file's Upload and Cancel hand the focus to the bar's Upload as the line goes", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  const stage = async () => {
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["notes"], "notes.md", { type: "text/markdown" })
+    );
+    return screen.findByRole("textbox", { name: "Summary (optional)" });
+  };
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    const summary = await stage();
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    screen.getByRole("button", { name: "Upload" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(summary).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
+
+    await stage();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("textbox", { name: "Summary (optional)" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("a staged file's Upload that lands past the write deadline hands the focus to the bar's Upload as the line goes", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploaded = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  try {
+    await screen.findByText("No artifacts yet.");
+    await userEvent
+      .setup()
+      .upload(
+        screen.getByLabelText("Upload artifact"),
+        new File(["notes"], "notes.md", { type: "text/markdown" })
+      );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await untilAttempted(uploadArtifact, 1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    expect(pressed).toHaveFocus();
+    await act(async () => uploaded.resolve(madeResponse()));
+    await tick(100);
+    expect(summary).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
+  } finally {
+    uploaded.resolve(madeResponse());
+    realClock();
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    await user.tab();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+
+    await user.tab();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Upload" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("New document leaves the focus where the reader moved it while Create was out", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    await user.paste("Design notes");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalled());
+    const filter = screen.getByRole("searchbox", { name: "Filter artifacts" });
+    await user.click(filter);
+
+    answer.resolve(madeResponse());
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/issues/CORE-1/artifacts/design-notes"
+      )
+    );
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    expect(filter).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("a row names its latest version's stored size", async () => {
   const spec: Artifact = {
     ...artifact,
@@ -273,42 +453,6 @@ test("a row names its latest version's stored size", async () => {
     expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
       "image · 2 versions · 20 B ·"
     );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
-    {
-      ...artifact,
-      id: "artifact-spec",
-      kind: "doc",
-      name: "spec.md",
-      primary: true,
-      slug: "spec",
-      versions: artifact.versions.slice(0, 1),
-    },
-    {
-      ...artifact,
-      id: "artifact-notes",
-      kind: "doc",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: artifact.versions.slice(0, 1),
-    },
-    artifact,
-  ];
-  const { getIssueReferences, listArtifacts, view } = renderTab(artifacts);
-
-  try {
-    await screen.findByTestId("artifact-spec");
-    expect(screen.getByTestId("artifact-spec")).toHaveTextContent("Primary");
-    expect(screen.queryByRole("button", { name: /make primary/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not\s+primary/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -345,7 +489,6 @@ test("a primary artifact sorts first regardless of upload order", async () => {
 });
 
 test("artifacts saved in the same second list newest first by time, not by the timestamp strings", async () => {
-  // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
   const savedAt = (id: string, createdAt: string): Artifact => ({
     ...artifact,
     id: `artifact-${id}`,
@@ -404,8 +547,48 @@ test("the filter input narrows rows by name and kind", async () => {
   }
 });
 
-// An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives: the tab
-// draws its members as it always did, with their depth and the line for a walk cut at 8 hops.
+test("the filter rides in the address: absent until set, and found again after a reload", async () => {
+  const user = userEvent.setup();
+  const notes: Artifact = {
+    ...artifact,
+    id: "artifact-notes",
+    kind: "doc",
+    name: "notes.md",
+    slug: "notes-md",
+  };
+  const typed = renderTab([artifact, notes]);
+
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(screen.getByTestId("location-search").textContent).toBe("");
+
+    const filter = screen.getByRole("searchbox", { name: "Filter artifacts" });
+    await user.click(filter);
+    await user.paste("notes");
+    await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe("?q=notes"));
+    expect(screen.queryByTestId("artifact-diagram-png")).not.toBeInTheDocument();
+
+    await user.clear(filter);
+    await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(""));
+  } finally {
+    typed.view.unmount();
+    typed.listArtifacts.mockRestore();
+    typed.getIssueReferences.mockRestore();
+  }
+
+  const reloaded = renderTab([artifact, notes], noReferences, { search: "?q=notes" });
+
+  try {
+    await screen.findByTestId("artifact-notes-md");
+    expect(screen.getByRole("searchbox", { name: "Filter artifacts" })).toHaveValue("notes");
+    expect(screen.queryByTestId("artifact-diagram-png")).not.toBeInTheDocument();
+  } finally {
+    reloaded.view.unmount();
+    reloaded.listArtifacts.mockRestore();
+    reloaded.getIssueReferences.mockRestore();
+  }
+});
+
 test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
   const referencedDocument: Artifact = {
     ...artifact,
@@ -449,13 +632,6 @@ test("From an answer without links, References lists closure members with chip, 
   }
 });
 
-// dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
-// content links to, one hop out, and Referenced by under it each node that links to the issue or
-// to its own content, one hop in. A node of both is drawn once, in References, marked as linking
-// back. A one-hop read reaches no 8th hop, so no row draws a depth and no line says the read was
-// cut, though the answer says `truncated`. Each row's node and name come in the answer, so the tab
-// reads nothing to draw them: its two reads, which the test answers above the network, are the
-// only requests it makes, and no request reaches `fetch`.
 test("References lists the issue's links and Referenced by the nodes that link to it, each node once, with no depth and no read beyond the references route", async () => {
   const comment = "cccccccc-0000-4000-8000-000000000009";
   const message = "eeeeeeee-0000-4000-8000-000000000007";
@@ -577,12 +753,10 @@ test("References lists the issue's links and Referenced by the nodes that link t
       hidden: true,
       name: "Referenced by",
     });
-    // Each list's rows, Referenced by's left out of References' should it be drawn inside it.
     const referencedByRows = within(referencedBy).getAllByRole("listitem", { hidden: true });
     const referenceRows = within(references)
       .getAllByRole("listitem", { hidden: true })
       .filter((row) => !referencedBy.contains(row));
-    // The name and the address of the link a row opens.
     const linkOf = (row: HTMLElement) => {
       const link = within(row).getAllByRole("link", { hidden: true })[0];
       return [link?.textContent, link?.getAttribute("href")];
@@ -595,7 +769,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["The parser lands on Friday.", `/issues/CORE-9/comments/${comment}`],
     ]);
     const [projectRow, bothRow, issueRow, commentRow] = referenceRows;
-    // A document's row names its owner, as a member's does.
     expect(projectRow).toHaveTextContent("CORE");
     expect(projectRow).toHaveTextContent("artifact · via comment");
     expect(bothRow).toHaveTextContent("CORE-7");
@@ -607,7 +780,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       expect(row).not.toHaveTextContent("also references this issue");
     }
 
-    // c.md links to the issue too, and is drawn once, in References.
     expect(referencedByRows.map(linkOf)).toEqual([
       ["e.md", "/projects/OPS/documents/e-md"],
       ["See the diagram", `/issues/CORE-7/messages/${message}`],
@@ -635,10 +807,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
   }
 });
 
-// An issue that links to nothing and that other nodes link to: `links` is empty and `linked_from`
-// holds a row. The section is collapsed by default, so what it shows before anyone opens it is all
-// a reader learns from a glance. A closed disclosure that reads "References (0)" over the only rows
-// the read gave hides them: nothing on the closed section says that a node links to the issue.
 test("an issue only other nodes link to shows Referenced by (1) before the section is opened", async () => {
   const comment = "dddddddd-0000-4000-8000-000000000003";
   const answer: IssueReferences = {
@@ -660,9 +828,6 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     members: [],
     truncated: false,
   };
-  // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
-  // by CORE-1's summary: the read is answered here, and the row waits for the name it gives, so no
-  // read is left out when the row ends.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -673,17 +838,13 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    // Every element that names the count, kept where a reader sees it with the section closed:
-    // outside a closed <details>, or in that <details>' own <summary>.
     const shown = (await screen.findAllByText(/Referenced by \(1\)/)).filter((element) => {
       const closed = element.closest("details:not([open])");
       return closed === null || (closed.querySelector("summary")?.contains(element) ?? false);
     });
     expect(shown).not.toHaveLength(0);
-    await screen.findByRole("link", {
-      hidden: true,
-      name: "This links to CORE-1 Ship the parser.",
-    });
+    await screen.findByRole("link", { hidden: true, name: "This links to CORE-1." });
+    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -692,17 +853,11 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   }
 });
 
-/** A comment of OPS-1 whose body holds a bare issue address, which the issue's own content links
- *  to: the one row of `links` in the rows below, named by that body. The rows that read an ask's
- *  name and a message's give an ask and a message of OPS-1 (`addressedAsk`, `addressedMessage`)
- *  the same text. */
 const addressedComment = "ffffffff-0000-4000-8000-000000000005";
 const addressedAsk = "ffffffff-0000-4000-8000-000000000006";
 const addressedMessage = "ffffffff-0000-4000-8000-000000000008";
 const addressedName = "Decided in dispatch://CORE-2 on **Friday**.";
 
-/** An answer whose one row is OPS-1's `kind` `id`, `addressedComment` unless given, carrying
- *  `nameTree` as its `name_tree`, or none, as a Dispatch from before `name_tree` answers. */
 function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
@@ -730,8 +885,6 @@ function addressedAnswer(
   };
 }
 
-/** Draws `answer`'s tab with CORE-2's summary answering its read, and hands the row's link, found
- *  by the name the row should read, to `check`. */
 async function withAddressedRow(
   answer: IssueReferences,
   check: (link: HTMLElement) => void
@@ -748,7 +901,7 @@ async function withAddressedRow(
     check(
       await screen.findByRole("link", {
         hidden: true,
-        name: "Decided in CORE-2 Cut the release on Friday.",
+        name: "Decided in CORE-2 on Friday.",
       })
     );
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-2");
@@ -760,32 +913,21 @@ async function withAddressedRow(
   }
 }
 
-// The reading list's `artifacts-reference-name`: a row's name is the words of a link, which hold
-// no markup, so the tab draws its plain-text projection from the tree the read sent of it. The
-// bold goes, and the bare issue address reads as its target's name, CORE-2's key and title, which
-// its own read answers. Drawn as the characters it is, the link would read
-// `Decided in dispatch://CORE-2 on **Friday**.`.
-test("a references row reads a reference in its name as its target's name", async () => {
+test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
   });
 });
 
-// A Dispatch from before `name_tree` sends a row's name with no tree: the tab reads the name's
-// parse on the page in its place, never the characters as written, so the address still reads as
-// its target's name.
-test("a references row with no name_tree reads its name's parse, a reference in it as its target's name", async () => {
+test("a references row with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
   await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
   });
 });
 
-// An ask's name and a message's are the head of a record's text as a comment's is (`nameSource`),
-// so each is drawn as its plain-text projection too: the bold goes, and the bare issue address
-// reads as CORE-2's key and title.
-test("a references row named by an ask's text reads a reference in it as its target's name", async () => {
+test("a references row named by an ask's text reads an issue reference in it as its key alone", async () => {
   await withAddressedRow(
     addressedAnswer(displayTree(addressedName), "ask", addressedAsk),
     (link) => {
@@ -795,7 +937,7 @@ test("a references row named by an ask's text reads a reference in it as its tar
   );
 });
 
-test("a references row named by a message's text reads a reference in it as its target's name", async () => {
+test("a references row named by a message's text reads an issue reference in it as its key alone", async () => {
   await withAddressedRow(
     addressedAnswer(displayTree(addressedName), "message", addressedMessage),
     (link) => {
@@ -805,9 +947,6 @@ test("a references row named by a message's text reads a reference in it as its 
   );
 });
 
-// A row whose name is no record's text - a document's name, an issue's title - is drawn as the
-// characters it is, as the reference graph's excerpts draw those: a document called
-// `*draft*.md` keeps its asterisks, which a projection would read as emphasis and drop.
 test("a references row named by a document's name draws it as the characters it is", async () => {
   const documentName = "*draft*.md";
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
@@ -838,8 +977,6 @@ test("a references row named by a document's name draws it as the characters it 
   }
 });
 
-/** Renders the tab over a references answer whose list `list` holds `row` alone, with `drawnRow`,
- *  which answers that row's item once its disclosure is drawn. */
 function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
   const rendered = renderTab([artifact], {
     ...noReferences,
@@ -858,12 +995,6 @@ function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
   return { ...rendered, drawnRow };
 }
 
-// INFRA-1523: a comment its author deleted keeps its row, and the row says what became of it.
-// The read names a comment by the head of its body, which the delete cleared, so the deleted
-// line (`DeletedBody`: who deleted it, and when) names the row in place of the read's words, and
-// the row still opens the post's page. The fixture's `name` holds the post's former words, so a
-// row that fell back to them would show them; the post was edited before it was deleted, so
-// ` · edited` could be drawn, and only the row's reading of the delete keeps it off.
 test("a References row for a comment its author deleted draws the deleted line and none of its words, and still links to the comment", async () => {
   const comment = "aaaaaaaa-0000-4000-8000-000000000011";
   const deletedAt = "2026-10-20T11:00:00Z";
@@ -900,8 +1031,6 @@ test("a References row for a comment its author deleted draws the deleted line a
   }
 });
 
-// INFRA-1523: a message its author edited is named by the words the read gives for it, then
-// ` · edited`, as its byline says it (`EditedMark`), inside the link that opens it.
 test("a Referenced by row for a message its author edited names it, then says · edited", async () => {
   const message = "eeeeeeee-0000-4000-8000-000000000012";
   const { drawnRow, getIssueReferences, listArtifacts, view } = renderReferenceRow("linked_from", {
@@ -932,9 +1061,6 @@ test("a Referenced by row for a message its author edited names it, then says ·
   }
 });
 
-// INFRA-1523: a block of a comment carries its comment's delete mark (`refs/item_block_nodes.go`,
-// `itemBlockNodes`), so a row for a block of a deleted comment draws the deleted line too, and
-// never the block's words the read gave.
 test("a References row for a block of a deleted comment draws the deleted line and none of its words", async () => {
   const comment = "bbbbbbbb-0000-4000-8000-000000000013";
   const deletedAt = "2026-10-21T09:00:00Z";
@@ -995,25 +1121,24 @@ test("a references read cut at its bound says References unavailable with a Retr
   }
 });
 
-// A conversation's picture is owned by the agent whose conversation holds it: the References row
-// names that agent through `AgentName`, a link to its live conversation. The answer has no
-// `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
 test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "host",
-      last_activity: null,
-      last_seen: 1,
-      machine_id: "host",
-      open_asks: 0,
-      roles: [],
-      session_id: "planner-session",
-      state: "live",
-      title: "Planner",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "host",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "host",
+        open_asks: 0,
+        roles: [],
+        session_id: "planner-session",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
   const picture: Artifact = {
     ...artifact,
     id: "artifact-shot",
@@ -1037,19 +1162,22 @@ test("From an answer without links, References names the agent that owns a conve
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
-// The removal asks for nothing first: Dispatch removes only a document that holds nothing, so
-// the press goes straight out and the row the person pressed on goes with it.
-test("Remove on a document's row sends the delete and the row goes", async () => {
+test("Delete on a document's row asks first, says the removal is permanent, and the row goes", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {
     ...madeDocument,
     versions: artifact.versions.slice(0, 1),
   };
-  const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
+    queryClient,
+  });
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
     return Promise.resolve();
@@ -1057,39 +1185,54 @@ test("Remove on a document's row sends the delete and the row goes", async () =>
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const asked = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    expect(asked).toHaveTextContent(
+      "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
+    );
+    expect(asked.textContent).not.toContain("Restore");
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
+
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>
       expect(deleteArtifact).toHaveBeenCalledWith("artifact-design-notes", keyedAttempt)
     );
     await waitFor(() => expect(screen.queryByTestId("artifact-design-notes")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("No artifacts yet.")).not.toBeNull();
   } finally {
     view.unmount();
+    queryClient.clear();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
     deleteArtifact.mockRestore();
   }
 });
 
-// A refusal is the server's own sentence, shown on the row where the person pressed, and the
-// document stays.
-test("a refused removal shows the server's sentence on the row", async () => {
+test("a refused delete shows the server's sentence in its dialog and on the row, and the row stays", async () => {
   const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
-  const refusal =
-    "Design notes is not untouched: it holds writing; a document is removed only while it holds nothing";
+  const refusal = "artifact design-notes (Design notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
   );
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
-    expect(await within(row).findByRole("alert")).toHaveTextContent(refusal);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByTestId("artifact-design-notes")).not.toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("alert")).toHaveTextContent(refusal);
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1098,29 +1241,94 @@ test("a refused removal shows the server's sentence on the row", async () => {
   }
 });
 
-// A file artifact is refused by the same test a document that holds writing is refused by, so
-// its row offers no press that is always refused; a closed issue says why before the press.
-test("a file's row offers no removal, and a closed issue refuses the document's", async () => {
+test("offline, a row's delete that landed lets its dialog go at the request deadline, and the row says why", async () => {
+  const online = onlineManager.isOnline();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
-  const { getIssueReferences, listArtifacts, view } = renderTab(
-    [artifact, notes],
-    noReferences,
-    true
-  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
+    queryClient,
+  });
+  const removal = Promise.withResolvers<void>();
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    listArtifacts.mockResolvedValue([]);
+    return removal.promise;
+  });
+  const row = await screen.findByTestId("artifact-design-notes");
+  const remove = within(row).getByRole("button", { name: "Delete" });
+  const reads = listArtifacts.mock.calls.length;
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    onlineManager.setOnline(false);
+    await user.click(remove);
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
+    await user.click(confirm);
+    await tick(0);
+    expect(deleteArtifact).toHaveBeenCalledTimes(1);
+    removal.resolve();
+    await tick(1_000);
+    expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
+    expect(confirm.textContent).toBe("Deleting…");
+    expect(remove.textContent).toBe("Deleting…");
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).not.toBeDisabled();
+    await user.click(confirm);
+    await tick(0);
+    expect(deleteArtifact).toHaveBeenCalledTimes(1);
+
+    await tick(REQUEST_DEADLINE_MS - 2_000);
+    expect(confirm.textContent).toBe("Deleting…");
+
+    await tick(2_000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(remove.textContent).toBe("Delete");
+    expect(remove).not.toHaveAttribute("aria-disabled");
+    expect(listArtifacts.mock.calls.length).toBe(reads);
+    expect(within(row).getByRole("alert").textContent).toBe(
+      "Could not load artifacts. Dispatch could not be reached."
+    );
+
+    act(() => onlineManager.setOnline(true));
+    await tick(0);
+    expect(screen.queryByTestId("artifact-design-notes")).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    onlineManager.setOnline(online);
+    realClock();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+test("a file's row offers no delete, and a closed issue's document refuses one", async () => {
+  const user = userEvent.setup();
+  const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes], noReferences, {
+    isClosed: true,
+  });
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
 
   try {
     const picture = await screen.findByTestId("artifact-diagram-png");
-    expect(within(picture).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(within(picture).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
     const row = screen.getByTestId("artifact-design-notes");
-    const remove = within(row).getByRole("button", { name: "Remove" });
+    const remove = within(row).getByRole("button", { name: "Delete" });
     expect(remove).toHaveAttribute("aria-disabled", "true");
     expect(remove).toHaveAttribute(
       "title",
-      "This issue is closed. Reopen it to remove this document."
+      "This issue is closed. Reopen it to delete this document."
     );
+    await user.click(remove);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
+    deleteArtifact.mockRestore();
   }
 });

@@ -1,34 +1,26 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// discoveryFailedLine is the line the listener logs for an issuer whose discovery failed, at most
-// once a minute for each issuer however often it tries again (oidc.LazyVerifier.Run).
 const discoveryFailedLine = "oidc: discover the issuer; retrying in the background"
 
-// The listener reads neither issuer's discovery document at its start: started while the cluster's
-// issuer and Google's both cannot be read, it serves /healthz, and a caller on the shared token, at
-// once. A projected token and a Google identity token are each answered 503 with Retry-After, never
-// 401, while their issuer cannot be read, since the listener could not check them. Once the
-// cluster's issuer answers again, the projected token is admitted, with no restart.
-// envoy_listener_oidc_issuer_discovered reads 0 for both issuers while neither can be read, and
-// then 1 for the cluster's and still 0 for Google's, and /healthz's "oidc" and "google" fields read
-// false and false, then true and false. Each issuer's failed discovery is logged once a minute at
-// most, though the listener tries it again every few seconds. Google's issuer is the real
-// accounts.google.com, which the listener's own HTTPS_PROXY makes unreachable here; the cluster's
-// stand-in is on loopback, which no proxy takes.
 func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	t.Parallel()
 	cluster := oidctest.New(t)
@@ -38,17 +30,21 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	googleClaims := cluster.Claims(listenerGoogleAccount, listenerGoogleAudience)
 	googleClaims["iss"] = oidc.GoogleIssuer
 	google := cluster.Mint(t, key, googleClaims)
+	proxy, googleAttempts := refusingProxy(t)
 
-	started := time.Now()
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "oidc-discovery-down",
+	binary, uri := promptListenerBinary(t), testnats.URL(t)
+	listener := startListenerProcess(t, binary, uri, "oidc-discovery-down",
 		"ENVOY_OIDC_ISSUER="+cluster.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS="+listenerListedSubject,
 		"ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+listenerGoogleAccount,
-		"HTTPS_PROXY=http://127.0.0.1:1")
+		"HTTPS_PROXY="+proxy)
 	listener.waitHealthy(t)
+	awaitReads(t, "the listener's third discovery attempt at the cluster's issuer", cluster.DiscoveryRequests, 3)
+	awaitReads(t, "the listener's third discovery attempt at Google's issuer, through its proxy", googleAttempts, 3)
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+	ctx := testwait.Context(t)
 	call := func(bearer string) *http.Response {
 		t.Helper()
-		request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+		request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(ctx)
 		request.Header.Set("Authorization", "Bearer "+bearer)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -67,43 +63,40 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 				name, response.StatusCode, response.Header.Get("Retry-After"), listener.Output.String())
 		}
 	}
-	wantIssuerGauge(t, base, map[string]int{issuerCluster: 0, issuerGoogle: 0})
-	wantIssuerHealth(t, base, false, false)
+	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 0, issuerGoogle: 0})
+	wantIssuerHealth(t, ctx, base, false, false)
 
 	cluster.FailDiscovery(0)
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	testwait.Until(t, "a projected token admitted at the listener's next discovery of its issuer, with no restart", func() (string, bool) {
 		status := call(projected).StatusCode
-		if status == http.StatusOK {
-			break
+		if status != http.StatusOK && status != http.StatusServiceUnavailable {
+			t.Fatalf("a projected token once its issuer answers: status %d, want 503 until the listener's next discovery and 200 from then on\n%s", status, listener.Output.String())
 		}
-		if status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			t.Fatalf("a projected token once its issuer answers: status %d, want 200 in time with no restart\n%s", status, listener.Output.String())
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return "status " + strconv.Itoa(status), status == http.StatusOK
+	})
 	if response := call(google); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a Google identity token while Google's issuer still cannot be read: status %d, want 503", response.StatusCode)
 	}
-	wantIssuerGauge(t, base, map[string]int{issuerCluster: 1, issuerGoogle: 0})
-	wantIssuerHealth(t, base, true, false)
+	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 1, issuerGoogle: 0})
+	wantIssuerHealth(t, ctx, base, true, false)
 
-	// Google's issuer never answers here, so its failure is logged again each minute the test
-	// runs; a listener that logged every failed round would write several lines within seconds.
 	output := listener.Output.String()
-	most := 1 + int(time.Since(started)/time.Minute)
 	for _, issuer := range []string{cluster.URL(), oidc.GoogleIssuer} {
-		if lines := countLines(output, discoveryFailedLine, "issuer="+issuer); lines < 1 || lines > most {
-			t.Fatalf("the listener logged %d failed discoveries of %s in %s, want 1 to %d:\n%s", lines, issuer, time.Since(started).Round(time.Second), most, output)
+		stamps := lineStamps(t, output, discoveryFailedLine, "issuer="+issuer)
+		if len(stamps) == 0 {
+			t.Fatalf("the listener logged no failed discovery of %s:\n%s", issuer, output)
+		}
+		for i := 1; i < len(stamps); i++ {
+			if gap := stamps[i].Sub(stamps[i-1]); gap < time.Minute-time.Second {
+				t.Fatalf("the listener logged failed discoveries of %s %s apart by its own stamps, %v, want at most one a minute:\n%s", issuer, gap, stamps, output)
+			}
 		}
 	}
 }
 
-// wantIssuerHealth fails t unless the listener at base's /healthz answers "oidc" and "google" as
-// the booleans named.
-func wantIssuerHealth(t *testing.T, base string, oidcRead, googleRead bool) {
+func wantIssuerHealth(t *testing.T, ctx context.Context, base string, oidcRead, googleRead bool) {
 	t.Helper()
-	_, answered := do(t, mustRequest(t, http.MethodGet, base+"/healthz"))
+	_, answered := do(t, mustRequest(t, http.MethodGet, base+"/healthz").WithContext(ctx))
 	var body map[string]any
 	if err := json.Unmarshal([]byte(answered), &body); err != nil {
 		t.Fatalf("/healthz answered %q: %v", answered, err)
@@ -113,11 +106,9 @@ func wantIssuerHealth(t *testing.T, base string, oidcRead, googleRead bool) {
 	}
 }
 
-// wantIssuerGauge fails t unless the listener at base's /metrics carries
-// envoy_listener_oidc_issuer_discovered with exactly the value want names for each issuer.
-func wantIssuerGauge(t *testing.T, base string, want map[string]int) {
+func wantIssuerGauge(t *testing.T, ctx context.Context, base string, want map[string]int) {
 	t.Helper()
-	_, scraped := do(t, mustRequest(t, http.MethodGet, base+"/metrics"))
+	_, scraped := do(t, mustRequest(t, http.MethodGet, base+"/metrics").WithContext(ctx))
 	for issuer, value := range want {
 		line := `envoy_listener_oidc_issuer_discovered{issuer="` + issuer + `"} ` + strconv.Itoa(value)
 		if !strings.Contains(scraped, line+"\n") {
@@ -126,17 +117,68 @@ func wantIssuerGauge(t *testing.T, base string, want map[string]int) {
 	}
 }
 
-// countLines is how many of output's lines carry every one of words.
-func countLines(output string, words ...string) int {
-	count := 0
+const logLineStamp = "2006/01/02 15:04:05"
+
+func lineStamps(t *testing.T, output string, words ...string) []time.Time {
+	t.Helper()
+	var stamps []time.Time
 	for line := range strings.SplitSeq(output, "\n") {
 		holds := true
 		for _, word := range words {
 			holds = holds && strings.Contains(line, word)
 		}
-		if holds {
-			count++
+		if !holds {
+			continue
 		}
+		if len(line) < len(logLineStamp) {
+			t.Fatalf("the line %q carries no stamp", line)
+		}
+		stamp, err := time.ParseInLocation(logLineStamp, line[:len(logLineStamp)], time.Local)
+		if err != nil {
+			t.Fatalf("read the stamp of the line %q: %v", line, err)
+		}
+		stamps = append(stamps, stamp)
 	}
-	return count
+	return stamps
+}
+
+func refusingProxy(t *testing.T) (string, func() int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+			go func() {
+				defer conn.Close()
+				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	return "http://" + ln.Addr().String(), func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(conns)
+	}
 }

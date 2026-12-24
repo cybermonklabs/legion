@@ -14,13 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markedSnapshot is what a second backfill must leave as it found: how many nodes and tuples the
-// store holds and the highest tuple sequence, how many rows of each projected table carry their
-// node, and the row version (xmin) of every row the backfill could write, keyed by table and row.
-// A statement that writes a row gives it a new xmin even where it writes the values it read, so a
-// marker written again over itself is told from one left alone.
 type markedSnapshot struct {
 	nodes, tuples, highest int64
 	marked                 map[string]int64
@@ -77,19 +73,6 @@ func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
 	return snapshot
 }
 
-// D3's contract for the backfill: each pass walks only the rows its marker does not mark, names
-// their nodes in the transaction that writes their tuples, and reads no marked row. So the run can
-// be taken again at any time, as the child that moves issues, their documents, a block's text
-// and rank, results and components takes it before it proves the old arms may
-// go, and it does only the rows still owed.
-//
-// The corpus is what a build before the store left: a document of three blocks, a mention and a
-// pointer out of two of them, a comment the document owns, one anchored on it, a reply, a comment a
-// session wrote, and an issue routed to a role. The first run marks every row of it. The second
-// runs over tables every row of which is marked, and must write no node, no tuple and no marker:
-// the store's counts and highest sequence are as the first run left them, every row of the three
-// projected tables, of document_block_versions and of graph_nodes keeps its row version, and the
-// report names no row, node or tuple for any kind.
 func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -170,18 +153,6 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	}
 }
 
-// The pointer pass's guard is the tuple arm's own test of the block a pointer is a link out of:
-// the store holds that block's node in a state other than gone, read off graph_nodes alone and
-// from no document_blocks row, since the backfill reads no marked row and a block's row is marked
-// once the block pass has run.
-//
-// Two pairs are owed after the block pass. The first is out of a block whose node the store holds
-// gone while its row still names it: a guard that read the row would stamp the pointer, which
-// neither arm then answers, since the old arm skips a marked row and the tuple arm a gone node.
-// The second is out of a block whose row a build of the previous release wrote again with no node
-// while the node stands: the guard stamps it, and a guard that read the row would leave it owed.
-// The pass refuses the first, counts it skipped and appends nothing for it, and stamps the second
-// with its tuple.
 func TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -257,17 +228,6 @@ func TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone(t *testing.T) {
 	}
 }
 
-// R13: the backfill marks every document whose blocks it gave nodes owed a block index, and a
-// run stopped anywhere leaves each document of its committed batches owed, since a second run
-// reads no row a committed batch named and so could never mark those documents again.
-//
-// The corpus is two documents an older build indexed, so neither is owed when the run starts:
-// CORE-1's of exactly one batch of blocks and CORE-2's of two, whose node addresses sort after
-// every one of CORE-1's, so the first batch is CORE-1's alone and the second CORE-2's. A
-// transaction holds CORE-2's issue row, which the second batch takes first, and once the run
-// queues behind it the run's backend is terminated, as a killed process leaves it. The first
-// batch has committed: its blocks name their nodes, and CORE-1's document must be owed. A second
-// run then finishes the second batch and leaves both documents owed.
 func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -306,15 +266,12 @@ func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T)
 		`, id, refKey, issue.blocks); err != nil {
 			t.Fatalf("write the blocks of the document of %s: %v", issue.key, err)
 		}
-		// The older build indexed the version, which settles the mark the version's own row left.
 		if tag, err := database.Pool.Exec(ctx, `
 			update document_block_versions set version = 1 where artifact_id = $1::uuid
 		`, id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("settle the block index of the document of %s: %d rows, %v", issue.key, tag.RowsAffected(), err)
 		}
 	}
-	// The backfill's mark is its own (store_owed_at), which the release before this one neither
-	// reads nor drains, and not the null version every release reads.
 	owed := func(issue string) bool {
 		t.Helper()
 		var owes bool
@@ -352,15 +309,11 @@ func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T)
 	if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1)`, int64(pid)).Scan(&terminated); err != nil || !terminated {
 		t.Fatalf("terminate the backfill's backend %d: %t, %v", pid, terminated, err)
 	}
-	select {
-	case answer := <-answered:
-		if answer.err == nil {
-			t.Fatalf("the backfill whose backend was terminated answered %#v and no error", answer.report)
-		}
-		t.Logf("the killed run answered: %v", answer.err)
-	case <-time.After(time.Minute):
-		t.Fatal("the backfill did not answer within a minute of its backend's termination")
+	answer := testwait.Receive(t, "the backfill to answer once its backend was terminated", answered)
+	if answer.err == nil {
+		t.Fatalf("the backfill whose backend was terminated answered %#v and no error", answer.report)
 	}
+	t.Logf("the killed run answered: %v", answer.err)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release issue CORE-2's row: %v", err)
 	}
@@ -389,11 +342,6 @@ func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T)
 	}
 }
 
-// A backfill of a lower marking rule run after a backfill of a higher rule records its own rule's
-// horizon and leaves the higher rule's as that run recorded it. Were one row shared by every rule,
-// the older build's backfill would move it above the newer rule's, and the newer rule's first
-// tick would pass over every event between the two, which the older backfill marked by its own
-// rule and not by the newer one (R13).
 func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -423,8 +371,6 @@ func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
 	}
 }
 
-// appendHorizonEvent appends one event of issue CORE-1, its seq taken off the issue's own counter
-// as events.Append takes it, and answers its id.
 func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var id int64
@@ -439,8 +385,6 @@ func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// horizonOfRule reads the horizon the newest backfill of the marking rule rule recorded, which has
-// to be there.
 func horizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 	t.Helper()
 	var horizon int64

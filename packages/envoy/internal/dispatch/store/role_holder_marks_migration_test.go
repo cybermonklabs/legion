@@ -8,20 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// roleHolderMarksVersion adds projects.proven_sessions and project_role_holder_marks, and marks
-// each project that already has a role holder (INFRA-4764).
 const roleHolderMarksVersion = 20261120204136
 
-// TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder runs the shipped files over
-// rows written as the release before this one wrote them: HELD, whose daemon published role
-// holders on two of its issues, three rows in all, and BARE, whose issue holds none. After the
-// migration HELD alone is marked, once, and both projects read the setting as off.
 func TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, roleHolderMarksVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", roleHolderMarksVersion-1, err)
-	}
+	store := openMigratedTestStore(t, roleHolderMarksVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('HELD', 'Held', 'alice'), ('BARE', 'Bare', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -36,9 +28,6 @@ func TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder(t *testin
 		t.Fatalf("seed as the release before %d wrote: %v", roleHolderMarksVersion, err)
 	}
 
-	// The negative control of the checks below, inside this one run: at the schema the release
-	// before this one carried, neither the table nor the column exists, so a mark and a setting
-	// read back afterwards are the migration's doing.
 	var markTable, settingColumn bool
 	if err := store.Pool.QueryRow(ctx, `
 		select to_regclass('project_role_holder_marks') is not null,

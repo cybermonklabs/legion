@@ -7,16 +7,8 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/grafana/ai-sdk/providers/anthropic"
-	"github.com/grafana/ai-sdk/providers/openai"
 )
 
-// toProvider is a run's messages as the SDK's provider messages for the endpoint's protocol,
-// each block as the caller handed it over: Anthropic thinking with its signature and its
-// redacted payload as they came, an OpenAI reasoning item with its id and encrypted content byte
-// for byte, text, tool calls, tool results and images. A message that converts to no part at all
-// is left out, as is a block the protocol cannot be given back. An error names the message by
-// its one-based position and what it could not convert, and is a run the caller cannot make.
 func toProvider(messages []Message, kind Kind) ([]provider.Message, error) {
 	out := make([]provider.Message, 0, len(messages))
 	for i, m := range messages {
@@ -47,8 +39,6 @@ func toProvider(messages []Message, kind Kind) ([]provider.Message, error) {
 	return out, nil
 }
 
-// userParts is a user turn's blocks: its text and its images. Every protocol takes them the same
-// way.
 func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -64,8 +54,6 @@ func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// toolParts is a turn of tool results, one part per result. Every protocol takes them the same
-// way, and a block of any other kind is refused.
 func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -81,10 +69,6 @@ func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// toolOutput is one tool result's output: its text parts joined by newlines, or, where it holds
-// an image, its text and images as content values. A result the tool refused goes back as error
-// text. A result that holds no Content carries its output in Text instead, so a caller may fill
-// either.
 func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	content := b.Content
 	if len(content) == 0 && b.Text != "" {
@@ -121,8 +105,6 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	return output, nil
 }
 
-// assistantParts is a model turn's blocks for the protocol the turn goes back to, which is the
-// only part of the conversion the protocol decides.
 func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
 	switch {
 	case anthropicKind(kind):
@@ -136,10 +118,6 @@ func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
 	}
 }
 
-// anthropicParts is an Anthropic turn's blocks: signed thinking with its signature, unsigned
-// thinking as the caller kept it, redacted thinking's payload, text and tool calls. An OpenAI
-// reasoning item cannot go to Anthropic and is left out. The SDK's Anthropic converter reads a
-// signature and redacted data only from a raw "anthropic" provider option.
 func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -169,18 +147,13 @@ func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// anthropicRaw is one raw "anthropic" provider option, as the single key and value of its JSON
-// object.
 func anthropicRaw(key, value string) provider.ProviderOptions {
 	raw, _ := json.Marshal(map[string]string{key: value})
 	return provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: raw})
 }
 
-// openaiResponsesParts is an OpenAI Responses turn's blocks: a reasoning item with its id and
-// encrypted content as they came, text with the phase it was produced in, and tool calls.
-// Reasoning that holds neither an item id nor encrypted content cannot go back to a stateless
-// call and is left out, as is Anthropic thinking.
 func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
+	sdk := responsesSDK()
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.Kind {
@@ -188,14 +161,13 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 			if b.ItemID == "" || b.Encrypted == "" {
 				continue
 			}
-			encrypted := b.Encrypted
 			part := provider.ReasoningPart(b.Text)
-			part.ProviderOptions = provider.BuildProviderOptions(openai.OpenAIPartOptions{ItemID: b.ItemID, ReasoningEncryptedContent: &encrypted})
+			part.ProviderOptions = sdk.ReasoningOptions(b.ItemID, b.Encrypted)
 			parts = append(parts, part)
 		case TextBlock:
 			part := provider.TextPart(b.Text)
 			if b.Phase != "" {
-				part.ProviderOptions = provider.BuildProviderOptions(openai.OpenAIPartOptions{Phase: b.Phase})
+				part.ProviderOptions = sdk.PhaseOptions(b.Phase)
 			}
 			parts = append(parts, part)
 		case ToolCallBlock:
@@ -208,9 +180,6 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// openaiChatParts is a Chat Completions turn's blocks: text, which the shape carries no phase
-// for, and tool calls. Neither Anthropic thinking nor an OpenAI reasoning item can go back to
-// Chat Completions, and both are left out.
 func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -227,8 +196,6 @@ func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// withOption is options with option added under the provider key the option itself names, which
-// is how the SDK's own provider.BuildProviderOptions keys a value.
 func withOption(options provider.ProviderOptions, option provider.ProviderOption) provider.ProviderOptions {
 	marked := make(provider.ProviderOptions, len(options)+1)
 	maps.Copy(marked, options)
@@ -236,40 +203,81 @@ func withOption(options provider.ProviderOptions, option provider.ProviderOption
 	return marked
 }
 
-// markAnthropicHistory puts Anthropic's ephemeral cache mark at the end of the run's first
-// history messages, so the next model call of the run, and the next run within the cache's
-// life, reads the conversation from the cache. The provider gives a message's mark to that
-// message's last block alone and drops it on a thinking block, so the mark goes on the last
-// message of the history whose last part is not reasoning: a turn the model cut off at its
-// limit, which ends in thinking, would otherwise take the mark and lose it. A history every
-// message of which ends in reasoning goes unmarked, and where Input is not empty the newest
-// message's mark, which the run places itself, is then the call's only one. Where Input is
-// empty the newest message is that same history message, whose mark the provider drops as
-// well, and the call carries no mark at all. The run places the marks unless the caller turns
-// them off with Request.NoCache.
-func markAnthropicHistory(messages []provider.Message, history int) {
-	for i := history - 1; i >= 0; i-- {
-		m := messages[i]
-		if m.Content[len(m.Content)-1].Type == provider.ContentPartTypeReasoning {
-			continue
-		}
-		messages[i].ProviderOptions = withOption(m.ProviderOptions, anthropic.CacheControl("ephemeral"))
+const cacheableChars = 2048
+
+func markAnthropicHistory(messages []provider.Message, history, most int) {
+	end := markable(messages, history)
+	if end < 0 || most < 1 {
 		return
 	}
+	markCache(messages, end)
+	question := lastQuestion(messages, end)
+	if most < 2 || question < 0 || !cacheable(messages[:question+1]) {
+		return
+	}
+	markCache(messages, question)
+	before := markable(messages, question)
+	if most < 3 || before < 0 || !cacheable(messages[:before+1]) {
+		return
+	}
+	markCache(messages, before)
 }
 
-// markOpenAIHistory puts an explicit prompt cache breakpoint at the end of the run's first
-// history messages, on the last part of the last of them that can carry one (a user message's
-// text or file, a tool result): the implicit breakpoint sits after the newest message only, so
-// without it a later run would not read the conversation from the cache. A tool result whose
-// output is content, which is how a result holding an image goes over, takes the breakpoint on
-// the last of those content values: the provider reads a content output's breakpoint from each
-// value's own options and never from the part's. The messages are the ones toProvider built
-// for this run, which leaves out a message that converts to no part and gives every tool
-// result an output of its own, so the mark goes on the part as it stands. The run places it
-// unless the caller turns the marks off with Request.NoCache.
+func markCache(messages []provider.Message, index int) {
+	messages[index].ProviderOptions = withOption(messages[index].ProviderOptions, anthropicSDK().CacheMark())
+}
+
+func markable(messages []provider.Message, limit int) int {
+	for i := limit - 1; i >= 0; i-- {
+		if m := messages[i]; m.Content[len(m.Content)-1].Type != provider.ContentPartTypeReasoning {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastQuestion(messages []provider.Message, limit int) int {
+	for i := limit - 1; i >= 0; i-- {
+		if messages[i].Role == provider.RoleUser {
+			return i
+		}
+	}
+	return -1
+}
+
+func cacheable(messages []provider.Message) bool {
+	chars := 0
+	for _, m := range messages {
+		for _, p := range m.Content {
+			if chars += partChars(p); chars >= cacheableChars {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func partChars(p provider.ContentPart) int {
+	chars := len(p.Text) + len(p.Input) + len(p.ToolName) + dataChars(p.Data)
+	if p.Output == nil {
+		return chars
+	}
+	chars += len(p.Output.Text) + len(p.Output.JSON)
+	for _, value := range p.Output.Content {
+		chars += len(value.Text) + dataChars(value.Data)
+	}
+	return chars
+}
+
+func dataChars(d *provider.DataContent) int {
+	if d == nil {
+		return 0
+	}
+	return len(d.Bytes) + len(d.Base64) + len(d.URL) + len(d.Reference) + len(d.Text)
+}
+
 func markOpenAIHistory(messages []provider.Message, history int) {
-	breakpoint := openai.OpenAIPartOptions{PromptCacheBreakpoint: &openai.PromptCacheBreakpoint{Mode: "explicit"}}
+	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {
 		m := messages[i]
 		if m.Role != provider.RoleUser && m.Role != provider.RoleTool {

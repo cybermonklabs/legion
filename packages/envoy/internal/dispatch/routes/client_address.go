@@ -1,0 +1,25 @@
+package routes
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+)
+
+const forwardedForRefusal = "Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, " +
+	"the entry the proxy appends, and this request carries no such line"
+
+func (r *router) resolveClientAddress(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)
+		if err != nil {
+			accesslog.Refused(w, req, func(w http.ResponseWriter, req *http.Request) {
+				writeAPIRefusal(w, req, apicode.ForwardedForInvalid, forwardedForRefusal)
+			})
+			return
+		}
+		next.ServeHTTP(w, req.WithContext(auth.WithForwardedAddress(req.Context(), address)))
+	})
+}

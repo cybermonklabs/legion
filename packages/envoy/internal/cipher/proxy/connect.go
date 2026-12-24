@@ -2,11 +2,13 @@
 // The CONNECT ingress: what the proxy does with one CONNECT once its grant is read. The target is
 // read once (portNumber), a minted capability's grant is held to its one bound host (mintedHostOnly),
 // and the connection is then either opened and read by the proxy itself (connectBound), for a host
-// one of the grant's names binds, or carried as bytes it never reads (connectTunnel). serveProxy
-// decides that a request is a CONNECT; what a decrypted request may carry is bound.go's.
+// a name of the grant, or of another live grant of its enrollment, binds (sessionBinds), or carried
+// as bytes it never reads (connectTunnel). serveProxy decides that a request is a CONNECT; what a
+// decrypted request may carry is bound.go's.
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -20,11 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// serveConnect answers one CONNECT: a host one of the grant's names is bound to is decrypted
-// and read, any other host is a tunnel. Both are refused before any dial when the host resolves
-// somewhere this proxy never goes; the private destination's bound host, when the grant's names
-// bind it, is refused when the destination resolves anywhere but where upstreamAddresses allows.
-func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholder string, grant requests.AirlockConnection) {
+// serveConnect answers one CONNECT: a host a name of the grant, or of another live grant of its
+// enrollment, is bound to is decrypted and read, any other host is a tunnel. Both are refused
+// before any dial when the host resolves somewhere this proxy never goes; the private
+// destination's bound host, when it is bound for the session, is refused when the destination
+// resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
+// grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
+// tunnel keep the request's own, since a tunnel runs for as long as its service answers. user is
+// the caller the CONNECT's proxy credential named, which each refusal of the CONNECT names, and
+// which the decrypted connection carries for its calls' lines.
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -36,7 +43,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// placeholder among it.
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
+		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
 		return
 	}
 	// An address literal written as every address check reads it (netaddr.Host): the bound-host
@@ -47,20 +54,23 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// port: the text that is no port is the command's own, which may be anything at all.
 	connectPort, ok := portNumber(port)
 	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
 		return
 	}
 	port = strconv.FormatUint(uint64(connectPort), 10)
 	target = net.JoinHostPort(host, port)
-	if s.mintedHostOnly(w, r, grant, host, connectPort) {
+	if s.mintedHostOnly(w, r, user, grant, host, connectPort) {
 		return
 	}
-	// Whether this CONNECT may be decrypted and read: the (name, slot) pairs of the grant
-	// whose kind binds this host on the port the CONNECT named. One answer from the one
-	// function that says what is bound (candidates), so a change to what is bound is made in
-	// one place.
+	// Whether this CONNECT may be decrypted and read: whether a (name, slot) pair of the grant,
+	// or of another live grant of its enrollment, has a kind that binds this host on the port
+	// the CONNECT named. One answer from the one function that says what is bound for a session
+	// (sessionBinds, over candidates), so a change to what is bound is made in one place. The
+	// command holds the placeholders of every grant its session has - a role's own GitHub grant
+	// beside the one an agent-secrets run inside it asked for - and its password names one of
+	// them, so a host only another of them binds is read all the same.
 	//
-	// An empty answer is a tunnel rather than a refusal, whether it is a host no name binds or
+	// A false answer is a tunnel rather than a refusal, whether it is a host no name binds or
 	// another port of a bound name: the airlock blocks nothing it does not bind (R3), the
 	// proxy reads nothing on such a connection and puts nothing into it, and the command
 	// reaches that service exactly as it reaches every host the rules say nothing about. A minted
@@ -68,14 +78,18 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// port is in it because every name the decision compares - the CONNECT host, the TLS name
 	// and the Host header - carries no port, so 443 is the only port a kind's hosts speak
 	// about and another port of one name is another service.
-	bound := len(candidates(s.grants.AirlockRules(), grant, host, connectPort)) > 0
+	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, connectPort)
+	if err != nil {
+		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
+		return
+	}
 	// The addresses this name has, read and checked once: the tunnel below dials these and
 	// resolves nothing of its own, and a bound host's requests are checked and dialled the
 	// same way by the transport they go out on (dialChecked). A private destination's bound
-	// host, bound for this grant, is checked where its requests go instead, that destination's
+	// host, bound for this session, is checked where its requests go instead, that destination's
 	// own addresses (upstreamAddresses), which its transport checks and dials again for each
 	// request (dialUpstream); its public name is not read, since nothing is sent there. Not
-	// bound for this grant, it is a host like any other.
+	// bound for this session, it is a host like any other.
 	var addrs []netip.Addr
 	if d := s.destinationOf(host); bound && d != nil {
 		_, err = s.upstreamAddresses(r.Context(), d)
@@ -83,7 +97,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 		addrs, err = s.checkedAddresses(r.Context(), host, port)
 	}
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeAddressRefused, err.Error())
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
 	hijacker, ok := w.(http.Hijacker)
@@ -92,7 +106,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 		return
 	}
 	if bound {
-		s.connectBound(w, hijacker, placeholder, grant, target, host, connectPort)
+		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
 		return
 	}
 	s.connectTunnel(w, r, hijacker, target, host, addrs, port)
@@ -119,23 +133,25 @@ func portNumber(port string) (uint16, bool) {
 // reads, so its placeholder opens no tunnel and no plain forward to any other host or port, and is no
 // egress password of the broker's address. Every other grant keeps the airlock's rule that it
 // blocks nothing it does not bind. It is answered before anything is resolved or dialled, with
-// codeMintedHostOnly and the rule's words.
-func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection, host string, port uint16) bool {
+// codeMintedHostOnly and the rule's words, and its line names user, the caller the request's
+// proxy credential named, as every refusal's line does.
+func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection, host string, port uint16) bool {
 	if !grant.Minted || len(candidates(s.grants.AirlockRules(), grant, host, port)) > 0 {
 		return false
 	}
-	s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeMintedHostOnly,
+	s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeMintedHostOnly,
 		"a minted capability's grant carries its requests to the host its grant binds and nowhere else: refusing "+net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
 	return true
 }
 
-// connectBound answers a CONNECT to a host one of the grant's names is bound to, on port 443:
-// the proxy opens the TLS itself, with a certificate of its own authority, and hands the
-// decrypted connection to the inner server. What travels with the connection is the target and
-// the password it was opened with: each request on it reads the grant again with that password
-// and builds its own candidates from what that read answers (serveBound), so a grant that ends
-// or a name that is withheld between two requests stops at the second one.
-func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, grant requests.AirlockConnection, target, host string, port uint16) {
+// connectBound answers a CONNECT to a host a name of the grant, or of another live grant of its
+// enrollment, is bound to, on port 443: the proxy opens the TLS itself, with a certificate of its
+// own authority, and hands the decrypted connection to the inner server. What travels with the
+// connection is the target and the password it was opened with: each request on it reads the
+// grant again with that password and builds its own candidates from what that read answers
+// (serveBound), so a grant that ends or a name that is withheld between two requests stops at
+// the second one.
+func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16) {
 	client, err := hijack(hijacker)
 	if err != nil {
 		return
@@ -144,7 +160,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		client.Close()
 		return
 	}
-	cut := &cutConn{Conn: newIdleConn(client, s.idle)}
+	cut := &cutConn{Conn: newIdleConn(client, s.idle, s.clock)}
 	decrypted := tls.Server(cut, &tls.Config{
 		// http/1.1 first and h2 after it, and crypto/tls answers the first protocol of this
 		// list the client offers too, so a client that offers both - net/http's own, curl,
@@ -169,7 +185,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, caller: user, grant: grant, cut: cut})
 	s.track(connection)
 	if !s.innerLn.hand(connection) {
 		// The drain closed the listener between the hijack and here.
@@ -213,8 +229,8 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	// nothing never ends, and closing the command's side would not wake it. Both wrappers see
 	// the same bytes at the same moment - every byte read from one end is written to the
 	// other - so the window is the one window, counted twice.
-	bounded := newIdleConn(client, s.idle)
-	boundedUpstream := newIdleConn(upstream, s.idle)
+	bounded := newIdleConn(client, s.idle, s.clock)
+	boundedUpstream := newIdleConn(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
 	s.track(ends)
 	// The one end of this tunnel, whichever copy reaches it first: both connections closed and

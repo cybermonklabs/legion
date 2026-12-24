@@ -13,12 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldForward is a publisher whose window holds the first forward to subject after the forward
-// has passed its fence and before it is published, until release is closed, as a goroutine the
-// machine did not run holds one: entered is closed once that forward has reached the window.
-// Every other send goes through at once.
 type heldForward struct {
 	*bus.Client
 	subject string
@@ -49,13 +46,6 @@ func (w heldForwardWindow) Request(subject string, item contracts.Envelope, opts
 	return answer
 }
 
-// A forward that passed its fence and was then held past the fence and its acknowledgement window
-// before the stream stored it is no delivery: the holder it was resolved for may have lost the role
-// meanwhile, and the copy stored on that holder's subject may be one no takeover copies on. The
-// row stays pending, naming roles.ErrForwardStoredTooLate, and the next read resolves the role's
-// holder again and forwards the event to it, which takes it exactly once. At legion main the
-// stream's acknowledgement counts the forward delivered and the event is published, so the
-// session that holds the role then is never sent it.
 func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -77,21 +67,11 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		defer close(scanned)
 		outbox.scan(ctx, unfenced{})
 	}()
-	select {
-	case <-publisher.entered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the forward to the first holder did not reach the window within 30s")
-	}
-	// The role moves to the next holder while the forward waits, and the forward is stored past
-	// its resolution's fence and acknowledgement window.
+	testwait.Receive(t, "the forward to the first holder to reach the window", publisher.entered)
 	rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
-	offset.Store(int64(roles.ForwardFenceAge + deps.forwardAckTimeout() + 10*time.Minute))
+	offset.Store(int64(roles.ForwardFenceAge + roleForwardAckTimeout + 10*time.Minute))
 	close(publisher.release)
-	select {
-	case <-scanned:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the scan did not return within 30s of the held forward's release")
-	}
+	testwait.Receive(t, "the scan to return once the held forward is released", scanned)
 
 	if at := publishedAt(t, rig.database, event.ID); at != nil {
 		t.Fatalf("the event was published at %v, though its forward was stored too late to count as delivered", at)

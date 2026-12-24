@@ -1,18 +1,41 @@
 package contracts
 
-//ci:reads packages/contracts/fixtures/github-envelopes/* TestGithubTopicKindsHoldEveryTokenAfterTheRepository
-//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold
-
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+func TestIsLegionDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"legion-daemon:LEG", true},
+		{"legion-daemon:A2", true},
+		{"pod/abc", false},
+		{"s-7f3a", false},
+		{"legion-daemon:", false},
+		{"legion-daemon:leg", false},
+		{"legion-daemon:LEG/other", false},
+		{"not-legion-daemon:LEG", false},
+	} {
+		if got := IsLegionDaemonSession(tc.id); got != tc.want {
+			t.Errorf("IsLegionDaemonSession(%q) = %t, want %t", tc.id, got, tc.want)
+		}
+	}
+}
 
 func decodePayload(t *testing.T, raw string) map[string]string {
 	t.Helper()
@@ -172,9 +195,6 @@ func TestGithubEnvelopesWithMention(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 envelopes, got %d", len(items))
 	}
-	// Most-specific copy first: the shared dedupe key means whichever copy is
-	// delivered first wins per (key, session); publish order puts the mention
-	// copy ahead so mention subscribers see the mention-labeled copy.
 	if items[0].Topic != "notifications.github.sjawhar.envoy.mention" {
 		t.Fatalf("unexpected mention topic: %s", items[0].Topic)
 	}
@@ -331,81 +351,6 @@ func TestGithubIsBotSender(t *testing.T) {
 	}
 }
 
-func TestGithubEnvelopesPRNumber(t *testing.T) {
-	t.Parallel()
-	items := GithubEnvelopes(GithubEnvelopeInput{
-		Event:    "pull_request",
-		Delivery: "d1",
-		EventID:  "e1",
-		TraceID:  "t1",
-		Body: map[string]any{
-			"action": "opened",
-			"repository": map[string]any{
-				"full_name": "sjawhar/envoy",
-				"name":      "envoy",
-				"owner": map[string]any{
-					"login": "sjawhar",
-				},
-			},
-			"pull_request": map[string]any{
-				"number":   42,
-				"title":    "test",
-				"body":     "Test PR",
-				"html_url": "https://github.com/sjawhar/envoy/pull/42",
-				"user":     map[string]any{"login": "sjawhar"},
-			},
-		},
-	}, "@legion")
-	if len(items) != 1 {
-		t.Fatalf("expected 1 envelope, got %d", len(items))
-	}
-	if items[0].Topic != "notifications.github.sjawhar.envoy.pr.42" {
-		t.Fatalf("unexpected topic: %s", items[0].Topic)
-	}
-}
-
-func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
-	t.Parallel()
-	items := GithubEnvelopes(GithubEnvelopeInput{
-		Event:    "issue_comment",
-		Delivery: "d1",
-		EventID:  "e1",
-		TraceID:  "t1",
-		Body: map[string]any{
-			"action": "created",
-			"repository": map[string]any{
-				"full_name": "sjawhar/envoy",
-				"name":      "envoy",
-				"owner": map[string]any{
-					"login": "sjawhar",
-				},
-			},
-			"issue": map[string]any{
-				"number": 7,
-				"title":  "Test issue",
-			},
-			"comment": map[string]any{
-				"body":     "just a comment",
-				"html_url": "https://github.com/sjawhar/envoy/issues/7#issuecomment-3",
-				"user":     map[string]any{"login": "commenter"},
-			},
-		},
-	}, "@legion")
-	// issue_comment with no pull_request field → issue.7.comment
-	if len(items) != 1 {
-		t.Fatalf("expected 1 envelope, got %d", len(items))
-	}
-	if items[0].Topic != "notifications.github.sjawhar.envoy.issue.7.comment" {
-		t.Fatalf("unexpected topic: %s", items[0].Topic)
-	}
-}
-
-// GitHub delivers a sub_issues event to each issue's repository: a sub_issue_* action to the
-// parent's, naming the child's repository in sub_issue_repo, and a parent_issue_* action to the
-// child's, naming the parent's in parent_issue_repo. Each delivery is published on the topic of the
-// issue in the webhook's own repository, the parent for a sub_issue_* action and the child for a
-// parent_issue_* one, so a number on a topic is always that repository's issue. The payload names
-// both issues and the repository each is in: the webhook's own when GitHub names no other.
 func TestASubIssuesDeliveryIsPublishedOnItsOwnRepositorysIssue(t *testing.T) {
 	t.Parallel()
 	repository := map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}}
@@ -538,12 +483,9 @@ func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	// issue_comment with mention: issue.99.comment + issue.99.mention + repo mention
 	if len(items) != 3 {
 		t.Fatalf("expected 3 envelopes, got %d", len(items))
 	}
-	// Order: scoped mention, repo-wide mention, then the base comment copy.
-	// Shared dedupe key + publish order = most-specific copy wins per session.
 	if items[0].Topic != "notifications.github.sjawhar.envoy.issue.99.mention" {
 		t.Fatalf("unexpected topic[0]: %s", items[0].Topic)
 	}
@@ -578,11 +520,6 @@ func TestSlackEnvelopesThread(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 envelopes, got %d", len(items))
 	}
-	// Thread copy first: the shared dedupe key means whichever copy is delivered
-	// first wins per (key, session). Publishing the thread copy ahead of the
-	// channel copy gives dual-subscribed sessions ONE push labeled with the most
-	// specific topic — instead of the channel copy silently starving the thread
-	// subscription.
 	if items[0].Topic != "notifications.slack.T01234567.C01234567.thread.1234567890_123456.message" {
 		t.Fatalf("unexpected thread topic: %s", items[0].Topic)
 	}
@@ -642,7 +579,6 @@ func TestSlackEnvelopesNoThread(t *testing.T) {
 			},
 		},
 	})
-	// No thread_ts present — only channel-level envelope, NO ts fallback
 	if len(items) != 1 {
 		t.Fatalf("expected 1 envelope (no thread fallback), got %d", len(items))
 	}
@@ -707,31 +643,6 @@ func TestGithubSummaryTruncatesTitleRunes(t *testing.T) {
 	}
 }
 
-func TestGithubResourceSubject(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		owner        string
-		repo         string
-		resourceType string
-		resourceNum  string
-		want         string
-	}{
-		{owner: "acme", repo: "widgets", resourceType: "pr", resourceNum: "42", want: "notifications.github.acme.widgets.pr.42"},
-		{owner: "sjawhar", repo: "legion", resourceType: "issue", resourceNum: "185", want: "notifications.github.sjawhar.legion.issue.185"},
-		{owner: "org", repo: "repo", resourceType: "pr", resourceNum: "1", want: "notifications.github.org.repo.pr.1"},
-	}
-	for _, item := range cases {
-		got := GithubResourceSubject(item.owner, item.repo, item.resourceType, item.resourceNum)
-		if got != item.want {
-			t.Fatalf("GithubResourceSubject(%s, %s, %s, %s) = %s, want %s", item.owner, item.repo, item.resourceType, item.resourceNum, got, item.want)
-		}
-	}
-}
-
-// A GitHub repository's name may hold a dot, and a NATS subject splits on dots, so every GitHub
-// subject writes the owner and the name each as one segment, a dot as `_` (SanitizeSubjectSegment):
-// `sjawhar/.github` is otherwise an empty token no stream stores, and `acme/a.b` lands inside
-// `acme/a`'s `notifications.github.acme.a.>`. A name without a dot is written as it is.
 func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ got, want string }{
@@ -739,6 +650,7 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 		{GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
 		{GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
 		{GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
+		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
 		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
 		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
 	} {
@@ -748,10 +660,6 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 	}
 }
 
-// The listener reads GithubTopicKinds as where a repository name ends in a topic, so every token
-// Envoy publishes right after a repository's owner and name is one: the kind and parent kind of
-// every event the two tables name (an event they do not name is published nowhere), the mention,
-// push, workflow, job and checks topics, and every golden envelope's topic.
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
 	const prefix = "notifications.github.example-org.example-repo."
@@ -759,6 +667,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
 	}
@@ -802,9 +711,6 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	}
 }
 
-// A check run or suite of a pull request is not published raw. It folds into envoy_ci_state via the
-// webhook handler's CIRecorder; the summary loop emits one settled checks envelope when the head's
-// CI is complete.
 func TestGithubEnvelopesCheckRunNotPublished(t *testing.T) {
 	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
@@ -864,10 +770,6 @@ func TestGithubEnvelopesCheckSuiteNotPublished(t *testing.T) {
 	}
 }
 
-// actionsJob is the check_run webhook GitHub sends when a GitHub Actions job finishes, of a run on
-// the repository's default branch with no pull request: its App is GitHub Actions, its details_url
-// names the run and the job, its check suite's head_branch is the repository's default_branch, and
-// it lists no pull request. change edits the body and its check run before it is returned.
 func actionsJob(change func(body, checkRun map[string]any)) map[string]any {
 	checkRun := map[string]any{
 		"id":            float64(9001),
@@ -899,9 +801,6 @@ func checkRunEnvelopes(body map[string]any) []Envelope {
 	return GithubEnvelopes(GithubEnvelopeInput{Event: "check_run", Delivery: "d-job", EventID: "e-job", TraceID: "t-job", Body: body}, "@legion")
 }
 
-// A finished Actions job of a run on the default branch with no pull request is published as
-// itself, on its run's job topic, so a consumer learns a job ended before its run does (Dispatch's
-// Delivery page shows a deploy once its production job finishes).
 func TestACompletedActionsCheckRunWithNoPullRequestIsAJobEnvelope(t *testing.T) {
 	t.Parallel()
 	items := checkRunEnvelopes(actionsJob(nil))
@@ -989,14 +888,6 @@ func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
 	}
 }
 
-func TestJobIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "job") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold job", GithubTopicKinds)
-	}
-}
-
-// The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	t.Parallel()
 	body := actionsJob(func(body, checkRun map[string]any) {
@@ -1008,8 +899,6 @@ func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	}
 }
 
-// Only the default branch's jobs are published: a merge queue's commit and a branch push run with no
-// pull request too, and would publish most of a busy repository's jobs.
 func TestAJobOfARunOnAnotherBranchIsNotAJob(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []string{"gh-readonly-queue/main/pr-1-abcdef1234567890abcdef1234567890abcdef12", "feature/widgets", "Main"} {
@@ -1022,8 +911,6 @@ func TestAJobOfARunOnAnotherBranchIsNotAJob(t *testing.T) {
 	}
 }
 
-// A payload that does not name both branches cannot show the job is the default branch's, so it is
-// not published.
 func TestAJobWhosePayloadNamesNoBranchIsNotAJob(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(body, checkRun map[string]any){
@@ -1046,8 +933,6 @@ func TestAJobWhosePayloadNamesNoBranchIsNotAJob(t *testing.T) {
 	}
 }
 
-// A job envelope copies a repository's texts (a job's name above all), so each is capped like every
-// other envelope text, and its summary stays one line of at most 160 runes.
 func TestAJobEnvelopeCapsEveryTextItCopies(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("界", 3000)
@@ -1128,9 +1013,6 @@ func TestGithubCIObservations(t *testing.T) {
 		}
 	})
 
-	// GitHub leaves a check suite's pull_requests list empty whenever it cannot resolve the pull
-	// request itself; the suite's head branch still carries the ref the pull request's head is
-	// fetched by, and attributes the observation.
 	suiteBody := func(suite map[string]any) map[string]any {
 		body := checkRunBody([]any{})
 		if suite != nil {
@@ -1196,7 +1078,7 @@ func TestGithubCIObservations(t *testing.T) {
 				"head_sha":      "deadbeef",
 				"head_branch":   "refs/pull/42/head",
 				"updated_at":    "2026-09-07T03:01:00Z",
-				"app":           map[string]any{"id": float64(12345)},
+				"app":           map[string]any{"id": float64(15368)},
 				"pull_requests": []any{},
 			},
 		}
@@ -1205,17 +1087,76 @@ func TestGithubCIObservations(t *testing.T) {
 			t.Fatalf("expected 1 observation, got %d", len(obs))
 		}
 		if want := (CIObservation{
-			Owner:      "sjawhar",
-			Repo:       "legion",
-			Number:     "42",
-			SHA:        "deadbeef",
-			AppID:      "12345",
-			SuiteID:    "900",
-			Status:     "completed",
-			Conclusion: "success",
-			ObservedAt: "2026-09-07T03:01:00Z",
+			Owner:                   "sjawhar",
+			Repo:                    "legion",
+			Number:                  "42",
+			SHA:                     "deadbeef",
+			AppID:                   "15368",
+			SuiteID:                 "900",
+			SuiteListsNoPullRequest: true,
+			Status:                  "completed",
+			Conclusion:              "success",
+			ObservedAt:              "2026-09-07T03:01:00Z",
 		}); obs[0] != want {
 			t.Fatalf("suite observation = %+v, want %+v", obs[0], want)
+		}
+	})
+
+	suite := func(app map[string]any) map[string]any {
+		object := map[string]any{
+			"id":            float64(901),
+			"status":        "completed",
+			"conclusion":    "success",
+			"head_sha":      "deadbeef",
+			"updated_at":    "2026-09-07T03:01:00Z",
+			"pull_requests": []any{map[string]any{"number": 42}},
+		}
+		if app != nil {
+			object["app"] = app
+		}
+		return map[string]any{
+			"action": "completed",
+			"repository": map[string]any{
+				"full_name": "sjawhar/legion",
+				"name":      "legion",
+				"owner":     map[string]any{"login": "sjawhar"},
+			},
+			"check_suite": object,
+		}
+	}
+	for _, app := range []float64{900, 901} {
+		t.Run(fmt.Sprintf("a completed suite of App %.0f maps to nothing", app), func(t *testing.T) {
+			if obs := GithubCIObservations("check_suite", suite(map[string]any{"id": app}), ""); len(obs) != 0 {
+				t.Fatalf("App %.0f's completed suite mapped to %+v, want nothing", app, obs)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		app   map[string]any
+		appID string
+	}{
+		{name: "an Actions suite maps to its observation", app: map[string]any{"id": float64(15368)}, appID: "15368"},
+		{name: "a suite naming no App maps to its observation", app: nil, appID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := CIObservation{
+				Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef", AppID: tc.appID,
+				SuiteID: "901", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z",
+			}
+			if obs := GithubCIObservations("check_suite", suite(tc.app), ""); len(obs) != 1 || obs[0] != want {
+				t.Fatalf("observations = %+v, want only %+v", obs, want)
+			}
+		})
+	}
+	t.Run("a merge-window check run of App 900 maps to its observation", func(t *testing.T) {
+		body := checkRunBody([]any{map[string]any{"number": 42}})
+		run := body["check_run"].(map[string]any)
+		run["name"] = "merge-window"
+		run["app"] = map[string]any{"id": float64(900)}
+		obs := GithubCIObservations("check_run", body, "")
+		if len(obs) != 1 || obs[0].CheckName != "merge-window" || obs[0].AppID != "900" || obs[0].CheckRunID != 987654321 {
+			t.Fatalf("observations = %+v, want the merge-window run of App 900", obs)
 		}
 	})
 
@@ -1270,9 +1211,6 @@ func TestGithubCIObservationsSkipMalformedCheckRunIDs(t *testing.T) {
 	}
 }
 
-// GitHub's REST listing GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns each check run
-// outside any webhook body, with a short check_suite that carries no head_branch, so a caller
-// reading it names the pull request number itself and the mapper attributes nothing.
 func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 	t.Parallel()
 	object := map[string]any{
@@ -1292,24 +1230,53 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		t.Fatalf("a listed check run mapped to nothing")
 	}
 	if want := (CIObservation{
-		Owner:      "sjawhar",
-		Repo:       "legion",
-		Number:     "42",
-		SHA:        "deadbeef",
-		AppID:      "12345",
-		CheckName:  "ci-ok",
-		CheckRunID: 126934155799,
-		URL:        "https://example-host/checks/126934155799",
-		Status:     "completed",
-		Conclusion: "failure",
-		ObservedAt: "2026-09-07T03:00:00Z",
+		Owner:       "sjawhar",
+		Repo:        "legion",
+		Number:      "42",
+		SHA:         "deadbeef",
+		AppID:       "12345",
+		CheckName:   "ci-ok",
+		CheckRunID:  126934155799,
+		SuiteID:     "900",
+		URL:         "https://example-host/checks/126934155799",
+		Status:      "completed",
+		Conclusion:  "failure",
+		ObservedAt:  "2026-09-07T03:00:00Z",
+		StartedAt:   "2026-09-07T02:59:00Z",
+		CompletedAt: "2026-09-07T03:00:00Z",
 	}); obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
 	}
 }
 
-// The mapper is the one rule behind every observation: the webhook's fan-out and a caller that
-// names the number itself record the same bytes for the same GitHub object.
+func TestGithubCIObservationSaysWhetherASuiteListsNoPullRequest(t *testing.T) {
+	t.Parallel()
+	suite := func(pullRequests any, listed bool) map[string]any {
+		object := map[string]any{
+			"id": float64(125398687191), "status": "completed", "conclusion": "action_required",
+			"head_sha": "a6998d34", "updated_at": "2026-11-30T05:32:05Z", "app": map[string]any{"id": float64(15368)},
+		}
+		if listed {
+			object["pull_requests"] = pullRequests
+		}
+		return object
+	}
+	for _, c := range []struct {
+		name   string
+		object map[string]any
+		want   bool
+	}{
+		{"a fork's suite, no pull request listed", suite([]any{}, true), true},
+		{"a same-repository suite listing its pull request", suite([]any{map[string]any{"number": float64(4209)}}, true), false},
+		{"a suite object with no pull_requests list", suite(nil, false), false},
+	} {
+		obs, ok := GithubCIObservation("check_suite", c.object, "cybermonklabs", "legion", "4209")
+		if !ok || obs.SuiteListsNoPullRequest != c.want {
+			t.Errorf("%s: observation %+v (mapped %t), want SuiteListsNoPullRequest %t", c.name, obs, ok, c.want)
+		}
+	}
+}
+
 func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 	t.Parallel()
 	run := map[string]any{
@@ -1340,116 +1307,6 @@ func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 	mapped, ok := GithubCIObservation("check_run", run, "sjawhar", "legion", "42")
 	if !ok || mapped != fanned[0] {
 		t.Fatalf("mapped = %+v (ok=%v), webhook fan-out = %+v", mapped, ok, fanned[0])
-	}
-}
-
-// The reviewer rule decides one check run by its name and the App that created it; the handler
-// that drops a verdict logs what it dropped.
-func TestReviewerVerdictDecision(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		checkName     string
-		appID         string
-		reviewerAppID string
-		want          ReviewerVerdict
-	}{
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "12345", want: VerdictNotAVerdict},
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "", want: VerdictNotAVerdict},
-		{checkName: "tester", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "architect", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "tester", appID: "98765", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "architect", appID: "", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "tester", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-		{checkName: "architect", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-	} {
-		if got := ReviewerVerdictDecision(c.checkName, c.appID, c.reviewerAppID); got != c.want {
-			t.Errorf("ReviewerVerdictDecision(%q, %q, %q) = %d, want %d",
-				c.checkName, c.appID, c.reviewerAppID, got, c.want)
-		}
-	}
-}
-
-func TestGhostWisprSubject(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		sessionId string
-		kind      string
-		want      string
-	}{
-		{sessionId: "20260326041405", kind: "session.started", want: "notifications.ghostwispr.20260326041405.session.started"},
-		{sessionId: "20260326041405", kind: "session.ended", want: "notifications.ghostwispr.20260326041405.session.ended"},
-		{sessionId: "20260326041629", kind: "summary.ready", want: "notifications.ghostwispr.20260326041629.summary.ready"},
-	}
-	for _, item := range cases {
-		got := GhostWisprSubject(item.sessionId, item.kind)
-		if got != item.want {
-			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
-		}
-	}
-}
-
-func TestGhostWisprTopicPrefix(t *testing.T) {
-	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
-	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
-	}
-}
-
-func TestGhostWisprSourceValidation(t *testing.T) {
-	t.Parallel()
-	env := Envelope{
-		EventID:        "evt-1",
-		Source:         "ghostwispr",
-		SourceEventID:  "gw-delivery-1",
-		Topic:          "notifications.ghostwispr.20260326041405.session.ended",
-		DedupeKey:      "ghostwispr.gw-delivery-1",
-		IssuedAt:       NowMillis(),
-		PayloadSummary: "ghostwispr session_ended for session 20260326041405",
-		TraceID:        "trace-1",
-	}
-	if err := env.Validate(); err != nil {
-		t.Fatalf("expected ghostwispr source to be valid: %v", err)
-	}
-}
-
-func TestWhatsappSubject(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		phone string
-		jid   string
-		kind  string
-		want  string
-	}{
-		{phone: "15551234567", jid: "5551234567@s.whatsapp.net", kind: "message", want: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message"},
-		{phone: "15559876543", jid: "group-abc@g.us", kind: "message", want: "notifications.whatsapp.15559876543.group-abc@g.us.message"},
-		{phone: "15551234567", jid: "5551234567@s.whatsapp.net", kind: "status", want: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.status"},
-	}
-	for _, item := range cases {
-		got := WhatsappSubject(item.phone, item.jid, item.kind)
-		if got != item.want {
-			t.Fatalf("WhatsappSubject(%s, %s, %s) = %s, want %s", item.phone, item.jid, item.kind, got, item.want)
-		}
-	}
-}
-
-func TestWhatsappSourceValidation(t *testing.T) {
-	t.Parallel()
-	env := Envelope{
-		EventID:        "evt-wa",
-		Source:         "whatsapp",
-		SourceEventID:  "whatsapp://messages/15551234567/5551234567@s.whatsapp.net",
-		Topic:          WhatsappSubject("15551234567", "5551234567@s.whatsapp.net", "message"),
-		DedupeKey:      "whatsapp.15551234567.5551234567@s.whatsapp.net.1712345678000",
-		IssuedAt:       NowMillis(),
-		PayloadSummary: "WhatsApp message in chat 5551234567@s.whatsapp.net",
-		TraceID:        "trace-wa",
-	}
-	if err := env.Validate(); err != nil {
-		t.Fatalf("expected whatsapp source to be valid: %v", err)
 	}
 }
 
@@ -1669,10 +1526,6 @@ func TestGithubEnvelopesWorkflowRunCompleted(t *testing.T) {
 
 func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 	t.Parallel()
-	// Real GitHub run_ids are 11+ digit integers. JSON unmarshals them as
-	// float64, and fmt.Sprintf("%v", ...) renders those in scientific notation
-	// (e.g. "2.5964358269e+10"). The payload must carry the integer form so
-	// downstream consumers can parse it as an ID.
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-bigid",
@@ -1686,7 +1539,7 @@ func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 				"owner":     map[string]any{"login": "sjawhar"},
 			},
 			"workflow_run": map[string]any{
-				"id":          float64(25964358269), // 11-digit integer arriving via JSON
+				"id":          float64(25964358269),
 				"name":        "Legion Envoy and Contracts",
 				"path":        ".github/workflows/envoy-and-contracts.yaml",
 				"head_branch": "main",
@@ -1733,358 +1586,336 @@ func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
 	}
 }
 
-func TestGhostWisprEnvelopeSessionEnded(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-1",
-		EventID:   "e1",
-		TraceID:   "t1",
-		Body: map[string]any{
-			"id":         float64(11),
-			"event_type": "session_ended",
-			"payload": map[string]any{
-				"session_id": "20260326041405",
-				"timestamp":  "2026-03-26T04:14:58.198253094Z",
-				"duration":   51.05,
-				"type":       "session_ended",
-				"version":    float64(1),
-			},
-			"created_at": "2026-03-26T04:14:58Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041405.session.ended" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
+func githubFixture(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
 	}
-	if item.DedupeKey != "ghostwispr.gw-delivery-1" {
-		t.Fatalf("unexpected dedupe key: %s", item.DedupeKey)
+	body := map[string]any{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode fixture %s: %v", name, err)
 	}
-	if item.Source != "ghostwispr" {
-		t.Fatalf("unexpected source: %s", item.Source)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session 20260326041405"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-	payload := decodePayload(t, item.Payload)
-	if got, want := payload["duration"], "51.05"; got != want {
-		t.Fatalf("payload duration = %q, want %q", got, want)
-	}
+	return body
 }
 
-func TestGhostWisprEnvelopeSummaryReady(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "summary_ready",
-		Delivery:  "gw-delivery-2",
-		EventID:   "e2",
-		TraceID:   "t2",
-		Body: map[string]any{
-			"id":         float64(19),
-			"event_type": "summary_ready",
-			"payload": map[string]any{
-				"session_id":     "20260326041629",
-				"status":         "completed",
-				"summary":        "",
-				"summary_preset": "default",
-				"timestamp":      "2026-03-26T04:17:03.04177255Z",
-				"title":          "How are we gonna do the",
-				"type":           "summary_ready",
-				"version":        float64(1),
-			},
-			"created_at": "2026-03-26T04:17:03Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041629.summary.ready" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr summary_ready for session 20260326041629: How are we gonna do the"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-	payload := decodePayload(t, item.Payload)
-	if got, want := payload["summary_preset"], "default"; got != want {
-		t.Fatalf("summary_preset = %q, want %q", got, want)
-	}
+func workflowRunEnvelopes(body map[string]any) []Envelope {
+	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 }
 
-func TestGhostWisprEnvelopeSessionStarted(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_started",
-		Delivery:  "gw-delivery-3",
-		EventID:   "e3",
-		TraceID:   "t3",
-		Body: map[string]any{
-			"id":         float64(5),
-			"event_type": "session_started",
-			"payload": map[string]any{
-				"session_id": "20260326041405",
-				"timestamp":  "2026-03-26T04:14:05.79928117Z",
-				"type":       "session_started",
-				"version":    float64(1),
-			},
-			"created_at": "2026-03-26T04:14:05Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041405.session.started" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
+func envelopeTopics(items []Envelope) []string {
+	topics := make([]string, 0, len(items))
+	for _, item := range items {
+		topics = append(topics, item.Topic)
 	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
+	return topics
 }
 
-func TestGhostWisprEnvelopeMissingSessionIdUsesUnknownTopic(t *testing.T) {
+func TestGithubEnvelopesDefaultBranchWorkflowRunCopyGoesFirst(t *testing.T) {
 	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-4",
-		EventID:   "e4",
-		TraceID:   "t4",
-		Body:      map[string]any{"event_type": "session_ended"},
-	})
-	if item.Topic != "notifications.ghostwispr.unknown.session.ended" {
-		t.Fatalf("unexpected topic for missing session_id: %s", item.Topic)
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule"))
+	want := []string{
+		"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+		"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope even without session_id: %v", err)
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q: the default-branch copy first, then the workflow envelope", got, want)
 	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session "; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprKindMapping(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		eventType string
-		wantKind  string
-	}{
-		{eventType: "session_started", wantKind: "session.started"},
-		{eventType: "session_ended", wantKind: "session.ended"},
-		{eventType: "summary_ready", wantKind: "summary.ready"},
-		{eventType: "unknown_type", wantKind: "unknown_type"},
-	}
-	for _, item := range cases {
-		env := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-			EventType: item.eventType,
-			Delivery:  "d1",
-			EventID:   "e1",
-			TraceID:   "t1",
-			Body: map[string]any{
-				"payload": map[string]any{"session_id": "20260326041405"},
-			},
-		})
-		want := GhostWisprSubject("20260326041405", item.wantKind)
-		if env.Topic != want {
-			t.Fatalf("eventType=%s: got topic %s, want %s", item.eventType, env.Topic, want)
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
 		}
 	}
-}
-
-func TestGhostWisprEnvelopeSanitizesSessionID(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-sanitize",
-		EventID:   "e-sanitize",
-		TraceID:   "t-sanitize",
-		Body: map[string]any{
-			"event_type": "session_ended",
-			"payload": map[string]any{
-				"session_id": " 2026.03/26 041405 ",
-				"type":       "session_ended",
-			},
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.2026_03_26_041405.session.ended" {
-		t.Fatalf("unexpected sanitized topic: %s", item.Topic)
+	copied, workflow := items[0], items[1]
+	if copied.DedupeKey != "github.d-run" || workflow.DedupeKey != "github.d-run" {
+		t.Fatalf("dedupe keys = %q and %q, want github.d-run for both", copied.DedupeKey, workflow.DedupeKey)
 	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session 2026.03/26 041405"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
+	equalised := copied
+	equalised.Topic = workflow.Topic
+	if !reflect.DeepEqual(equalised, workflow) {
+		t.Fatalf("the copy differs from the workflow envelope in more than its topic:\ncopy     %+v\nworkflow %+v", copied, workflow)
 	}
 }
 
-func TestGhostWisprEnvelopeNormalizesEventType(t *testing.T) {
+func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) {
 	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: " SUMMARY.READY ",
-		Delivery:  "gw-delivery-normalized",
-		EventID:   "e-normalized",
-		TraceID:   "t-normalized",
-		Body: map[string]any{
-			"payload": map[string]any{"session_id": "20260326041629"},
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041629.summary.ready" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr summary_ready for session 20260326041629"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprSummaryTruncatesTitle(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "summary_ready",
-		Delivery:  "gw-delivery-title",
-		EventID:   "e-title",
-		TraceID:   "t-title",
-		Body: map[string]any{
-			"payload": map[string]any{
-				"session_id": "20260326041629",
-				"title":      strings.Repeat("a", 600),
-			},
-		},
-	})
-	wantTitle := strings.Repeat("a", 80) + "…"
-	if !strings.HasSuffix(item.PayloadSummary, wantTitle) {
-		t.Fatalf("summary = %q, want title suffix %q", item.PayloadSummary, wantTitle)
-	}
-}
-
-func TestGithubPayloadCapsBodyRunes(t *testing.T) {
-	t.Parallel()
-	body := strings.Repeat("🔥", 3000)
-	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-		Event:    "issue_comment",
-		Delivery: "d1",
-		EventID:  "e1",
-		TraceID:  "t1",
-		Body: map[string]any{
-			"action":     "created",
-			"repository": map[string]any{"full_name": "example-org/example-repo"},
-			"issue":      map[string]any{"number": 42, "title": "Test issue"},
-			"comment": map[string]any{
-				"body": body,
-				"user": map[string]any{"login": "commenter"},
-			},
-		},
-	}).Payload)
-	if got := len([]rune(payload["body"])); got != 2048 {
-		t.Fatalf("payload body has %d runes, want 2048", got)
-	}
-	if got, want := payload["body_truncated"], "true"; got != want {
-		t.Fatalf("body_truncated = %q, want %q", got, want)
-	}
-}
-
-func TestGithubPayloadAllEventTypes(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name       string
-		event      string
-		body       map[string]any
-		hasPayload bool
-	}{
+	for _, tc := range []struct{ fixture, event, copyTopic, workflowTopic string }{
 		{
-			name:  "issue_comment has payload",
-			event: "issue_comment",
-			body: map[string]any{
-				"action":     "created",
-				"repository": map[string]any{"full_name": "sjawhar/legion"},
-				"issue":      map[string]any{"number": 1, "title": "test"},
-				"comment":    map[string]any{"body": "hello", "user": map[string]any{"login": "u"}},
-			},
-			hasPayload: true,
+			fixture:       "workflow-run-default-branch-schedule",
+			event:         "schedule",
+			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 		},
 		{
-			name:  "pull_request has payload",
-			event: "pull_request",
-			body: map[string]any{
-				"action":       "opened",
-				"repository":   map[string]any{"full_name": "sjawhar/legion"},
-				"pull_request": map[string]any{"number": 1, "title": "test", "body": "pr body", "user": map[string]any{"login": "u"}},
-			},
-			hasPayload: true,
+			fixture:       "workflow-run-default-branch-push",
+			event:         "push",
+			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.release-envoy-listener_yaml.completed.push",
+			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.release-envoy-listener_yaml.completed",
 		},
-		{
-			name:  "pull_request_review has payload",
-			event: "pull_request_review",
-			body: map[string]any{
-				"action":       "submitted",
-				"repository":   map[string]any{"full_name": "sjawhar/legion"},
-				"pull_request": map[string]any{"number": 1, "title": "test"},
-				"review":       map[string]any{"body": "review body", "state": "approved", "user": map[string]any{"login": "u"}},
-			},
-			hasPayload: true,
-		},
-		{
-			name:  "pull_request_review_comment has payload",
-			event: "pull_request_review_comment",
-			body: map[string]any{
-				"action":       "created",
-				"repository":   map[string]any{"full_name": "sjawhar/legion"},
-				"pull_request": map[string]any{"number": 1, "title": "test"},
-				"comment":      map[string]any{"body": "comment body", "user": map[string]any{"login": "u"}},
-			},
-			hasPayload: true,
-		},
-		{
-			name:  "issues has payload",
-			event: "issues",
-			body: map[string]any{
-				"action":     "opened",
-				"repository": map[string]any{"full_name": "sjawhar/legion"},
-				"issue":      map[string]any{"number": 1, "title": "test", "body": "issue body", "user": map[string]any{"login": "u"}},
-			},
-			hasPayload: true,
-		},
-		{
-			name:       "push has payload",
-			event:      "push",
-			body:       map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}, "ref": "refs/heads/main"},
-			hasPayload: true,
-		},
-		{
-			name:       "check_run has no payload",
-			event:      "check_run",
-			body:       map[string]any{"action": "completed", "repository": map[string]any{"full_name": "sjawhar/legion"}, "check_run": map[string]any{"name": "test", "status": "completed", "conclusion": "success", "pull_requests": []any{}}},
-			hasPayload: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			env := GithubEnvelope(GithubEnvelopeInput{
-				Event:    tt.event,
-				Delivery: "d1",
-				EventID:  "e1",
-				TraceID:  "t1",
-				Body:     tt.body,
-			})
-			if tt.hasPayload && env.Payload == "" {
-				t.Fatal("expected Payload to be populated")
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			items := workflowRunEnvelopes(githubFixture(t, tc.fixture))
+			if got, want := envelopeTopics(items), []string{tc.copyTopic, tc.workflowTopic}; !slices.Equal(got, want) {
+				t.Fatalf("topics = %q, want %q", got, want)
 			}
-			if !tt.hasPayload && env.Payload != "" {
-				t.Fatalf("expected empty Payload for %s, got %s", tt.event, env.Payload)
+			for _, item := range items {
+				if got := decodePayload(t, item.Payload)["event"]; got != tc.event {
+					t.Errorf("the payload on %s gives event %q, want %q", item.Topic, got, tc.event)
+				}
 			}
 		})
 	}
 }
 
-// githubEventsNotNormalized are webhook events GitHub delivers that the two tables do not name, a
-// sample of GitHub's own list: a repository's or an App's webhook subscribed to them sends each.
+func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
+	t.Parallel()
+	body := githubFixture(t, "workflow-run-default-branch-schedule")
+	mapValue(body["workflow_run"])["pull_requests"] = []any{map[string]any{"number": float64(7)}}
+	if items := workflowRunEnvelopes(body); len(items) != 0 {
+		t.Fatalf("a run that names a pull request published on %q, want nothing", envelopeTopics(items))
+	}
+}
+
+func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture, path, event, branch string
+		topics                             []string
+	}{
+		{
+			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
+			path: CIResultsPath, event: "schedule", branch: "main",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+			},
+		},
+		{
+			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
+			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, tc.fixture)
+			run := mapValue(body["workflow_run"])
+			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
+			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+			items := workflowRunEnvelopes(body)
+			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
+				t.Fatalf("topics = %q, want %q", got, tc.topics)
+			}
+			for _, item := range items {
+				if err := item.Validate(); err != nil {
+					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+				}
+				payload := decodePayload(t, item.Payload)
+				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
+					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
+						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
+				}
+			}
+		})
+	}
+}
+
+func TestGithubEnvelopesDefaultBranchWorkflowRunOnAnotherBranchHasNoCopy(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-other-branch-dispatch"))
+	want := []string{"notifications.github.cybermonklabs.legion.workflow.dispatch-browser-nightly_yaml.completed"}
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q", got, want)
+	}
+	if got := decodePayload(t, items[0].Payload)["event"]; got != "workflow_dispatch" {
+		t.Fatalf("payload event = %q, want workflow_dispatch", got)
+	}
+}
+
+func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-fork-pull-request"))
+	want := []string{"notifications.github.cli.cli.workflow.lint_yml.completed"}
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("a fork's run on trunk published on %q, want %q alone", got, want)
+	}
+	body := githubFixture(t, "workflow-run-default-branch-schedule")
+	mapValue(nested(body, "workflow_run", "head_repository"))["full_name"] = "CyberMonkLabs/Legion"
+	if items := workflowRunEnvelopes(body); len(items) != 2 || !strings.HasPrefix(items[0].Topic, "notifications.github.cybermonklabs.legion.default_branch.") {
+		t.Fatalf("a run whose head repository is the repository in other capitals published on %q, want its copy first", envelopeTopics(items))
+	}
+}
+
+//nolint:paralleltest // it reads what the default logger writes (logtest.SetDefault).
+func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
+	for _, tc := range []struct {
+		name    string
+		bytes   int
+		dropped bool
+	}{
+		{name: "a copy of exactly SubjectMaxBytes", bytes: SubjectMaxBytes},
+		{name: "a copy one byte past SubjectMaxBytes", bytes: SubjectMaxBytes + 1, dropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := logged.Len()
+			file := strings.Repeat("a", tc.bytes-shortest)
+			body := githubFixture(t, "workflow-run-default-branch-schedule")
+			mapValue(body["workflow_run"])["path"] = ".github/workflows/" + file
+			copyTopic := GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", file, "completed", "schedule")
+			workflowTopic := GithubWorkflowSubject("cybermonklabs", "legion", file, "completed")
+			if len(copyTopic) != tc.bytes || len(workflowTopic) > SubjectMaxBytes {
+				t.Fatalf("the copy's topic is %d bytes and the workflow's %d, want %d and at most %d", len(copyTopic), len(workflowTopic), tc.bytes, SubjectMaxBytes)
+			}
+			items := workflowRunEnvelopes(body)
+			written := logged.String()[before:]
+			if !tc.dropped {
+				if got, want := envelopeTopics(items), []string{copyTopic, workflowTopic}; !slices.Equal(got, want) {
+					t.Fatalf("published on %d topics of %v bytes, want the copy and the workflow envelope", len(got), topicLengths(got))
+				}
+				if written != "" {
+					t.Fatalf("logged %q, want nothing: the copy went out", written)
+				}
+				return
+			}
+			if got := envelopeTopics(items); !slices.Equal(got, []string{workflowTopic}) {
+				t.Fatalf("published on %d topics of %v bytes, want the workflow envelope alone", len(got), topicLengths(got))
+			}
+			lines := strings.Split(strings.TrimSpace(written), "\n")
+			if written == "" || len(lines) != 1 {
+				t.Fatalf("logged %q, want one line naming the run", written)
+			}
+			for _, want := range []string{"cybermonklabs/legion", "46014564776", "subject"} {
+				if !strings.Contains(lines[0], want) {
+					t.Errorf("logged %q, want a line naming %q", lines[0], want)
+				}
+			}
+		})
+	}
+}
+
+func topicLengths(topics []string) []int {
+	lengths := make([]int, 0, len(topics))
+	for _, topic := range topics {
+		lengths = append(lengths, len(topic))
+	}
+	return lengths
+}
+
+func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testing.T) {
+	t.Parallel()
+	const workflowTopic = "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"
+	if items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule")); len(items) != 2 {
+		t.Fatalf("the whole body published on %q, want its copy and its workflow envelope", envelopeTopics(items))
+	}
+	for name, change := range map[string]func(run, repository map[string]any){
+		"no event":               func(run, _ map[string]any) { delete(run, "event") },
+		"no default_branch":      func(_, repository map[string]any) { delete(repository, "default_branch") },
+		"no head_branch":         func(run, _ map[string]any) { delete(run, "head_branch") },
+		"no head_repository":     func(run, _ map[string]any) { delete(run, "head_repository") },
+		"a null head_repository": func(run, _ map[string]any) { run["head_repository"] = nil },
+		"an empty head_branch and default_branch": func(run, repository map[string]any) {
+			run["head_branch"], repository["default_branch"] = "", ""
+		},
+		"no head_repository and no repository full_name": func(run, repository map[string]any) {
+			delete(run, "head_repository")
+			delete(repository, "full_name")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := githubFixture(t, "workflow-run-default-branch-schedule")
+			change(mapValue(body["workflow_run"]), mapValue(body["repository"]))
+			if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, []string{workflowTopic}) {
+				t.Fatalf("topics = %q, want %q alone", got, workflowTopic)
+			}
+		})
+	}
+}
+
+func githubBodyFixture(event, text string) map[string]any {
+	user := map[string]any{"login": "author"}
+	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
+		"html_url": "https://github.com/example-org/example-repo/pull/42"}
+	body := map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}}
+	switch event {
+	case "pull_request_review":
+		body["action"], body["pull_request"] = "submitted", pullRequest
+		body["review"] = map[string]any{"id": float64(7), "state": "changes_requested", "body": text, "user": user,
+			"commit_id": "head-sha", "submitted_at": "2026-12-22T06:00:00Z",
+			"html_url": "https://github.com/example-org/example-repo/pull/42#pullrequestreview-7"}
+	case "issue_comment":
+		body["action"] = "created"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "pull_request": map[string]any{}}
+		body["comment"] = map[string]any{"body": text, "user": user,
+			"html_url": "https://github.com/example-org/example-repo/pull/42#issuecomment-8"}
+	case "pull_request_review_comment":
+		body["action"], body["pull_request"] = "created", pullRequest
+		body["comment"] = map[string]any{"body": text, "user": user, "path": "main.go", "line": float64(3),
+			"html_url": "https://github.com/example-org/example-repo/pull/42#discussion_r9"}
+	case "pull_request":
+		pullRequest["body"], pullRequest["user"] = text, user
+		body["action"], body["pull_request"] = "edited", pullRequest
+	case "issues":
+		body["action"] = "opened"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "body": text, "user": user}
+	}
+	return body
+}
+
+func runesOf(n int) string {
+	return strings.Repeat("界", n-len("last line")) + "last line"
+}
+
+func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		event     string
+		runes     int
+		wantRunes int
+	}{
+		{event: "pull_request_review", runes: 3000, wantRunes: 3000},
+		{event: "issue_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "issue_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+		{event: "issues", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s of %d runes", tt.event, tt.runes), func(t *testing.T) {
+			t.Parallel()
+			text := runesOf(tt.runes)
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyFixture(tt.event, text),
+			}).Payload)
+			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
+				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)
+			}
+			if want := string([]rune(text)[:tt.wantRunes]); payload["body"] != want {
+				t.Fatalf("payload body is not the first %d runes of the webhook's: ends %q", tt.wantRunes, payload["body"][len(payload["body"])-12:])
+			}
+			truncated, found := payload["body_truncated"]
+			if cut := tt.wantRunes < tt.runes; cut != found || (cut && truncated != "true") {
+				t.Fatalf("body_truncated = %q (present %t), want present %t", truncated, found, cut)
+			}
+		})
+	}
+}
+
 var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
-	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
-	"member", "merge_group", "meta", "milestone", "package", "page_build", "ping", "project_card",
+	"fork", "gollum", "issue_dependencies", "label",
+	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
-	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
+	"repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
 }
 
-// The listener publishes a GitHub event only when it normalizes it. Any other event a webhook
-// delivers - a commit status, a branch or tag created or deleted, a label, a review thread
-// resolved, the ping a new webhook is sent - is published nowhere, whatever its body names. Each
-// was published on the repository's own `comment` topic with no payload, which every Legion daemon
-// that hears the repository terminated as poison, one ERROR line per delivery.
 func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) {
 	t.Parallel()
 	for _, event := range githubEventsNotNormalized {
@@ -2108,7 +1939,6 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 			if len(items) != 0 {
 				t.Fatalf("%s published %d envelopes, the first on %s with payload %q; want none", event, len(items), items[0].Topic, items[0].Payload)
 			}
-			// No topic either: no event is a comment, or any other kind, by default.
 			if topic := githubTopic("example-org", "example-repo", event, body); topic != "" {
 				t.Fatalf("%s has topic %s, want none", event, topic)
 			}
@@ -2116,36 +1946,6 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 	}
 }
 
-// GithubEnvelopes publishes no envelope with an empty payload, even for an event the topic table
-// names: an event given a kind and no case in githubPayload is published nowhere, rather than on
-// its topic with no payload, which every Legion daemon that hears the repository would terminate
-// as poison.
-func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
-	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
-	const event = "example_unnormalized_event"
-	githubEventKinds[event] = "example"
-	t.Cleanup(func() { delete(githubEventKinds, event) })
-	body := map[string]any{
-		"action": "created",
-		"repository": map[string]any{
-			"name": "example-repo", "full_name": "example-org/example-repo",
-			"owner": map[string]any{"login": "example-org"},
-		},
-	}
-	if topic := githubTopic("example-org", "example-repo", event, body); topic == "" {
-		t.Fatal("the named event has no topic, so this test would not reach the payload check")
-	}
-	if items := GithubEnvelopes(GithubEnvelopeInput{Event: event, Delivery: "d", EventID: "e", TraceID: "t", Body: body}, "@legion"); len(items) != 0 {
-		t.Fatalf("published %d envelopes, the first on %s with payload %q; want none", len(items), items[0].Topic, items[0].Payload)
-	}
-}
-
-// Every envelope the listener publishes for a GitHub event carries a JSON object as its payload:
-// a Legion daemon terminates as poison an envelope whose payload is not JSON, and an envelope
-// with an empty payload goes on the bus with none at all (Envelope's payload is omitempty). Each
-// event the two tables name is published here from a body of its own, so an event added to them
-// without a normalizer fails here rather than in a daemon's log. The comment and review events are
-// published again with a body past every cap, with bytes that are not UTF-8, edited and deleted.
 func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 	t.Parallel()
 	fixture := func(name string) map[string]any {
@@ -2170,7 +1970,6 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		body["action"] = action
 		return body
 	}
-	// GitHub allows a comment 65,536 characters; a mention after all of them still fans out.
 	long := strings.Repeat("🔥", 70_000) + " @legion"
 	notUTF8 := "a \xff\xfe b \xed\xa0\x80 c @legion"
 	issue := map[string]any{
@@ -2186,14 +1985,10 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		},
 	}
 	cases := []struct {
-		name  string
-		event string
-		body  map[string]any
-		// none is an event the two tables name that is published nowhere: a pull request's CI
-		// folds into the CI store, which publishes the settlement.
-		none bool
-		// mentions is a body that mentions the trigger, so it is published three times: on its
-		// resource's mention topic, on the repository's, and on its own.
+		name     string
+		event    string
+		body     map[string]any
+		none     bool
 		mentions bool
 	}{
 		{name: "pull_request", event: "pull_request", body: fixture("pull-request-opened")},
@@ -2213,6 +2008,30 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		{name: "pull_request_review_comment", event: "pull_request_review_comment", body: fixture("pull-request-review-comment-created")},
 		{name: "pull_request_review_comment edited", event: "pull_request_review_comment", body: withAction("pull-request-review-comment-created", "edited")},
 		{name: "pull_request_review_comment not UTF-8", event: "pull_request_review_comment", body: withBody("pull-request-review-comment-created", "comment", notUTF8), mentions: true},
+		{name: "merge_group", event: "merge_group", body: map[string]any{
+			"action":      "checks_requested",
+			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
+			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
+		{name: "repository", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": float64(186853002), "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
+		}},
+		{name: "installation", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "installation_repositories", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"installation":         map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories_removed": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "github_app_authorization", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
+		}},
 	}
 	published := map[string]bool{}
 	for _, tc := range cases {
@@ -2448,10 +2267,8 @@ func TestGithubSummary(t *testing.T) {
 
 func TestGithubPayloadFields(t *testing.T) {
 	t.Parallel()
-	longBody := strings.Repeat("a", 3000)
-	longBodyWithFooter := strings.Repeat("a", 3000) + `<!-- legion:{"session":"worker-1"} -->`
-	// A real subject line from this repository, its issue reference dropped, well past the 70-rune
-	// push summary, which head_subject must carry whole.
+	longBody := strings.Repeat("a", maxEnvelopeBodyRunes+1)
+	longBodyWithFooter := strings.Repeat("a", maxEnvelopeBodyRunes+1) + `<!-- legion:{"session":"worker-1"} -->`
 	realLongSubject := "fix(agent-secrets): keep the session identity in the exec child, wait for enrollment," +
 		" and stop login-status reporting a refused credential (#1589)"
 	tests := []struct {
@@ -2466,7 +2283,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			name:  "push carries delivery facts",
 			event: "push",
 			body: map[string]any{
-				"repository":  map[string]any{"full_name": "example-org/example-repo"},
+				"repository":  map[string]any{"full_name": "example-org/example-repo", "id": float64(123), "node_id": "repo-node"},
 				"ref":         "refs/heads/main",
 				"before":      "1111111111111111",
 				"after":       "2222222222222222",
@@ -2474,15 +2291,34 @@ func TestGithubPayloadFields(t *testing.T) {
 				"head_commit": map[string]any{"message": "Add actionable payloads\n\nBody"},
 				"commits":     []any{map[string]any{"id": "1"}, map[string]any{"id": "2"}},
 				"compare":     "https://example-host/compare",
+				"sender":      map[string]any{"login": "sender"},
+				"forced":      true,
 			},
 			want: map[string]string{
 				"after": "2222222222222222", "before": "1111111111111111", "pusher": "pusher",
 				"head_subject": "Add actionable payloads", "commit_count": "2", "compare_url": "https://example-host/compare",
+				"sender": "sender", "repository_id": "123", "repository_node_id": "repo-node", "forced": "true",
 			},
 		},
 		{
-			// The envelope must fit NATS's payload limit, so a head commit's first line is capped
-			// like the envelope's other text fields, however long a single-line message is.
+			name:  "ordinary push carries false",
+			event: "push",
+			body:  map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}, "ref": "refs/heads/main", "forced": false},
+			want:  map[string]string{"forced": "false"},
+		},
+		{
+			name:    "push without a force flag",
+			event:   "push",
+			body:    map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}, "ref": "refs/heads/main"},
+			omitted: []string{"forced"},
+		},
+		{
+			name:    "push with a non-boolean force flag",
+			event:   "push",
+			body:    map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}, "ref": "refs/heads/main", "forced": "true"},
+			omitted: []string{"forced"},
+		},
+		{
 			name:  "push caps a head commit's first line at the envelope's text cap",
 			event: "push",
 			body: map[string]any{
@@ -2528,8 +2364,6 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 		},
 		{
-			// A fork's pull request names its own repository as the head's; Dispatch compares no
-			// check's results with such a head (delivery's headAttribution).
 			name:  "a fork's pull request names the fork as its head repository",
 			event: "pull_request",
 			body: map[string]any{
@@ -2547,7 +2381,21 @@ func TestGithubPayloadFields(t *testing.T) {
 			want: map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
 		},
 		{
-			name:  "workflow run carries branch and pull request facts",
+			name:  "a pull request labeled after it closed unmerged carries its closed state",
+			event: "pull_request",
+			body: map[string]any{
+				"action":     "labeled",
+				"repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{
+					"number": 27, "state": "closed", "merged": false,
+					"head": map[string]any{"sha": "head-sha", "ref": "feature/payloads"},
+					"base": map[string]any{"ref": "main"},
+				},
+			},
+			want: map[string]string{"action": "labeled", "state": "closed", "merged": "false"},
+		},
+		{
+			name:  "workflow run carries branch, trigger event and pull request facts",
 			event: "workflow_run",
 			body: map[string]any{
 				"action":     "completed",
@@ -2555,6 +2403,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				"workflow_run": map[string]any{
 					"id":             float64(25),
 					"run_attempt":    float64(2),
+					"event":          "pull_request",
 					"head_sha":       "workflow-sha",
 					"head_branch":    "feature/payloads",
 					"pull_requests":  []any{map[string]any{"number": float64(12)}, map[string]any{"number": float64(34)}},
@@ -2563,7 +2412,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				},
 			},
 			want: map[string]string{
-				"run_id": "25", "run_attempt": "2", "head_sha": "workflow-sha", "branch": "feature/payloads",
+				"run_id": "25", "run_attempt": "2", "event": "pull_request", "head_sha": "workflow-sha", "branch": "feature/payloads",
 				"head_branch": "feature/payloads", "pr_numbers": "12,34", "run_started_at": "2026-09-07T10:00:00Z",
 				"updated_at": "2026-09-07T10:01:00Z",
 			},
@@ -2635,7 +2484,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 			want:        map[string]string{"body_truncated": "true"},
 			omitted:     []string{"legion_footer"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 		{
 			name:  "legion footer survives truncation of the capped body",
@@ -2647,7 +2496,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				"comment":    map[string]any{"body": longBodyWithFooter, "user": map[string]any{"login": "commenter"}},
 			},
 			want:        map[string]string{"body_truncated": "true", "legion_footer": "true"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 	}
 
@@ -2673,10 +2522,6 @@ func TestGithubPayloadFields(t *testing.T) {
 	}
 }
 
-// A merged pull request's envelope carries the time GitHub merged it, as GitHub sent it, beside
-// its merge commit: Dispatch orders two merges of one issue by that time, since the pull
-// request's updated_at moves with every later edit. An open pull request's merged_at is null,
-// which is no field at all.
 func TestTheEnvelopeCarriesTheMergeTime(t *testing.T) {
 	t.Parallel()
 	pullRequest := func(action string, merged bool, mergedAt any) map[string]any {
@@ -2705,9 +2550,6 @@ func TestTheEnvelopeCarriesTheMergeTime(t *testing.T) {
 	}
 }
 
-// TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap: every envelope carrying an issue or pull
-// request title keeps it under the envelope's text cap, because a publish past NATS's max
-// payload fails; a title GitHub itself allows (at most 256 characters) is copied whole.
 func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
 	t.Parallel()
 	repository := map[string]any{"full_name": "example-org/example-repo"}
@@ -2757,36 +2599,6 @@ func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
 	}
 }
 
-func TestGhostWisprTitleIsCappedAtTheEnvelopeTextCap(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, title, want string }{
-		{"a title past the cap is cut", strings.Repeat("g", 3000), strings.Repeat("g", 2048) + "…"},
-		{"a real session title is kept whole", "How are we gonna do the", "How are we gonna do the"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: "summary_ready", Delivery: "gw-delivery", EventID: "e", TraceID: "t",
-				Body: map[string]any{
-					"event_type": "summary_ready",
-					"payload":    map[string]any{"session_id": "20260326041629", "title": tc.title, "type": "summary_ready"},
-					"created_at": "2026-03-26T04:17:03Z",
-				},
-			})
-			if got := decodePayload(t, item.Payload)["title"]; got != tc.want {
-				t.Fatalf("title has %d runes, want %d", len([]rune(got)), len([]rune(tc.want)))
-			}
-		})
-	}
-}
-
-// TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold: the listener publishes an
-// envelope whole, and a publish past the server's max payload (1 MiB by default) fails, so the
-// envelope a GitHub body produces must stay under it however large each of the body's fields is,
-// now that a body may be 25 MiB. Every string in each captured fixture grows by 256 KiB of `<`, which
-// JSON writes as six bytes and the envelope, carrying the payload as a string, as seven. The topic is
-// left out of the measure: a push's ref and a workflow's file name name the subject it is published
-// on, which is bounded where it is published (bus.ErrTooLarge), not cut here, since a cut subject
-// would reach the wrong subscribers.
 func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing.T) {
 	t.Parallel()
 	const natsDefaultMaxPayload = 1 << 20
@@ -2841,8 +2653,6 @@ func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing
 				if err != nil {
 					t.Fatalf("encode envelope: %v", err)
 				}
-				// Half the server's default: the other half is more than the topic and the MsgId
-				// header that repeats it need.
 				if len(data) > natsDefaultMaxPayload/2 {
 					t.Fatalf("the envelope is %d bytes without its topic, past half NATS's default max payload (%d)",
 						len(data), natsDefaultMaxPayload/2)
@@ -2852,8 +2662,6 @@ func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing
 	}
 }
 
-// What a CI observation copies from its check run goes to the listener's CI store, which writes the
-// record with a publish, so each text is capped like an envelope's.
 func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	t.Parallel()
 	observe := func(t *testing.T, checkRun map[string]any) CIObservation {
@@ -2885,8 +2693,6 @@ func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 			t.Fatalf("check name = %q, want it whole", got)
 		}
 	})
-	// The CI record is keyed by check name, so two names that share the text the cap keeps must
-	// stay two checks, and one name must key the same entry on every observation.
 	t.Run("a name past the cap is cut and stays its own", func(t *testing.T) {
 		shared := strings.Repeat("c", 3000)
 		first, second := name(t, shared+" / lint"), name(t, shared+" / test")
@@ -2916,9 +2722,6 @@ func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	})
 }
 
-// A workflow's file name is whatever the repository named the file, and a published NATS subject
-// may hold no whitespace (nats.go refuses it) or wildcard, so its segment writes each as `_`, as it
-// writes a dot.
 func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ file, want string }{
@@ -2938,61 +2741,29 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-// TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
-// push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
-func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	body := map[string]any{}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("decode fixture: %v", err)
-	}
-	envelope := GithubEnvelope(GithubEnvelopeInput{
-		Event: "push", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
-	})
-	if want := "notifications.github.sjawhar.legion.push.branch.legion/LEGION-23"; envelope.Topic != want {
-		t.Fatalf("topic = %q, want %q", envelope.Topic, want)
-	}
-	payload := decodePayload(t, envelope.Payload)
-	want := map[string]string{
-		"kind":         "push",
-		"repo":         "sjawhar/legion",
-		"ref":          "refs/heads/legion/LEGION-23",
-		"after":        "538bbf1ab6b933e2b0aaf1cbe83106c387a70035",
-		"before":       "da6d40f735b36fdda8f6980cd7550b872d5ceeba",
-		"pusher":       "legion-implementer[bot]",
-		"sender":       "legion-implementer[bot]",
-		"head_subject": "implement: record handoff",
-		"commit_count": "1",
-		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
-	}
-	if !maps.Equal(want, payload) {
-		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)
-	}
-}
-
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	items := GithubEnvelopes(GithubEnvelopeInput{
-		Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
-		Body: map[string]any{
-			"action":     "completed",
-			"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
-			"workflow_run": map[string]any{
-				"path":          ".github/workflows/checks.yml",
-				"head_branch":   "feature/add.payload",
-				"pull_requests": []any{map[string]any{"number": 30}},
+	for _, path := range []string{
+		".github/workflows/checks.yml",
+		".github/workflows/ci-results.yml",
+		".github/workflows/CI-Results.yaml",
+		"tools/.github/workflows/ci-results-push.yaml",
+	} {
+		items := GithubEnvelopes(GithubEnvelopeInput{
+			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
+			Body: map[string]any{
+				"action":     "completed",
+				"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+				"workflow_run": map[string]any{
+					"path":          path,
+					"head_branch":   "feature/add.payload",
+					"pull_requests": []any{map[string]any{"number": 30}},
+				},
 			},
-		},
-	}, "@envoy")
-	if len(items) != 0 {
-		t.Fatalf("got %d envelopes, want none for a pull-request workflow run", len(items))
+		}, "@envoy")
+		if len(items) != 0 {
+			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		}
 	}
 }
 
@@ -3440,13 +3211,6 @@ func TestSlackDeliveredText(t *testing.T) {
 			wantText:    "Deploy failed on web-1",
 		},
 		{
-			// An app that follows Slack's own two recommendations — the top-level text field
-			// carries the content a screen reader reads (docs.slack.dev/block-kit,
-			// "Accessibility considerations") and the content itself goes in a rich_text block
-			// ("Block Kit and AI", best practice 1, "Use rich text for formatted output") —
-			// posts words in a rich_text block that are not a copy of its own text. Those words
-			// are the message's content and must be delivered: the exception for the Slack
-			// client's structured copy must not swallow an app's own rich text.
 			name: "an app's rich-text words beside a short text of its own",
 			body: map[string]any{
 				"team_id": "T01234567",
@@ -3902,147 +3666,6 @@ func TestSlackDeliveredText(t *testing.T) {
 	}
 }
 
-func TestGhostWisprSummary(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		eventType string
-		body      map[string]any
-		want      string
-	}{
-		{
-			name:      "session started",
-			eventType: "session_started",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-start"}},
-			want:      "ghostwispr session_started for session session-start",
-		},
-		{
-			name:      "session ended with title",
-			eventType: "session_ended",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-end", "title": "Retrospective\nignored"}},
-			want:      "ghostwispr session_ended for session session-end: Retrospective",
-		},
-		{
-			name:      "summary ready with title",
-			eventType: "summary_ready",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-summary", "title": "Weekly summary"}},
-			want:      "ghostwispr summary_ready for session session-summary: Weekly summary",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: tt.eventType, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: tt.body,
-			}).PayloadSummary
-			if got != tt.want {
-				t.Fatalf("summary = %q, want %q", got, tt.want)
-			}
-			if len([]rune(got)) > 160 || strings.Contains(got, "\n") {
-				t.Fatalf("summary must be a one-line maximum-160-rune string: %q", got)
-			}
-		})
-	}
-}
-
-func TestGhostWisprPayload(t *testing.T) {
-	t.Parallel()
-	longSummary := strings.Repeat("s", 3000)
-	tests := []struct {
-		name           string
-		eventType      string
-		body           map[string]any
-		want           map[string]string
-		omitted        []string
-		wantSummaryLen int
-	}{
-		{
-			name:      "session started",
-			eventType: "session_started",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:00:00Z",
-				"payload":    map[string]any{"session_id": "session-start", "title": "Start", "type": "session_started"},
-			},
-			want: map[string]string{
-				"event_type": "session_started", "session_id": "session-start", "title": "Start", "created_at": "2026-09-07T10:00:00Z",
-			},
-			omitted: []string{"status", "summary", "summary_preset"},
-		},
-		{
-			name:      "session ended",
-			eventType: "session_ended",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:01:00Z",
-				"payload":    map[string]any{"session_id": "session-end", "duration": float64(51.05), "type": "session_ended"},
-			},
-			want: map[string]string{
-				"event_type": "session_ended", "session_id": "session-end", "duration": "51.05", "created_at": "2026-09-07T10:01:00Z",
-			},
-		},
-		{
-			name:      "summary ready carries capped summary metadata",
-			eventType: "summary_ready",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:02:00Z",
-				"payload": map[string]any{
-					"session_id": "session-summary", "title": "Summary", "duration": float64(60),
-					"status": "completed", "summary": longSummary, "summary_preset": "default",
-					"timestamp": "2026-09-07T10:02:00.000Z", "version": float64(2), "type": "summary_ready",
-				},
-			},
-			want: map[string]string{
-				"event_type": "summary_ready", "session_id": "session-summary", "title": "Summary", "duration": "60",
-				"created_at": "2026-09-07T10:02:00Z", "status": "completed", "body_truncated": "true",
-				"summary_preset": "default", "timestamp": "2026-09-07T10:02:00.000Z", "version": "2", "payload_type": "summary_ready",
-			},
-			wantSummaryLen: 2048,
-		},
-		{
-			name:      "summary ready from a unit that sends no text carries where the text is",
-			eventType: "summary_ready",
-			body: map[string]any{
-				"created_at": "2026-11-15T09:42:11Z",
-				"payload": map[string]any{
-					"session_id": "session-links", "type": "summary_ready", "version": float64(3),
-					"started_at": "2026-11-15T09:00:00Z", "ended_at": "2026-11-15T09:42:10Z",
-					"drive_folder_url": "https://drive.google.com/drive/folders/example-folder-id",
-					"session_url":      "https://ghost-wispr.example-tailnet.ts.net/api/sessions/session-links",
-					"summary_preset":   "default", "summary_model": "example-model",
-				},
-			},
-			want: map[string]string{
-				"event_type": "summary_ready", "session_id": "session-links", "version": "3",
-				"started_at": "2026-11-15T09:00:00Z", "ended_at": "2026-11-15T09:42:10Z",
-				"drive_folder_url": "https://drive.google.com/drive/folders/example-folder-id",
-				"session_url":      "https://ghost-wispr.example-tailnet.ts.net/api/sessions/session-links",
-				"summary_preset":   "default", "summary_model": "example-model",
-			},
-			omitted: []string{"title", "summary", "body_truncated"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			payload := decodePayload(t, GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: tt.eventType, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: tt.body,
-			}).Payload)
-			for key, want := range tt.want {
-				if got := payload[key]; got != want {
-					t.Fatalf("payload[%q] = %q, want %q", key, got, want)
-				}
-			}
-			for _, key := range tt.omitted {
-				if _, found := payload[key]; found {
-					t.Fatalf("payload unexpectedly contains %q: %q", key, payload[key])
-				}
-			}
-			if tt.wantSummaryLen != 0 && len([]rune(payload["summary"])) != tt.wantSummaryLen {
-				t.Fatalf("summary has %d runes, want %d", len([]rune(payload["summary"])), tt.wantSummaryLen)
-			}
-		})
-	}
-}
-
 func TestGithubSummaryUsesFullNameFallback(t *testing.T) {
 	t.Parallel()
 	got := githubSummary("issues", map[string]any{
@@ -4053,15 +3676,6 @@ func TestGithubSummaryUsesFullNameFallback(t *testing.T) {
 	const want = "issue opened: example-org/example-repo#9 Fallback"
 	if got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestPayloadJSONOmitsEmptyFields(t *testing.T) {
-	t.Parallel()
-	got := payloadJSON(map[string]string{"present": "value", "empty": ""})
-	const want = `{"present":"value"}`
-	if got != want {
-		t.Fatalf("payload = %s, want %s", got, want)
 	}
 }
 
@@ -4089,9 +3703,94 @@ func TestOneLineSummarySkipsLeadingBlankLinesAndCapsRunes(t *testing.T) {
 		t.Fatalf("rune-safe summary = %q", got)
 	}
 }
-func TestFirstSkipsLeadingBlankLines(t *testing.T) {
+
+func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	t.Parallel()
-	if got := first("\n \r\n\tfirst useful line\nsecond line", 160); got != "first useful line" {
-		t.Fatalf("first = %q, want first useful line", got)
+	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
+	pull := map[string]any{"number": 7, "draft": true, "stack": map[string]any{"number": 3, "position": 2, "size": 2, "base": map[string]any{"ref": "main"}}}
+	p := decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for k, want := range map[string]string{"draft": "true", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main", "stack_position": "2", "stack_size": "2"} {
+		if p[k] != want {
+			t.Errorf("a stacked pull request's %s = %q, want %q", k, p[k], want)
+		}
+	}
+	delete(pull, "stack")
+	pull["draft"] = false
+	p = decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for _, k := range []string{"stack_number", "stack_base_ref", "stack_position", "stack_size"} {
+		if _, ok := p[k]; ok {
+			t.Errorf("a pull request in no stack carries %s = %q, want none", k, p[k])
+		}
+	}
+	if p["stack_read"] != "true" || p["draft"] != "false" {
+		t.Errorf("a pull request in no stack: stack_read %q, draft %q; want true and false", p["stack_read"], p["draft"])
+	}
+	group := map[string]any{"head_sha": "group", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7", "base_sha": "base", "base_ref": "refs/heads/main"}
+	for _, tc := range []struct{ action, reason string }{{"checks_requested", ""}, {"destroyed", "dequeued"}} {
+		action := tc.action
+		body := map[string]any{"action": action, "repository": repo, "merge_group": group}
+		if tc.reason != "" {
+			body["reason"] = tc.reason
+		}
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: body}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.acme.widgets.merge_group" {
+			t.Fatalf("a merge group %s published %+v, want one envelope on notifications.github.acme.widgets.merge_group", action, envelopes)
+		}
+		p = decodePayload(t, envelopes[0].Payload)
+		for k, want := range map[string]string{"kind": "merge_group", "action": action, "repo": "acme/widgets", "head_sha": "group", "head_ref": group["head_ref"].(string), "base_sha": "base", "base_ref": "refs/heads/main"} {
+			if p[k] != want {
+				t.Errorf("a merge group %s's %s = %q, want %q", action, k, p[k], want)
+			}
+		}
+		if reason, ok := p["reason"]; tc.reason == "" && ok {
+			t.Errorf("a merge group %s carries reason %q, want none", action, reason)
+		} else if reason != tc.reason {
+			t.Errorf("a merge group %s's reason = %q, want %q", action, reason, tc.reason)
+		}
+	}
+	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
+		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
+	}
+}
+
+func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
+	t.Parallel()
+	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
+		t.Helper()
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: body}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.example-org.example-repo.pr.42" {
+			t.Fatalf("a %v pull request published %+v, want one envelope on notifications.github.example-org.example-repo.pr.42", body["action"], envelopes)
+		}
+		p := decodePayload(t, envelopes[0].Payload)
+		if p["kind"] != "pr" || p["action"] != body["action"] {
+			t.Fatalf("a %v pull request's kind %q, action %q; want pr and %v", body["action"], p["kind"], p["action"], body["action"])
+		}
+		reason, ok := p["reason"]
+		return reason, ok
+	}
+	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
+	body := githubFixture(t, "pull-request-dequeued")
+	body["reason"] = long
+	if reason, _ := reasonOf(t, body); reason != strings.Repeat("界", maxEnvelopeTextRunes)+"…" {
+		t.Errorf("a reason of %d runes is published as %d runes, want the %d-rune cap and its ellipsis",
+			maxEnvelopeTextRunes+1, utf8.RuneCountInString(reason), maxEnvelopeTextRunes)
+	}
+	autoMerge := githubFixture(t, "pull-request-dequeued")
+	autoMerge["action"], autoMerge["reason"] = "auto_merge_disabled", "the reason auto-merge stopped"
+	if reason, _ := reasonOf(t, autoMerge); reason != "the reason auto-merge stopped" {
+		t.Errorf("an auto_merge_disabled's reason = %q, want the payload's", reason)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no reason":    func(body map[string]any) { delete(body, "reason") },
+		"a null one":   func(body map[string]any) { body["reason"] = nil },
+		"an empty one": func(body map[string]any) { body["reason"] = "" },
+		"a number":     func(body map[string]any) { body["reason"] = float64(42) },
+		"an object":    func(body map[string]any) { body["reason"] = map[string]any{"code": "MERGE"} },
+	} {
+		body := githubFixture(t, "pull-request-dequeued")
+		change(body)
+		if reason, ok := reasonOf(t, body); ok {
+			t.Errorf("a dequeued with %s carries reason %q, want no key", name, reason)
+		}
 	}
 }

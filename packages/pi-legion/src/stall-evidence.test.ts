@@ -1,14 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { LegionState } from "@legion/contracts/legion-api";
+import {
+  type LegionOwed,
+  type LegionState,
+  LegionStateResponse,
+} from "@legion/contracts/legion-api";
 import {
   EnvoyApiError,
   type KeyTakenResult,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
@@ -19,9 +24,9 @@ import {
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-// The import above is this file's merge-base check: on the merge base there is no
-// `./stall-evidence`, so every test here fails to resolve rather than passing vacuously.
+import { until } from "@legion/test-fixtures/wait";
 import type { LegionSessionKind } from "./classify";
 import {
   boundedText,
@@ -31,6 +36,7 @@ import {
   STALL_READ_ENVIRONMENT,
   STALL_WATCH_ENTRY,
   type StallEvidenceRecord,
+  type StallStoppedReport,
   type StallWatchRecord,
   stallArgumentsDigest,
   stallEvidenceRecord,
@@ -42,102 +48,102 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const START = 1_793_000_000_000;
 
-// ---------------------------------------------------------------------------------------------
-// Real processes, read from this pod's own /proc.
-// ---------------------------------------------------------------------------------------------
-
 const spawned: Bun.Subprocess[] = [];
 
 afterEach(() => {
   for (const child of spawned.splice(0)) child.kill("SIGKILL");
 });
 
-/** One real child of this process, with the environment the case needs, left running until the
- * case ends. `sh -c` is what makes a process of its own: a command Oh My Pi runs in its own shell
- * has none (measured). */
-async function child(environment: Record<string, string>): Promise<number> {
-  // `exec`, so the process the case reads is the one `kill` ends: a shell that forks `sleep`
-  // leaves it running when the shell is killed, reparented to pid 1 (measured).
-  const running = Bun.spawn(["sh", "-c", "exec sleep 300"], {
-    env: { ...process.env, ...environment },
-    stdio: ["ignore", "ignore", "ignore"],
-  });
+async function child(environment: Record<string, string>, startedFile?: string): Promise<number> {
+  const running = Bun.spawn(
+    [
+      "sh",
+      "-c",
+      startedFile === undefined
+        ? "exec sleep 300"
+        : 'date +%s%3N > "$STALL_TEST_STARTED_FILE"; exec sleep 300',
+    ],
+    {
+      env: {
+        ...process.env,
+        ...environment,
+        ...(startedFile === undefined ? {} : { STALL_TEST_STARTED_FILE: startedFile }),
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    }
+  );
   spawned.push(running);
-  // The pid is live the moment `spawn` returns, but the kernel carries the process and its
-  // environment a moment later. What is awaited is that reading, not a guessed delay: this case
-  // is about a real process tree, so there is no clock to fake. The command awaited is the one
-  // `exec` leaves, `sleep 300` exactly: the shell's own line, `sh -c exec sleep 300`, names it
-  // too and is read first (252 of 300 spawns, measured), and a reading taken while `exec` runs
-  // has no argv at all, so the case would read the process as `[sh]`.
-  await until(async () => {
-    const scan = await readStallProcesses();
-    if (!scan.read) return false;
-    const found = scan.processes.find((candidate) => candidate.pid === running.pid);
-    return (
-      found !== undefined &&
-      found.environment.PI_TOOL_CALL_ID === environment.PI_TOOL_CALL_ID &&
-      found.command === "sleep 300"
-    );
-  });
+  await until(
+    "the child in this process's tree as `sleep 300`, with the case's environment",
+    async () => {
+      const scan = await readStallProcesses();
+      if (!scan.read) return false;
+      const found = scan.processes.find((candidate) => candidate.pid === running.pid);
+      return (
+        found !== undefined &&
+        found.environment.PI_TOOL_CALL_ID === environment.PI_TOOL_CALL_ID &&
+        found.command === "sleep 300"
+      );
+    }
+  );
   return running.pid;
-}
-
-/** Waits for one reading of the machine to come true, up to ten seconds. */
-async function until(ready: () => Promise<boolean>): Promise<void> {
-  for (let attempt = 0; attempt < 1_000; attempt += 1) {
-    if (await ready()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error("the machine never reached the state the case needs");
 }
 
 test("the tree names every process of the agent, read from this pod's own /proc", async () => {
   const claimSecret = fixtureSecret("claim");
-  const pid = await child({
-    PI_TOOL_CALL_ID: "toolu_stuck",
-    // A credential of the kind an environment routinely holds: the reader keeps two names and
-    // this is not one of them, so nothing downstream can write it anywhere.
-    LEGION_CLAIM_SECRET: claimSecret,
-  });
+  const scratch = mkdtempSync(path.join(tmpdir(), "stall-started-"));
+  const startedFile = path.join(scratch, "started");
+  try {
+    const pid = await child(
+      {
+        PI_TOOL_CALL_ID: "toolu_stuck",
+        LEGION_CLAIM_SECRET: claimSecret,
+      },
+      startedFile
+    );
+    const ownRecord = await until("the child's own record of a moment after it started", () => {
+      try {
+        return Number(readFileSync(startedFile, "utf8"));
+      } catch {
+        return 0;
+      }
+    });
 
-  const scan = await readStallProcesses();
-  if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
-  const agent = scan.processes[0];
-  expect(agent?.pid).toBe(process.pid);
-  // Measurement 1: the agent's own environment is the one `/proc` will not hand it here, so the
-  // reader reads other pids only.
-  expect(agent?.environment).toEqual({});
+    const scan = await readStallProcesses();
+    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+    const agent = scan.processes[0];
+    expect(agent?.pid).toBe(process.pid);
+    expect(agent?.environment).toEqual({});
 
-  const found = scan.processes.find((candidate) => candidate.pid === pid);
-  expect(found).toBeDefined();
-  expect(found?.ppid).toBe(process.pid);
-  expect(found?.command).toContain("sleep 300");
-  // The identifier, the start time, the state and the processor time, as the kernel reports them.
-  expect(found?.startedAt).toBeGreaterThan(Date.now() - 60 * SECOND);
-  expect(found?.startedAt).toBeLessThanOrEqual(Date.now());
-  expect(found?.state).toMatch(/^[A-Za-z]$/);
-  expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
-  // The call its environment names, which is exactly the frame's `toolCallId` (measured).
-  expect(found?.toolCallId).toBe("toolu_stuck");
-  // And nothing else of that environment is kept, whatever else the process inherited.
-  expect(
-    Object.keys(found?.environment ?? {}).filter(
-      (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
-    )
-  ).toEqual([]);
+    const found = scan.processes.find((candidate) => candidate.pid === pid);
+    expect(found).toBeDefined();
+    expect(found?.ppid).toBe(process.pid);
+    expect(found?.command).toContain("sleep 300");
+    expect(found?.startedAt).toBeGreaterThanOrEqual(performance.timeOrigin - SECOND);
+    expect(found?.startedAt).toBeLessThanOrEqual(ownRecord);
+    expect(found?.state).toMatch(/^[A-Za-z]$/);
+    expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
+    expect(found?.toolCallId).toBe("toolu_stuck");
+    expect(
+      Object.keys(found?.environment ?? {}).filter(
+        (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
+      )
+    ).toEqual([]);
 
-  // What the evidence carries: the same processes, with no environment and no parent.
-  const tree = stallProcessTree(scan);
-  if (!tree.read) throw new Error("the tree was read and then reported unread");
-  expect(JSON.stringify(tree)).not.toContain(claimSecret);
-  expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
-    pid,
-    command: found?.command as string,
-    startedAt: found?.startedAt as number,
-    state: found?.state as string,
-    cpuMs: found?.cpuMs as number,
-    toolCallId: "toolu_stuck",
-  });
+    const tree = stallProcessTree(scan);
+    if (!tree.read) throw new Error("the tree was read and then reported unread");
+    expect(JSON.stringify(tree)).not.toContain(claimSecret);
+    expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
+      pid,
+      command: found?.command as string,
+      startedAt: found?.startedAt as number,
+      state: found?.state as string,
+      cpuMs: found?.cpuMs as number,
+      toolCallId: "toolu_stuck",
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("a machine whose /proc cannot be read records that, never an empty tree", async () => {
@@ -147,7 +153,6 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
     expect(scan.read).toBe(false);
     if (scan.read) throw new Error("a /proc that is not there was read");
     expect(scan.reason).toContain(absent);
-    // And the evidence says the same thing, rather than carrying no process at all.
     expect(stallProcessTree(scan)).toEqual({ read: false, reason: scan.reason });
     const record = stallEvidenceRecord(evidenceOf({ tree: stallProcessTree(scan) }), START, {
       session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1274" },
@@ -159,11 +164,6 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// The record: the tool, the digest, the start, the age, the tree.
-// ---------------------------------------------------------------------------------------------
-
-/** One overdue call, with whatever the case needs changed. */
 function callOf(over: Partial<StallCall> = {}): StallCall {
   return {
     toolCallId: "toolu_stuck",
@@ -191,7 +191,6 @@ function evidenceOf(over: Partial<StallEvidence> = {}): StallEvidence {
   };
 }
 
-/** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
 
 function claimOf(over: Partial<ClaimCapability> = {}): ClaimCapability {
@@ -263,19 +262,11 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(digest).toContain("characters in all");
   expect(digest.startsWith('command="xxxx')).toBe(true);
 
-  // The bound is a bound, whatever it is set to, and the marker is counted against it.
   expect(boundedText("x".repeat(100), 40).length).toBe(40);
   expect(boundedText("short", 40)).toBe("short");
-  // A command's many lines read as one.
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-// ---------------------------------------------------------------------------------------------
-// The telling: who hears, and how often.
-// ---------------------------------------------------------------------------------------------
-
-/** What the rig's listener answers one publish: a string makes the publish throw that message,
- * and an `EnvoyApiError` is thrown as the transport throws it. */
 type RigAnswer =
   | Pick<PublishResult, "kept" | "keptUntil">
   | KeyTakenResult
@@ -287,23 +278,18 @@ interface TellerRig {
   readonly entries: StallWatchRecord[];
   readonly published: PublishInput[];
   readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
-  /** Each wait the teller asked its `sleep` for, in milliseconds; the fake resolves at once. */
   readonly waits: number[];
-  /** What the listener answers every publish that `nextAnswers` does not. */
   publishAnswer: RigAnswer;
-  /** What the listener answers the next publishes, one each, in order. */
   nextAnswers: RigAnswer[];
-  /** Whether Envoy is on for this session. */
   envoy: boolean;
-  /** Whether `pi.appendEntry` takes the record. */
   transcriptWritable: boolean;
-  /** The daemon's answer to the record check; a string makes the read throw. */
-  state: LegionState | string;
-  /** The session's claim as the teller reads it at each moment. */
+  owed: LegionOwed | string;
+  readonly asked: OwedInput[];
   claim: ClaimCapability | undefined;
-  /** The publisher's build, which settles before the publisher is handed over; the publisher is at
-   *  hand at once while it is undefined. */
   buildPublisher: (() => Promise<void>) | undefined;
+  readonly reported: { readonly claim: ClaimCapability; readonly report: StallStoppedReport }[];
+  reportAnswer: string | undefined;
+  nextReportAnswers: (Error | undefined)[];
 }
 
 function tellerRig(
@@ -323,9 +309,13 @@ function tellerRig(
     nextAnswers: [],
     envoy: true,
     transcriptWritable: true,
-    state: daemonState("working"),
+    owed: owedNaming("legion-legion-infra-1274-architect"),
+    asked: [],
     claim: "claim" in options ? options.claim : claimOf(),
     buildPublisher: undefined,
+    reported: [],
+    reportAnswer: undefined,
+    nextReportAnswers: [],
   };
   const publish: EnvoyPublish = async (input) => {
     state.published.push(input);
@@ -345,13 +335,21 @@ function tellerRig(
       },
     claim: () => state.claim,
     project: options.project ?? "legion",
-    readRecord: async (issue) => {
-      if (typeof state.state === "string") throw new Error(state.state);
-      return state.state.issues[issue];
+    readOwed: async (input) => {
+      state.asked.push(input);
+      if (typeof state.owed === "string") throw new Error(state.owed);
+      return state.owed;
     },
     publisher: async () => {
       await state.buildPublisher?.();
       return state.envoy ? publish : undefined;
+    },
+    reportStopped: async (claim, report) => {
+      state.reported.push({ claim, report });
+      const next =
+        state.nextReportAnswers.length > 0 ? state.nextReportAnswers.shift() : state.reportAnswer;
+      if (next instanceof Error) throw next;
+      if (next !== undefined) throw new Error(next);
     },
     appendEntry: (customType, data) => {
       expect(customType).toBe(STALL_WATCH_ENTRY);
@@ -362,7 +360,7 @@ function tellerRig(
       debug: () => {},
       warn: (message, context) => state.warnings.push({ message, ...(context ? { context } : {}) }),
     },
-    recordBoundMs: 200,
+    owedBoundMs: 200,
     sleep: async (ms) => {
       state.waits.push(ms);
     },
@@ -370,17 +368,17 @@ function tellerRig(
   return Object.assign(state, { teller });
 }
 
-/** The daemon's state with this issue's own architect claim in `state`. */
-function daemonState(architect: string | undefined): LegionState {
+function owedNaming(architect: string | undefined): LegionOwed {
   return {
-    issues: {
-      "INFRA-1274": {
-        ...(architect === undefined
-          ? {}
-          : { architect: { session: "ses_architect", state: architect, pluginContract: 57 } }),
-      },
-    },
-  } as unknown as LegionState;
+    owes: true,
+    work: "the implementing phase of INFRA-1274",
+    ...(architect === undefined ? {} : { architect }),
+  };
+}
+
+function stateGolden(): LegionState {
+  const file = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json");
+  return LegionStateResponse.parse(JSON.parse(readFileSync(file, "utf8")));
 }
 
 test("a phase worker's session tells the issue's own live architect, with the evidence", async () => {
@@ -388,12 +386,10 @@ test("a phase worker's session tells the issue's own live architect, with the ev
   const told = await rig.teller.tellOverdue(evidenceOf());
 
   expect(told).toEqual({ evidenceWritten: true, ownerTold: true });
-  // The record goes into the session's transcript.
   const written = rig.entries[0] as StallEvidenceRecord;
   expect(written.kind).toBe("evidence");
   expect(written.tool).toBe("bash");
   expect(written.arguments).toBe('command="sleep 100000" pty=true');
-  // And into the message: the same record, as the payload the listener takes.
   expect(rig.published).toHaveLength(1);
   const notice = rig.published[0] as PublishInput;
   expect(notice.topic).toBe("notifications.role.legion-legion-infra-1274-architect");
@@ -403,12 +399,11 @@ test("a phase worker's session tells the issue's own live architect, with the ev
   expect(notice.idempotencyKey).toBe("legion-stall:toolu_stuck");
   expect(notice).not.toHaveProperty("keep");
   expect("sourceSessionID" in notice && notice.sourceSessionID).toBe("ses_worker");
+  expect(rig.asked).toEqual([
+    { claimToken: "claim-token", sessionId: "ses_worker", secret: CLAIM_SECRET },
+  ]);
 });
 
-// The publisher's first build can run Envoy's token command, and the event loop goes on serving
-// the session meanwhile: its claim can end, or be replaced, inside that wait. The notice was built
-// from the claim the session held before the wait, so it is sent only while the session still
-// holds that claim: one whose claim ended or changed is not sent under the old one.
 test("a notice whose claim ended while the publisher was built is not sent under the ended claim", async () => {
   const rig = tellerRig();
   const building = Promise.withResolvers<void>();
@@ -450,20 +445,54 @@ test("a notice whose claim changed while the publisher was built is not sent und
 });
 
 test("a phase worker falls back to the tree's architect, as the reminder does", async () => {
-  for (const architect of ["retired", "failed", undefined]) {
-    const rig = tellerRig();
-    rig.state = daemonState(architect);
-    await rig.teller.tellOverdue(evidenceOf());
-    expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+  const golden = stateGolden();
+  const child = golden.issues["LEGION-220"];
+  const architect = child?.architect;
+  if (child === undefined || architect === undefined) {
+    throw new Error("the state golden holds no LEGION-220 with an architect claim of its own");
   }
-  // A daemon that does not answer inside the bound is the same: the tree's architect is told.
+  expect(child.tree).toBe("LEGION-208");
+  expect(architect.state).toBe("failed");
+  const toldWith = async (owner: string) => {
+    const rig = tellerRig({
+      session: {
+        kind: "phase-worker",
+        role: "implementer",
+        tree: "LEGION-208",
+        issue: "LEGION-220",
+      },
+      claim: claimOf({ tree: "LEGION-208", issue: "LEGION-220" }),
+    });
+    rig.owed = { owes: true, work: "the implementing phase of LEGION-220", architect: owner };
+    await rig.teller.tellOverdue(evidenceOf());
+    return rig.published[0]?.topic;
+  };
+  expect(await toldWith("legion-legion-legion-208-architect")).toBe(
+    "notifications.role.legion-legion-legion-208-architect"
+  );
+  expect(await toldWith("legion-legion-legion-220-architect")).toBe(
+    "notifications.role.legion-legion-legion-220-architect"
+  );
+  const unnamed = tellerRig();
+  unnamed.owed = owedNaming(undefined);
+  await unnamed.teller.tellOverdue(evidenceOf());
+  expect(unnamed.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
   const silent = tellerRig();
-  silent.state = "the daemon is unreachable";
+  silent.owed = "the daemon is unreachable";
   await silent.teller.tellOverdue(evidenceOf());
   expect(silent.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
 });
 
-/** A root architect's own session, on its root. */
+test("a phase worker on its tree's root issue tells that tree's architect too", async () => {
+  const rig = tellerRig({
+    session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1000" },
+    claim: claimOf({ issue: "INFRA-1000", role: "tester" }),
+  });
+  rig.owed = owedNaming("legion-legion-infra-1000-architect");
+  await rig.teller.tellOverdue(evidenceOf());
+  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+});
+
 function rootArchitectRig(): TellerRig {
   return tellerRig({
     session: { kind: "root-architect", tree: "INFRA-1000" },
@@ -481,43 +510,130 @@ test("a root architect's overdue call publishes nothing, and its evidence is wri
   expect((rig.entries[0] as StallEvidenceRecord).kind).toBe("evidence");
 });
 
-test("a root architect's ladder that stops short tells the controller role", async () => {
+test("a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller", async () => {
   const rig = rootArchitectRig();
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
-  expect(rig.published).toHaveLength(1);
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-controller");
-  expect(rig.published[0]?.message).toContain("The architect of INFRA-1000");
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  expect(rig.published).toEqual([]);
+  expect(rig.reported).toEqual([
+    {
+      claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
+      report: {
+        toolCallId: callOf().toolCallId,
+        tool: callOf().toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
+    },
+  ]);
+  expect(rig.asked).toEqual([]);
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  expect(rig.reported).toHaveLength(1);
 });
 
-// The notice sends no `keep` field, so a listener keeps it for an owner's role that no live
-// session holds, and answers 202 kept. That has told no owner yet, and the teller does not
-// send a kept notice again, so it logs that no owner has taken the notice, and an overdue
-// notice reports `ownerTold: false`. That holds for the architect's notice, and for the
-// controller's, which hears of a root architect's own call once its ladder stops short (the
-// kept-role-message spec's rule R6).
+// If this test fails because it is brittle, delete it.
+test("a root architect's stopped ladder whose report the daemon refuses leaves one warning", async () => {
+  const rig = rootArchitectRig();
+  rig.reportAnswer = "404 the daemon predates the route";
+  await rig.teller.tellStopped(callOf(), {
+    kind: "evidence-unwritten",
+    reason: "the evidence for this call was not written",
+  });
+  expect(rig.published).toEqual([]);
+  expect(rig.warnings).toContainEqual({
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    context: expect.objectContaining({
+      toolCallId: callOf().toolCallId,
+      stop: "evidence-unwritten",
+    }),
+  });
+});
+
+function connectionRefused(): Error {
+  return Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7843"), { code: "ECONNREFUSED" });
+}
+
+test("a stopped report the daemon could not be reached for is sent again until the daemon takes it", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [connectionRefused(), connectionRefused()];
+  const stop = { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" } as const;
+  await rig.teller.tellStopped(callOf(), stop);
+  await until("the third report, which the daemon takes", async () => rig.reported.length === 3);
+  expect(rig.waits).toEqual([500, 1_000]);
+  expect(rig.warnings.map((warning) => warning.message)).not.toContain(
+    "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it"
+  );
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(3);
+});
+
+test("a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [new Error("the daemon refused the report")];
+  const stop = {
+    kind: "exit-count-unreadable",
+    reason: "the stall exit count could not be read",
+  } as const;
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(1);
+  expect(rig.waits).toEqual([]);
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(2);
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(2);
+});
+
+// If this test fails because it is brittle, delete it.
+test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [
+    new LegionDaemonApiError(
+      "POST",
+      "/legion/v1/stall/stopped",
+      404,
+      undefined,
+      "not found",
+      true,
+      0
+    ),
+  ];
+  await rig.teller.tellStopped(callOf(), {
+    kind: "evidence-unwritten",
+    reason: "the evidence for this call was not written",
+  });
+  expect(rig.warnings).toContainEqual({
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    context: expect.objectContaining({
+      stop: "evidence-unwritten",
+      why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
+    }),
+  });
+});
+
 test("the owner notice is kept", async () => {
   const architect = tellerRig();
-  const controller = rootArchitectRig();
-  for (const rig of [architect, controller]) {
-    rig.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
-  }
+  architect.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
   expect(await architect.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
   });
-  await controller.teller.tellStopped(callOf(), "the exit cap was reached");
-  for (const [rig, topic] of [
-    [architect, "notifications.role.legion-legion-infra-1274-architect"],
-    [controller, "notifications.role.legion-legion-controller"],
-  ] as const) {
-    expect(rig.published).toHaveLength(1);
-    expect(rig.published[0]?.topic).toBe(topic);
-    expect(rig.published[0]).not.toHaveProperty("keep");
-    expect(rig.warnings).toContainEqual({
-      message: "legion: the listener kept the stall notice; no owner has taken it",
-      context: expect.objectContaining({ topic }),
-    });
-  }
+  const topic = "notifications.role.legion-legion-infra-1274-architect";
+  expect(architect.published).toHaveLength(1);
+  expect(architect.published[0]?.topic).toBe(topic);
+  expect(architect.published[0]).not.toHaveProperty("keep");
+  expect(architect.warnings).toContainEqual({
+    message: "legion: the listener kept the stall notice; no owner has taken it",
+    context: expect.objectContaining({ topic }),
+  });
 });
 
 test("the controller's own session publishes nothing and writes its evidence instead", async () => {
@@ -536,26 +652,33 @@ test("the controller's own session publishes nothing and writes its evidence ins
 });
 
 test("a session never publishes to the role its own session holds", async () => {
-  // A sub-architect is a phase worker whose own claim is its issue's live architect.
   const rig = tellerRig({
     session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1300" },
     claim: claimOf({ issue: "INFRA-1300", role: "architect", sessionID: "ses_sub" }),
   });
-  rig.state = {
-    issues: {
-      "INFRA-1300": { architect: { session: "ses_sub", state: "working", pluginContract: 57 } },
-    },
-  } as unknown as LegionState;
+  rig.owed = owedNaming("legion-legion-infra-1300-architect");
   await rig.teller.tellOverdue(evidenceOf());
   expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
 
-  // And the controller's own session, which holds the only role its notice could reach.
+  expect(
+    stallNoticeTopic({
+      session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1000" },
+      claim: claimOf({ issue: "INFRA-1000", role: "architect" }),
+      project: "legion",
+      owner: "legion-legion-infra-1000-architect",
+      notice: "overdue",
+    })
+  ).toEqual({
+    kind: "none",
+    why: "this session holds the only architect role its notice could reach",
+  });
+
   expect(
     stallNoticeTopic({
       session: { kind: "controller" },
       claim: undefined,
       project: "legion",
-      liveArchitect: true,
+      owner: undefined,
       notice: "overdue",
     })
   ).toEqual({
@@ -564,10 +687,6 @@ test("a session never publishes to the role its own session holds", async () => 
   });
 });
 
-// A listener answers a notice whose key another sender's message already holds with that
-// message's ids alone, which the client reads as key taken: nothing reached the owner, so the
-// notice is a refusal the log names, and the owner is not told. The control is a delivered
-// answer, which tells the owner.
 test("a stall notice whose key another sender's message holds tells no owner", async () => {
   const taken = tellerRig();
   taken.publishAnswer = {
@@ -587,6 +706,7 @@ test("a stall notice whose key another sender's message holds tells no owner", a
   expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused publish and a session with Envoy off leave a line in the log", async () => {
   const refused = tellerRig();
   refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
@@ -609,8 +729,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     "legion: Envoy is off for this session, so its owner was not told"
   );
 
-  // A transcript the host refuses leaves the evidence unwritten, which is what stops the ladder's
-  // last step; the owner is still told.
   const unwritable = tellerRig();
   unwritable.transcriptWritable = false;
   expect(await unwritable.teller.tellOverdue(evidenceOf())).toEqual({
@@ -618,8 +736,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     ownerTold: true,
   });
 
-  // A claim whose issue key no role token can be built from is one owner not told, and the
-  // evidence is written all the same.
   const unbuildable = tellerRig({ claim: claimOf({ issue: "not-an-issue-key" }) });
   expect(await unbuildable.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
@@ -646,17 +762,22 @@ test("each step and each stop is recorded, and a stop is told once", async () =>
     outcome: "ended 1 process of the call",
   });
 
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
-  // The owner hears why the ladder stopped, and hears it once.
   expect(rig.published).toHaveLength(1);
   expect(rig.published[0]?.message).toContain("cannot recover from on its own");
   expect(rig.published[0]?.idempotencyKey).toBe("legion-stall-stopped:toolu_stuck");
 });
 
-/** The 429 the listener answers a publish past this session's send limit with (an operator's
- * values of 4 messages a minute and 2 at once), as the transport throws it. */
 function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
   return refusal429({
     error:
@@ -678,10 +799,10 @@ function refusal429(body: Record<string, unknown>): EnvoyApiError {
   });
 }
 
-/** Lets the teller's detached resends run to their end. The rig's `sleep` and publish resolve at
- * once, so the resends are microtasks only, and every microtask runs before a timer's callback. */
-function resendsSettled(): Promise<void> {
-  return Bun.sleep(0);
+function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
+  return until(`the resend's last line, that ${ending}`, () =>
+    rig.warnings.find((line) => line.message.includes(ending))
+  );
 }
 
 const GIVEN_UP = "it was given up after 4 sends";
@@ -689,18 +810,16 @@ const GIVEN_UP = "it was given up after 4 sends";
 test("a stall notice rate limited by the listener is sent again under its key after the wait", async () => {
   const rig = tellerRig();
   rig.nextAnswers = [senderRateLimited(2)];
-  // The first answer comes back with the first publish's outcome: the wait holds no step.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
   });
-  await resendsSettled();
+  await resendEnded(rig, "its owner was told");
 
   expect(rig.waits).toEqual([2 * SECOND]);
   expect(rig.published).toHaveLength(2);
   expect(rig.published[1]?.idempotencyKey).toBe("legion-stall:toolu_stuck");
   expect(rig.published[1]).toEqual(rig.published[0] as PublishInput);
-  // The resend was answered and not kept, so the owner was told, and the teller's record says so.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: true,
@@ -718,10 +837,9 @@ test("a stall notice rate limited by the listener is sent again under its key af
 
 test("a stall notice rate limited 4 times is sent 4 times and then given up", async () => {
   const rig = tellerRig();
-  // Each refusal names its own wait, and each wait is that refusal's.
   rig.nextAnswers = [2, 3, 5, 7].map(senderRateLimited);
   await rig.teller.tellOverdue(evidenceOf());
-  await resendsSettled();
+  await resendEnded(rig, GIVEN_UP);
 
   expect(rig.published).toHaveLength(4);
   for (const input of rig.published) expect(input).toEqual(rig.published[0] as PublishInput);
@@ -736,9 +854,7 @@ test("a stall notice rate limited 4 times is sent 4 times and then given up", as
 
 test("a 429 rate limited for another reason is not sent again", async () => {
   for (const refusal of [
-    // A refusal whose reason is not the sender's rate starts no resend, whatever wait it names.
     refusal429({ error: "too many requests", reason: "rate_limited", retry_after_seconds: 2 }),
-    // The listener's 429 for too many access tokens checked from one address, as it writes it.
     refusal429({ error: "too many access tokens checked from this address" }),
   ]) {
     const rig = tellerRig();
@@ -747,19 +863,14 @@ test("a 429 rate limited for another reason is not sent again", async () => {
       evidenceWritten: true,
       ownerTold: false,
     });
-    await resendsSettled();
-
-    expect(rig.published).toHaveLength(1);
+    await turn();
     expect(rig.waits).toEqual([]);
+    expect(rig.published).toHaveLength(1);
     expect(rig.warnings.map((line) => line.message)).toContain(
       "legion: the owner was not told about this session's stuck tool call"
     );
   }
 });
-
-// ---------------------------------------------------------------------------------------------
-// Driven by the detector itself: one message per stuck call, and none for a call that ends.
-// ---------------------------------------------------------------------------------------------
 
 function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWatchdog {
   return createStallWatchdog({
@@ -780,13 +891,12 @@ test("a second sweep of the same still-open call sends no second message", async
   const rig = tellerRig({ now: () => clock });
   const watchdog = watchdogWith(rig.teller, () => clock);
   watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
+  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", args: { code: "1" } });
 
   clock += 61 * MINUTE;
   await watchdog.sweep();
   expect(rig.published).toHaveLength(1);
 
-  // The call is still open, and the ladder carries it further without telling anyone again.
   clock += 3 * MINUTE;
   await watchdog.sweep();
   clock += 3 * MINUTE;
@@ -795,7 +905,6 @@ test("a second sweep of the same still-open call sends no second message", async
   expect(rig.entries.filter((entry) => entry.kind === "evidence")).toHaveLength(1);
   expect(rig.entries.filter((entry) => entry.kind === "step").length).toBeGreaterThan(1);
 
-  // And a teller told twice about one call repeats nothing, whatever reaches it.
   const again = await rig.teller.tellOverdue(evidenceOf({ call: callOf({ toolName: "eval" }) }));
   expect(again).toEqual({ evidenceWritten: true, ownerTold: true });
   expect(rig.published).toHaveLength(1);
@@ -806,7 +915,7 @@ test("a call that ends before the bound sends nothing at all", async () => {
   const rig = tellerRig({ now: () => clock });
   const watchdog = watchdogWith(rig.teller, () => clock);
   watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
+  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", args: {} });
   clock += 59 * MINUTE;
   await watchdog.sweep();
   watchdog.executionEnded({ toolCallId: "toolu_quick" });

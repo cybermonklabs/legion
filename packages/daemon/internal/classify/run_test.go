@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,15 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// runFact is one fact the property test delivers: a head's arrival, a CI settlement, a reopen at
-// a head, or a push.
 type runFact struct {
 	head       string
 	before     string
 	sender     string
 	at         time.Time
-	late       bool // a synchronize that moves no head (NameMove): deliver decides it as the workflow does; a history may mark one it delivers late, for display
-	made       int  // a synchronize's place among the moves of its history, 1 for the first; 0 when unknown
+	late       bool
+	made       int
 	settlement *SettlementCandidate
 	reopen     string
 	push       *record.ClassifiedPush
@@ -32,7 +31,11 @@ func (f runFact) String() string {
 	case f.head != "":
 		return fmt.Sprintf("head %s>%s by %s", f.before, f.head, f.sender)
 	case f.settlement != nil:
-		return fmt.Sprintf("settle %s %v", f.settlement.Head, f.settlement.Failing)
+		runs := make([]string, 0, len(f.settlement.CheckRuns))
+		for _, run := range f.settlement.CheckRuns {
+			runs = append(runs, fmt.Sprintf("%s=%d", run.Name, run.ID))
+		}
+		return fmt.Sprintf("settle %s g%d %v %v", f.settlement.Head, f.settlement.Generation, runs, f.settlement.Failing)
 	case f.reopen != "":
 		return "reopen " + f.reopen
 	default:
@@ -60,12 +63,6 @@ func (f runFact) apply(pr record.PullRequest) record.PullRequest {
 	}
 }
 
-// stored is pr as the store reads it back (record.PutPullRequest, then PullRequest): its failing
-// and cancelled checks and its pushes as lists, never nil; its commit statuses as a list through
-// JSON, as the store keeps them, so each status's created_at reads back as the store gives it; its
-// check runs as they were, nil apart from empty; its moves and its head run through JSON; and what
-// it remembers of its settled heads, its own and its open head run's, as the store's own table
-// gives them back (storedSettled).
 func stored(t *testing.T, pr record.PullRequest) record.PullRequest {
 	t.Helper()
 	pr.Failing, pr.Cancelled = append([]string{}, pr.Failing...), append([]string{}, pr.Cancelled...)
@@ -102,9 +99,6 @@ func stored(t *testing.T, pr record.PullRequest) record.PullRequest {
 	return pr
 }
 
-// storedSettled is what a pull request remembers of its settled heads as the store's table gives
-// it back (record's pull_request_settled_heads): each entry as it was put, in its order, with
-// lists of its own and its statuses' created_at through JSON, and nothing remembered as nil.
 func storedSettled(t *testing.T, settled []record.Settlement) []record.Settlement {
 	t.Helper()
 	if len(settled) == 0 {
@@ -128,20 +122,44 @@ func storedSettled(t *testing.T, settled []record.Settlement) []record.Settlemen
 	return read
 }
 
+func sameSettled(a, b []record.Settlement) bool {
+	return slices.EqualFunc(a, b, func(x, y record.Settlement) bool { return sameSettlement(x, y) && same(x.CheckRuns, y.CheckRuns) })
+}
+
 func settles(head string, id int64, failing ...string) runFact {
 	return runFact{settlement: &SettlementCandidate{Head: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}}, Generation: id,
 		Snapshot: fmt.Sprintf("%s-%d", head, id), Failing: append([]string{}, failing...)}}
 }
 
+func ran(name string, id int64) record.AttemptRun { return record.AttemptRun{Name: name, ID: id} }
+
+func reports(head string, generation int64, runs []record.AttemptRun, failing ...string) runFact {
+	return runFact{settlement: &SettlementCandidate{Head: head, CheckRuns: clone(runs), Generation: generation,
+		Snapshot: fmt.Sprintf("%s-%d-%v-%v", head, generation, reportedRuns(runs), failing), Failing: append([]string{}, failing...)}}
+}
+
+type reportedRun struct {
+	Name             string
+	ID               int64
+	Head             string
+	Conclusion       record.RunConclusion
+	GitHubConclusion string
+}
+
+func reportedRuns(runs []record.AttemptRun) []reportedRun {
+	reported := make([]reportedRun, len(runs))
+	for i, run := range runs {
+		reported[i] = reportedRun{Name: run.Name, ID: run.ID, Head: run.Head, Conclusion: run.Conclusion, GitHubConclusion: run.GitHubConclusion}
+	}
+	return reported
+}
+
 func arrives(head string) runFact { return runFact{head: head} }
 
-// arrivesFrom is a synchronize that names the head GitHub moved from.
 func arrivesFrom(before, head string) runFact { return runFact{head: head, before: before} }
 
 func pushed(p record.ClassifiedPush) runFact { return runFact{push: &p} }
 
-// interleavings is every sequence that keeps facts in order and places each order of pushes at
-// every position among them.
 func interleavings(facts []runFact, pushes []record.ClassifiedPush) [][]runFact {
 	var all [][]runFact
 	for _, order := range pushOrders(pushes) {
@@ -163,13 +181,6 @@ func interleavings(facts []runFact, pushes []record.ClassifiedPush) [][]runFact 
 	return all
 }
 
-// The settlement that stands and the moves made are the same however
-// a pull request's pushes interleave with its other facts: every order of the pushes at every
-// position gives what the pushes arriving first give, and closes the head run. The shapes move a
-// red h2 past h3 to h4 - the order a second head arriving before the first head's pushes broke
-// before the head run - by the review App's red tests and the implementer's code, with settlements
-// of h3 and h4 red and green and a reopen between them. The record goes through the store's round
-// trip between facts, as the daemon reads it back.
 func TestEveryOrderOfThePushesGivesTheJudgementOfThePushesFirst(t *testing.T) {
 	shapes := []struct {
 		name   string
@@ -193,6 +204,16 @@ func TestEveryOrderOfThePushesGivesTheJudgementOfThePushesFirst(t *testing.T) {
 		{"h3 red, h4 red", []runFact{arrives("h3"), settles("h3", 2, "ci"), arrives("h4"), settles("h4", 3, "ci")}},
 		{"h3, reopened at h4, h4 red", []runFact{arrives("h3"), {reopen: "h4"}, settles("h4", 3, "ci")}},
 		{"h4 past h3, h4 red", []runFact{arrives("h4"), settles("h4", 3, "ci")}},
+		{"h3, h4 red, renumbered, h4 red again", []runFact{arrives("h3"), arrives("h4"), reports("h4", 5, []record.AttemptRun{ran("ci", 7)}, "ci"),
+			reports("h4", 3, []record.AttemptRun{ran("ci", 7), ran("lint", 9)}), reports("h4", 5, []record.AttemptRun{ran("ci", 7)}, "ci")}},
+		{"h3, reopened at h4, renumbered, h4 green again", []runFact{arrives("h3"), {reopen: "h4"}, reports("h4", 5, []record.AttemptRun{ran("ci", 7)}),
+			reports("h4", 3, []record.AttemptRun{ran("ci", 7), ran("lint", 9)}, "lint"), reports("h4", 5, []record.AttemptRun{ran("ci", 7)})}},
+		{"h3 red twice over, h4 renumbered, h3 again", []runFact{arrives("h3"), reports("h3", 2, []record.AttemptRun{ran("ci", 11), ran("lint", 4)}, "lint"),
+			arrives("h4"), reports("h4", 1, []record.AttemptRun{ran("ci", 12), ran("lint", 4)}), reports("h3", 2, []record.AttemptRun{ran("ci", 11), ran("lint", 4)}, "lint")}},
+		{"h3, h4 red, a rerun, h4 red again", []runFact{arrives("h3"), arrives("h4"), reports("h4", 4, []record.AttemptRun{ran("ci", 12), ran("lint", 5)}, "lint"),
+			reports("h4", 2, []record.AttemptRun{ran("lint", 6)}), reports("h4", 4, []record.AttemptRun{ran("ci", 12), ran("lint", 5)}, "lint")}},
+		{"h4 past h3, h4 red, renumbered, h4 red again", []runFact{arrives("h4"), reports("h4", 5, []record.AttemptRun{ran("ci", 7)}, "ci"),
+			reports("h4", 3, []record.AttemptRun{ran("ci", 7), ran("lint", 9)}), reports("h4", 5, []record.AttemptRun{ran("ci", 7)}, "ci")}},
 	}
 	for _, shape := range shapes {
 		for _, sequence := range sequences {
@@ -217,8 +238,9 @@ func TestEveryOrderOfThePushesGivesTheJudgementOfThePushesFirst(t *testing.T) {
 					if got.Run != nil {
 						t.Errorf("%v: the head run is open after every push arrived: %+v", order, got.Run)
 					}
-					if JudgementChanged(want, got) {
-						t.Errorf("%v: %+v; pushes first: %+v", order, judgementOf(got), judgementOf(want))
+					if JudgementChanged(want, got) || !sameSettled(want.SettledHeads, got.SettledHeads) {
+						t.Errorf("%v: %+v; pushes first: %+v; settled heads %+v, pushes first %+v", order, judgementOf(got),
+							judgementOf(want), got.SettledHeads, want.SettledHeads)
 					}
 				}
 			})
@@ -226,10 +248,6 @@ func TestEveryOrderOfThePushesGivesTheJudgementOfThePushesFirst(t *testing.T) {
 	}
 }
 
-// A push for a head that has not arrived changes no judgement, also while a head run holding an
-// applied settlement is open and the record has been through the store, where an empty list of
-// cancelled checks reads back as one: the push handler then does not act on the red that stands
-// (workflow's push).
 func TestAPushForAHeadNotYetArrivedChangesNoJudgement(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -238,15 +256,12 @@ func TestAPushForAHeadNotYetArrivedChangesNoJudgement(t *testing.T) {
 	if prior.Run == nil || prior.CheckedHead != "h3" || len(prior.Failing) != 1 {
 		t.Fatalf("h3's settlement before its push = %+v, want its run open and the settlement standing for h3", prior)
 	}
-	// The handler compares the record it read with the one the push leaves, before it is stored.
 	after := ApplyPush(prior, record.ClassifiedPush{SHA: "h4", Before: "h3"})
 	if JudgementChanged(prior, after) {
 		t.Fatalf("a push for h4, not arrived, changed the judgement: before %+v, after %+v", judgementOf(prior), judgementOf(after))
 	}
 }
 
-// tenChecks is the check runs of one settlement on a head with ten required checks, the size of a
-// real settlement step.
 func tenChecks(head int) []record.AttemptRun {
 	runs := make([]record.AttemptRun, 10)
 	for i := range runs {
@@ -255,18 +270,8 @@ func tenChecks(head int) []record.AttemptRun {
 	return runs
 }
 
-// sha is the i'th commit, at a real commit SHA's 40 hexadecimal characters, so the sizes below are
-// those a stored run reaches.
 func sha(i int) string { return fmt.Sprintf("%040x", i) }
 
-// A pull request whose heads each arrive before their pushes keeps a bounded head run and record:
-// the run's front folds into its anchor as each push arrives, so the stored run stays as long as
-// the pushes lag, here three heads. A push lost for good keeps the run open at its head; the run is
-// cut to its newest maxRunSteps steps and stays that size, however many heads follow. Every second
-// push is the review App's; each settlement holds ten check runs and is delivered twice, and the
-// second delivery takes no step. Heads are 40-character SHAs.
-// Whether its push comes before or after its head, each head records its move once, so the record
-// remembers the last maxMoves distinct moves.
 func TestAHeadRunStaysBounded(t *testing.T) {
 	encoded := func(v any) int {
 		b, err := json.Marshal(v)
@@ -329,16 +334,6 @@ func TestAHeadRunStaysBounded(t *testing.T) {
 	}
 }
 
-// A head run that one lost push opened closes at its bound, however many heads follow, each pushed
-// before it arrives: h1 arrives with no push of its move - lost for good, or the push of a move made
-// again never delivered - and n1, n2, ... follow, each push on its way before its head. h1 waits
-// for good, so the run holds it and every head after it until the step past maxRunSteps, which cuts
-// h1 off; every head after it was judged with its chain, so the run closes there, and stays closed.
-// The run lets a push go only when the record's own bound does (ApplyPush), which counts from the
-// record's head and so keeps n1, n2, ...: a bound of the run's own, counting from its anchor, would
-// let n1..n16 go and leave those heads judged unchained, the run open for good at its bound. With a
-// settlement after each head, each head is two steps, so the bound cuts h1 off half as many heads
-// in.
 func TestARunOneLostPushOpenedClosesAtItsBound(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -358,8 +353,6 @@ func TestARunOneLostPushOpenedClosesAtItsBound(t *testing.T) {
 			if pr.Run == nil {
 				t.Fatalf("%s: no head run waits for h1", tc.name)
 			}
-			// h1 is the run's first step and n_i its step i+1 (2i and 2i+1 when settled), so the
-			// head whose arrival is the step past the bound closes the run.
 			want := maxRunSteps
 			if settled {
 				want = maxRunSteps / 2
@@ -397,8 +390,70 @@ func TestARunOneLostPushOpenedClosesAtItsBound(t *testing.T) {
 	}
 }
 
-// One head records one move, its push delivered before the head or after it, and the move records
-// its push as spent either way.
+func TestARedeliveryThatChangesNothingAfterAHeadTakesNoStep(t *testing.T) {
+	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
+		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
+	p3, p4 := record.ClassifiedPush{SHA: "h3", Before: "h2"}, record.ClassifiedPush{SHA: "h4", Before: "h3"}
+	h3red := settles("h3", 2, "ci")
+	want := delivered(t, red, pushed(p3), pushed(p4), arrives("h3"), h3red, arrives("h4"), h3red)
+	got := delivered(t, red, arrives("h3"), h3red, arrives("h4"))
+	if got.Run == nil {
+		t.Fatal("no head run is open after h3 and h4 arrived before their pushes: the case needs one")
+	}
+	after, changed := ApplyCheckSettlement(got, *h3red.settlement)
+	if changed || !reflect.DeepEqual(stored(t, after), got) {
+		t.Fatalf("h3's settlement delivered again at h4: changed %t, run steps %d, want nothing changed from %d steps",
+			changed, runSteps(after), runSteps(got))
+	}
+	got = delivered(t, after, pushed(p3), pushed(p4))
+	if got.Run != nil || JudgementChanged(want, got) || !sameSettled(want.SettledHeads, got.SettledHeads) {
+		t.Fatalf("pushes last: %+v, run open %t; pushes first: %+v", judgementOf(got), got.Run != nil, judgementOf(want))
+	}
+}
+
+func TestARedeliveryWhoseCopyTheBoundCutIsAStepOfItsOwn(t *testing.T) {
+	red := record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
+		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
+	c := reports("h1", 2, []record.AttemptRun{ran("ci", 5)}, "ci")
+	copied := func(pr record.PullRequest) bool {
+		return pr.Run != nil && slices.ContainsFunc(pr.Run.Steps, func(s record.RunStep) bool {
+			return s.Settlement != nil && sameSettlement(*s.Settlement, record.Settlement(*c.settlement))
+		})
+	}
+	pr := delivered(t, red, arrivesFrom("h0", "h1"), c, arrivesFrom("h1", "w"))
+	if !copied(pr) {
+		t.Fatal("c is no step of the run h1 opened: the case needs it there")
+	}
+	for i, prev := 1, "w"; copied(pr); i++ {
+		if i > 2*maxRunSteps {
+			t.Fatalf("c is still a step after %d heads: the bound never cut it", i)
+		}
+		head := fmt.Sprintf("n%d", i)
+		pr = delivered(t, pr, pushed(record.ClassifiedPush{SHA: head, Before: prev}), arrivesFrom(prev, head))
+		prev = head
+	}
+	if pr.Run == nil {
+		t.Fatal("the run closed when the bound cut c: w no longer waits, and the case needs it to")
+	}
+	steps := runSteps(pr)
+	again, _ := ApplyCheckSettlement(pr, *c.settlement)
+	again = stored(t, again)
+	if !copied(again) || runSteps(again) != steps+1 || JudgementChanged(pr, again) {
+		t.Fatalf("c delivered again once the bound cut its copy: copied %t, %d steps (want %d), judgement changed %t; want a step of its own that changes no judgement",
+			copied(again), runSteps(again), steps+1, JudgementChanged(pr, again))
+	}
+	if once, changed := ApplyCheckSettlement(again, *c.settlement); changed || !reflect.DeepEqual(stored(t, once), again) {
+		t.Fatalf("c delivered once more: changed %t, %d steps, want nothing changed from %d", changed, runSteps(once), runSteps(again))
+	}
+}
+
+func runSteps(pr record.PullRequest) int {
+	if pr.Run == nil {
+		return 0
+	}
+	return len(pr.Run.Steps)
+}
+
 func TestOneHeadRecordsItsMoveOnce(t *testing.T) {
 	want := []record.Move{{Before: "h0", SHA: "h1", Pushed: true}}
 	push := record.ClassifiedPush{SHA: "h1", Before: "h0"}
@@ -415,15 +470,6 @@ func TestOneHeadRecordsItsMoveOnce(t *testing.T) {
 	}
 }
 
-// The same two heads pushed again, once the branch moved between them with its push recorded, give
-// the move made again its push: h0..h1, a forced return h1..h0, then h0..h1 pushed again, a red
-// settling at each head. Whichever order GitHub delivers the pushes in, the second arrival of h1 is
-// judged with its chain (arrivalPushes), so no head run stays open and the judgement is the one the
-// pushes arriving first give. A push GitHub never delivers leaves the run open, as any lost push
-// does. Until h1 arrives again the push made again looks like the first push delivered twice, so
-// it is no code on its way from h0; and a push delivered late for a move the record made before its
-// push was recorded is still that move's: the first h0..h1, delivered after the branch returned to
-// h0, is spent as it arrives.
 func TestAMoveMadeAgainTakesItsPushWhicheverArrivesFirst(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -467,12 +513,6 @@ func TestAMoveMadeAgainTakesItsPushWhicheverArrivesFirst(t *testing.T) {
 	}
 }
 
-// A settlement of a head the fence no longer stands at is applied to the fence the pull request
-// remembers for that head (SettlementFor, record.PullRequest.SettledHeads): after a reopen emptied
-// the fence, or a new generation's clear did, an earlier settlement of the head - delivered late,
-// or replayed from a message the intake gave up on, however late - is stale against it and applies
-// nothing, while a later one, and the same runs reported again, apply. The memory holds
-// maxSettledHeads heads: a head pushed out of it fences nothing.
 func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	settlement := func(head string, id, generation int64, failing ...string) SettlementCandidate {
 		return SettlementCandidate{Head: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}}, Generation: generation,
@@ -516,13 +556,6 @@ func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	}
 }
 
-// A settlement that is a step of an open head run replays against what the record remembered of
-// its settled heads at the run's anchor (record.HeadRun.Settled) and what the steps before it
-// settled, never against a later step an earlier replay applied. Here each settlement of h1 is
-// earlier than the next - an older run of ci, then ci alone before lint's run appeared - and the
-// first alone names deploy's failure: the head keeps that failure, and judges as it does with its
-// push first, while the run is open and once the push closes it. A settlement earlier than one the
-// record settled for h1 before the run opened is still stale in the run, and after it closes.
 func TestASettlementStepIsFencedOnlyByWhatWasSettledBeforeIt(t *testing.T) {
 	settlements := []SettlementCandidate{
 		{Head: "h1", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 9}}, Generation: 1, Snapshot: "h1-1", Failing: []string{}, Cancelled: []string{},
@@ -557,8 +590,6 @@ func TestASettlementStepIsFencedOnlyByWhatWasSettledBeforeIt(t *testing.T) {
 			got.Run != nil, got.Snapshot, got.Statuses, want.Snapshot, want.Statuses)
 	}
 
-	// h1 settled as above - ci's run 10, lint's run 3 and deploy's failure - before the branch left
-	// it for h0.
 	returned := start
 	returned.SettledHeads = want.SettledHeads
 	opened := stored(t, AdvancePullRequestHead(returned, Arrival{}, "h1"))
@@ -573,8 +604,6 @@ func TestASettlementStepIsFencedOnlyByWhatWasSettledBeforeIt(t *testing.T) {
 	}
 }
 
-// BenchmarkReplayAtTheBound replays a head run of maxRunSteps steps - heads and settlements of ten
-// check runs alternating, every head waiting for its push - which is the most a push replays.
 func BenchmarkReplayAtTheBound(b *testing.B) {
 	pr := record.PullRequest{HeadSHA: sha(0), CheckedHead: sha(0), Failing: []string{"check-0"}, CheckRuns: tenChecks(0)}
 	for i := 1; pr.Run == nil || len(pr.Run.Steps) < maxRunSteps; i++ {

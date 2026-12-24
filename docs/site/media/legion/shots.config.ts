@@ -1,91 +1,35 @@
-// The Legion section's screenshots: one example issue's journey through Legion, as Dispatch shows
-// it, written to `docs/site/public/media/legion/<id>.png` and embedded as
-// `![<alt>](/legion/media/legion/<id>.png)`. The seed files the walkthrough's two example issues and
-// hands the first to Legion; each shot's `prepare` then makes the next move the Legion daemon, its
-// agents or the human makes (`journey.ts`), so the shots follow the issue in order, then the
-// controller's daily report, which takes the project's next key.
 import type { Page } from "@playwright/test";
 
-import { dispatchApi, expect } from "../harness";
+import { expect } from "../harness";
 import type { ShotSet } from "../shot-runner";
 import {
   accept,
   admit,
   answerDecision,
   approve,
-  closeAtMerge,
+  closeOnChecks,
   DELIVERY_DATE,
+  enterVerifying,
   file,
   handOver,
   linkPullRequest,
+  markRequirements,
   PHASE_STATUSES,
   postDailyReport,
   requestSpecApproval,
   SAVED_CART,
   seedProject,
   setStatus,
+  statusOf,
   type Tracked,
   writeDesign,
 } from "./journey";
 
 interface LegionJourney extends Tracked {
-  /** The approval ask the architect opens, once it has. */
   approval?: string;
-  /** The project's daily report issue, once the controller has posted to it. */
   report?: string;
 }
 
-/** The requirements each example issue's spec marks, in the words of its own subject. A spec
- *  states them before its acceptance criteria, which check them. They are written here rather
- *  than into `journey.ts`'s examples, which the committed walkthrough video was recorded from.
- *  The Spec tab lists a spec's requirements under the document
- *  (`web/src/features/issue/SpecRequirements.tsx`), so the shots of this issue's spec would
- *  otherwise photograph an empty panel. Each requirement is flagged `has no check`: the example
- *  issues carry no Verification document, and the issue page's documentation describes that
- *  flag. */
-const SAVED_CART_REQUIREMENTS = `## Requirements
-
-:::requirement{#r1}
-A signed-in shopper saves the cart they are building, and the saved cart holds every line of it and its quantity.
-:::
-
-:::requirement{#r2}
-A saved cart belongs to the shopper's account rather than to the device that saved it, so any device they sign in on opens it.
-:::
-
-:::requirement{#r3}
-A saved cart nobody has touched for 30 days is removed, and the shopper is told a week before it goes.
-:::
-`;
-
-const DELIVERY_DATE_REQUIREMENTS = `## Requirements
-
-:::requirement{#r1}
-Checkout shows a delivery date beside every shipping option, before the shopper pays.
-:::
-
-:::requirement{#r2}
-Each date is the one that shipping option would deliver on, so a shopper who picks another option sees that option's date.
-:::
-`;
-
-/** The human who filed the issue states its requirements, above the acceptance criteria that
- *  check them, and the seed waits for the Spec tab's list to hold them: it is read out of the
- *  block index that the accepted write fills. */
-async function markRequirements(issue: Tracked, markdown: string, count: number): Promise<void> {
-  const api = await dispatchApi();
-  await api.editArtifact(issue.spec, {
-    ops: [{ before: "heading:Acceptance criteria", markdown, op: "insert" }],
-    summary: "Mark the requirements",
-  });
-  await expect
-    .poll(async () => (await api.getIssueCoverage(issue.key)).requirements?.length ?? 0)
-    .toBe(count);
-}
-
-/** Files both of the walkthrough's issues, with the requirements each one's spec marks, so the
- *  daily report issue the controller creates takes a key no video shows, and hands the first one
- *  over. */
 async function seed(): Promise<LegionJourney> {
   await seedProject(["SHOP-1"]);
   const issue = await file(SAVED_CART);
@@ -93,28 +37,20 @@ async function seed(): Promise<LegionJourney> {
   if (issue.key !== "SHOP-1" || next.key !== "SHOP-2") {
     throw new Error(`legion shots: the seed made ${issue.key} and ${next.key}`);
   }
-  await markRequirements(issue, SAVED_CART_REQUIREMENTS, 3);
-  await markRequirements(next, DELIVERY_DATE_REQUIREMENTS, 2);
+  await markRequirements(issue, SAVED_CART);
+  await markRequirements(next, DELIVERY_DATE);
   await handOver(issue);
   return { ...issue };
 }
 
 const conversation = (journey: LegionJourney) => `/issues/${journey.key}/conversation`;
-/** The issue's event history: what the Conversation leaves out now that it lists conversations. */
 const activity = (journey: LegionJourney) => `/issues/${journey.key}/activity`;
 const turns = (page: Page) => page.getByRole("list", { name: "Conversation turns" });
-/** Waits for the issue's own title in the header. An `h1` on an issue page is not the title alone:
- *  the shell shows a loading skeleton `h1` before the issue arrives, and a rendered document whose
- *  text opens on a top-level heading puts that heading on the page as a second one. Naming the
- *  title and scoping to the header picks the heading the page is identified by, and waits for its
- *  text rather than for whichever `h1` renders first. */
 async function titled(page: Page, title: string): Promise<void> {
   await expect(
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title })
   ).toBeVisible();
 }
-/** The Conversation opens scrolled to what is new since the viewer's last read; this brings the
- *  issue's header, with its status, back to the top of the screen above the newest turns. */
 async function headerOnTop(page: Page): Promise<void> {
   await page.getByTestId("issue-header").evaluate((header) => header.scrollIntoView());
   await expect(page.getByTestId("issue-header")).toBeInViewport({ ratio: 1 });
@@ -134,7 +70,6 @@ async function pullRequestInDetails(page: Page): Promise<void> {
 const legion: ShotSet<LegionJourney> = {
   set: "legion",
   seed,
-  // The issues have no comment threads on their specs, so the margin says so.
   allowEmpty: ["Margin review empty state"],
   shots: [
     {
@@ -170,7 +105,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "decision-block",
-      alt: "The spec's design with an open decision block: the architect's question, its recommendation, and two options to answer.",
+      alt: "The spec's design with an open ask block: the architect's question, its recommendation, and two options to answer.",
       route: (journey) => `/issues/${journey.key}/spec`,
       viewport: "desktop",
       theme: "light",
@@ -189,8 +124,6 @@ const legion: ShotSet<LegionJourney> = {
     {
       id: "spec-approval",
       alt: "The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.",
-      // The column shows the selected question, and an approval request has no card in the
-      // list: `?item=` selects its row (`buildInboxPath`), as a link to it would.
       route: (journey) => {
         if (journey.approval === undefined) throw new Error("the spec approval was not requested");
         return `/?item=${journey.approval}`;
@@ -250,14 +183,17 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "signed-off",
-      alt: "The issue closed as Done at the merge, with the architect's acceptance on it.",
+      alt: "The issue closed as Done, with the architect's acceptance on it.",
       route: conversation,
       viewport: "desktop",
       theme: "light",
-      prepare: (journey) => closeAtMerge(journey),
+      prepare: async (journey) => {
+        await enterVerifying(journey);
+        await closeOnChecks(journey);
+      },
       ready: async (page) => {
         await expect(turns(page)).toContainText("Signed off.");
-        await expect(page.getByRole("combobox", { name: "Status" })).toHaveValue("done");
+        await expect(statusOf(page)).toHaveAttribute("data-issue-status", "done");
       },
       steps: headerOnTop,
     },
@@ -272,7 +208,7 @@ const legion: ShotSet<LegionJourney> = {
       },
       ready: async (page) => {
         await titled(page, "Legion daily report");
-        await expect(page.getByRole("combobox", { name: "Status" })).toHaveValue("icebox");
+        await expect(statusOf(page)).toHaveAttribute("data-issue-status", "icebox");
         await expect(turns(page)).toContainText("Finished:");
       },
     },

@@ -1,7 +1,20 @@
 ---
 title: Delivery timeline intake and reconcile
-parent: dispatch-server
-depends_on: [contracts, envoy-listener, dispatch-auth, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
-paths: [packages/envoy/internal/dispatch/delivery]
+parent: dispatch-deploys
+depends_on: [contracts, envoy, clock, envoy-listener, envoy-ci-evidence, daemon-api, dispatch-architecture, dispatch-checks, dispatch-github, dispatch-duty, dispatch-events, dispatch-graph, dispatch-issues, dispatch-legion, dispatch-model, dispatch-platform, dispatch-refs, dispatch-store, dispatch-text]
+paths:
+  - packages/envoy/cmd/merge-window
+  - packages/envoy/cmd/merge-groups
+  - packages/envoy/internal/dispatch/cievents
+  - packages/envoy/internal/dispatch/lanerepair
+  - packages/envoy/internal/dispatch/delivery
+  - packages/envoy/internal/dispatch/mergewindow
+  - packages/envoy/internal/dispatch/mergebot
+  - packages/envoy/internal/dispatch/prclose
+  - packages/envoy/mergegroupcancel
+  - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/delivery_conditions.go
+  - packages/envoy/internal/contracts/github_authority_event.go
+  - packages/envoy/internal/contracts/github_authority_event_test.go
+  - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go
 ---
-The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways. The intakes consume GitHub notifications from NATS on durable consumers (one binder per durable, the other process standing by): `Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run; `StopDelivering` hands its queued messages back to NATS for the next holder. `Intake` also hands each push of a branch to the architecture importer, while delivery settings are saved (it runs only then) and as no delivery fact, so a component source is imported when its branch moves; it reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`). Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156). The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows. It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).

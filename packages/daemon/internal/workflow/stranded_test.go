@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,25 +19,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots and the queued supervise rows Stranded
-// reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
+	runs          []record.Run
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
 	roleRunCalls  int
 	roleRunsCalls int
 }
 
-func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) { return s.issues, nil }
+func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
+	issues := make([]record.Issue, len(s.issues))
+	for i, issue := range s.issues {
+		if issue.Running == nil {
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, false, nil)
+		}
+		issues[i] = issue
+	}
+	return issues, nil
+}
+
+func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, string) (record.RunningStep, bool, error) {
+	return record.RunningStep{}, false, nil
+}
+
+func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs, nil
+}
+
+func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.OpenRuns(ctx, tx, issues)
+}
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
 
-// TreeLifecycles reports a lifecycle open under the workflow for each tree the fixture gave a
-// slot: a slot now counts one issue at work, and it is the lifecycle that says a tree runs
-// (record.TreeLive), so the fixture's slots stand for the trees this store has open.
 func (s *strandedStore) TreeLifecycles(_ context.Context, _ pgx.Tx, _ string, trees []string) (map[string]treelifecycle.Lifecycle, error) {
 	open := make(map[string]treelifecycle.Lifecycle, len(trees))
 	for _, slot := range s.slots {
@@ -47,8 +65,6 @@ func (s *strandedStore) TreeLifecycles(_ context.Context, _ pgx.Tx, _ string, tr
 	return open, nil
 }
 
-// Gates and OwedStarts answer nothing: Stranded reads the live trees of the line facts and no
-// other part of them.
 func (s *strandedStore) Gates(context.Context, pgx.Tx, []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
 	return map[string]map[record.DesignStep]record.DesignGate{}, nil
 }
@@ -57,7 +73,6 @@ func (s *strandedStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.Ow
 	return nil, nil
 }
 
-// slotsOf is one admission slot for each of keys.
 func slotsOf(keys ...string) []record.Slot {
 	slots := make([]record.Slot, len(keys))
 	for i, key := range keys {
@@ -66,7 +81,7 @@ func slotsOf(keys ...string) []record.Slot {
 	return slots
 }
 
-func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ string, _ claim.Role, _ uint64) (record.RoleRun, error) {
+func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ record.Issue, _ claim.Role) (record.RoleRun, error) {
 	s.roleRunCalls++
 	return s.roleRun(token), nil
 }
@@ -75,7 +90,7 @@ func (s *strandedStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []record.Role
 	s.roleRunsCalls++
 	runs := make(map[claim.Token]record.RoleRun, len(keys))
 	for _, key := range keys {
-		runs[key.Token] = s.roleRun(key.Token)
+		runs[key.Token()] = s.roleRun(key.Token())
 	}
 	return runs, nil
 }
@@ -105,15 +120,8 @@ func strandedIssue(key, tree string, p phase.Phase) record.Issue {
 	return issue
 }
 
-// strandedNow is the moment every Stranded test judges a released claim's wake at. It is far
-// past the rule's bound, so a test that hands Stranded no resume records sees the same answer it
-// saw before R6.
 var strandedNow = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-// INFRA-945 R6: a released claim is the one claim Stranded judges on its pod's wakes. Nothing
-// woke it, so it waits for a delivery as a released pod is meant to and is not stranded; a wake
-// that ran out of StrandedReleaseWake with no turn of the woken role is the pod that never came
-// back, and nothing else will take that wake again.
 func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *testing.T) {
 	t.Parallel()
 	issues := []record.Issue{
@@ -133,8 +141,6 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	stuck := released("LEGION-3", "LEGION-3", claim.RoleReviewer)
 	marked := released("LEGION-4", "LEGION-4", claim.RolePlanner)
 	back := released("LEGION-5", "LEGION-5", claim.RoleMerger)
-	// A released architect is held to the same one fact: its tree's admission would start it, but
-	// the wake its pod was taken for is the thing that did not land.
 	architect := released("LEGION-3", "LEGION-3", claim.RoleArchitect)
 	claims := []supervise.Claim{never, fresh, stuck, marked, back, architect}
 	stored := map[claim.Token]supervise.Claim{}
@@ -145,13 +151,10 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 		slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5")}
 
 	resumes := []ReleasedWake{
-		// Woken a minute ago: the replacement pod is still being built.
-		{Issue: "LEGION-2", Role: string(claim.RoleTester), ClockAt: strandedNow.Add(-time.Minute)},
-		// Woken well past the bound with no turn, for both roles of LEGION-3's pod.
-		{Issue: "LEGION-3", Role: string(claim.RoleReviewer), ClockAt: strandedNow.Add(-30 * time.Minute)},
-		{Issue: "LEGION-3", Role: string(claim.RoleArchitect), ClockAt: strandedNow.Add(-30 * time.Minute)},
-		// The same fact already recorded by the stuck pass, whatever the wake's age reads as now.
-		{Issue: "LEGION-4", Role: string(claim.RolePlanner), ClockAt: strandedNow, Stuck: true},
+		{Claim: fresh.Token, ClockAt: strandedNow.Add(-time.Minute)},
+		{Claim: stuck.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: architect.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: marked.Token, ClockAt: strandedNow, Stuck: true},
 	}
 
 	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, resumes, strandedNow)
@@ -163,9 +166,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
 	}
 
-	// A wake exactly at the bound has not run out of it.
-	atTheBound := []ReleasedWake{{Issue: "LEGION-1", Role: string(claim.RoleImplementer),
-		ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
+	atTheBound := []ReleasedWake{{Claim: never.Token, ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
 	got, err = Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{never}, atTheBound, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded at the bound: %v", err)
@@ -175,27 +176,114 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 }
 
-// Each claim nothing will wake is named, and every claim something will still wake, or that
-// waits correctly, is not. A retired claim is read by the same questions as a failed one
-// (INFRA-1480): it owns the phase its issue's worker works, or it is its running tree's
-// architect, and no start that would relaunch it is queued. The start executor retries a retired
-// claim, so a queued start of that phase takes it out of the report, and a tree that does not run
-// strands nothing of its own.
+func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
+	issue.Running = []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: claim.RoleTester, Phase: phase.Testing}}
+	keyedToken, err := claim.NewToken("legion", "LEGION-1", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleTester, supervise.StateFailed)
+	keyed := own
+	keyed.Token = keyedToken
+	s := &strandedStore{
+		issues: []record.Issue{issue},
+		slots:  slotsOf("LEGION-1"),
+		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
+		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
+	}
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	if tokens := tokensOf(got); !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
+		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
+	}
+}
+
+func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	own := strandedClaim(t, root.Key, root.Key, claim.RoleImplementer, supervise.StateFailed)
+	implA, implB := own, own
+	implA.Token, implB.Token = agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")
+	runs := seedTwoImplementerTasks(t, pool, root, implA.Token, implB.Token, "", "")
+	issue := issueRecord(t, pool, root.Key)
+	if issue == nil || len(issue.Running) != 2 {
+		t.Fatalf("the stored issue = %+v, want both tasks' running steps", issue)
+	}
+	s := &strandedStore{
+		issues: []record.Issue{*issue},
+		slots:  slotsOf(root.Key),
+		runs:   runs,
+		claims: map[claim.Token]supervise.Claim{own.Token: own, implA.Token: implA, implB.Token: implB},
+	}
+	for _, tc := range []struct {
+		worker supervise.Claim
+		task   string
+		place  int
+	}{
+		{implA, "a", 1},
+		{implB, "b", 2},
+	} {
+		step, works, err := strandedStep(t.Context(), nil, s, *issue, tc.worker, runs, map[string]stoppedStep{})
+		if err != nil || !works || step.Task != tc.task || step.Place != stepPlace(tc.place) {
+			t.Fatalf("the stranded step of %s = %+v, works %t (%v), want task %s's step %d",
+				tc.worker.Token, step, works, err, tc.task, tc.place)
+		}
+	}
+	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	if tokens, want := tokensOf(got), []claim.Token{implA.Token, implB.Token}; !reflect.DeepEqual(tokens, want) {
+		t.Fatalf("stranded = %v, want each task's failed implementer once and no role-own claim %s: %v", tokens, own.Token, want)
+	}
+}
+
+func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
+	t.Helper()
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	return []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: entryB}, stepClock.Add(time.Minute), true),
+	}
+}
+
+func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token) []record.Run {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := strandedIssue(key, key, phase.Testing)
+	issue.Generation = generation
+	seedIssue(t, pool, issue)
+	seedStepRun(t, pool, key, generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, token)
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		runs, err = record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		return err
+	})
+	if len(runs) != 1 || runs[0].Claim != token || runs[0].Role != claim.RoleTester {
+		t.Fatalf("the open runs of %s = %+v, want the tester's run under %s", key, runs, token)
+	}
+	return runs
+}
+
 func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(time.Hour)
 	held := strandedIssue("LEGION-3", "LEGION-3", phase.Held)
 	held.Hold = &record.Hold{From: phase.Reviewing}
-	// The hold of a retired worker's issue: its reviewer retired, which held the issue from
-	// reviewing, and workingPhase still gives that phase, the one whose start relaunches it.
 	retiredHeld := strandedIssue("LEGION-14", "LEGION-14", phase.Held)
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
 	lingering := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
 	lingering.LingerUntil = &until
-	// A lingering root re-admitted while every slot is taken: readmit has cleared its linger and
-	// recorded a new generation waiting for a slot, and the architect the linger suspended stays
-	// suspended with no start queued. Admission starts it once a slot frees; resumed now, it would
-	// run outside the cap.
 	waiting := strandedIssue("LEGION-10", "LEGION-10", phase.Admitted)
 	waiting.Generation, waiting.Status, waiting.HandedOver = 3, "todo", true
 	issues := []record.Issue{
@@ -222,43 +310,26 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	retro := strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleImplementer, supervise.StateSuspended)
 	failedReviewer := strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleReviewer, supervise.StateFailed)
 	failedArchitect := strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleArchitect, supervise.StateFailed)
-	// A notice to a suspended tree architect waits for it, and nothing in the daemon resumes it.
 	suspendedArchitect := strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended)
-	// The failed tester's start for testing is queued, and its retry relaunches it.
 	startQueued := strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleTester, supervise.StateFailed)
 	startQueued.LastStartRow = 10
-	// The architect the daemon suspended has its admission start queued, which names no phase and
-	// resumes it by rule.
 	architectStartQueued := strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleArchitect, supervise.StateSuspended)
 	architectStartQueued.SuspendedBy = supervise.SuspendedByDaemon
-	// The failed merger's start is queued, but a suspend written after it still acts and undoes it.
 	startUndone := strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleMerger, supervise.StateFailed)
 	startUndone.LastStartRow = 10
-	// An operator's suspension holds until the operator resumes the claim: a start queued for it
-	// waits (supervise's RuleHolds), so it wakes neither the architect nor the tester.
 	operatorArchitect := strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleArchitect, supervise.StateSuspended)
 	operatorArchitect.SuspendedBy = supervise.SuspendedByOperator
 	operatorTester := strandedClaim(t, "LEGION-11", "LEGION-11", claim.RoleTester, supervise.StateSuspended)
 	operatorTester.SuspendedBy = supervise.SuspendedByOperator
-	// A retired worker of the phase its issue stands in: its session is kept and the start
-	// executor would retry it, but no rule queues that start.
 	retiredWorker := strandedClaim(t, "LEGION-13", "LEGION-13", claim.RoleTester, supervise.StateRetired)
-	// A retired worker whose issue a hold took from its phase: workingPhase gives reviewing, so
-	// the claim is named until its architect's retry_or_escalate queues that phase's start.
 	retiredHeldWorker := strandedClaim(t, "LEGION-14", "LEGION-14", claim.RoleReviewer, supervise.StateRetired)
-	// The retired implementer's start for implementing is queued, and that start retries it.
 	retiredStartQueued := strandedClaim(t, "LEGION-15", "LEGION-15", claim.RoleImplementer, supervise.StateRetired)
-	// A tree architect a close retired while its tree runs again: only its tree's admission
-	// starts it, and no admission start is queued.
 	retiredArchitect := strandedClaim(t, "LEGION-17", "LEGION-17", claim.RoleArchitect, supervise.StateRetired)
 	claims := []supervise.Claim{
 		failedArchitect,
 		implementer,
-		// A finished phase's worker is started again only when its phase comes.
 		strandedClaim(t, "LEGION-1", "LEGION-1", claim.RolePlanner, supervise.StateSuspended),
 		suspendedArchitect,
-		// A failed sub-architect the operator started, and one on a child in accepting, where
-		// phase.RoleFor gives the tree's architect, not the sub-architect.
 		strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-1", "LEGION-12", claim.RoleArchitect, supervise.StateFailed),
 		retro,
@@ -272,17 +343,12 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		retiredHeldWorker,
 		retiredStartQueued,
 		retiredArchitect,
-		// A tree that lingers holds its members, and its re-admission starts them again.
 		strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-7", "LEGION-8", claim.RoleImplementer, supervise.StateSuspended),
-		// A retired member of that lingering tree: a tree that does not run strands nothing.
 		strandedClaim(t, "LEGION-7", "LEGION-16", claim.RoleImplementer, supervise.StateRetired),
-		// An issue whose tree root is not recorded, and an issue not recorded at all.
 		strandedClaim(t, "LEGION-404", "LEGION-9", claim.RolePlanner, supervise.StateSuspended),
 		strandedClaim(t, "S2-1", "S2-1", claim.RoleImplementer, supervise.StateSuspended),
-		// A worker of its issue's phase that runs, or is launching, is not stranded.
 		strandedClaim(t, "LEGION-6", "LEGION-6", claim.RolePlanner, supervise.StateIdle),
-		// The architect of a root waiting for a slot.
 		strandedClaim(t, "LEGION-10", "LEGION-10", claim.RoleArchitect, supervise.StateSuspended),
 	}
 	stored := map[claim.Token]supervise.Claim{}
@@ -319,18 +385,6 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 }
 
-// A phase worker the daemon or its own exit suspended is not stranded: the daemon resumes it by rule,
-// at boot (DaemonBooted) and at its phase's next start. One an operator suspended is: only the
-// operator's resume runs it again, a start queued for it included. One whose suspension predates
-// migration 0038 (unknown) is stranded while no start is queued for it, since the boot resumes no
-// such claim; a start queued for it resumes it, as on main. A tree architect is stranded whoever
-// suspended it, since no rule resumes an architect.
-//
-// A retired worker is stranded whatever its row's suspendedBy says (INFRA-1480): the rule that
-// leaves out a worker the daemon or its own exit suspended reads the suspended state itself, and
-// nothing resumes a retired claim. The one a release suspended and a close then retired keeps
-// `suspendedBy: released` on its row, so the report both names it and names its move as the
-// workflow start it needs, never as a pod still coming back from a wake.
 func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	t.Parallel()
 	issues := []record.Issue{
@@ -351,10 +405,11 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	unknownWorker := by(strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleReviewer, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	exitWorker := by(strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleMerger, supervise.StateSuspended), supervise.SuspendedByExit)
 	daemonArchitect := by(strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByDaemon)
+	exitArchitect := by(strandedClaim(t, "LEGION-2", "LEGION-2", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByExit)
 	unknownStarted := by(strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	releasedThenRetired := by(strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateRetired), supervise.SuspendedByReleased)
 	daemonRetired := by(strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleMerger, supervise.StateRetired), supervise.SuspendedByDaemon)
-	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted,
+	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, exitArchitect, unknownStarted,
 		releasedThenRetired, daemonRetired}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
@@ -370,14 +425,11 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		t.Fatalf("Stranded: %v", err)
 	}
 
-	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
+	want := []supervise.Claim{daemonArchitect, exitArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
 	}
 
-	// The move the state states for the released claim a close then retired: the operator claim
-	// list still names it released, and the report must answer the workflow start that relaunches
-	// it rather than the released claim's "the pod never came back".
 	suspenders := api.SuspendersOfOperatorClaims([]api.OperatorClaim{{
 		Token: releasedThenRetired.Token, Issue: releasedThenRetired.Issue, Role: releasedThenRetired.Role,
 		State: string(releasedThenRetired.State), SuspendedBy: string(supervise.SuspendedByReleased),
@@ -403,8 +455,14 @@ func names(claims []supervise.Claim) []string {
 	return out
 }
 
-// A large fleet has hundreds of suspended claims after an operator action. Stranded reads their
-// queued starts in bounded batches rather than issuing one outbox and one claims query per role.
+func tokensOf(claims []supervise.Claim) []claim.Token {
+	var tokens []claim.Token
+	for _, c := range claims {
+		tokens = append(tokens, c.Token)
+	}
+	return tokens
+}
+
 func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 	t.Parallel()
 	const claimsCount = 401

@@ -1,0 +1,80 @@
+{
+  "properties": {
+    "depends_on": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "done": {
+      "type": "integer"
+    },
+    "external": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "own_done": {
+      "type": "integer"
+    },
+    "own_total": {
+      "type": "integer"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "paths": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "prose": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "source",
+    "title",
+    "parent",
+    "depends_on",
+    "paths",
+    "external",
+    "prose",
+    "done",
+    "total",
+    "own_done",
+    "own_total",
+    "issues"
+  ],
+  "type": "object"
+}

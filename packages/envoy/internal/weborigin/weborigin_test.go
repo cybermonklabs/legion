@@ -1,6 +1,7 @@
 package weborigin_test
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -9,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
-// Every origin Parse takes is returned as the string a browser sends in Origin for it, which is
-// what Dispatch compares a request's Origin with: the same string, a trailing slash trimmed.
 func TestParseTakesAnOriginWrittenAsABrowserWritesIt(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://dispatch-outside.example.com":                "https://dispatch-outside.example.com",
@@ -23,11 +22,9 @@ func TestParseTakesAnOriginWrittenAsABrowserWritesIt(t *testing.T) {
 		"https://1outside.example.com":                        "https://1outside.example.com",
 		"https://" + strings.Repeat("a", 63) + ".example.com": "https://" + strings.Repeat("a", 63) + ".example.com",
 		"https://single":                                      "https://single",
-		// An xn-- label the IDNA lookup profile decodes and encodes back to itself passes the
-		// reserved-form rule (ReservedLabel), an emoji label among them.
-		"https://xn--bcher-kva.example.com": "https://xn--bcher-kva.example.com",
-		"https://xn--p1ai.example.com":      "https://xn--p1ai.example.com",
-		"https://xn--ls8h.example.com":      "https://xn--ls8h.example.com",
+		"https://xn--bcher-kva.example.com":                   "https://xn--bcher-kva.example.com",
+		"https://xn--p1ai.example.com":                        "https://xn--p1ai.example.com",
+		"https://xn--ls8h.example.com":                        "https://xn--ls8h.example.com",
 	} {
 		t.Run(raw, func(t *testing.T) {
 			u, err := weborigin.Parse(raw)
@@ -37,12 +34,6 @@ func TestParseTakesAnOriginWrittenAsABrowserWritesIt(t *testing.T) {
 	}
 }
 
-// Every string that is not an origin, that a browser writes otherwise, or that no browser opens
-// is refused with the reason, never rewritten: a deployment registers the string it set with its
-// OAuth provider, so a rewrite would render one string and register another. The refusal before
-// the URL is known to carry no user or query echoes nothing, since either could hold a
-// credential. The browser column is WHATWG URL's origin serialization, as Node's
-// new URL(v).origin prints it.
 func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 	const notOrigin = "must be an absolute http or https URL with no path, user, query or fragment, as an origin is (not echoed)"
 	reserved := func(label string) string {
@@ -76,8 +67,6 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 		{"https://dispatch-outside..example.com", notLabel("")},
 		{"https://dispatch-outside.example.com.", notLabel("")},
 		{"https://" + strings.Repeat("a", 64) + ".example.com", notLabel(strings.Repeat("a", 64))},
-		// An IPv6 literal is no host Parse takes: Hostname drops its brackets, and ":" is in no
-		// DNS label.
 		{"https://[::1]", notLabel("::1")},
 		{"https://-outside.example.com", notLabel("-outside")},
 		{"https://outside-.example.com", notLabel("outside-")},
@@ -85,9 +74,7 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 		{"https://outside.ab--cd.com", reserved("ab--cd")},
 		{"https://xn--a.example.com", fakeALabel("xn--a")},
 		{"https://xn--1ug.example.com", fakeALabel("xn--1ug")},
-		// "xn--" ends in a hyphen, so the DNS label rule refuses it before the reserved-label one.
 		{"https://xn--.example.com", notLabel("xn--")},
-		// The review's table: each of these resolved and rendered as written at 5cbf7456a0.
 		{"https://dispatch-outside.example.com:443", notCanonical("https://dispatch-outside.example.com")},
 		{"https://outside.test:443", notCanonical("https://outside.test")},
 		{"http://dispatch-outside.example.com:80", notCanonical("http://dispatch-outside.example.com")},
@@ -113,9 +100,6 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 	}
 }
 
-// NumericLabel reads a label as the WHATWG URL parser's IPv4 reading does: decimal, or 0x and hex
-// digits, 0x alone being 0. It reads a label in lower case, as Parse and rulehost hand it one, so
-// an upper-case 0X or hex digit is no number to it.
 func TestNumericLabelIsANumberTheWHATWGParserReads(t *testing.T) {
 	for label, want := range map[string]bool{
 		"0": true, "123": true, "093": true, "0x": true, "0x1f": true, "0x5db8d822": true,
@@ -126,10 +110,6 @@ func TestNumericLabelIsANumberTheWHATWGParserReads(t *testing.T) {
 	}
 }
 
-// GoogleRedirectHost takes a host under a top-level domain in the public suffix list's ICANN
-// section: ones the list carries only as a "*.<tld>" rule (np, ck, as er, fk, jm, kh, mm and pg
-// are), an internationalised one (xn--p1ai), and one under a private-section suffix (ts.net),
-// which the top-level domain decides and not that suffix.
 func TestGoogleRedirectHostTakesAHostUnderAPublicSuffix(t *testing.T) {
 	for _, host := range []string{
 		"dispatch-outside.example.com",
@@ -145,9 +125,6 @@ func TestGoogleRedirectHostTakesAHostUnderAPublicSuffix(t *testing.T) {
 	}
 }
 
-// GoogleRedirectHost refuses each host Google refuses in an OAuth redirect URI, with the reason and
-// no setting named: an IP address, a single label, and a top-level domain off the public suffix
-// list's ICANN section, the special-use and private-use names among them.
 func TestGoogleRedirectHostRefusesWhatGoogleRefuses(t *testing.T) {
 	ip := func(host string) string {
 		return "host " + host + " is an IP address, which Google refuses as the host of an OAuth redirect URI, so browser sign-in at it could not complete: name the origin by a DNS name"
@@ -172,5 +149,41 @@ func TestGoogleRedirectHostRefusesWhatGoogleRefuses(t *testing.T) {
 		t.Run(row.host, func(t *testing.T) {
 			require.EqualError(t, weborigin.GoogleRedirectHost(row.host), row.want)
 		})
+	}
+}
+
+func TestSameHostComparesNameAndPortAndSameHostNameTheNameAlone(t *testing.T) {
+	for _, row := range []struct {
+		a, b               string
+		sameHost, sameName bool
+	}{
+		{"https://b.example.test", "https://b.example.test", true, true},
+		{"https://b.example.test", "https://B.Example.Test.", true, true},
+		{"https://b.example.test", "https://b.example.test:443", true, true},
+		{"https://b.example.test", "https://b.example.test:0443", true, true},
+		{"https://b.example.test", "http://b.example.test", true, true},
+		{"http://b.example.test", "http://b.example.test:80", true, true},
+		{"https://b.example.test", "https://b.example.test:8443", false, true},
+		{"https://b.example.test", "http://b.example.test:8080", false, true},
+		{"https://b.example.test", "http://b.example.test:443", true, true},
+		{"http://b.example.test:8080", "https://b.example.test:8080", true, true},
+		{"https://[::1]", "https://[::1]:443", true, true},
+		{"https://b.example.test", "https://other.example.test", false, false},
+		{"https://b.example.test", "https://b.example.test.other.example.test", false, false},
+	} {
+		t.Run(row.a+" and "+row.b, func(t *testing.T) {
+			a, err := url.Parse(row.a)
+			require.NoError(t, err)
+			b, err := url.Parse(row.b)
+			require.NoError(t, err)
+			require.Equal(t, row.sameHost, weborigin.SameHost(a, b), "SameHost")
+			require.Equal(t, row.sameHost, weborigin.SameHost(b, a), "SameHost, the other way round")
+			require.Equal(t, row.sameName, weborigin.SameHostName(a, b), "SameHostName")
+			require.Equal(t, row.sameName, weborigin.SameHostName(b, a), "SameHostName, the other way round")
+		})
+	}
+	origin := &url.URL{Scheme: "https", Host: "b.example.test"}
+	for host, names := range map[string]bool{"b.example.test": true, "B.EXAMPLE.TEST.": true, "b.example.test:443": true, "b.example.test:8443": false} {
+		require.Equal(t, names, weborigin.SameHost(origin, &url.URL{Scheme: origin.Scheme, Host: host}), "Host %s", host)
 	}
 }

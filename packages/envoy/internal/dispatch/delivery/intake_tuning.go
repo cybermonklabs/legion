@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -8,81 +9,97 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// intakeTuning is what one intake times its work by, the logger it writes its lines to, and the
-// steps a test reaches into it at: newIntakeTuning gives production's values, which StartIntakes
-// builds both intakes with. Each intake holds its tuning (heldDurable.tuning) and every delivery
-// it makes holds the same one (intakeDelivery.tuning), so a test that shortens a timer, hooks a
-// step or reads the lines of its own intakes runs beside tests that do not: no test changes a
-// value another test's intake reads. The durations, createDurable and log are read once the
-// intake runs, so a test sets them before it starts its intakes; the waits and hooks a test
-// changes while its intakes run are atomic.
 type intakeTuning struct {
-	// messageTimeout bounds one handler's own work (Intake.deliver) and one job read
-	// (JobIntake.fire): intakeMessageTimeout.
-	messageTimeout time.Duration
-	// maxAckPending is the durable's MaxAckPending: intakeMaxAckPending. Together with
-	// messageTimeout it sets the durable's ack wait (ackWait).
-	maxAckPending int
-	// stopBudget is the one deadline of the intake's stop, counted from the moment Run's context
-	// ends (stopContext): intakeStopBudget.
-	stopBudget time.Duration
-	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
-	headWriteMaxDeliveries uint64
-	// createDurable creates the durable a take-over configured on the notification stream
-	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete.
-	createDurable func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
-	// callWait is how long callNATS waits for a call's answer, in nanoseconds: bus.ConnLockWait.
-	// A test sets it to 0, so the timer is ready at once and a call may outlive the wait, to show
-	// the bookkeeping inside each call completes either way.
-	callWait atomic.Int64
-	// drainWait is how long the stop waits for its subscription's drain once the last handler
-	// returned, in nanoseconds (intakeDelivery.stop): nats.go's DefaultDrainTimeout, the bound
-	// nats.go itself gives a connection's drain (bus connections never set their own), rather than
-	// messageTimeout, which bounds a handler, and the handlers are done by then. All that is left
-	// is nats.go's: the callback handing back what the client had buffered, which never blocks, and
-	// the drain's flush to the server. The stop's context ending cuts it shorter. A test raises it
-	// to keep it from ending the wait and see what else does.
-	drainWait atomic.Int64
-	// stopArmed, when set, runs in the stop once its give-up is armed (intakeDelivery.stop), where
-	// a test waits for the handler the give-up wakes to decide its hand-back. Nil outside tests.
-	stopArmed atomic.Pointer[func()]
-	// beforeRelease, when set, runs as a finalizer finds every hand-back of its delivery settled,
-	// before it releases the hold (heldDurable.finalizeHandBacks), so a test sees that
-	// stopIntakes waits for it. Nil outside tests.
-	beforeRelease atomic.Pointer[func()]
-	// attempted, when set, runs after each of the intake's tries for the hold and the durable
-	// (heldDurable.attempt), so a test waits for the tries it asserts about rather than for a
-	// span of the clock. Nil outside tests.
-	attempted atomic.Pointer[func()]
-	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
-	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
-	// as it is at that moment, which is what those lines went to before, so a program that sets
-	// no logger of its own writes exactly what it wrote. A test sets a logger over a buffer of its
-	// own (captureIntakeLogs) and reads its own intakes' lines without the default's.
-	log *slog.Logger
+	messageTimeout          time.Duration
+	maxAckPending           int
+	ackLanding              time.Duration
+	stopBudget              time.Duration
+	takeDeadline            clock.Deadline
+	shortHolds              bool
+	reportEveryStandby      bool
+	clock                   intakeClock
+	callClock               intakeClock
+	headWriteMaxDeliveries  uint64
+	headWriteRedeliverAfter time.Duration
+	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	fallbackRetry           time.Duration
+	callWait                atomic.Int64
+	drainWait               atomic.Int64
+	stopArmed               atomic.Pointer[func()]
+	beforeRelease           atomic.Pointer[func()]
+	attempted               atomic.Pointer[func(d *heldDurable)]
+	retrying                atomic.Pointer[func(d *heldDurable, wait time.Duration)]
+	checked                 atomic.Pointer[func()]
+	awaitingSettings        atomic.Pointer[func()]
+	settingsWaiting         atomic.Pointer[func(retrying bool)]
+	recordWatchAttached     atomic.Pointer[func()]
+	log                     *slog.Logger
 }
 
-// newIntakeTuning is production's tuning, a new one for each call, logging to the default logger
-// as it is when newIntakeTuning is called.
 func newIntakeTuning() *intakeTuning {
 	tuning := &intakeTuning{
-		messageTimeout:         intakeMessageTimeout,
-		maxAckPending:          intakeMaxAckPending,
-		stopBudget:             intakeStopBudget,
-		headWriteMaxDeliveries: headWriteMaxDeliveries,
-		createDurable:          addDurable,
-		log:                    slog.Default(),
+		messageTimeout:          intakeMessageTimeout,
+		maxAckPending:           intakeMaxAckPending,
+		ackLanding:              intakeAckLanding,
+		stopBudget:              intakeStopBudget,
+		clock:                   clock.Real(),
+		callClock:               clock.Real(),
+		headWriteMaxDeliveries:  headWriteMaxDeliveries,
+		headWriteRedeliverAfter: headWriteRedeliverAfter,
+		createDurable:           addDurable,
+		fallbackRetry:           intakeFallbackRetry,
+		log:                     slog.Default(),
 	}
 	tuning.callWait.Store(int64(bus.ConnLockWait))
 	tuning.drainWait.Store(int64(natsgo.DefaultDrainTimeout))
 	return tuning
 }
 
-// addDurable creates the durable config describes on the notification stream: what a take-over's
-// create sends outside tests (intakeTuning.createDurable).
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	return js.AddConsumer(bus.Stream, config, opts...)
+}
+
+// IntakeOption sets a part of an intake's tuning a caller outside this package may set:
+// StartIntakes and NewHeldDurable take them.
+type IntakeOption func(*intakeTuning)
+
+// WithTakeDeadline ends each try to take the durable, the hold's read and take and the step
+// before a take-over, at deadline in place of production's bounds from the try's start
+// (intakeTuning.takeDeadline). Every process passes it, and only a test process gives it a deadline
+// other than the zero value (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its
+// own waits give up.
+func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
+const ShortTestIntakeRenewal = intakeHoldRenew / 2
+
+// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
+// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
+// The loss margin, statement budgets and ownership checks are unchanged.
+func WithShortTestHolds(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+}
+
+// WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
+func WithTestStandbyReports(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
+	if t.shortHolds {
+		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	}
+	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
+}
+func tunedBy(options []IntakeOption) *intakeTuning {
+	tuning := newIntakeTuning()
+	for _, option := range options {
+		option(tuning)
+	}
+	return tuning
 }

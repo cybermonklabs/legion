@@ -1,10 +1,5 @@
 import { ROLE_TOPIC_PREFIX } from "./subject";
 
-/** A Legion issue key: a Dispatch key (`^[A-Z][A-Z0-9]*-[0-9]+$`, e.g. `LEGION-7`). Owner/repo
- * comes from `DaemonConfig`, never from this key — GitHub issues are never part of Legion's
- * lifecycle (see the T20 design). Not a template-literal union so it stays ergonomic as a plain
- * string through roles/state; every value at runtime matches `ISSUE_KEY_PATTERN`
- * (`legion-state.ts`). */
 export type IssueKey = string;
 
 export const LEGION_ROLES = [
@@ -18,88 +13,52 @@ export const LEGION_ROLES = [
 
 export type LegionRole = (typeof LEGION_ROLES)[number];
 
-/** The design-gate steps a Legion deployment can gate, each naming one document of a root issue
- * a person must approve before the tree's work runs: `decisions` names the issue's decisions
- * document, `criteria` its Verification document, `spec` its primary document.
- *
- * One tuple serves both wire contracts that carry these words — the daemon's own API
- * (`legion-api.ts`) and the list it publishes onto its Dispatch project row
- * (`dispatch-api.ts`) — so a step added here reaches both schemas and every message built from
- * them rather than two lists kept in step by hand. */
-export const GATED_STEPS = ["decisions", "criteria", "spec"] as const;
+export type LegionStepRole = string;
 
-/** The scale of a plan's rating, `planRating`: the whole numbers from 1 (the plan cost the work)
- * to 5 (the plan fit the work). This is its one definition. The plugin's `plan_rating`, the
- * `dispatch_plans` description and `dispatch plans`' printer read these, and `scripts/gen-go.ts`
- * generates them into Go for Dispatch's record of the retro (`envoy/internal/contracts`) and for the
- * daemon's completion route (`github.com/sjawhar/envoy/steprecord`). They are written in this
- * module, which the dispatch command's bundle and the dashboard already load, so both read them
- * without the daemon's API module; `legion-api.ts` re-exports them. */
+export const DESIGN_GATE_STEPS = ["criteria", "spec"] as const;
+
+// kept for one release: contract-read-side
+export const GATED_STEPS = ["decisions", ...DESIGN_GATE_STEPS] as const;
+
 export const LEGION_PLAN_RATING_LEAST = 1;
 export const LEGION_PLAN_RATING_MOST = 5;
 
-/** The most characters the reason of a plan's rating holds, counted as Unicode code points as the
- * daemon and Dispatch count them, generated into Go with the scale: Dispatch's record of the retro
- * takes one to 2,000. */
 export const LEGION_PLAN_REASON_MAX = 2000;
 
 export interface ParsedRoleToken {
   project: string;
   issue: IssueKey;
-  role: LegionRole;
+  role: LegionStepRole;
 }
 
 const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
 const PROJECT_TOKEN = /^[a-z0-9]+$/;
-/** A Dispatch issue key: uppercase project, then a numeric suffix — `IssueKey`'s sole shape. */
 export const DISPATCH_KEY_PATTERN = /^([A-Z][A-Z0-9]*)-([0-9]+)$/;
-const DISPATCH_ROLE_PART =
-  /^([a-z0-9]+)-([0-9]+)-(architect|planner|implementer|tester|reviewer|merger)$/;
+const DISPATCH_ROLE_PART = /^([a-z][a-z0-9]*)-([0-9]+)-(.+)$/;
+export const STEP_ROLE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
-/**
- * The role that works a phase, the TypeScript mirror of the daemon's own table
- * (`packages/daemon/internal/phase/phase.go`, `RoleFor`). A phase no role works —
- * `awaiting_person`, `awaiting_children`, `done`, `held`, `unrecorded` — has none, and so has any
- * value that is not a phase; `admitted` and `accepting` are the architect's, and `retro` is the
- * implementer's second turn on the issue it developed. The one reader here, the phase reminder,
- * runs for a phase worker alone, so the architect's two phases never remind anyone.
- */
-export function roleForPhase(phase: string): LegionRole | undefined {
-  switch (phase) {
-    case "planning":
-      return "planner";
-    case "implementing":
-    case "retro":
-      return "implementer";
-    case "testing":
-      return "tester";
-    case "reviewing":
-      return "reviewer";
-    case "admitted":
-    case "accepting":
-      return "architect";
-    case "merging":
-      return "merger";
-    default:
-      return undefined;
-  }
+const POD_NAMES: readonly string[] = [
+  "launcher",
+  "legion-testpg",
+  "panic",
+  "runtime",
+  "testpg",
+  "workload-identity",
+  "session-writer",
+];
+
+export function isStepRole(role: string): boolean {
+  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE_PATTERN.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {
   return PROJECT_TOKEN.test(project);
 }
 
-/** The one rule that turns the operator-written `project` (`legion.yaml`'s value, `LEGION_ID`,
- * `cybermonklabs/legion`) into the Legion project token every role token, secret file, and
- * `LEGION_PROJECT` carries (`cybermonklabslegion`): lowercased, every non-alphanumeric dropped — the Go
- * daemon's `claim.ProjectToken` too. The TypeScript daemon, `legion controller start`'s
- * operator-side loader and the Go controller's plugin all apply it, so an operator's copied value
- * lands on the daemon's own controller token; a value that sanitizes to nothing is refused naming
- * `field`. */
 export function legionProjectToken(value: string, field: string): string {
   const project = value.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!project) throw new Error(`${field} must include at least one alphanumeric character`);
@@ -112,11 +71,12 @@ export function assertLegionProjectToken(project: string): void {
   }
 }
 
-export function roleToken(project: string, issue: IssueKey, role: LegionRole): string {
+export function roleToken(project: string, issue: IssueKey, role: LegionStepRole): string {
   assertLegionProjectToken(project);
 
   const dispatchMatch = DISPATCH_KEY_PATTERN.exec(issue);
   if (!dispatchMatch) throw new Error(`Invalid IssueKey: ${issue}`);
+  if (!isStepRole(role)) throw new Error(`Invalid Legion role: ${role}`);
   const [, dispatchProject, number] = dispatchMatch;
   return `legion-${project}-${dispatchProject?.toLowerCase()}-${number}-${role}`;
 }
@@ -139,8 +99,6 @@ export function roleTopic(token: string): string {
   return `${ROLE_TOPIC_PREFIX}${token}`;
 }
 
-/** A Dispatch issue key encodes as `<project>-<number>-<role>`; its project component is already
- * `[A-Z][A-Z0-9]*`, so lowercasing it needs no further escaping. */
 export function parseRoleToken(
   project: string,
   token: string
@@ -156,10 +114,18 @@ export function parseRoleToken(
   const dispatchMatch = DISPATCH_ROLE_PART.exec(rest);
   if (!dispatchMatch) return undefined;
   const [, dispatchProject, numberPart, role] = dispatchMatch;
-  if (!dispatchProject || !numberPart || !role || !isLegionRole(role)) return undefined;
+  if (!dispatchProject || !numberPart || !role || !isStepRole(role)) return undefined;
   return {
     project,
     issue: `${dispatchProject.toUpperCase()}-${numberPart}`,
     role,
   };
+}
+
+const SUB_OWNER = "sub-owner";
+
+export function tokenAgent(token: string): string | undefined {
+  const rest = /^legion-[a-z0-9]+-(.+)$/.exec(token)?.[1];
+  const agent = rest === undefined ? undefined : DISPATCH_ROLE_PART.exec(rest)?.[3];
+  return agent !== undefined && agent !== SUB_OWNER && isStepRole(agent) ? agent : undefined;
 }

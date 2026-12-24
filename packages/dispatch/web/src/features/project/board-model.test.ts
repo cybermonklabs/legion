@@ -23,6 +23,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -30,10 +31,13 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     title: "Core work",
     status: "todo",
     priority: null,
+    resolved_priority: overrides.priority ?? null,
+    priority_from: null,
     rank: "U",
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,
@@ -73,8 +77,6 @@ test("groups issues by lifecycle, keeping each column in the list's (rank) order
 });
 
 test("keeps an optimistic reorder in place instead of re-sorting the column by stale rank", () => {
-  // After a drag the moved card still carries its old rank until the server answers; the
-  // column must show it where it was dropped, not snap it back until the refetch.
   const columns = groupIssuesByStatus([
     issue({ key: "CORE-2", rank: "k" }),
     issue({ key: "CORE-1", rank: "U" }),
@@ -107,11 +109,8 @@ const board = [
 ];
 
 test("a drop onto a card in the same column lands on that card's position in either direction", () => {
-  // Down one card: CORE-1 over CORE-2 ends up below CORE-2 (dnd-kit's arrayMove semantics).
   expect(dropTarget(board, "CORE-1", "CORE-2")).toEqual({ status: "todo", insertionIndex: 1 });
-  // Down two cards lands at the bottom.
   expect(dropTarget(board, "CORE-1", "CORE-3")).toEqual({ status: "todo", insertionIndex: 2 });
-  // Up: CORE-3 over CORE-1 lands on top.
   expect(dropTarget(board, "CORE-3", "CORE-1")).toEqual({ status: "todo", insertionIndex: 0 });
 });
 
@@ -124,8 +123,6 @@ test("a drop onto another column's card lands above it; onto the column itself a
     status: "in_progress",
     insertionIndex: 1,
   });
-  // A collapsed Done rail is the `status:done` droppable: the card is appended after the
-  // column's existing cards.
   expect(dropTarget(board, "CORE-4", "status:done")).toEqual({ status: "done", insertionIndex: 1 });
   expect(dropTarget(board, "CORE-4", "status:icebox")).toEqual({
     status: "icebox",
@@ -160,7 +157,6 @@ test("moveIssue places the card optimistically and names the visible neighbours"
   ]);
   expect(across?.input).toEqual({ status: "in_progress", rank: { before: "CORE-4" } });
 
-  // Into an empty column: no neighbours, the server appends at the project's last rank.
   expect(moveIssue(board, "CORE-5", "icebox", 0)?.input).toEqual({
     status: "icebox",
     rank: {},
@@ -173,7 +169,6 @@ test("moveIssue is a no-op when the card would stay where it is", () => {
   expect(moveIssue(board, "CORE-9", "todo", 0)).toBeUndefined();
 });
 
-// Todo holds Alpha < Bravo < Charlie < Delta by rank; the filter hides Bravo.
 const filteredBoard = [
   issue({ key: "CORE-1", status: "todo", rank: "a" }),
   issue({ key: "CORE-2", status: "todo", rank: "b" }),
@@ -184,11 +179,8 @@ const filteredBoard = [
 const hidesBravo = (candidate: IssueSummary) => candidate.key !== "CORE-2";
 
 test("moveIssue under a filter names visible neighbours and keeps hidden issues in the cache", () => {
-  // Visible Todo is [CORE-1, CORE-3, CORE-4]; CORE-4 dropped above CORE-3 is visible index 1.
   const moved = moveIssue(filteredBoard, "CORE-4", "todo", 1, hidesBravo);
-  // The PATCH names the visible cards around the drop, not the hidden CORE-2.
   expect(moved?.input).toEqual({ rank: { after: "CORE-1", before: "CORE-3" } });
-  // The optimistic list keeps the hidden card: visible order is 1, 4, 3 and CORE-2 stays put.
   expect(moved?.issues.map((item) => item.key)).toEqual([
     "CORE-1",
     "CORE-2",
@@ -199,7 +191,6 @@ test("moveIssue under a filter names visible neighbours and keeps hidden issues 
 });
 
 test("moveIssue appended after the last visible card lands before nothing and after it", () => {
-  // Visible Todo without CORE-1 is [CORE-3, CORE-4]; index 2 appends after CORE-4.
   const moved = moveIssue(filteredBoard, "CORE-1", "todo", 2, hidesBravo);
   expect(moved?.input).toEqual({ rank: { after: "CORE-4" } });
   expect(moved?.issues.map((item) => item.key)).toEqual([
@@ -220,7 +211,6 @@ test("moveIssue into a column whose only cards are hidden appends with no neighb
     (candidate) => candidate.key === "CORE-5"
   );
   expect(moved?.input).toEqual({ status: "todo", rank: {} });
-  // The hidden column keeps its order; the moved card lands at its end.
   expect(moved?.issues.map((item) => item.key)).toEqual([
     "CORE-1",
     "CORE-2",
@@ -265,14 +255,11 @@ test("laneColumnId round-trips through laneDropTarget as a cell id", () => {
     issue({ key: "CORE-2", priority: 0, status: "todo", rank: "b" }),
     issue({ key: "CORE-3", priority: null, status: "todo", rank: "c" }),
   ];
-  // Appending onto an empty P3/todo cell: no neighbours in that cell even though todo has cards
-  // in other lanes.
   expect(laneDropTarget(cell, "CORE-3", laneColumnId("todo", 3))).toEqual({
     status: "todo",
     lane: 3,
     insertionIndex: 0,
   });
-  // Onto the P0/todo cell's own id: appends after its two cards.
   expect(laneDropTarget(cell, "CORE-3", laneColumnId("todo", 0))).toEqual({
     status: "todo",
     lane: 0,
@@ -286,7 +273,6 @@ test("laneDropTarget onto a card takes that card's own status and priority as th
     issue({ key: "CORE-2", priority: 0, status: "todo", rank: "b" }),
     issue({ key: "CORE-3", priority: 3, status: "todo", rank: "c" }),
   ];
-  // CORE-3 (P3) dropped onto CORE-2 (P0) lands in the P0 lane at CORE-2's position.
   expect(laneDropTarget(cell, "CORE-3", "CORE-2")).toEqual({
     status: "todo",
     lane: 0,
@@ -321,8 +307,6 @@ test("moveIssueToLane within one lane+status cell only sets rank", () => {
 });
 
 test("moveIssueToLane into a different lane reassigns priority alongside status and rank", () => {
-  // CORE-3 (P3, todo) dragged into the P0/in_progress cell, after CORE-4 (no priority) does not
-  // match the P0 cell, so it lands with no neighbours.
   const moved = moveIssueToLane(laneBoard, "CORE-3", "in_progress", 0, 0);
   expect(moved?.input).toEqual({ status: "in_progress", priority: 0, rank: {} });
   expect(moved?.issues.find((item) => item.key === "CORE-3")).toMatchObject({
@@ -345,6 +329,114 @@ test("moveIssueToLane under a filter names visible neighbours within the lane+st
   const hidesTwo = (candidate: IssueSummary) => candidate.key !== "CORE-2";
   const moved = moveIssueToLane(filtered, "CORE-3", "todo", 0, 1, hidesTwo);
   expect(moved?.input).toEqual({ rank: { after: "CORE-1" } });
-  // CORE-2 stays in place even though it is invisible to the filter.
   expect(moved?.issues.map((item) => item.key)).toEqual(["CORE-1", "CORE-3", "CORE-2"]);
+});
+
+const priorityBoard = [
+  issue({ key: "ACME-1", priority: 0, rank: "a" }),
+  issue({
+    key: "ACME-2",
+    parent: "ACME-1",
+    resolved_priority: 0,
+    priority_from: "ACME-1",
+    rank: "b",
+  }),
+  issue({ key: "ACME-3", priority: 2, rank: "c" }),
+];
+
+test("a drag within the resolved P0 lane changes rank but leaves the card's own priority unset", () => {
+  const moved = moveIssueToLane(priorityBoard, "ACME-2", "todo", 0, 0);
+  expect(moved?.input, "board rank PATCH within the P0 lane").toEqual({
+    rank: { before: "ACME-1" },
+  });
+  expect(
+    groupIssuesByLane(moved?.issues ?? [])
+      .find(({ lane }) => lane === 0)
+      ?.columns.find(({ status }) => status === "todo")?.issues,
+    "board P0 lane keeps the inherited card ahead of its source"
+  ).toEqual([priorityBoard[1], priorityBoard[0]]);
+});
+
+test("dragging an inherited P0 card to the P2 lane gives it its own P2", () => {
+  const moved = moveIssueToLane(priorityBoard, "ACME-2", "todo", 2, 0);
+  expect(moved?.input, "board drag to P2 PATCH").toEqual({
+    priority: 2,
+    rank: { before: "ACME-3" },
+  });
+  expect(
+    moved?.issues.find(({ key }) => key === "ACME-2"),
+    "board's optimistic P2 card no longer inherits"
+  ).toMatchObject({ priority: 2, resolved_priority: 2, priority_from: null });
+});
+
+test("dragging an inherited P0 card to No priority moves nothing", () => {
+  expect(
+    moveIssueToLane(priorityBoard, "ACME-2", "todo", null, 0),
+    "board drag to No priority, same status"
+  ).toBeUndefined();
+  expect(
+    moveIssueToLane(priorityBoard, "ACME-2", "in_progress", null, 0),
+    "board drag to No priority, another status"
+  ).toBeUndefined();
+});
+
+function todoCellKeys(issues: readonly IssueSummary[], lane: number | null): string[] | undefined {
+  return groupIssuesByLane(issues)
+    .find((entry) => entry.lane === lane)
+    ?.columns.find(({ status }) => status === "todo")
+    ?.issues.map(({ key }) => key);
+}
+
+test("dragging an own P2 root to No priority moves it at once", () => {
+  const moved = moveIssueToLane(priorityBoard, "ACME-3", "todo", null, 0);
+  expect(moved?.input, "board drag to No priority PATCH").toEqual({ priority: null, rank: {} });
+  expect(
+    moved?.issues.find(({ key }) => key === "ACME-3"),
+    "board's optimistic root with no priority"
+  ).toMatchObject({ priority: null, priority_from: null, resolved_priority: null });
+  expect(todoCellKeys(moved?.issues ?? [], null), "board No priority lane").toEqual(["ACME-3"]);
+  expect(todoCellKeys(moved?.issues ?? [], 2), "board P2 lane").toEqual([]);
+});
+
+test("dragging an own P2 child to No priority keeps its level until Dispatch answers", () => {
+  const board = [
+    ...priorityBoard,
+    issue({ key: "ACME-4", parent: "ACME-1", priority: 2, rank: "d" }),
+  ];
+  const moved = moveIssueToLane(board, "ACME-4", "todo", null, 0);
+  expect(moved?.input, "board drag to No priority PATCH").toEqual({ priority: null, rank: {} });
+  expect(
+    moved?.issues.find(({ key }) => key === "ACME-4"),
+    "board's optimistic child, waiting on what it inherits"
+  ).toMatchObject({ priority: null, priority_from: null, resolved_priority: 2 });
+  expect(todoCellKeys(moved?.issues ?? [], 2), "board P2 lane").toEqual(["ACME-3", "ACME-4"]);
+});
+
+test("dragging an own P2 onto an inherited P0 card writes its own P0", () => {
+  const target = laneDropTarget(priorityBoard, "ACME-3", "ACME-2");
+  expect(target, "board drop target takes the receiving card's resolved lane").toEqual({
+    status: "todo",
+    lane: 0,
+    insertionIndex: 1,
+  });
+  if (target === undefined) throw new Error("board drop target missing");
+  const moved = moveIssueToLane(
+    priorityBoard,
+    "ACME-3",
+    target.status,
+    target.lane,
+    target.insertionIndex
+  );
+  expect(moved?.input, "board drag to P0 PATCH").toEqual({
+    priority: 0,
+    rank: { after: "ACME-1", before: "ACME-2" },
+  });
+  expect(
+    moved?.issues.find(({ key }) => key === "ACME-3"),
+    "board's optimistic own P0"
+  ).toMatchObject({
+    priority: 0,
+    resolved_priority: 0,
+    priority_from: null,
+  });
 });

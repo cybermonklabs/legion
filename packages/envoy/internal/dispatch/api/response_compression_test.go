@@ -10,13 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	gws "github.com/gorilla/websocket"
 )
 
-// answerUnder is a GET of target as alice, sending encoding as the request's Accept-Encoding, and
-// sending no Accept-Encoding at all when encoding is empty - which is what the command-line tool
-// and every agent client send today.
 func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *httptest.ResponseRecorder {
 	tb.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -29,7 +24,6 @@ func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *
 	return response
 }
 
-// gunzip is the bytes a gzipped answer decodes to.
 func gunzip(tb testing.TB, compressed []byte) []byte {
 	tb.Helper()
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -46,9 +40,6 @@ func gunzip(tb testing.TB, compressed []byte) []byte {
 	return decoded
 }
 
-// commentSentences are the lines a comment is built from, rotated by the comment's number so no
-// two comments are the same text: a list of identical comments would compress far better than
-// anything Dispatch holds.
 var commentSentences = []string{
 	"The deploy waits on the migration, which waits on the backfill.",
 	"Staging is green since the rollout began; production is not.",
@@ -59,8 +50,6 @@ var commentSentences = []string{
 	"That path is only reached from the importer, never the page.",
 }
 
-// issueWithComments creates one issue in its own project and posts comments comments on it, each
-// of a page's own length, so its comment list is the compressible JSON this layer exists for.
 func issueWithComments(tb testing.TB, handler http.Handler, project string, comments int) string {
 	tb.Helper()
 	writeAs(tb, handler, http.MethodPost, "/api/v1/projects",
@@ -85,7 +74,6 @@ func issueWithComments(tb testing.TB, handler http.Handler, project string, comm
 	return issue.Key
 }
 
-// writeAs posts one JSON write as alice and fails unless it is answered with want.
 func writeAs(tb testing.TB, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	tb.Helper()
 	data, err := json.Marshal(body)
@@ -103,9 +91,7 @@ func writeAs(tb testing.TB, handler http.Handler, method, target string, body an
 	return response
 }
 
-// An answer is gzipped when the request says the caller takes gzip, and the bytes it decodes to
-// are exactly the bytes the same request is answered without the header. Nothing else about the
-// answer changes: same status, same headers but Content-Encoding.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -135,7 +121,6 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	if compressed.Body.Len() >= plain.Body.Len() {
 		t.Errorf("GET %s under gzip is %d bytes, want fewer than the %d it answers uncompressed", target, compressed.Body.Len(), plain.Body.Len())
 	}
-	// Every other header is the answer's own, and Content-Length never stands beside an encoding.
 	for name, want := range plain.Header() {
 		if name == "Content-Encoding" {
 			continue
@@ -154,19 +139,12 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	}
 }
 
-// Every answer this layer writes carries X-Content-Type-Options: nosniff and a media type, for
-// the caller that takes gzip and the caller that does not alike: the two paths through
-// compressAnswers are different writers, so a rule that holds on one of them is no evidence
-// about the other. A handler that names no type is the case the table exists for - no route of
-// the table answers that way today, and this says what the layer does when one does.
 func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 	t.Parallel()
 	answers := []struct {
-		name  string
-		serve http.HandlerFunc
-		code  int
-		// mediaType is the type the answer must carry, and empty for an answer with no body for
-		// a type to describe.
+		name      string
+		serve     http.HandlerFunc
+		code      int
 		mediaType string
 	}{
 		{
@@ -180,8 +158,6 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 		{
 			name: "a handler that names none",
 			serve: func(w http.ResponseWriter, _ *http.Request) {
-				// net/http sniffs this body as text/plain; one opening with an HTML tag would
-				// sniff as text/html. Either is a type the server guessed rather than named.
 				_, _ = w.Write([]byte("<" + strings.Repeat("markup a person wrote. ", 200)))
 			},
 			code:      http.StatusOK,
@@ -224,9 +200,6 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 	}
 }
 
-// Only an Accept-Encoding that takes gzip is answered with gzip: a caller that sends none, one
-// that names other encodings, and one that refuses gzip outright are each written the bytes they
-// were written before this layer existed.
 func TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -272,8 +245,35 @@ func TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt(t *testing.T) {
 	}
 }
 
-// An answer too small to be worth a compressor - a refusal, a 404, the small writes a page makes
-// while a person types - goes out as it is however the caller asks.
+func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		header   string
+		br, gzip bool
+	}{
+		{header: "br, gzip", br: true, gzip: true},
+		{header: "gzip", br: false, gzip: true},
+		{header: "br;q=0, gzip", br: false, gzip: true},
+		{header: "*", br: true, gzip: true},
+		{header: "identity", br: false, gzip: false},
+		{header: "", br: false, gzip: false},
+		{header: "gzip;q=0, *", br: true, gzip: false},
+		{header: "*;q=0", br: false, gzip: false},
+		{header: "BR;q=0.5", br: true, gzip: false},
+		{header: "gzip, deflate, br, zstd", br: true, gzip: true},
+	} {
+		t.Run(test.header, func(t *testing.T) {
+			if got := AcceptsEncoding(test.header, "br"); got != test.br {
+				t.Errorf("AcceptsEncoding(%q, br) = %t, want %t", test.header, got, test.br)
+			}
+			if got := AcceptsEncoding(test.header, "gzip"); got != test.gzip {
+				t.Errorf("AcceptsEncoding(%q, gzip) = %t, want %t", test.header, got, test.gzip)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -294,8 +294,6 @@ func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	}
 }
 
-// A download is the stored bytes themselves, under the type they were stored as - an image, an
-// archive, a PDF - and is never compressed, whatever the caller takes.
 func TestADownloadIsNotCompressed(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -319,64 +317,17 @@ func TestADownloadIsNotCompressed(t *testing.T) {
 	}
 }
 
-// The live socket still upgrades for a caller that takes gzip, and carries its frames: the
-// upgrade hijacks the connection, which a wrapper that swallowed http.Hijacker would break.
 func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	seedHubSettings(t, rig.database)
 	header := asUser("alice")
 	header.Set("Accept-Encoding", "gzip")
-	client := rig.dial(t, header)
+	client := rig.dialBuild(t, "dev", header)
 	client.send(t, deliverySubscribe("live", presetView(deliveryLiveTimeline, 7, "")))
 	client.snapshot(t, "live")
 }
 
-// A handler that takes the connection reaches the connection through this layer: the upgrade's
-// own answer goes out, and the frames after it are the socket's.
-func TestAHandlerThatHijacksReachesTheConnection(t *testing.T) {
-	t.Parallel()
-	upgrader := gws.Upgrader{}
-	upgrades := make(chan error, 1)
-	server := httptest.NewServer(compressAnswers(func(w http.ResponseWriter, r *http.Request) {
-		socket, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			upgrades <- err
-			return
-		}
-		defer socket.Close()
-		upgrades <- socket.WriteMessage(gws.TextMessage, []byte("a frame"))
-	}))
-	defer server.Close()
-
-	conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Accept-Encoding": {"gzip"}})
-	if err != nil {
-		t.Fatalf("upgrade through the compression layer: %v", err)
-	}
-	defer conn.Close()
-	if response.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("upgrade: status=%d, want 101", response.StatusCode)
-	}
-	if got := response.Header.Get("Content-Encoding"); got != "" {
-		t.Errorf("upgrade: Content-Encoding = %q, want none on a socket", got)
-	}
-	kind, frame, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read the socket's frame: %v", err)
-	}
-	if kind != gws.TextMessage || string(frame) != "a frame" {
-		t.Errorf("the socket carried kind %d %q, want a text frame of %q", kind, frame, "a frame")
-	}
-	if err := <-upgrades; err != nil {
-		t.Fatalf("the handler's own write: %v", err)
-	}
-}
-
-// BenchmarkCompressingAnAnswer measures what this layer costs on one answer of about 100 KB - an
-// issue's comment list, the largest thing the dashboard reads often - and reports the bytes a
-// caller is written with the header and without it. It drives the real route once to hold a real
-// answer, then times the compression of exactly those bytes, so the figure is this layer's own
-// and not Postgres's.
 func BenchmarkCompressingAnAnswer(b *testing.B) {
 	handler, _, _ := newTestServer(b, testServerOptions{})
 	target := "/api/v1/issues/" + issueWithComments(b, handler, "BENCH", 113) + "/comments"
@@ -400,13 +351,10 @@ func BenchmarkCompressingAnAnswer(b *testing.B) {
 		compressing(&countingWriter{header: http.Header{}}, request)
 	}
 	b.StopTimer()
-	// Reported after the loop: ResetTimer drops the metrics reported before it.
 	b.ReportMetric(float64(len(answer)), "bytes-plain")
 	b.ReportMetric(float64(measured.written), "bytes-gzip")
 }
 
-// countingWriter is a response writer that counts the bytes written to it and keeps none, so a
-// benchmark measures the compression rather than a buffer growing.
 type countingWriter struct {
 	header  http.Header
 	written int

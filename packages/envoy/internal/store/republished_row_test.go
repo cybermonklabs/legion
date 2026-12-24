@@ -2,10 +2,8 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -13,20 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The census row M1-R at the store. A RePublish stores at a session's key a body that reads as the
-// session's own row, with a PUB topic beside its own, and with the republishing stream's headers;
-// a direct get reports it at that stream's sequence (1), the control, so a write fenced there is
-// refused at every attempt, and every registration of the session answered 503 and its
-// deregistration failed for as long as the record stood. The write made after the refusal reads
-// the key from the stream's leader, reads a record the server wrote as no row of the session's
-// (bus.WrittenByServer), and replaces it at the sequence it is stored at with the session's own
-// row, the PUB topic not merged in; the deregistration deletes it at that sequence.
 func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -36,11 +27,7 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 	}
 	forge := func(t *testing.T, victim string) uint64 {
 		t.Helper()
-		value, err := json.Marshal(Interest{SessionID: victim, MachineID: "edge-a", UpdatedAt: time.Now().UnixMilli(),
-			Topics: []string{bindingPrivTopic, bindingPubTopic}})
-		if err != nil {
-			t.Fatalf("encode the republished row: %v", err)
-		}
+		value := interestFixture(t, victim, Interest{SessionID: victim, MachineID: "edge-a", Topics: []string{bindingPrivTopic, bindingPubTopic}}, reg.now)
 		stored := testnats.RepublishesKey(t, conn, bus.InterestBucket, victim, value)
 		awaitInterestApplied(t, reg, victim, stored)
 		if entry, err := kv.Get(victim); err != nil || entry.Revision() == stored {
@@ -76,7 +63,7 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 			t.Fatalf("register %s: %v", victim, err)
 		}
 		stored := forge(t, victim)
-		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("deregister %s over the record republished at %d: %v", victim, stored, err)
 		}
 		if _, err := kv.Get(victim); !errors.Is(err, natsgo.ErrKeyNotFound) {

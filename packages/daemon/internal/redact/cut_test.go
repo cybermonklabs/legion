@@ -5,22 +5,19 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 )
 
-// plantedUser and plantedQuery are what the cut tests write into a URL as its user name and its
-// query (plantedURL): a user name with no password, which the push's leak check reads as no
-// credential, and a query value of no real token's shape.
 const (
 	plantedUser  = "legion-reader"
 	plantedQuery = "token=planted-query-token-1"
 	plantedURL   = "https://" + plantedUser + "@h.example/p?" + plantedQuery
 )
 
-// partOf is the first four bytes in a row of planted that text holds, and "" where it holds none.
-// No text a cut test writes around a URL holds four bytes in a row of either planted value.
 func partOf(text, planted string) string {
 	for i := 0; i+4 <= len(planted); i++ {
 		if strings.Contains(text, planted[i:i+4]) {
@@ -30,9 +27,6 @@ func partOf(text, planted string) string {
 	return ""
 }
 
-// fallsInside fails the test unless cut, the text as the bound alone would cut it, holds a part of
-// planted but not the whole of it: the bound falls inside planted, so the case reads what the
-// order of the rule and the cut does there.
 func fallsInside(t *testing.T, cut, planted string) {
 	t.Helper()
 	if planted != "" && (partOf(cut, planted) == "" || strings.Contains(cut, planted)) {
@@ -40,14 +34,10 @@ func fallsInside(t *testing.T, cut, planted string) {
 	}
 }
 
-// A URL the bound of Runes falls inside leaves no part of its user name or its query, since the
-// rule reads the whole text before the cut, and a text the rule leaves alone is cut as it was
-// before the rule: its first n-1 runes and "…", or kept whole at n runes.
 func TestRunesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	for _, tc := range []struct {
-		name, text string
-		n          int
-		// planted is what the bound falls inside, which no part of may be left.
+		name, text    string
+		n             int
 		planted, want string
 	}{
 		{
@@ -92,10 +82,6 @@ func TestRunesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	}
 }
 
-// A URL the bound of Bytes falls inside leaves no part of its user name or its query, and a text
-// the rule leaves alone is cut as it was before the rule: at the rune start at or below the bound,
-// with no ellipsis, and cut says whether it was. A run of bytes that start no character is cut at
-// the bound, not stepped back over to the text's start.
 func TestBytesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
@@ -128,6 +114,20 @@ func TestBytesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 			wantCut: true,
 		},
 		{
+			name:    "a bound inside a three-byte character",
+			text:    strings.Repeat("€", 20),
+			n:       41,
+			want:    strings.Repeat("€", 13),
+			wantCut: true,
+		},
+		{
+			name:    "a bound inside a four-byte character",
+			text:    strings.Repeat("𝄞", 15),
+			n:       43,
+			want:    strings.Repeat("𝄞", 10),
+			wantCut: true,
+		},
+		{
 			name:    "a bound inside a run of bytes that start no character",
 			text:    strings.Repeat("\x80", 10),
 			n:       9,
@@ -156,10 +156,100 @@ func TestBytesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	}
 }
 
-// The end Tail keeps of a URL that starts before the kept window holds no part of that URL's
-// query or its user name, since the rule reads the whole text before the cut, and a text the rule
-// leaves alone is cut as it was before the rule: its last n bytes, moved forward to a rune's
-// start, with the count of the bytes before them.
+func TestBytesHoldsEveryBoundary(t *testing.T) {
+	const (
+		bound = 128
+		span  = 8
+	)
+	for _, edge := range bytesBoundaryCases(bound, span) {
+		t.Run(edge.name, func(t *testing.T) {
+			redacted := URLCredentials(edge.text)
+			want, wantCut := bytesWholePrefixAtMost(redacted, bound)
+			got, cut := Bytes(edge.text, bound)
+			if !strings.HasPrefix(redacted, got) || len(got) > bound || got != want || cut != wantCut {
+				t.Fatalf("Bytes of %s, %d bytes before redaction and %d after, = %q, %t; want longest whole prefix %q, %t",
+					edge.name, len(edge.text), len(redacted), got, cut, want, wantCut)
+			}
+		})
+	}
+}
+
+func TestHeadKeepsWhatBytesKeepsAndCountsWhatItLeftOfTheRulesText(t *testing.T) {
+	const (
+		bound = 128
+		span  = 8
+	)
+	cases := append(bytesBoundaryCases(bound, span), bytesBoundaryCase{
+		name: "a URL the rule makes longer than the bound",
+		text: strings.Repeat("a", bound-12) + " https://u@h",
+	})
+	for _, edge := range cases {
+		t.Run(edge.name, func(t *testing.T) {
+			want, wantCut := Bytes(edge.text, bound)
+			got, cut := Head(edge.text, bound)
+			if got != want || cut != len(URLCredentials(edge.text))-len(want) || (cut > 0) != wantCut {
+				t.Fatalf("Head of %s = %q, %d; want Bytes' %q and the %d bytes of the rule's text it left out (cut %t)",
+					edge.name, got, cut, want, len(URLCredentials(edge.text))-len(want), wantCut)
+			}
+		})
+	}
+}
+
+type bytesBoundaryCase struct {
+	name string
+	text string
+}
+
+func bytesBoundaryCases(bound, span int) []bytesBoundaryCase {
+	cases := []bytesBoundaryCase{}
+	for total := bound - span; total <= bound+span; total++ {
+		for _, char := range []string{"x", "é", "€", "𝄞"} {
+			if total < bound && total >= len(char) {
+				start := total - len(char)
+				cases = append(cases, bytesBoundaryCase{
+					name: fmt.Sprintf("%d bytes, a %d-byte character ending at byte %d", total, len(char), total),
+					text: strings.Repeat("a", start) + char,
+				})
+			}
+			for start := max(0, bound-len(char)); start <= bound; start++ {
+				suffix := total - start - len(char)
+				if suffix < 0 {
+					continue
+				}
+				cases = append(cases, bytesBoundaryCase{
+					name: fmt.Sprintf("%d bytes, a %d-byte character at byte %d", total, len(char), start),
+					text: strings.Repeat("a", start) + char + strings.Repeat("z", suffix),
+				})
+			}
+		}
+	}
+	cases = append(cases,
+		bytesBoundaryCase{
+			name: "a malformed-byte run at the bound",
+			text: strings.Repeat("a", bound-span) + strings.Repeat("\x80", span*2),
+		},
+		bytesBoundaryCase{
+			name: "a URL redacted under the bound",
+			text: "https://" + strings.Repeat("u", bound+span*2) + "@h.example/p",
+		},
+	)
+	return cases
+}
+
+func bytesWholePrefixAtMost(text string, bound int) (string, bool) {
+	if len(text) <= bound {
+		return text, false
+	}
+	end := 0
+	for at := range text {
+		if at > bound {
+			break
+		}
+		end = at
+	}
+	return text[:end], true
+}
+
 func TestTailKeepsTheEndOfWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	path := strings.Repeat("p", 30)
 	for _, tc := range []struct {
@@ -221,12 +311,97 @@ func TestTailKeepsTheEndOfWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	}
 }
 
-// A read its bound stopped inside a URL, before its user name's "@" or inside its query, keeps
-// no part of either: Read drops the run the bound stopped inside, which holds the URL's "://" and
-// which the rule alone reads as a URL with no userinfo. A read the bound did not cut is kept
-// whole, through the rule, and so is one the bound cut just after a byte that ends a URL, and one
-// whose last run, after its last byte that ends a URL or with none, holds no "://": no URL's
-// userinfo or query lies in such a run.
+func TestEndsKeepsBothEndsWithTheCountOfWhatItCut(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		n          int
+		want       string
+	}{
+		{name: "a text within the bound", text: "fatal: the remote end hung up", n: 64, want: "fatal: the remote end hung up"},
+		{name: "a text of exactly the bound", text: strings.Repeat("x", 64), n: 64, want: strings.Repeat("x", 64)},
+		{
+			name: "a text past the bound", text: strings.Repeat("a", 50) + strings.Repeat("z", 50), n: 64,
+			want: strings.Repeat("a", 23) + " [53 bytes cut] " + strings.Repeat("z", 24),
+		},
+		{
+			name: "two-byte characters across both cuts", text: strings.Repeat("é", 50), n: 64,
+			want: strings.Repeat("é", 11) + " [54 bytes cut] " + strings.Repeat("é", 12),
+		},
+		{
+			name: "three-byte characters across both cuts", text: strings.Repeat("€", 40), n: 64,
+			want: strings.Repeat("€", 7) + " [75 bytes cut] " + strings.Repeat("€", 8),
+		},
+		{
+			name: "four-byte characters across both cuts", text: strings.Repeat("𝄞", 30), n: 64,
+			want: strings.Repeat("𝄞", 5) + " [76 bytes cut] " + strings.Repeat("𝄞", 6),
+		},
+		{name: "a bound too small for the mark", text: strings.Repeat("a", 100), n: 10, want: strings.Repeat("a", 10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Ends(tc.text, tc.n); got != tc.want {
+				t.Fatalf("Ends of %d bytes to %d = %q (%d bytes), want %q (%d bytes)", len(tc.text), tc.n, got, len(got), tc.want, len(tc.want))
+			}
+		})
+	}
+}
+
+func TestEndsOfWhatEndsAnsweredIsThatText(t *testing.T) {
+	const bound = 128
+	const mark = " bytes cut] "
+	for _, char := range []string{"x", "é", "€", "𝄞"} {
+		for pad := range utf8.UTFMax {
+			for count := bound / len(char); count <= 12*bound/len(char); count += 5 {
+				text := strings.Repeat("a", pad) + strings.Repeat(char, count)
+				if len(text) <= bound {
+					continue
+				}
+				once := Ends(text, bound)
+				start, end := strings.Index(once, " ["), strings.Index(once, mark)
+				if start < 0 || end < start {
+					t.Fatalf("Ends of %d bytes of %q to %d = %q, which names no bytes cut", len(text), char, bound, once)
+				}
+				head, tail := once[:start], once[end+len(mark):]
+				cut, err := strconv.Atoi(once[start+len(" [") : end])
+				switch {
+				case len(once) > bound || !utf8.ValidString(once):
+					t.Fatalf("Ends of %d bytes of %q to %d is %d bytes (valid UTF-8 %t), want at most the bound, all valid", len(text), char, bound, len(once), utf8.ValidString(once))
+				case err != nil || !strings.HasPrefix(text, head) || !strings.HasSuffix(text, tail) || cut != len(text)-len(head)-len(tail):
+					t.Fatalf("Ends of %d bytes of %q to %d = %q, want a start and an end of the text with the count of every byte between them", len(text), char, bound, once)
+				}
+				if again := Ends(once, bound); again != once {
+					t.Fatalf("Ends of its own %q = %q, want the same text", once, again)
+				}
+			}
+		}
+	}
+	for words := range 20 {
+		text := "start " + plantedURL + " " + strings.Repeat("w", 7*words) + " end " + plantedURL
+		once := Ends(text, 80)
+		for _, planted := range []string{plantedUser, plantedQuery} {
+			if part := partOf(once, planted); part != "" {
+				t.Fatalf("Ends(%q, 80) = %q, which holds %q of %q", text, once, part, planted)
+			}
+		}
+		if again := Ends(once, 80); len(once) > 80 || again != once {
+			t.Fatalf("Ends(%q, 80) = %q (%d bytes), and Ends of that = %q, want at most 80 bytes kept as they are", text, once, len(once), again)
+		}
+	}
+	for _, tc := range []struct {
+		name, text string
+		n          int
+	}{
+		{"the end starts inside a file URL whose query the rule keeps", strings.Repeat("a", 72) + " file:///m.js?mtime=1zzzzzzz", 64},
+		{"the start ends inside a Dispatch reference's pin", "ab dispatch://I/a/plan@v2 " + strings.Repeat("z", 74), 64},
+		{`the end starts inside a file URL whose path holds an "@"`, strings.Repeat("a", 81) + " file:///n/@s/p.js:1", 50},
+		{"a URL longer than the room either end has", "see https://example.com/" + strings.Repeat("p", 200) + " now", 64},
+	} {
+		once := Ends(tc.text, tc.n)
+		if again := Ends(once, tc.n); len(once) > tc.n || again != once {
+			t.Errorf("%s: Ends(%q, %d) = %q (%d bytes), and Ends of that = %q, want at most %d bytes kept as they are", tc.name, tc.text, tc.n, once, len(once), again, tc.n)
+		}
+	}
+}
+
 func TestReadDropsTheRunABoundedReadStoppedInside(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
@@ -298,13 +473,6 @@ func TestReadDropsTheRunABoundedReadStoppedInside(t *testing.T) {
 	}
 }
 
-// Read of a text cut at any point, as a read its bound cut there, keeps no part of a user name or
-// a query that the URL rule removes from the whole text, and of a text the rule leaves alone it
-// keeps a start of that text: for 2000 texts built under a fixed seed from words, white space,
-// quotes, "https://", a bare "://", "@", "?", a URL's user name, host, path, query and fragment
-// with and without an "https://" before it, and bytes that start no character, at each of their
-// cut points. The rule alone after such a cut keeps the start of a user name as a host, or the end
-// of a query as a path, and the test fails where no cut of the texts meets that.
 func TestReadOfAnyCutKeepsNoPartOfWhatTheURLRuleRemovesFromTheWholeText(t *testing.T) {
 	random := rand.New(rand.NewPCG(4193, 4463))
 	leaks := 0
@@ -349,9 +517,6 @@ func TestReadOfAnyCutKeepsNoPartOfWhatTheURLRuleRemovesFromTheWholeText(t *testi
 	}
 }
 
-// ReadBounded answers the first limit bytes of a read and whether its bound cut them: cut where
-// there was more to read than limit, kept whole and not cut at limit bytes or fewer, and cut where
-// the read ended on an error, which it answers with what came before the error.
 func TestReadBoundedTellsAReadItsBoundCutFromOneReadWhole(t *testing.T) {
 	reset := errors.New("connection reset mid-body")
 	for _, tc := range []struct {

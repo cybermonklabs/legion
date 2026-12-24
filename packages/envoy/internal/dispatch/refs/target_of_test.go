@@ -8,10 +8,6 @@ import (
 
 const targetOfServer = "https://dispatch.test"
 
-// What a text cites is not all the graph stores: an external URL names no node, and neither does
-// a party - an agent's session, a role or a person - which is a reader rather than a record.
-// TargetOf is the one place that is decided, so a write stores no edge to a party (refTargets)
-// and a read addresses none (api.parseReferencesQuery).
 func TestTargetOfStoresRecordsAndNeitherURLsNorParties(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -24,8 +20,6 @@ func TestTargetOfStoresRecordsAndNeitherURLsNorParties(t *testing.T) {
 		{reference: "dispatch://role/reviewer"},
 		{reference: "dispatch://person/alice@example.com"},
 		{reference: "dispatch://CORE-1", kind: "issue", id: "CORE-1"},
-		// An address with a trailing slash, and one to a tab of the issue's page, name the issue
-		// itself, so the edge a text writes to either is the issue's.
 		{reference: "dispatch://CORE-1/", kind: "issue", id: "CORE-1"},
 		{reference: "dispatch://CORE-1/plan", kind: "issue", id: "CORE-1"},
 		{reference: "dispatch://CORE-1/log", kind: "issue", id: "CORE-1"},
@@ -40,7 +34,7 @@ func TestTargetOfStoresRecordsAndNeitherURLsNorParties(t *testing.T) {
 		{reference: "dispatch://CORE/component/dispatch-server", kind: "component", id: "CORE/dispatch-server"},
 	} {
 		t.Run(test.reference, func(t *testing.T) {
-			found := text.Extract(test.reference, targetOfServer)
+			found := text.Extract(test.reference, text.NewOrigins(targetOfServer))
 			if len(found) != 1 {
 				t.Fatalf("%s is %d references, want one", test.reference, len(found))
 			}

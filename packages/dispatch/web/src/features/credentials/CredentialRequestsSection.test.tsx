@@ -1,36 +1,37 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
-import type { CredentialPendingRow } from "../../api/types";
+import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
+import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import type { CredentialRequests } from "./pending";
+import { type CredentialRequests, useCredentialRequests } from "./pending";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 afterEach(cleanup);
 
-/** Whether this deployment serves the machine-code page, which every pending row reads
- *  (`useMachineCodePage`, GET /api/v1/credentials/capabilities): it serves none unless the test
- *  under way says it does. */
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
 beforeEach(() => {
   capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
     machine_code_page: false,
   });
 });
@@ -38,8 +39,10 @@ afterEach(() => capabilities.mockRestore());
 
 function pendingSecretRow(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
   return {
+    dispatch_scopes: null,
     identifiers: ["ANTHROPIC_API_KEY"],
     kind: "agent_secret",
+    reason: "",
     record_id: "req-1",
     requested_at: "2026-09-27T00:00:00Z",
     session: { enrollment: null, request: null },
@@ -47,8 +50,6 @@ function pendingSecretRow(overrides: Partial<CredentialPendingRow> = {}): Creden
   };
 }
 
-/** An expired secret request: its deadline passed two hours ago, before anybody decided it. It
- *  carries the broker's page, which an expired row must not link to. */
 function expiredSecretRow(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
   return pendingSecretRow({
     approve_url: "https://secrets.example.com/approve/req-9",
@@ -73,18 +74,17 @@ function renderSection(
   );
 }
 
-// The machine row links to `/credentials/machine` only where this deployment serves that page,
-// which the credential capabilities say (`useMachineCodePage`, GET
-// /api/v1/credentials/capabilities), so the row's link is there once that answer is in.
 test("renders every pending credential request, linking a secret row to its broker page and a machine row to /credentials/machine", async () => {
   const machineRow: CredentialPendingRow = {
+    dispatch_scopes: null,
     identifiers: ["worker-7.example.com"],
     kind: "launcher_credential",
+    reason: "",
     record_id: "req-2",
     requested_at: "2026-09-27T01:00:00Z",
     session: { enrollment: null, request: null },
   };
-  capabilities.mockResolvedValue({ machine_code_page: true });
+  capabilities.mockResolvedValue({ dispatch_sign_in: false, machine_code_page: true });
   renderSection({
     requests: [
       pendingSecretRow({ approve_url: "https://secrets.example.com/approve/req-1" }),
@@ -107,9 +107,84 @@ test("renders every pending credential request, linking a secret row to its brok
   expect(screen.getAllByText("No session named.")).toHaveLength(2);
 });
 
-// A broker older than its own approval page names none, and an approve_url that is not an
-// absolute http(s) URL is no page to send anyone to: either row reads as the same summary with
-// no link, since Dispatch decides no secret request of its own any more.
+test("shows a separate reason beside each secret request for the same name", async () => {
+  await act(async () => {
+    renderSection({
+      requests: [
+        pendingSecretRow({
+          reason: "read the invoice",
+          session: { enrollment: null, request: "session-a" },
+        }),
+        pendingSecretRow({
+          record_id: "req-2",
+          reason: "review the invoice",
+          session: { enrollment: null, request: "session-b" },
+        }),
+      ],
+      status: "listed",
+    });
+  });
+  const [first, second] = screen.getAllByRole("listitem");
+  if (!first || !second) throw new Error("Expected two credential requests");
+  expect(within(first).getByText("read the invoice")).toBeDefined();
+  expect(within(second).getByText("review the invoice")).toBeDefined();
+});
+
+test("a pending Dispatch sign-in's row names it, the scopes it asks for and its reason", async () => {
+  capabilities.mockResolvedValue({ dispatch_sign_in: true, machine_code_page: true });
+  renderSection({
+    requests: [
+      {
+        dispatch_scopes: ["person"],
+        identifiers: ["worker-7.example.com"],
+        kind: "launcher_credential",
+        reason: "the release tool",
+        record_id: "req-2",
+        requested_at: "2026-09-27T01:00:00Z",
+        session: { enrollment: null, request: null },
+      },
+      {
+        dispatch_scopes: [],
+        identifiers: ["worker-8.example.com"],
+        kind: "launcher_credential",
+        reason: "",
+        record_id: "req-3",
+        requested_at: "2026-09-27T01:00:00Z",
+        session: { enrollment: null, request: null },
+      },
+      {
+        dispatch_scopes: ["person", "triage"],
+        identifiers: ["worker-9.example.com"],
+        kind: "launcher_credential",
+        reason: "",
+        record_id: "req-4",
+        requested_at: "2026-09-27T01:00:00Z",
+        session: { enrollment: null, request: null },
+      },
+    ],
+    status: "listed",
+  });
+
+  const person = await screen.findByRole("link", {
+    name: /Dispatch sign-in.*worker-7\.example\.com.*asks for Act as you/s,
+  });
+  expect(person).toHaveAttribute("href", "/credentials/machine");
+  expect(
+    screen.getByRole("link", {
+      name: /Dispatch sign-in.*worker-8\.example\.com.*asks for no scope/s,
+    })
+  ).toBeDefined();
+  expect(
+    screen.getByRole("link", {
+      name: /Dispatch sign-in.*worker-9\.example\.com.*asks for Act as you, triage/s,
+    })
+  ).toBeDefined();
+  expect(screen.queryByText("Machine login")).toBeNull();
+  expect(screen.getByText("the release tool")).toBeDefined();
+  expect(screen.getAllByText("It gives no reason.")).toHaveLength(2);
+  expect(screen.queryByText("No session named.")).toBeNull();
+});
+
 test("a secret row with no usable approve_url renders its summary with no link", () => {
   for (const approve_url of [undefined, "javascript:alert(1)", "/approve/req-1"]) {
     const view = renderSection({ requests: [pendingSecretRow({ approve_url })], status: "listed" });
@@ -121,9 +196,6 @@ test("a secret row with no usable approve_url renders its summary with no link",
   }
 });
 
-// A row an older broker sends carries no `state`, and a newer broker's pending row says
-// `pending`: either is a pending request, a link to where it is decided, with no mark and nothing
-// to dismiss.
 test("a row with no state, or a pending one, links to its broker page with no mark and no Dismiss", () => {
   for (const state of [undefined, "pending"] as const) {
     const view = renderSection({
@@ -142,25 +214,22 @@ test("a row with no state, or a pending one, links to its broker page with no ma
   }
 });
 
-// INFRA-3921: a request whose deadline passed before anybody decided it stays listed until
-// somebody dismisses it, and every decision of it is refused. So neither kind links to where a
-// pending one is decided - not the broker's page, not the machine-code page, which this
-// deployment serves, as the pending machine row's link shows - and each is marked, says when its
-// deadline passed and offers Dismiss, under a name that says which row it dismisses.
 test("an expired row of either kind is marked, says when its deadline passed, links nowhere and offers Dismiss", async () => {
   const deadline = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
   const machineRow = (
     identifier: string,
     overrides: Partial<CredentialPendingRow> = {}
   ): CredentialPendingRow => ({
+    dispatch_scopes: null,
     identifiers: [identifier],
     kind: "launcher_credential",
+    reason: "",
     record_id: `machine-${identifier}`,
     requested_at: "2026-09-27T01:00:00Z",
     session: { enrollment: null, request: null },
     ...overrides,
   });
-  capabilities.mockResolvedValue({ machine_code_page: true });
+  capabilities.mockResolvedValue({ dispatch_sign_in: false, machine_code_page: true });
   renderSection({
     requests: [
       machineRow("worker-8.example.com"),
@@ -194,8 +263,6 @@ test("an expired row of either kind is marked, says when its deadline passed, li
   }
 });
 
-// A broker that names no deadline for an expired row still marks it expired: the line then says
-// only that the deadline passed.
 test("an expired row with no deadline says only that its deadline passed", () => {
   renderSection({ requests: [expiredSecretRow({ expires_at: undefined })], status: "listed" });
   const line = screen.getByText(/^Its deadline passed/);
@@ -222,8 +289,98 @@ test("Dismiss on an expired row sends that record's dismissal and reads the list
   }
 });
 
-// The broker's refusal is shown under the row it names, and the list is read again, since the
-// refusal says the list the page holds is not what the broker holds.
+test("Dismiss keeps the focus while the dismissal runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(answer.promise);
+  try {
+    renderSection({ requests: [expiredSecretRow()], status: "listed" });
+    const name = "Dismiss expired secret request DEEL_API_KEY";
+    const button = screen.getByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => dismiss.mock.calls.length });
+    expect(button).toHaveTextContent("Dismissing…");
+  } finally {
+    await act(async () => answer.resolve());
+    cleanup();
+    dismiss.mockRestore();
+  }
+});
+
+test("Dismiss hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<CredentialPendingResponse>();
+  const list = spyOn(api, "getCredentialPending")
+    .mockResolvedValueOnce({ pending: [expiredSecretRow()] })
+    .mockReturnValue(read.promise);
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(write.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  function Requests() {
+    return <CredentialRequestsSection credentials={useCredentialRequests()} />;
+  }
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {}
+          <main>
+            <button type="button">Inbox filters</button>
+            <Requests />
+          </main>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const pressed = await screen.findByRole("button", {
+      name: "Dismiss expired secret request DEEL_API_KEY",
+    });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await act(async () => read.resolve({ pending: [] }));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inbox filters" }));
+  } finally {
+    cleanup();
+    stopFixup();
+    client.clear();
+    dismiss.mockRestore();
+    list.mockRestore();
+  }
+});
+
+test("Dismiss stays held and keeps the focus after its dismissal lands, until the list is read again", async () => {
+  const user = userEvent.setup();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reread = Promise.withResolvers<void>();
+  const invalidate = spyOn(client, "invalidateQueries").mockReturnValue(reread.promise);
+  try {
+    renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
+    const button = screen.getByRole("button", {
+      name: "Dismiss expired secret request DEEL_API_KEY",
+    });
+    await user.click(button);
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] })
+    );
+    expect(dismiss.mock.calls).toEqual([["req-9", keyedAttempt]]);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveFocus();
+
+    await act(async () => reread.resolve());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(button).toHaveFocus();
+  } finally {
+    dismiss.mockRestore();
+  }
+});
+
 test("a refused dismissal shows the broker's message and reads the list again", async () => {
   const user = userEvent.setup();
   const refusal = "only an approver of this request may dismiss it";
@@ -245,8 +402,6 @@ test("a refused dismissal shows the broker's message and reads the list again", 
   }
 });
 
-// A dismissal the reader stopped may have been made: the row says so, and that Dismiss is a press
-// of its own, rather than that the dismissal failed.
 test("a dismissal the reader stopped says it may have been made, not that it failed", async () => {
   const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
     new NetworkError("/api/v1/credentials/requests/req-9/dismiss", new TypeError("Failed to fetch"))
@@ -275,6 +430,65 @@ test("a dismissal the reader stopped says it may have been made, not that it fai
   }
 });
 
+function ListedSection(): ReactNode {
+  return <CredentialRequestsSection credentials={useCredentialRequests()} />;
+}
+
+test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why", async () => {
+  const online = onlineManager.isOnline();
+  const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [expiredSecretRow()],
+  });
+  const dismissal = Promise.withResolvers<void>();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockImplementation(() => {
+    getPending.mockResolvedValue({ pending: [] });
+    return dismissal.promise;
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ListedSection />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const name = "Dismiss expired secret request DEEL_API_KEY";
+  const button = await screen.findByRole("button", { name });
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    onlineManager.setOnline(false);
+    await user.click(button);
+    await tick(0);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    dismissal.resolve();
+    await tick(1_000);
+    expect(client.getQueryState(["credential-pending"])?.fetchStatus).toBe("paused");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    await tick(REQUEST_DEADLINE_MS - 2_000);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    await tick(2_000);
+    expect(button).not.toHaveAttribute("aria-disabled");
+    const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
+    expect(within(row).getByText(/^Couldn't load credential requests\./).textContent).toBe(
+      "Couldn't load credential requests. Dispatch could not be reached."
+    );
+
+    act(() => onlineManager.setOnline(true));
+    await tick(0);
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    onlineManager.setOnline(online);
+    realClock();
+    getPending.mockRestore();
+    dismiss.mockRestore();
+  }
+});
+
 test("renders nothing while the list loads or when it lists none, a broker-less Dispatch's answer", () => {
   for (const status of ["loading", "listed"] as const) {
     const view = renderSection({ requests: [], status });
@@ -288,12 +502,8 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
   expect(screen.getByText("Couldn't load credential requests.")).toBeDefined();
 });
 
-// LEGION-587: a row whose session names a live agent links to it; one whose session names an id
-// the agents list doesn't carry reads as not running, with neither mistaken for the other. Every
-// line carries the full id: a request's id is an unsigned claim, and a short form is shared by
-// any id with the same first eight characters.
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-1", request: null } })],
@@ -313,14 +523,10 @@ test("a row's session reads as a running session's title, linked to its live con
   }
 });
 
-// LEGION-587's review (round 3): `generatePath` does not escape its params, so a running
-// session's own id - an unsigned claim nothing here can constrain the shape of - must be
-// percent-encoded before it reaches the live link, or an id crafted with `/` and `..` segments
-// would navigate somewhere other than `/agents/:sessionId/live`.
 test("encodes a running session's id before building its live link", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "../../settings" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "../../settings" })])
+  );
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "../../settings", request: null } })],
@@ -333,11 +539,8 @@ test("encodes a running session's id before building its live link", async () =>
   }
 });
 
-// An id the agents list does not carry is the agent's not-running state: its short id, marked
-// not running, still linked, then its full id and "isn't running" in words, with no directory or
-// machine.
 test("a row's session naming an id the agents list doesn't carry reads as not running", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -354,11 +557,8 @@ test("a row's session naming an id the agents list doesn't carry reads as not ru
   }
 });
 
-// Envoy unavailable or not configured: the agents list never answers, so an id is the agent's
-// unknown state, never not running, and the line says in words, with the full id, that it
-// couldn't check.
 test("a row's session reads as unknown while the agents list cannot be read", async () => {
-  const agents = spyOn(api, "listAgents").mockRejectedValue(new Error("envoy unavailable"));
+  const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("envoy unavailable"));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -377,10 +577,8 @@ test("a row's session reads as unknown while the agents list cannot be read", as
   }
 });
 
-// A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
-// session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: null, request: "sess-1" } })],
@@ -399,13 +597,10 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// LEGION-587's review (round 3): the whole pending-requests list reads the Agents list once,
-// never once per row. Each row mounts more than the query's 10s `staleTime` after the last, so a
-// per-row reader that refetched on mount (with already-stale cached data) would fire its own
-// request - three rows would then cost three fetches instead of the one the initial mount
-// already made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`).
-test("reads the agents list once for the whole list, not once per pending row", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent()])
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (requests: CredentialPendingRow[]) => (
     <MemoryRouter>
@@ -419,35 +614,40 @@ test("reads the agents list once for the whole list, not once per pending row", 
     const row1 = pendingSecretRow({ session: { enrollment: "sess-1", request: null } });
     const { rerender } = render(tree([row1]));
     await act(async () => {});
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
 
-    // A second row mounts 11s later - past the 10s staleTime.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row2 = pendingSecretRow({
       record_id: "req-2",
-      session: { enrollment: "sess-2", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2]));
     await act(async () => {});
 
-    // A third row mounts another 11s later.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row3 = pendingSecretRow({
       record_id: "req-3",
-      session: { enrollment: "sess-3", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2, row3]));
     await act(async () => {});
 
-    // Still the one fetch from the first mount: adding rows past the staleTime window never
-    // starts a second read of the shared Agents list.
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
+
+    const row4 = pendingSecretRow({
+      record_id: "req-4",
+      session: { enrollment: "sess-4", request: null },
+    });
+    rerender(tree([row1, row2, row3, row4]));
+    await act(async () => {});
+    expect(listAgentStates).toHaveBeenCalledTimes(2);
+    expect(listAgentStates.mock.calls[1]?.[0]).toEqual(["sess-1", "sess-4"]);
   } finally {
     jest.useRealTimers();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });

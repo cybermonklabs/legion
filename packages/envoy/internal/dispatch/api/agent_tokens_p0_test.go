@@ -1,29 +1,27 @@
 // agent_tokens_p0_test.go holds the personal tokens to G2 of dispatch://INFRA-5637: a personal
 // token holds p0 (model.ScopeP0) only where its maker gave it, at the mint or at a later change of
 // its scopes, and only a credential that holds p0 gives it. A mint that names no scopes gives every
-// scope its maker holds but p0. read and p0 never share a token. The tests need
+// scope its maker holds but p0 and issue-create. read and p0 never share a token. The tests need
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// agentTokensPath is the route that lists and mints the caller's personal tokens; a token's own
-// path, which changes its scopes, is agentTokensPath, a slash and its id.
 const agentTokensPath = "/api/v1/me/agent-tokens"
 
-// personalTokenID is the id of the personal token whose plaintext is token, which
-// personalTokenHolding wrote straight to agent_tokens.
 func personalTokenID(t *testing.T, database *store.Store, token string) string {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))
@@ -34,23 +32,28 @@ func personalTokenID(t *testing.T, database *store.Store, token string) string {
 	return id
 }
 
-// listedTokenScopes is alice's tokens as GET /api/v1/me/agent-tokens lists them to her browser: the
-// scopes each one holds, by its id.
+func decodeTokenAnswer[T any](t *testing.T, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+		t.Fatal("personal-token API response is not valid JSON for the expected type")
+	}
+	return value
+}
+
 func listedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, agentTokensPath, nil, "alice")
 	if listed.Code != http.StatusOK {
-		t.Fatalf("list alice's tokens: status=%d body=%s", listed.Code, listed.Body.String())
+		t.Fatalf("list alice's tokens: status %d, want %d", listed.Code, http.StatusOK)
 	}
 	scopes := map[string][]string{}
-	for _, token := range decodeBody[[]agentTokenRow](t, listed) {
+	for _, token := range decodeTokenAnswer[[]agentTokenRow](t, listed) {
 		scopes[token.ID] = token.Scopes
 	}
 	return scopes
 }
 
-// requireTokensUnchanged fails unless alice's tokens are listed as before, each holding the scopes
-// it held, and no token holds p0 that did not before.
 func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[string][]string) {
 	t.Helper()
 	after := listedTokenScopes(t, handler)
@@ -58,16 +61,16 @@ func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[strin
 		t.Errorf("alice's tokens after the refused calls: %v, want them as they were: %v", after, before)
 	}
 	for id, scopes := range after {
-		if slices.Contains(scopes, model.ScopeP0) && !slices.Contains(before[id], model.ScopeP0) {
-			t.Errorf("token %s holds %q after the refused calls, and held %q before: a refused call gave it p0", id, scopes, before[id])
+		for _, scope := range scopes {
+			if !slices.Contains(before[id], scope) {
+				t.Errorf("token %s holds %q after the refused calls, and held %q before: a refused call gave it %s", id, scopes, before[id], scope)
+			}
 		}
 	}
 }
 
-// tokenSender sends one request from one credential of alice's.
 type tokenSender func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder
 
-// browserSender is alice at a browser, and bearerSender a personal token of hers.
 func browserSender(handler http.Handler) tokenSender {
 	return func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, method, path, body, "alice")
@@ -77,6 +80,32 @@ func browserSender(handler http.Handler) tokenSender {
 func bearerSender(handler http.Handler, token string) tokenSender {
 	return func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		return agentRequest(t, handler, method, path, body, token)
+	}
+}
+
+func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPost, agentTokensPath, nil)
+	browser := model.Actor{}
+	answer := httptest.NewRecorder()
+	explicit := []string{"settings"}
+	if scopes, ok := tokenScopes(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
+		t.Fatalf("explicit settings: %q, accepted=%t, response=%s", scopes, ok, answer.Body.String())
+	}
+	for _, actor := range []model.Actor{
+		browser,
+		{Act: &model.ActorAct{Scopes: []string{"person", "p0", "settings"}}},
+	} {
+		answer := httptest.NewRecorder()
+		scopes, ok := tokenScopes(answer, request, actor, nil)
+		if !ok || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
+			t.Fatalf("implicit scopes=%q accepted=%t, want neither settings nor p0", scopes, ok)
+		}
+	}
+	readOnly := []string{"read", "settings"}
+	answer = httptest.NewRecorder()
+	if scopes, ok := tokenScopes(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
+		t.Fatalf("read with settings: %q accepted=%t status=%d", scopes, ok, answer.Code)
 	}
 }
 
@@ -111,9 +140,9 @@ func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 			}
 			response := mint.by(t, http.MethodPost, agentTokensPath, body)
 			if response.Code != http.StatusCreated {
-				t.Fatalf("status=%d body=%s, want 201", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 201", response.Code)
 			}
-			minted := decodeBody[agentTokenResponse](t, response)
+			minted := decodeTokenAnswer[agentTokenResponse](t, response)
 			if !slices.Equal(minted.Scopes, mint.want) {
 				t.Errorf("the minted token holds %q, want %q", minted.Scopes, mint.want)
 			}
@@ -178,9 +207,9 @@ func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 			id := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
 			response := change.by(t, http.MethodPatch, agentTokensPath+"/"+id, map[string]any{"scopes": want})
 			if response.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 200", response.Code)
 			}
-			if changed := decodeBody[agentTokenRow](t, response); !slices.Equal(changed.Scopes, want) {
+			if changed := decodeTokenAnswer[agentTokenRow](t, response); !slices.Equal(changed.Scopes, want) {
 				t.Errorf("the changed token holds %q, want %q", changed.Scopes, want)
 			}
 			if listed := listedTokenScopes(t, handler)[id]; !slices.Equal(listed, want) {
@@ -201,9 +230,9 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 	writer := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
 	minted := browser(t, http.MethodPost, agentTokensPath, map[string]any{"name": "a reader", "scopes": []string{model.ScopeRead, model.ScopePerson}})
 	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint a read-only token as a person: status=%d body=%s", minted.Code, minted.Body.String())
+		t.Fatalf("mint a read-only token as a person: status=%d, want 201", minted.Code)
 	}
-	reader := decodeBody[agentTokenResponse](t, minted).ID
+	reader := decodeTokenAnswer[agentTokenResponse](t, minted).ID
 	before := listedTokenScopes(t, handler)
 	for _, attempt := range []struct {
 		name, method, path string
@@ -221,9 +250,9 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 		t.Run(attempt.name, func(t *testing.T) {
 			response := browser(t, attempt.method, attempt.path, attempt.body)
 			if response.Code >= http.StatusInternalServerError {
-				t.Fatalf("status=%d body=%s, want 400 and never a 5xx", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 400 and never a 5xx", response.Code)
 			}
-			requireRefused(t, response, http.StatusBadRequest, codeTokenScopesInput)
+			requireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 		})
 	}
 	requireTokensUnchanged(t, handler, before)

@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// headSettled is #42's settlement of head: ci, run id, at the listener's generation, failing the
-// checks named.
 func headSettled(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
 		Generation: generation, Snapshot: fmt.Sprintf("%s-%d", head, generation), Failing: append([]string{}, failing...), Cancelled: []string{}}
 }
 
-// settledHeadKinds is how many rows of each kind pull_request_settled_heads holds.
 func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind, count(*) from pull_request_settled_heads group by kind`)
@@ -43,10 +40,6 @@ func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	return kinds
 }
 
-// twoHeadsSettledAndARunOpen seeds LEGION-208 in testing with #42 open at head, and applies
-// head's settlement, the branch's move to head-2 with its push, head-2's settlement, and a move to
-// head-3 whose push is not known: the pull request then remembers the fences of head and head-2,
-// and the head run the move opened remembers both as well.
 func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const dev = "legion-implementer[bot]"
@@ -65,11 +58,6 @@ func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intak
 	return pool, apply
 }
 
-// A reopen keeps what the pull request remembers of its settled heads, its own and its open head
-// run's (classify.Reopen; record.PullRequest.SettledHeads, record.HeadRun.Settled): the rows of
-// both kinds the store holds read the same after it. Here head and head-2 settled, the branch moved
-// on to head-3 with its push not known, which opened a head run, and the pull request was closed at
-// head-3 and reopened there.
 func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)
@@ -84,21 +72,19 @@ func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	}
 }
 
-// An opened of another pull request number on the branch replaces the record: the row is the new
-// pull request's, which remembers no settled head and has no head run, so the rows the earlier one
-// remembered go with it. A settlement of the earlier number then finds no record, and changes
-// nothing.
-func TestAnOpenedOfAnotherNumberReplacesTheRowAndItsFences(t *testing.T) {
+func TestAnOpenedOfAnotherNumberKeepsTheEarlierRowAndItsFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)
+	before := settledHeadKinds(t, pool)
 	apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-43",
 		URL: "https://github.com/sjawhar/legion/pull/43", UpdatedAt: lateApplied.Add(3 * time.Minute)})
-	if pr := latePullRequest(t, pool); pr.Number != 43 || pr.HeadSHA != "head-43" || pr.SettledHeads != nil || pr.Run != nil {
-		t.Fatalf("after #43 opened the record is #%d at %s remembering %+v with the run %+v; want #43 at head-43 remembering nothing, no run",
-			pr.Number, pr.HeadSHA, pr.SettledHeads, pr.Run)
+	if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.HeadSHA != "head-43" || len(pr.SettledHeads) != 0 || pr.Run != nil {
+		t.Fatalf("after #43 opened its row is %+v; want #43 at head-43 remembering nothing, no run", pr)
 	}
-	if kinds := settledHeadKinds(t, pool); len(kinds) != 0 {
-		t.Fatalf("after #43 opened the store holds the settled heads %v, want none", kinds)
+	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.HeadSHA != "head-3" || len(pr.SettledHeads) != 2 || pr.Run == nil {
+		t.Fatalf("after #43 opened #42's row is %+v; want #42 at head-3 remembering its two settled heads, its run open", pr)
 	}
-	lateChangesNothing(t, pool, apply, "head-3-settled", headSettled("head-3", 9, 3))
+	if after := settledHeadKinds(t, pool); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("after #43 opened the store holds the settled heads %v, want %v, #42's as they stood", after, before)
+	}
 }

@@ -3,7 +3,9 @@ import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
-import { buildIssuePath } from "../refs/routes";
+import { addressPath } from "../../lib/page-address";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
@@ -37,6 +39,7 @@ export const issue: IssueDetails = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -44,6 +47,7 @@ export const issue: IssueDetails = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -58,6 +62,8 @@ export const issue: IssueDetails = {
   resolved_repo: null,
   status: "open",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Review the spec",
   open_asks: [],
@@ -119,14 +125,11 @@ export const anchoredAsk: Ask = {
   urgency: "med",
 };
 
-/** The address a margin landing starts from beside its document on the new issue page: the
- *  address of the document the comment is anchored in, with the comment named by `?mark=`
- *  (`issue-page/issue-address.ts`'s `documentItem`). Every other address of the issue that names
- *  the comment - its own route (`/issues/KEY/comments/<id>`), `?comment=` - opens the new page's
- *  outline on the comment's node, and the margin in Details only marks its card there
- *  (`useMarginSheet.ts`'s `routeItemBesideDocument`, R20). */
 export function markedCommentPath(id: string): string {
-  return `${buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" })}?mark=${id}`;
+  return addressPath(
+    buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" }),
+    new URLSearchParams({ mark: id })
+  );
 }
 
 export function CommentLink(): ReactNode {
@@ -142,15 +145,12 @@ export function CommentLink(): ReactNode {
   );
 }
 
-/** A link to the very route the landing tests start on, so following it is a same-URL push. */
 export function SameCommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
     <button
-      onClick={() =>
-        navigate(`${buildIssuePath({ key: "CORE-1", kind: "spec" })}?comment=comment-1`)
-      }
+      onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
       type="button"
     >
       Open the same comment
@@ -158,9 +158,6 @@ export function SameCommentLink(): ReactNode {
   );
 }
 
-/** Two links that keep the phone's Details open when followed in it (`Margin.tsx`'s
- *  `KEEPS_DETAILS_ATTRIBUTE`): one that carries the attribute, as a history turn's time link
- *  does, and one inside an element that carries it. Neither leaves the page. */
 export function KeptDetailsLinks(): ReactNode {
   const keeps = { [KEEPS_DETAILS_ATTRIBUTE]: "" };
   return (
@@ -177,7 +174,6 @@ export function KeptDetailsLinks(): ReactNode {
   );
 }
 
-/** A document bridge whose editor actions do nothing unless a test supplies them. */
 export function stubDocumentBridge(
   artifactId: string,
   overrides: Partial<DocumentBridge> = {}
@@ -196,9 +192,6 @@ export function stubDocumentBridge(
   };
 }
 
-/** Stands in for a document registering with the margin and reporting its layout: by default the
- *  spec the landing tests' margin shows. A document with no live mark and no typed ask block
- *  reports empty maps, which is still an answer. */
 export function ReportEmptyLayoutButton({
   artifactId = specArtifact.id,
 }: {
@@ -226,46 +219,39 @@ export function SelectedItemLabel(): ReactNode {
   return <output aria-label="Selected margin item">{selectedItemId ?? "none"}</output>;
 }
 
-/** A phone's width in CSS pixels. It sits below `PHONE_VIEWPORT_QUERY`'s 767 px, so the phone and
- *  compact queries hold there and neither `MD_VIEWPORT_QUERY` nor `READING_PANE_QUERY` does. */
 export const PHONE_WIDTH = 390;
 
-/** A wide desktop's width in CSS pixels. It sits past `READING_PANE_QUERY`'s 80rem (1280 px), so
- *  the reading pane and `MD_VIEWPORT_QUERY` hold there and neither the phone nor the compact query
- *  does. */
 export const DESKTOP_WIDTH = 1440;
 
-/** The CSS pixels in a `rem` at the browser's default font size, which the stylesheet's `rem`
- *  breakpoints assume. */
 const PX_PER_REM = 16;
 
-/** One `(min-width: …)` or `(max-width: …)` clause, in `px` or `rem`. */
-const WIDTH_CLAUSE = /^\(\s*(min|max)-width\s*:\s*(\d*\.?\d+)(px|rem)\s*\)$/;
+const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
-/** Whether a viewport `widthPx` wide matches `query`, which holds when every clause it joins with
- *  `and` holds. A clause of any other kind throws, naming the query, because a guessed answer
- *  would let a row pass on a layout that no real screen draws. */
-function viewportMatches(widthPx: number, query: string): boolean {
+function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
-    const [, bound, value, unit] = match;
-    const px = Number(value) * (unit === "rem" ? PX_PER_REM : 1);
-    return bound === "min" ? widthPx >= px : widthPx <= px;
+    const [, bound, range, value, unit] = match;
+    const px = Number(value) * (unit === "rem" ? remPx : 1);
+    const operator = range ?? (bound === "min" ? ">=" : "<=");
+    if (operator === "<") return widthPx < px;
+    if (operator === "<=") return widthPx <= px;
+    if (operator === ">") return widthPx > px;
+    return widthPx >= px;
   });
 }
 
-/** Answers each media query as a real viewport `widthPx` wide does, until the restore it returns
- *  runs. The width never changes meanwhile, so no `change` is ever sent and the listeners do
- *  nothing. */
-export function stubViewport(widthPx: number): () => void {
+export function stubViewport(
+  widthPx: number,
+  { remPx = PX_PER_REM }: { readonly remPx?: number } = {}
+): () => void {
   const original = window.matchMedia;
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: viewportMatches(widthPx, query),
+      matches: viewportMatches(widthPx, remPx, query),
       media: query,
       onchange: null,
       removeEventListener: () => {},

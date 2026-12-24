@@ -3,4 +3,6 @@
 -- as the daemon's periodic required-checks read of /pulls/{number} last found it. mergeability is
 -- '' until the daemon reads it, as every existing row starts: a row never read decides nothing
 -- (classify.ConflictWithdrawsReady reads only 'CONFLICTING', record.MergeabilityConflicting).
+--
+-- It carries no way back.
 alter table pull_requests add column mergeability text not null default '';

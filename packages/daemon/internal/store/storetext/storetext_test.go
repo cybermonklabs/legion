@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// planted is the credential a far side's error carries in a URL, so that one search of an output
-// finds any part of it the rule left.
 const planted = "SECRET"
 
 func TestTextMakesEveryTextStorableAndIsIdempotent(t *testing.T) {
@@ -116,12 +114,6 @@ func TestJSONReturnsItsArgumentWhenNothingChanges(t *testing.T) {
 	}
 }
 
-// JSON applies the rule at any depth of a value: a \u0000 escape and a lone surrogate escape
-// nested forty containers deep, in arrays and objects in turn, become U+FFFD as they do at the
-// top. This is what keeps JSON's own walk (storableValue) rather than Strings: Strings stops at
-// maxDepth, and a decoded value costs it two levels for each container (the container and the
-// interface that holds it), so it would leave these strings as Go decoded them, the NUL encoded
-// as \u0000 again, and the server would refuse the whole value.
 func TestJSONMakesEveryStringStorableAtAnyDepth(t *testing.T) {
 	const containers = 40
 	text, want := `{"k\u0000":"a\u0000b\udc00"}`, "{\"k\uFFFD\":\"a\uFFFDb\uFFFD\"}"
@@ -218,7 +210,7 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 		{
 			name: "a short text loses its URL credentials",
 			text: `Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`,
-			want: `Get "https://[a URL with credentials]/x": EOF`,
+			want: redact.URLCredentials(`Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,6 +225,9 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 			if strings.Contains(got, "token") || strings.Contains(got, planted) {
 				t.Fatalf("FarSideError(%.80q…) holds a part of the URL's credentials", tc.text)
 			}
+			if strings.Contains(got, "://u:") || strings.Contains(got, "://u@") {
+				t.Fatalf("FarSideError(%.80q…) holds the URL's user name", tc.text)
+			}
 			if again := FarSideError(got); again != got {
 				t.Fatalf("FarSideError of its own result gave %.80q…, want the result kept", again)
 			}
@@ -240,12 +235,10 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 	}
 }
 
-// FarSideErrorEnds keeps a long text's start and its end around one "…", the whole at most
-// FarSideErrorRunes runes, cut at runes and never inside a character, after the URL rule has read
-// the whole text; a text of at most the bound is kept whole.
 func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
 	keep := FarSideErrorRunes / 2
 	middle := strings.Repeat("m", 1<<20)
+	start := redact.URLCredentials("start https://u:" + planted + "@h.example/x ")
 	for _, tc := range []struct {
 		name, text, want string
 	}{
@@ -263,7 +256,7 @@ func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
 		{
 			name: "a URL's credentials in the part the cut drops",
 			text: "start https://u:" + planted + "@h.example/x " + middle + " end",
-			want: "start https://[a URL with credentials]/x " + middle[:keep-1-len("start https://[a URL with credentials]/x ")] + "…" + middle[:keep-len(" end")] + " end",
+			want: start + middle[:keep-1-len(start)] + "…" + middle[:keep-len(" end")] + " end",
 		},
 		{
 			name: "a text of exactly the bound kept whole",
@@ -286,11 +279,13 @@ func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
 			if !utf8.ValidString(got) || utf8.RuneCountInString(got) > FarSideErrorRunes || strings.Contains(got, planted) {
 				t.Fatalf("FarSideErrorEnds gave %d runes, want valid UTF-8 of at most %d runes with no credential", utf8.RuneCountInString(got), FarSideErrorRunes)
 			}
+			if strings.Contains(got, "://u:") || strings.Contains(got, "://u@") {
+				t.Fatalf("FarSideErrorEnds(%.80q…) holds the URL's user name", tc.text)
+			}
 		})
 	}
 }
 
-// logLine is one record a JSON handler wrote for LogWhole.
 type logLine struct {
 	Level string `json:"level"`
 	Msg   string `json:"msg"`
@@ -300,7 +295,6 @@ type logLine struct {
 	Error string `json:"error"`
 }
 
-// logged is every record the JSON handler wrote to buf.
 func logged(t *testing.T, buf *bytes.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
@@ -316,8 +310,6 @@ func logged(t *testing.T, buf *bytes.Buffer) []logLine {
 }
 
 func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T) {
-	// A megabyte of characters of one, two and three bytes, so that the parts' bound falls inside
-	// a character.
 	text := "start https://h.example/?token=" + planted + " \x00\xff " + strings.Repeat("aé€", (1<<20)/len("aé€")) + " the last words"
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, redact.HandlerOptions(nil)))
@@ -327,7 +319,7 @@ func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T)
 	}
 	lines := logged(t, &buf)
 	var whole strings.Builder
-	movedBack := 0 // parts before the last that a character at the bound made shorter
+	movedBack := 0
 	for i, line := range lines {
 		if line.Level != "INFO" || line.Msg != "outbox: the row's error" || line.Row != 7 || line.Part != i+1 || line.Parts != len(lines) {
 			t.Fatalf("line %d is %s %q row %d part %d of %d, want INFO, the message, row 7 and part %d of %d",
@@ -352,7 +344,6 @@ func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T)
 	}
 }
 
-// A text FarSideError keeps whole is in the store whole, so LogWhole logs nothing of it.
 func TestLogWholeLogsNothingOfATextFarSideErrorKeepsWhole(t *testing.T) {
 	for _, text := range []string{"dial tcp 127.0.0.1:9: connect: connection refused", strings.Repeat("é", FarSideErrorRunes)} {
 		var buf bytes.Buffer
@@ -363,8 +354,6 @@ func TestLogWholeLogsNothingOfATextFarSideErrorKeepsWhole(t *testing.T) {
 	}
 }
 
-// sample is a value of every shape Strings reads into: a string and a named string, a struct, a
-// slice of structs, a map, a pointer, an interface, an array, bytes, and an unexported string.
 type sample struct {
 	Title    string
 	Kind     sampleKind
@@ -386,9 +375,49 @@ type sampleInner struct {
 
 type sampleKind string
 
-// dirtySample is a sample holding a NUL or an invalid byte in every string Strings reaches, and
-// in its bytes and its unexported field, which it leaves as they are. Each call makes a new one,
-// so a test can hold the value it gave Strings beside the one it began as.
+type errorWithText struct {
+	Text  string
+	cause error
+}
+
+func (e *errorWithText) Error() string { return e.Text }
+func (e *errorWithText) Unwrap() error { return e.cause }
+
+type valueError struct{ Text string }
+
+func (e valueError) Error() string { return e.Text }
+
+func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("cause")
+	original := &errorWithText{Text: "bad\x00", cause: cause}
+	valueOriginal := valueError{Text: "value\x00"}
+	value := struct {
+		Err      error
+		Any      any
+		ValueErr error
+		ValueAny any
+		Other    string
+	}{Err: original, Any: original, ValueErr: valueOriginal, ValueAny: valueOriginal, Other: "bad\x00"}
+	got := Strings(value)
+	if got.Other != "bad\ufffd" {
+		t.Errorf("other = %q, want cleaned text", got.Other)
+	}
+	if got.Err != original || !errors.Is(got.Err, original) || !errors.Is(got.Err, cause) {
+		t.Errorf("error = %v, want original error and its cause", got.Err)
+	}
+	if got.Any != original {
+		t.Errorf("error held in any = %v, want original", got.Any)
+	}
+	if got.ValueErr != valueOriginal || !errors.Is(got.ValueErr, valueOriginal) || got.ValueAny != valueOriginal {
+		t.Errorf("value error = %v / %v, want original value", got.ValueErr, got.ValueAny)
+	}
+	var direct error = valueOriginal
+	if got := Strings(direct); got.Error() != "value\ufffd" {
+		t.Errorf("direct error = %q, want cleaned text", got.Error())
+	}
+}
+
 func dirtySample() sample {
 	return sample{
 		Title:    "root\x00title",
@@ -493,7 +522,6 @@ func TestStringsReturnsAValueHoldingNoNULAsItIsWithItsOwnSlicesMapsAndPointers(t
 	var fact any = clean
 	shares(t, Strings(fact).(sample), "an interface holding a value with no NUL")
 
-	// Only the path to the string the rule changes is copied.
 	dirty := clean
 	dirty.Title = "root\x00title"
 	got = Strings(dirty)
@@ -527,7 +555,6 @@ func TestStringsLeavesTheCallersValueHoldingItsNULs(t *testing.T) {
 	}
 }
 
-// node is a value that can point to itself.
 type node struct {
 	Name string
 	Next *node

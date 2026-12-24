@@ -13,70 +13,36 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The reads below answer nodes and each binds the registry's predicate of every kind it answers
-// (visibility.go). Each test reserves one node of its fixture for its author and reads it twice:
-// as another person, who is answered nothing of it, and as its author, who is answered it. The
-// census holds every such read to the registry by its SQL
-// (TestEveryNodeKindAnswersAVisibilityPredicate); these hold each one to what it answers.
-
-// privateAuthor writes the nodes these tests reserve, and privateReader is anybody else.
 var (
 	privateAuthor = model.Actor{Kind: "user", ID: "alice"}
 	privateReader = model.Actor{Kind: "user", ID: "bob"}
 )
 
-// reserveForAuthor writes the store's node of kind and id reserved for privateAuthor, through the
-// store's own writer and the visibility a write that asked for `author` would get
-// (graphstoretest.VisibilityFor), handed the one rule that answers whether a credential may
-// reserve a node (graphstore.ProvesAuthor).
 func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateAuthor))
-	if err != nil {
-		t.Fatalf("reserve %s %s for its author: %v", kind, id, err)
-	}
-	if err := graphstore.Write(context.Background(), tx, []graphstore.Node{{
-		Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+	if err := graphseedtest.SeedAuthorOnly(context.Background(), tx, graphstore.Node{
+		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("write the private %s %s: %v", kind, id, err)
 	}
 }
 
-// closureOf is the members of CORE-1's references read as who reads it.
 func closureOf(t *testing.T, tx pgx.Tx, who model.Actor) []Member {
 	t.Helper()
-	references, err := Closure(context.Background(), tx, who, "CORE-1", "")
+	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the closure as %s: %v", who.ID, err)
 	}
 	return references.Members
 }
 
-// linkedFromOf is the nodes that link to CORE-1 or to its own content, as who reads them, each as
-// the tests compare a row of linked_from (relatedSummary): its node, its name, the kinds of its
-// links and its via, sorted.
-func linkedFromOf(t *testing.T, tx pgx.Tx, who model.Actor) []string {
-	t.Helper()
-	references, err := Closure(context.Background(), tx, who, "CORE-1", "")
-	if err != nil {
-		t.Fatalf("read the references as %s: %v", who.ID, err)
-	}
-	rows := make([]string, 0, len(references.LinkedFrom))
-	for _, row := range references.LinkedFrom {
-		rows = append(rows, relatedSummary(row.Node.Kind, row.Node.ID, row.Name, row.Kinds, row.Via))
-	}
-	slices.Sort(rows)
-	return rows
-}
-
-// A private comment's links are no part of the closure another person reads, so it is neither
-// a member's via nor reaches a member, and a private document is no member at all. Its author
-// reads both.
 func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -93,8 +59,8 @@ func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 		t.Errorf("another person's closure = %#v; want no member, since one link is the private comment's and the other reaches the private document", got)
 	}
 	want := []Member{
-		{RefKey: privateDocument, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: publicComment}},
-		{RefKey: publicDocument, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: privateComment}},
+		documentMember(t, tx, privateDocument, model.ReferenceVia{Kind: "comment", ID: publicComment}),
+		documentMember(t, tx, publicDocument, model.ReferenceVia{Kind: "comment", ID: privateComment}),
 	}
 	sort.Slice(want, func(left, right int) bool { return want[left].RefKey < want[right].RefKey })
 	if got := closureOf(t, tx, privateAuthor); !reflect.DeepEqual(got, want) {
@@ -102,45 +68,61 @@ func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	}
 }
 
-// The references read reads one hop, under the visibility of the reader. The issue's comment links
-// a public document A and, directly, a document B reserved for its author; A links a third
-// document C reserved for its author. Another person's read is A alone, at depth 1 through the
-// comment: nothing of B, which is reserved for its author, and nothing of C. The author's read is
-// A and B, each at depth 1 through the comment. C is in neither: it is two hops from the issue's
-// own content, and the read of one hop never reaches it, whoever reads.
-func TestTheReferencesReadAnswersADocumentReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
+func referencesOf(t *testing.T, tx pgx.Tx, who model.Actor) References {
+	t.Helper()
+	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references as %s: %v", who.ID, err)
+	}
+	return references
+}
+
+func TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
 	publicDocument, publicDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "public-md")
-	_, privateDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "private-md")
-	_, farDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "far-private-md")
+	privateDocument, privateDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "private-md")
 	comment := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", comment, "artifact", publicDocumentKey)
-	insertReference(t, tx, "comment", comment, "artifact", privateDocumentKey)
-	insertReference(t, tx, "artifact", publicDocument, "artifact", farDocumentKey)
+	insertReference(t, tx, "artifact", publicDocument, "artifact", privateDocumentKey)
+	insertReference(t, tx, "artifact", privateDocument, "comment", comment)
 	reserveForAuthor(t, tx, "artifact", privateDocumentKey)
-	reserveForAuthor(t, tx, "artifact", farDocumentKey)
 
-	via := model.ReferenceVia{Kind: "comment", ID: comment}
-	public := Member{RefKey: publicDocumentKey, Depth: 1, Via: via}
-	if got, want := closureOf(t, tx, privateReader), []Member{public}; !reflect.DeepEqual(got, want) {
-		t.Errorf("another person's read = %#v; want %#v, without the private document %s and the far one %s",
-			got, want, privateDocumentKey, farDocumentKey)
+	firstHop := documentMember(t, tx, publicDocumentKey, model.ReferenceVia{Kind: "comment", ID: comment})
+	linkedFrom := func(references References) []string {
+		rows := []string{}
+		for _, row := range references.LinkedFrom {
+			rows = append(rows, row.Node.Kind+" "+row.Node.ID+" via "+row.Via.Kind+" "+row.Via.ID)
+		}
+		return rows
 	}
-	want := []Member{public, {RefKey: privateDocumentKey, Depth: 1, Via: via}}
-	sort.Slice(want, func(left, right int) bool { return want[left].RefKey < want[right].RefKey })
-	if got := closureOf(t, tx, privateAuthor); !reflect.DeepEqual(got, want) {
-		t.Errorf("the author's read = %#v; want %#v, without the far document %s, which is two hops away",
-			got, want, farDocumentKey)
+	other := referencesOf(t, tx, privateReader)
+	if got, want := other.Members, []Member{firstHop}; !reflect.DeepEqual(got, want) {
+		t.Errorf("another person's closure = %#v; want %#v, without the private document %s", got, want, privateDocumentKey)
+	}
+	if got := linkedFrom(other); len(got) != 0 {
+		t.Errorf("another person's linked_from = %v; want nothing of the private document %s", got, privateDocumentKey)
+	}
+	author := referencesOf(t, tx, privateAuthor)
+	if got, want := author.Members, []Member{firstHop}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the author's closure = %#v; want %#v: the private document is two hops away", got, want)
+	}
+	if got, want := linkedFrom(author), []string{"artifact " + privateDocument + " via comment " + comment}; !slices.Equal(got, want) {
+		t.Errorf("the author's linked_from = %v; want %v", got, want)
 	}
 }
 
-// The references read reads the links into the issue under the visibility of the reader too. A
-// public document A and a document B reserved for its author each link the issue CORE-1 itself.
-// Another person's read lists A alone among the nodes that link in, through the issue: nothing of
-// B, which is reserved for its author. The author's read lists A and B, each through the issue. A
-// link in carries no depth: its row is the node that links, the kinds of its links and its via,
-// the node of the issue's own at the near end (Closure's LinkedFrom, the in statement's rows).
+func linkedFromOf(t *testing.T, tx pgx.Tx, who model.Actor) []string {
+	t.Helper()
+	references := referencesOf(t, tx, who)
+	rows := make([]string, 0, len(references.LinkedFrom))
+	for _, row := range references.LinkedFrom {
+		rows = append(rows, relatedSummary(row.Node.Kind, row.Node.ID, row.Name, row.Kinds, row.Via))
+	}
+	slices.Sort(rows)
+	return rows
+}
+
 func TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -163,8 +145,22 @@ func TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAut
 	}
 }
 
-// A private target is no mention another person reads among a document's outgoing ones, and a
-// private document lists no mention to them at all. Its author reads both.
+func TestTheReferencesReadAnswersALinkIntoAnIssueReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	publicDocument, _ := createReferenceArtifact(t, tx, "", "CORE", "public-md")
+	insertReference(t, tx, "artifact", publicDocument, "issue", "CORE-1")
+	reserveForAuthor(t, tx, "issue", "CORE-1")
+
+	if got := linkedFromOf(t, tx, privateReader); len(got) != 0 {
+		t.Errorf("another person's linked_from = %q; want nothing, since the issue CORE-1 they link into is reserved for its author", got)
+	}
+	want := []string{relatedSummary("artifact", publicDocument, "public-md", []string{"mentions"}, model.ReferenceVia{Kind: "issue", ID: "CORE-1"})}
+	if got := linkedFromOf(t, tx, privateAuthor); !slices.Equal(got, want) {
+		t.Errorf("the author's linked_from = %q; want %q", got, want)
+	}
+}
+
 func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -179,9 +175,9 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	reserveForAuthor(t, tx, "artifact", privateTarget)
 	reserveForAuthor(t, tx, "artifact", privateSourceKey)
 
-	targets := func(who model.Actor, document string) []string {
+	targets := func(read func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
 		t.Helper()
-		outgoing, err := Outgoing(ctx, tx, who, document)
+		outgoing, err := read(ctx, tx, who, document)
 		if err != nil {
 			t.Fatalf("read the mentions of %s as %s: %v", document, who.ID, err)
 		}
@@ -193,26 +189,30 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	}
 	both := []string{privateTarget, publicTarget}
 	slices.Sort(both)
-	for _, read := range []struct {
-		who      model.Actor
-		document string
-		want     []string
+	for _, reader := range []struct {
+		name string
+		fn   func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error)
 	}{
-		{privateReader, source, []string{publicTarget}},
-		{privateReader, privateSource, []string{}},
-		{privateAuthor, source, both},
-		{privateAuthor, privateSource, []string{publicTarget}},
+		{"Outgoing", Outgoing},
+		{"OutgoingRows", OutgoingRows},
 	} {
-		if got := targets(read.who, read.document); !reflect.DeepEqual(got, read.want) {
-			t.Errorf("the mentions of %s read as %s = %v; want %v", read.document, read.who.ID, got, read.want)
+		for _, read := range []struct {
+			who      model.Actor
+			document string
+			want     []string
+		}{
+			{privateReader, source, []string{publicTarget}},
+			{privateReader, privateSource, []string{}},
+			{privateAuthor, source, both},
+			{privateAuthor, privateSource, []string{publicTarget}},
+		} {
+			if got := targets(reader.fn, read.who, read.document); !reflect.DeepEqual(got, read.want) {
+				t.Errorf("%s of %s read as %s = %v; want %v", reader.name, read.document, read.who.ID, got, read.want)
+			}
 		}
 	}
 }
 
-// A private comment is no candidate another person's prefix names: a prefix it alone carries
-// names nothing, and one it shares names the public comment alone, so neither its id nor its
-// first line is answered. A private block is no candidate either. Its author reads both, the
-// shared prefix as the two comments it names.
 func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -234,7 +234,7 @@ func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	reserveForAuthor(t, tx, "block", documentKey+"#"+privateBlock)
 
 	resolve := func(who model.Actor, kind string, scope Scope, prefix string) (Candidate, error) {
-		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true})
+		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true, Projects: everyProject})
 	}
 	if got, err := resolve(privateReader, "comment", Scope{}, shared); err != nil || got.ID != publicID {
 		t.Errorf("another person's comment prefix %q = %#v, %v; want the public comment alone", shared, got, err)
@@ -258,13 +258,6 @@ func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	}
 }
 
-// ResolvePrefixes answers each reader what ResolvePrefix answers the same reader: a private
-// comment is no candidate another person's batch names, so a prefix it alone carries names
-// nothing, and one it shares names the public comment alone and is not ambiguous. A private
-// block is no candidate either, of the latest indexed version or of a version a reference pins.
-// Its author reads every one of them, the shared prefix as ambiguous. Each reader asks every id
-// in one call, so the statement of the comments and the two statements of the blocks each bind
-// that reader's credential within one batch.
 func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -294,9 +287,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{Kind: "block", Scope: Scope{Document: documentKey, Version: 1}, Prefix: privateBlock[:8]},
 	}
 	for _, read := range []struct {
-		who model.Actor
-		// named is the item each id names, by its position in ids, and ambiguous the ids two
-		// items carry; an id in neither names nothing.
+		who       model.Actor
 		named     map[int]string
 		ambiguous []int
 	}{
@@ -304,7 +295,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{privateAuthor, map[int]string{1: privateID, 2: privateBlock, 3: privateBlock}, []int{0}},
 	} {
 		who := read.who
-		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, ids, "")
+		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, Viewer{Projects: everyProject}, ids)
 		if err != nil {
 			t.Fatalf("ResolvePrefixes as %s: %v", who.ID, err)
 		}
@@ -316,8 +307,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			if want := slices.Contains(read.ambiguous, index); ambiguous[id] != want {
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
-			// The same id through ResolvePrefix, as the same reader, names the same item.
-			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true})
+			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true, Projects: everyProject})
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:
@@ -339,8 +329,6 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 	}
 }
 
-// A private comment belongs to no document another person reads, and nor does a public comment
-// whose document is private. Its author reads both scopes.
 func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -352,11 +340,11 @@ func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) 
 
 	scope := func(who model.Actor, comment string) string {
 		t.Helper()
-		document, err := ScopeOf(ctx, tx, who, "comment", comment)
+		scope, err := ScopeOf(ctx, tx, who, "comment", comment)
 		if err != nil {
 			t.Fatalf("read the scope of %s as %s: %v", comment, who.ID, err)
 		}
-		return document
+		return scope.Document
 	}
 	if got := scope(privateReader, publicComment); got != spec {
 		t.Fatalf("another person's scope of the public comment = %q; want the spec %s, or the fixture decides nothing", got, spec)
@@ -376,8 +364,6 @@ func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) 
 	}
 }
 
-// A private ask is no question another person reads in its document's question map, and a
-// private document has no question map to them at all. Its author reads both.
 func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -390,11 +376,7 @@ func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing
 
 	questions := func(who model.Actor) []string {
 		t.Helper()
-		answered, err := QuestionMap(ctx, tx, who, spec)
-		if err != nil {
-			t.Fatalf("read the question map as %s: %v", who.ID, err)
-		}
-		return slices.Sorted(maps.Keys(answered))
+		return slices.Sorted(maps.Keys(readQuestionMap(t, ctx, tx, who, spec)))
 	}
 	if got := questions(privateReader); !reflect.DeepEqual(got, []string{"q1"}) {
 		t.Errorf("another person's question map = %v; want q1 alone", got)
@@ -411,8 +393,6 @@ func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing
 	}
 }
 
-// A private document's stored excerpt, and an excerpt that is a private block, are no excerpt
-// another person reads. Their author reads both.
 func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -448,11 +428,6 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	}
 }
 
-// A block of a comment reserved for its author is no block another person reads a reply as
-// answering, and no block of that comment they may name: a block's text is its comment's text.
-// Its author reads it either way. The node reserved is the comment's own, the one the store
-// holds (graphstore.KindComment): nothing writes a node of kind comment_block, so a read that
-// tested one would answer the text to everybody.
 func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -481,7 +456,7 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 		who  model.Actor
 		held bool
 	}{{privateReader, false}, {privateAuthor, true}} {
-		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply})
+		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil)
 		if err != nil {
 			t.Fatalf("read the reply's block as %s: %v", read.who.ID, err)
 		}
@@ -498,9 +473,6 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	}
 }
 
-// A private issue is no descendant another person reads at any depth, and neither is an issue
-// under it; its author reads them all. CORE-2, a child of CORE-1, holds the walk's first step to
-// that, and CORE-5, under the public CORE-4, holds every step below the first.
 func TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)

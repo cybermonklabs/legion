@@ -67,5 +67,21 @@
     "leg": "",
     "at": "2026-11-12T12:00:00Z",
     "seq": 6
+  },
+  {
+    "check": "a-restart-loses-no-message",
+    "check_version": 1,
+    "kind": "failing_example",
+    "outcome": "fail",
+    "commit": "fm2",
+    "planted_on": "m2",
+    "fault_paths": ["packages/envoy/cmd/listener/main.go"],
+    "job": "go-checks",
+    "leg": "linux",
+    "attempt": 1,
+    "at": "2026-11-12T09:05:00Z",
+    "seq": 7,
+    "fault_author": "agent-b",
+    "test_authors": ["agent-a"]
   }
 ]

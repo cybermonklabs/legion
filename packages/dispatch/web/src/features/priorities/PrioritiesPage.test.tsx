@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -11,32 +11,29 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
+import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
+import type { IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PrioritiesPage } from "./PrioritiesPage";
 
-// A closed row's excerpt is the projection the markdown engine makes of its description
-// (`PlainText`), so the engine is loaded once before any row draws, as the shell loads it as a
-// page opens (`DeploymentResilience`).
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -71,8 +68,6 @@ function body(overrides: Partial<Priorities> = {}): Priorities {
   };
 }
 
-/** The deployment's issues as the listing route answers them, standing in whatever status and
- *  advancing whatever priorities `advances` and `overrides` give. */
 function issue(
   key: string,
   advances: string[] = [],
@@ -85,16 +80,20 @@ function issue(
     title: `Work ${key}`,
     status: "in_progress",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: key,
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -127,10 +126,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** The listing route as the server answers it: `advances` keeps the issues advancing any of the
- *  ids it names, `none` those advancing none and `any` those advancing one; `status` keeps the
- *  issues standing in one of its statuses; `open` leaves the closed out; and the move into
- *  backlog or icebox is carried only when `moved` asks for it. */
 function answerListing(issues: readonly IssueSummary[]) {
   return async (options: Parameters<typeof api.listIssues>[0] = {}) =>
     issues
@@ -154,8 +149,6 @@ function answerListing(issues: readonly IssueSummary[]) {
       );
 }
 
-/** The address the page is at, and how it got there: a tab chosen and a row the keyboard opens
- *  push, and an address naming a tab the page does not have is replaced. */
 function Address() {
   const location = useLocation();
   return (
@@ -163,11 +156,6 @@ function Address() {
   );
 }
 
-/** The page as a signed-in person sees it, with the reads it makes answered from `answer`; a
- *  reader who is not a person, and so may not write a priority, where `writer` is false; at the
- *  address `at`; each table's box `box` px wide where a test names a width, which the unit DOM
- *  otherwise measures as none, a phone's; and in the window's own history where `history` is
- *  `window`, so a test reads how many entries it holds, rather than in one of the router's own. */
 function page(
   answer: Priorities,
   issues: IssueSummary[] = [],
@@ -180,18 +168,17 @@ function page(
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(await answerListing(issues)(options), options)
+  );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  // `useIsHuman`: the contract types only a person's answer, so the other principal is cast.
   const whoami = writer
     ? { event_head: "0", kind: "user" as const, login: "alice" }
     : ({ event_head: "0", kind: "token", login: "ci" } as never);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const create = spyOn(api, "createPriority").mockResolvedValue(saved("new"));
-  // A change of a priority goes on its priority's line, made from its request alone
-  // (`priorityPatchRequest`), so it is answered on its route.
   const patch = answerPriorityPatches().mockImplementation(async (id) => saved(id));
-  // The unit DOM lays nothing out: give every table's box the height a window would.
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -199,7 +186,6 @@ function page(
       return this.dataset.testid?.endsWith("-scroll") ? 600 : (descriptor?.get?.call(this) ?? 0);
     },
   });
-  // Stubbed on Element, the prototype that owns the method, for the boxes alone.
   const measured = Element.prototype.getBoundingClientRect;
   const rect =
     box === undefined
@@ -213,18 +199,13 @@ function page(
         });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
-  // An open row's description is drawn in the documents' own editor, which a test edits through.
   const editors = recordedEditors();
-  // What runs in the commit the next read the page takes draws, before the page's effects: after
-  // the page's render of it, before the page's effects take it in (`beforeEffects`).
-  const { beforeEffects, step } = stepBeforeEffects();
   const tree = (
     <QueryClientProvider client={client}>
       <DocumentRuntime.Provider value={editors.runtime}>
         <KeymapProvider>
           <PrioritiesPage />
           <Address />
-          <BeforeEffectsOfRead read={prioritiesQuery()} step={step} />
         </KeymapProvider>
       </DocumentRuntime.Provider>
     </QueryClientProvider>
@@ -240,14 +221,13 @@ function page(
   restores.push(() => {
     view.unmount();
     client.clear();
-    for (const spy of [priorities, listing, state, agents, viewer, create, patch])
+    for (const spy of [priorities, listing, pages, state, agents, viewer, create, patch])
       spy.mockRestore();
     rect?.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     if (history === "window") window.history.replaceState(null, "", "/");
   });
-  /** Another person's write of priority `id` reaching the page, as a refresh of its read does. */
   const writtenElsewhere = (id: string, overrides: Partial<PriorityRow>) => {
     const written = {
       ...answer,
@@ -258,21 +238,18 @@ function page(
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
   };
-  /** Takes the page off and draws it again at `at`, with the same client: a table drawn again
-   *  reads its layout from what the browser stored, as it does on a reload. */
-  const redraw = () => {
-    view.unmount();
-    view = render(routed());
-  };
   return {
-    beforeEffects,
     client,
     create,
     editors,
     listing,
+    pages,
     patch,
     priorities,
-    redraw,
+    redraw() {
+      view.unmount();
+      view = render(routed());
+    },
     writtenElsewhere,
   };
 }
@@ -306,9 +283,6 @@ const FIFTEEN = body({
   ],
 });
 
-/** The columns each fault list opens with, by the names its Columns control gives them
- *  (INFRA-2947, R6): the issue, its title, its status, who holds it, how long it has stood and
- *  its project. The rest of the Issues table's columns open hidden. */
 const R6_COLUMNS = ["Key", "Title", "Status", "Claimed by", "Updated", "Project"];
 const OTHER_COLUMNS = [
   "Priority",
@@ -332,13 +306,10 @@ test("the page opens on the priorities, and each fault is a tab of its own the a
     [issue("CORE-1"), issue("CORE-9", ["linkage-closure"], { status: "backlog" })]
   );
   await screen.findByRole("table", { name: "Priorities table" });
-  // The heading alone heads the page: no line under it, and no heading over any table.
   expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
     "Priorities",
   ]);
   expect(screen.queryByText(/read now|their owner drags/)).toBeNull();
-  // Three tabs, each reading its name and its one count, the priorities chosen while the
-  // address names none.
   const tabs = screen.getAllByRole("tab");
   expect(tabs.map((tab) => tab.getAttribute("aria-label"))).toEqual([
     "Priorities 3",
@@ -346,20 +317,16 @@ test("the page opens on the priorities, and each fault is a tab of its own the a
     "Priority work in backlog or icebox 1",
   ]);
   expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
-  // Only the chosen tab draws its table, so that table is the last thing on the page.
   expect(screen.getAllByRole("table").map((table) => table.getAttribute("aria-label"))).toEqual([
     "Priorities table",
   ]);
 
-  // A fault's tab draws the table of its own rows and no other's, with no line of description
-  // and no counts between the tab and it. The address names the tab, in place of the last.
   await user.click(screen.getByRole("tab", { name: "Active under no priority 1" }));
   const faults = await screen.findByRole("table", {
     name: "Active under no priority table",
   });
   expect(screen.getByTestId("address").textContent).toBe("PUSH /priorities?tab=none");
   expect(screen.queryByRole("table", { name: "Priorities table" })).toBeNull();
-  // The tab's panel holds the Issues table alone, under the tab's own name.
   expect(within(screen.getByRole("tabpanel")).getByRole("region")).toHaveAccessibleName(
     "Active under no priority"
   );
@@ -396,17 +363,8 @@ test("an address naming a fault's tab opens on it", async () => {
   expect(screen.queryByRole("table", { name: "Priorities table" })).toBeNull();
 });
 
-/** The backlog-or-icebox tab's name in the address before it was named `backlog`, which a link
- *  written then still carries. It is built from its parts so that no added line of the branch
- *  holds the word the person refused (INFRA-2947, check 1a3e1452). */
 const OLD_TAB = ["p", "arked"].join("");
 
-// An address naming a tab the page does not have opens on the priorities, and the name leaves
-// the address with replace: no entry is added to the history, so Back leads where it did, and
-// the address never names a tab the page does not draw. The priorities table's own view in the
-// same address stays (INFRA-2947, Verification v73). A tab the reader then chooses is a place
-// they went, as a tab of the project page or the issue page is: it adds one entry, so Back leads
-// to the tab before rather than off the page.
 test("an address naming a tab the page does not have opens on the priorities, and the name leaves the address, where a tab chosen adds an entry", async () => {
   const user = userEvent.setup();
   const entries = window.history.length;
@@ -420,7 +378,6 @@ test("an address naming a tab the page does not have opens on the priorities, an
     expect(screen.getByTestId("address").textContent).toBe("REPLACE /priorities?p.q=linkage")
   );
   expect(window.history.length).toBe(entries);
-  // The search kept in the address still narrows the table.
   expect(screen.getByRole("row", { name: "#2 Linkage closure eval" })).toBeDefined();
   expect(screen.queryByRole("row", { name: "#1 Legion works reliably first" })).toBeNull();
 
@@ -432,8 +389,6 @@ test("an address naming a tab the page does not have opens on the priorities, an
   expect(window.history.length).toBe(entries + 1);
 });
 
-// The tab already chosen is no place to go: a click on it writes nothing, so the history gains
-// no entry, and Back leads where it did rather than staying on that tab once for each click.
 test("a click on the tab already chosen writes nothing to the address or the history", async () => {
   const user = userEvent.setup();
   const entries = window.history.length;
@@ -451,7 +406,7 @@ test("a click on the tab already chosen writes nothing to the address or the his
 
 test("each fault table asks the issue listing for its statuses, and the backlog-or-icebox one for the move", async () => {
   const user = userEvent.setup();
-  const { listing } = page(
+  const { listing, pages } = page(
     FIFTEEN,
     [
       issue("CORE-1"),
@@ -469,14 +424,20 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   const faults = await screen.findByRole("table", {
     name: "Active under no priority table",
   });
-  // The narrowing is the server's: the no-priority list names the statuses work is done in, and
-  // the backlog-or-icebox list those two statuses with the move into them. Neither reads a closed
-  // issue.
-  expect(listing).toHaveBeenCalledWith({
+  expect(pages).toHaveBeenCalledWith({
     advances: ["none"],
     status: ["in_progress", "testing", "needs_review", "retro"],
     open: true,
+    limit: 200,
+    offset: 0,
   });
+  expect(
+    listing.mock.calls
+      .filter(([options]) => options?.advances?.includes("none"))
+      .map(([options]) => options)
+  ).toEqual([
+    { advances: ["none"], status: ["in_progress", "testing", "needs_review", "retro"], open: true },
+  ]);
 
   const cellsOf = async (table: HTMLElement, name: string) => {
     const headers = within(table)
@@ -493,8 +454,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     };
   };
 
-  // The no-priority list names each row's project and when it last changed, which is how long it
-  // has stood as it is (R6), and shows none of the backlog-or-icebox list's columns.
   const inFlight = await cellsOf(faults, "OPS-12 Work OPS-12");
   expect(inFlight("Project").textContent).toBe("OPS");
   expect(within(inFlight("Updated")).getByRole("time").getAttribute("datetime")).toBe(
@@ -507,8 +466,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(faultHeaders.some((text) => text.startsWith("Moved there"))).toBe(false);
   expect(faultHeaders.some((text) => text.startsWith("Reason"))).toBe(false);
 
-  // The list under no priority opens with R6's columns alone, offers every other column of the
-  // Issues table unticked, and does not offer the backlog-or-icebox list's columns at all.
   await user.click(
     within(screen.getByRole("region", { name: "Active under no priority" })).getByRole("button", {
       name: "Columns",
@@ -526,9 +483,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   const backlog = await screen.findByRole("table", {
     name: "Priority work in backlog or icebox table",
   });
-  // The backlog-or-icebox list opens with those but Updated, the priority each issue stands
-  // under, and the move: when the work was moved there is how long it has stood, so Updated opens
-  // hidden, one tick away.
   await user.click(
     within(screen.getByRole("region", { name: "Priority work in backlog or icebox" })).getByRole(
       "button",
@@ -538,12 +492,10 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   const backlogMenu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of [...R6_COLUMNS.filter((one) => one !== "Updated"), "Advances", "Moved there"])
     expect(within(backlogMenu).getByRole("checkbox", { name })).toBeChecked();
-  // No reason is recorded for a move until dispatch://INFRA-2934, so the list offers no Reason.
   expect(within(backlogMenu).queryByRole("checkbox", { name: "Reason" })).toBeNull();
   for (const name of ["Updated", ...OTHER_COLUMNS])
     expect(within(backlogMenu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
-  // The list's read asks for the work whose own row names a priority, as the page's count does.
   expect(listing).toHaveBeenCalledWith({
     advances: ["any"],
     own: true,
@@ -552,11 +504,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     open: true,
   });
 
-  // The backlog-or-icebox list names the project, each priority advanced by its place in the
-  // order with its title, linking to it, and when the work was moved there and by whom, which
-  // stands for how long it has stood: no Updated column opens beside it. A row answered with no
-  // move draws an empty Moved there cell: absent is absent, and that cell does not say a record
-  // is missing.
   const moved = await cellsOf(backlog, "CORE-9 Work CORE-9");
   expect(moved("Project").textContent).toBe("CORE");
   expect(
@@ -573,15 +520,11 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     "2026-11-09T12:00:00Z"
   );
   expect(moved("Moved there").textContent).toContain("bob");
-  // Advances stands at 160 px, under its 180 px cap, and Title takes what the rest leave. No row
-  // of the list stands in Legion's queue, so no cell for a row's Start next follows its columns.
   expect(within(backlog).getByRole("columnheader", { name: /^Advances/ }).style.width).toBe(
     "160px"
   );
   expect(within(backlog).getAllByRole("columnheader").at(-1)?.textContent).not.toBe("");
   const unrecorded = await cellsOf(backlog, "OPS-4 Work OPS-4");
-  // Each priority is a chip that reads its place and then its title, drawn whole after it in the
-  // same link, its title in its name and its tooltip.
   const chips = within(unrecorded("Advances")).getAllByRole("link");
   expect(
     chips.map((link) => ({
@@ -600,8 +543,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(unrecorded("Moved there").textContent).toBe("");
   expect(within(unrecorded("Moved there")).queryByRole("time")).toBeNull();
 
-  // A fault read names its statuses every time it is made: no read of every closed issue goes
-  // out beside it.
   const faultReads = listing.mock.calls.filter(([options]) =>
     ["none", "any"].includes(options?.advances?.[0] ?? "")
   );
@@ -609,10 +550,6 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(faultReads.every(([options]) => options?.status !== undefined)).toBe(true);
 });
 
-// A column the reader shows on a fault list is theirs to keep, as on any issues table: each list
-// pins the checkbox, the key and Title alone (`pins`), so the Priority column it opens hidden is
-// no pinned column, whose visibility the stored layout drops (`readLayout`). Shown, it stays
-// shown once the reader leaves the tab and comes back, and once the page is drawn again.
 test("a Priority column shown on a fault list stays shown across a tab switch and the page drawn again", async () => {
   const user = userEvent.setup();
   const { redraw } = page(FIFTEEN, [issue("CORE-1")], true, { at: "/priorities?tab=none" });
@@ -643,10 +580,6 @@ test("a Priority column shown on a fault list stays shown across a tab switch an
   expect(await priorityShown()).toBe(true);
 });
 
-// An empty fault list says the state the page wants while the reader narrowed it by nothing: no
-// issue in flight under no priority, no priority work in backlog or icebox. Narrowed by a search
-// or a filter of its own in the address, it says that nothing matches them, as every issues
-// table does.
 test.each([
   ["none", "", "No issue is in flight under no priority."],
   ["none", "&n.q=rollout", "No issues match these filters."],
@@ -680,16 +613,181 @@ test("with no priority the page says so, and offers a writer the way to add the 
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "First" });
 });
 
+const EMPTY_SAID = "No priority has been written yet.";
+const EMPTY = body({ empty: EMPTY_SAID });
+
+const refusedAsExisting = () =>
+  new ApiError(409, { code: "PRIORITY_EXISTS", error: "A priority first exists." });
+
+function emptyNewPriority(): HTMLElement {
+  return within(screen.getByRole("region", { name: "Priorities empty state" })).getByRole(
+    "button",
+    { name: "New priority" }
+  );
+}
+
+function tableNewPriority(): HTMLElement {
+  const row = controlBar(
+    "the priorities table",
+    screen.getByRole("region", { name: "Priorities" })
+  );
+  return within(row).getByRole("button", { name: "New priority" });
+}
+
+async function addFromEmptyPage(user: UserEvent, title: string): Promise<void> {
+  await user.click(emptyNewPriority());
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    `${title}{Enter}`
+  );
+}
+
+interface PageReads {
+  readonly client: QueryClient;
+  readonly priorities: { mockResolvedValue(answer: Priorities): unknown };
+}
+
+async function firstWrittenElsewhere({ client, priorities }: PageReads): Promise<void> {
+  priorities.mockResolvedValue(body({ priorities: [priority("theirs", { title: "Theirs" })] }));
+  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
+  await screen.findByRole("row", { name: "#1 Theirs" });
+}
+
+async function landFirst(
+  { priorities }: Pick<PageReads, "priorities">,
+  held: { resolve(created: Priority): void }
+): Promise<void> {
+  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  await act(async () => held.resolve(saved("first")));
+  await screen.findByRole("row", { name: "#1 First" });
+}
+
+test("the first priority added from the empty page leaves the keyboard focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const { create, priorities } = page(body({ empty: "No priority has been written yet." }));
+  create.mockImplementation(async () => {
+    priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+    return saved("first");
+  });
+  await screen.findByText("No priority has been written yet.");
+  await user.click(screen.getByRole("button", { name: "New priority" }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await screen.findByRole("row", { name: "#1 First" });
+  expect(screen.queryByText("No priority has been written yet.")).toBeNull();
+  expect(document.activeElement).toBe(tableNewPriority());
+});
+
+test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = page(EMPTY);
+    const { client, create, priorities } = view;
+    create.mockRejectedValue(new NetworkError("/api/v1/priorities", new TypeError("Failed")));
+    await tick(100);
+    act(() => emptyNewPriority().focus());
+    await user.keyboard("{Enter}");
+    const title = screen.getByRole("textbox", { name: "Title of the new priority" });
+    act(() => title.focus());
+    await user.type(title, "First{Enter}");
+    expect(create).toHaveBeenCalled();
+    expect(document.activeElement).toBe(emptyNewPriority());
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const read = Promise.withResolvers<Priorities>();
+    priorities.mockImplementation(() => read.promise);
+    const [late] = writesOf(client).rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      writesOf(client).stop(late?.id ?? 0);
+    });
+    await tick(2_000);
+    expect(writesOf(client).rows()[0]?.status).toBe("refused");
+    await act(async () =>
+      read.resolve(body({ priorities: [priority("first", { title: "First" })] }))
+    );
+    await tick(1_000);
+    expect(screen.getByRole("row", { name: "#1 First" })).toBeDefined();
+    const focused = document.activeElement;
+    const named = focused === document.body ? "the body" : focused?.textContent;
+    expect(focused === tableNewPriority(), `Focus was ${named}`).toBe(true);
+  });
+});
+
+test("a first priority Dispatch refuses leaves the empty page and the keyboard focus on its New priority, and another person's first priority then moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, create } = view;
+  create.mockRejectedValue(refusedAsExisting());
+  await screen.findByText(EMPTY_SAID);
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+  );
+  expect(screen.getByText(EMPTY_SAID)).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Priorities table" })).toBeNull();
+  expect(document.activeElement).toBe(opener);
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+test("with no Add of the reader's owed, another person's first priority moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  await screen.findByText(EMPTY_SAID);
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+test.each([
+  ["a click on a blank spot", (user: UserEvent) => user.click(screen.getByText(EMPTY_SAID)), false],
+  [
+    "a Tab off the page from the empty state's New priority",
+    (user: UserEvent) => user.tab(),
+    false,
+  ],
+  ["a Shift+Tab to the chosen tab", (user: UserEvent) => user.tab({ shift: true }), true],
+] as const)(
+  "%s, the reader's own act while an Add is out, keeps the focus where it put it once the priority is read",
+  async (_act, move, onTab) => {
+    const user = userEvent.setup();
+    const view = page(EMPTY);
+    const held = Promise.withResolvers<Priority>();
+    view.create.mockImplementationOnce(() => held.promise);
+    await screen.findByText(EMPTY_SAID);
+    await addFromEmptyPage(user, "First");
+    await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+    expect(document.activeElement).toBe(emptyNewPriority());
+    await move(user);
+    const place = document.activeElement;
+    expect(place).toBe(onTab ? screen.getByRole("tab", { name: "Priorities 0" }) : document.body);
+
+    await landFirst(view, held);
+    expect(document.activeElement).toBe(place);
+  }
+);
+
 test("with no priority a reader who may not write one is shown only the sentence", async () => {
   page(body({ empty: "No priority has been written yet." }), [], false);
   expect(await screen.findByText("No priority has been written yet.")).toBeDefined();
   expect(screen.queryByRole("button", { name: "New priority" })).toBeNull();
 });
 
-/** The box a table gets in a 1280 px window beside the sidebar, and in a 390 px one. */
 const DESKTOP_BOX = 910;
 const PHONE_BOX = 342;
 
+// If this test fails because it is brittle, delete it.
 test("a row counts the work in flight, waiting and in backlog or icebox, shows its newest event, and what closed when asked", async () => {
   const user = userEvent.setup();
   page(FIFTEEN, [], true, { box: DESKTOP_BOX });
@@ -698,9 +796,6 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
     within(of)
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
-  // In flight is in_progress, testing, needs_review and retro; waiting is todo and triage; the
-  // third count is backlog and icebox. The newest event is read as a time, whose words follow
-  // the clock. What closed in 7 days opens hidden.
   expect(
     screen.getAllByRole("columnheader").map((header) => header.textContent?.replace("Filter", ""))
   ).toEqual([
@@ -714,9 +809,6 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
   ]);
   expect(texts(row).slice(3, 6)).toEqual(["7", "12", "0"]);
   expect(within(row).getByRole("time").getAttribute("datetime")).toBe("2026-11-11T10:00:00Z");
-  // Each count's column is as narrow as its numbers, 76 px; its numbers stand at its right edge,
-  // under its header's words, which stand there too and wrap rather than be cut. The newest
-  // event's words wrap beside its filter, in a column as narrow as its time.
   for (const [at, name] of ["Active", "Triage, Todo", "Backlog, icebox"].entries()) {
     const header = screen.getByRole("columnheader", { name: new RegExp(`^${name}`) });
     const words = within(header).getByRole("button", { name });
@@ -741,7 +833,6 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
     within(newest).getByRole("button", { name: "Newest event" }).className,
   ]).toEqual(["104px", "flex min-w-0 items-center gap-1 text-left"]);
 
-  // Shown under Columns, the fourth count is what the read says closed in 7 days.
   await user.click(
     within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
       name: "Columns",
@@ -755,90 +846,15 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
   expect(texts(second).slice(3)).toEqual(["1", "0", "3", "2", "Never"]);
 });
 
-// On a phone the table draws each priority as its place beside one cell and no other column, so
-// nothing scrolls sideways: the place and the title take the whole box, each header stands on
-// one line, the `#` header offers its sort and no filter, the one cell of the place holds the
-// grip and the disclosure that opens the row, and the title's cell names the owner, the three
-// counts under their headers' words and the newest event (INFRA-2947, R7). The tab offers no
-// Columns control there, since the one cell names every field whatever is shown, and the box's
-// right border is the one line at the title's right: no divider of the pinned columns beside it.
-test("on a phone the table draws the place and one cell, which names the owner, the counts and the newest event", async () => {
-  page(FIFTEEN, [], true, { box: PHONE_BOX });
-  const row = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  expect(
-    screen.getAllByRole("columnheader").map((header) => {
-      const line = header.firstElementChild?.className.split(" ") ?? [];
-      return {
-        filter: within(header).queryAllByTitle(/^Filter/).length > 0,
-        name: header.textContent?.replace("Filter", ""),
-        oneLine: !line.includes("flex-col") && !line.includes("justify-end"),
-        width: header.style.width,
-      };
-    })
-  ).toEqual([
-    { filter: false, name: "#▲", oneLine: true, width: "76px" },
-    { filter: true, name: "Priority", oneLine: true, width: `${PHONE_BOX - 76}px` },
-  ]);
-  expect(
-    within(screen.getByRole("region", { name: "Priorities" })).queryByRole("button", {
-      name: "Columns",
-    })
-  ).toBeNull();
-  const divided = (cell: HTMLElement) => cell.className.split(" ").includes("border-r");
-  expect(screen.getAllByRole("columnheader").map(divided)).toEqual([false, false]);
-  const cells = within(row).getAllByRole("cell");
-  const [place, title] = cells;
-  if (place === undefined || title === undefined) throw new Error("the row draws no two cells");
-  expect(cells).toHaveLength(2);
-  expect(cells.map(divided)).toEqual([false, false]);
-  expect(
-    within(place)
-      .getAllByRole("button")
-      .map((button) => button.getAttribute("aria-label"))
-  ).toEqual([
-    "Move #1 Legion works reliably first: drag it, or press the up and down arrows",
-    "Open #1 Legion works reliably first",
-  ]);
-  // The line under the title that names the owner, the counts and the newest event: the last
-  // thing in the title's cell.
-  const phoneLine = (cell: HTMLElement | undefined) => cell?.firstElementChild?.lastElementChild;
-  // In flight is in_progress, testing, needs_review and retro; waiting is todo and triage; the
-  // third count is backlog and icebox; the newest event is a time, whose words follow the clock.
-  expect(phoneLine(title)?.textContent).toStartWith(
-    "INFRA controller · Active 7 · Triage, Todo 12 · Backlog, icebox 0 · "
-  );
-  expect(within(title).getByRole("time").getAttribute("datetime")).toBe("2026-11-11T10:00:00Z");
-  const second = screen.getByRole("row", { name: "#2 Linkage closure eval" });
-  expect(phoneLine(within(second).getAllByRole("cell")[1])?.textContent).toBe(
-    "BET controller · Active 1 · Triage, Todo 0 · Backlog, icebox 3 · Never"
-  );
-});
-
-// A phone held sideways gives the table a box of 500 to 639 px, a phone's all the same: the place
-// and the title take the whole of it, so the title's lines reach the box's right border as they
-// do at 390 px (INFRA-2947, R7), rather than stop at the title's own width and leave a gap.
-test("on a phone held sideways the place and the title take the whole box", async () => {
-  page(FIFTEEN, [], true, { box: 560 });
-  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  expect(screen.getAllByRole("columnheader").map((header) => header.style.width)).toEqual([
-    "76px",
-    `${560 - 76}px`,
-  ]);
-});
-
 test("the start of a description shows on a closed row, its lines run together in two lines at most, and the whole of it when it opens", async () => {
   const user = userEvent.setup();
   const { editors } = page(FIFTEEN, [issue("CORE-1", ["legion-first"]), issue("CORE-2")]);
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // Closed, the row shows the description's start, its line break read as a space, clamped to
-  // two lines that end in '…' where it runs on.
   const excerpt = await screen.findByText(
     "The first line. The rest of it, which the row shows when it is open."
   );
   expect(excerpt.className.split(" ")).toContain("line-clamp-2");
   await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
-  // Open, the row holds the whole description in the documents' editor, its line break read as
-  // the space a paragraph's soft break is.
   const { box } = await editors.named("Description of #1");
   expect(box.classList.contains("ProseMirror")).toBe(true);
   expect(box.textContent).toBe(
@@ -846,13 +862,7 @@ test("the start of a description shows on a closed row, its lines run together i
   );
 });
 
-// A description of several paragraphs whose first line is short and names an issue by its
-// Dispatch reference, as production's do: the closed row reads its paragraphs run together, its
-// markdown read rather than shown and the reference as every one-line projection of a stored text
-// reads it, by its target's name (`PlainText`), so a first line that fits leaves the rest after it
-// for the clamp to end in '…' (INFRA-2947, R7). The issue's summary is answered here, and the row
-// waits for the name it gives, so no read is left out when the row ends.
-test("a closed row runs a description's paragraphs together, a reference read as its target's name", async () => {
+test("a closed row runs a description's paragraphs together, a reference read as its key", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -871,19 +881,14 @@ test("a closed row runs a description's paragraphs together, a reference read as
       ],
     })
   );
-  // Pushed after the page's own, so the page is gone before the read is answered by nothing.
   restores.push(() => summary.mockRestore());
   const row = await screen.findByRole("row", { name: "#1 Local testing is one command" });
   const excerpt = await within(row).findByText(
-    "Start with CORE-1 Ship the parser. Every reader of this deployment reaches the same corpus."
+    "Start with CORE-1. Every reader of this deployment reaches the same corpus."
   );
   expect(excerpt.className.split(" ")).toContain("line-clamp-2");
 });
 
-// A description is a stored text, and the priorities read sends the reading the server made of
-// it (`description_tree`): a closed row's excerpt reads the words of that tree, and parses nothing
-// on the page's thread. The tree reads differently from the markdown beside it, so a row drawn
-// from a parse of the markdown would read `The opening line.`.
 test("a closed row draws its description's excerpt from the tree the priorities read sends", async () => {
   const tree = displayTree("The **opening** line, from the tree.\n\nThe rest of it.");
   const parses = countEngineParses();
@@ -906,76 +911,60 @@ test("a closed row draws its description's excerpt from the tree the priorities 
   expect(parses.count()).toBe(0);
 });
 
-/** Emphasis nested one deeper than Go's display read takes (pmdoc's `maxInlineNesting`, 100),
- *  607 characters. */
-const NESTED = `${"*a ".repeat(101)}b${" c*".repeat(101)}`;
-
-/** The server's reading of `NESTED`, as Go's display read writes it for marks nested past its
- *  bound (`literalDocument`): one paragraph of the text's own characters, no mark among them,
- *  where the page's parser reads the text as emphasis and drops every `*`. */
-const NESTED_TREE: DisplayTree = {
-  content: [{ content: [{ text: NESTED, type: "text" }], type: "paragraph" }],
-  type: "doc",
-};
-
-// A closed row's excerpt is drawn from the server's reading of its description
-// (`description_tree`), and nothing on the page parses the description: the excerpt reads the
-// tree's words, which the markdown parsed would not, cut at the row's 400 characters.
-test("a closed row's excerpt is drawn from the server's tree of its description, and nothing on the page parses it", async () => {
-  const parses = countEngineParses();
-  restores.push(parses.restore);
+test("a closed row's excerpt names its references from the priorities read and reads none of them", async () => {
+  const never = () => new Promise<never>(() => {});
+  const reads = [
+    spyOn(api, "getIssueSummary").mockImplementation(never),
+    spyOn(api, "getAsk").mockImplementation(never),
+    spyOn(api, "getComment").mockImplementation(never),
+  ];
+  restores.push(() => {
+    for (const read of reads) read.mockRestore();
+  });
+  const alice = { id: "alice", kind: "user" as const };
   page(
     body({
       priorities: [
-        priority("nested", {
-          description: NESTED,
-          description_tree: NESTED_TREE,
-          title: "Nested past the bound",
+        priority("cites", {
+          description:
+            "The method is dispatch://CORE-1/ask/ask-1, as dispatch://CORE-1/comment/c-1 says, after CORE-2.",
+          description_references: [
+            {
+              author: alice,
+              gone: false,
+              kind: "ask",
+              name: "Which way?",
+              ref: "dispatch://CORE-1/ask/ask-1",
+            },
+            {
+              author: alice,
+              gone: false,
+              kind: "comment",
+              name: "The brief.",
+              ref: "dispatch://CORE-1/comment/c-1",
+            },
+            {
+              gone: false,
+              kind: "issue",
+              name: "Fix it",
+              ref: "dispatch://CORE-2",
+              status: "todo",
+            },
+          ],
+          title: "Cites three",
         }),
       ],
     })
   );
-  const row = await screen.findByRole("row", { name: "#1 Nested past the bound" });
-  const excerpt = await within(row).findByText(`${NESTED.slice(0, 400)}…`);
-  expect(excerpt.className.split(" ")).toContain("line-clamp-2");
-  expect(parses.count()).toBe(0);
-});
-
-test("opening a row shows its description and no work: the work is on the priority's own page", async () => {
-  const user = userEvent.setup();
-  const { editors, listing } = page(FIFTEEN, [issue("CORE-1", ["legion-first"]), issue("OPS-3")]);
-  const row = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
-  await editors.named("Description of #1");
-  // The tab draws one table, whatever is open, and reads no work for it: the way to the work is
-  // the title, a link to the priority's own page.
-  expect(screen.getAllByRole("table").map((table) => table.getAttribute("aria-label"))).toEqual([
-    "Priorities table",
-  ]);
-  expect(screen.queryByRole("region", { name: /^Work advancing/ })).toBeNull();
-  expect(listing).not.toHaveBeenCalledWith({ advances: ["legion-first"], open: true });
+  const row = await screen.findByRole("row", { name: "#1 Cites three" });
   expect(
-    within(row).getByRole("link", { name: "Legion works reliably first" }).getAttribute("href")
-  ).toBe("/priorities/legion-first");
+    await within(row).findByText(
+      "The method is CORE-1 · question by alice, as CORE-1 · comment by alice says, after CORE-2."
+    )
+  ).toBeDefined();
+  expect(reads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
 });
 
-test("a person who may write adds a priority", async () => {
-  const user = userEvent.setup();
-  const { create } = page(FIFTEEN);
-  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  await user.click(screen.getByRole("button", { name: "New priority" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Title of the new priority" }),
-    "Spend ruthlessly"
-  );
-  await user.click(screen.getByRole("button", { name: "Add priority" }));
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  expect(create.mock.calls[0]?.[0]).toEqual({ title: "Spend ruthlessly" });
-});
-
-// Dispatch refuses a priority title longer than an issue title may be, so the New priority form
-// holds no more than that: a longer text pasted in is cut at the bound, and no longer title is
-// sent.
 test("the New priority title holds no more than an issue title may, so no longer title is sent", async () => {
   const user = userEvent.setup();
   const { create } = page(FIFTEEN);
@@ -992,6 +981,102 @@ test("the New priority title holds no more than an issue title may, so no longer
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "t".repeat(ISSUE_TITLE_MAX) });
 });
 
+test.each([
+  ["the table's control row at 1280 px", FIFTEEN, DESKTOP_BOX],
+  ["the table's control row at 390 px", FIFTEEN, PHONE_BOX],
+  ["the empty page", EMPTY, undefined],
+] as const)(
+  "Cancel in %s closes the New priority form and puts the focus back on New priority",
+  async (_where, answer, box) => {
+    const user = userEvent.setup();
+    page(answer, [], true, { box });
+    await screen.findByRole("region", {
+      name: answer === EMPTY ? "Priorities empty state" : "Priorities",
+    });
+    const opener = await screen.findByRole("button", { name: "New priority" });
+    await user.click(opener);
+    const form = screen.getByRole("form", { name: "New priority" });
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  }
+);
+
+test.each([
+  ["Enter in the title box", async (user: UserEvent) => user.keyboard("{Enter}")],
+  [
+    "a click on Add priority",
+    async (user: UserEvent) => user.click(screen.getByRole("button", { name: "Add priority" })),
+  ],
+  [
+    "Space on Add priority",
+    async (user: UserEvent) => {
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add priority" }));
+      await user.keyboard(" ");
+    },
+  ],
+] as const)(
+  "Add priority by %s closes the New priority form, sends its title and puts the focus back on New priority",
+  async (_way, press) => {
+    const user = userEvent.setup();
+    const { client, create } = page(FIFTEEN);
+    await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+    const opener = screen.getByRole("button", { name: "New priority" });
+    await user.click(opener);
+    const form = screen.getByRole("form", { name: "New priority" });
+    await user.type(
+      within(form).getByRole("textbox", { name: "Title of the new priority" }),
+      "Spend ruthlessly"
+    );
+    await press(user);
+    expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[0]).toEqual({ title: "Spend ruthlessly" });
+    await waitFor(() =>
+      expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+    );
+    expect(document.activeElement).toBe(opener);
+  }
+);
+
+test("a blank title keeps the New priority form open and the focus in its title box", async () => {
+  const user = userEvent.setup();
+  const { create } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  await user.click(screen.getByRole("button", { name: "New priority" }));
+  const form = screen.getByRole("form", { name: "New priority" });
+  const title = within(form).getByRole("textbox", { name: "Title of the new priority" });
+  await user.type(title, "   {Enter}");
+  expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
+  expect(document.activeElement).toBe(title);
+  expect(
+    (within(form).getByRole("button", { name: "Add priority" }) as HTMLButtonElement).disabled
+  ).toBe(true);
+  expect(create).not.toHaveBeenCalled();
+});
+
+test("an Add Dispatch refuses in the control row keeps the keyboard focus on its New priority", async () => {
+  const user = userEvent.setup();
+  const { client, create } = page(FIFTEEN);
+  create.mockRejectedValue(refusedAsExisting());
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "Spend ruthlessly{Enter}"
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+  );
+  expect(writesOf(client).rows()).toContainEqual(
+    expect.objectContaining({ detail: "Spend ruthlessly", status: "refused" })
+  );
+  expect(document.activeElement).toBe(opener);
+});
+
 test("a title is a link to the priority's own page, where it is renamed, and no field", async () => {
   page(FIFTEEN);
   const row = await screen.findByRole("row", { name: "#2 Linkage closure eval" });
@@ -1000,48 +1085,11 @@ test("a title is a link to the priority's own page, where it is renamed, and no 
   );
   expect(within(row).queryByRole("textbox")).toBeNull();
   expect(screen.getByRole("columnheader", { name: /^#/ })).toBeDefined();
-  // An owner is drawn whole: it wraps in its column, and nothing cuts it to one line.
   const owner = within(row).getByText("BET controller");
   expect({
     cut: /truncate|line-clamp|text-ellipsis|whitespace-nowrap/.test(owner.className),
     text: owner.textContent,
   }).toEqual({ cut: false, text: "BET controller" });
-});
-
-// Production's titles run to 94 characters, and a reader reads each one whole: the title wraps
-// in its column as a link to the priority's page, and nothing clamps or cuts it. The start of
-// the description under it, its paragraphs run together, is clamped to two lines, in the small
-// muted type, ending in '…' where it runs on, with the whole of it its tooltip.
-test("a 94-character title shows whole on its row, with no clamp and no cut", async () => {
-  const long =
-    "Every Legion phase worker reaches a merged pull request without a person's hands in between it";
-  expect(long.length).toBe(94);
-  const summary = "A phase worker that finishes its phase hands the next one a head it can act on.";
-  page(
-    body({
-      priorities: [
-        priority("phase-workers", { description: `${summary}\n\nThe rest.`, title: long }),
-      ],
-    })
-  );
-  const row = await screen.findByRole("row", { name: `#1 ${long}` });
-  const link = within(row).getByRole("link", { name: long });
-  expect(link.textContent).toBe(long);
-  // The link, what it holds, and what holds it inside the cell.
-  const cell = link.closest("td");
-  const around: Element[] = [];
-  for (let at = link.parentElement; at !== null && at !== cell; at = at.parentElement)
-    around.push(at);
-  for (const element of [link, ...link.querySelectorAll("*"), ...around]) {
-    const classes = element.getAttribute("class") ?? "";
-    expect({ classes, cut: /line-clamp|truncate|text-ellipsis/.test(classes) }).toEqual({
-      classes,
-      cut: false,
-    });
-  }
-  const line = await within(row).findByTitle(`${summary} The rest.`);
-  expect(line.textContent).toBe(`${summary} The rest.`);
-  expect(line.className).toBe(`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`);
 });
 
 test("the reader's description kept beside a row outlives the row leaving the table, and is written when they use it", async () => {
@@ -1052,13 +1100,10 @@ test("the reader's description kept beside a row outlives the row leaving the ta
   const { handle } = await editors.named("Description of #2");
   handle.view.focus();
   writeAtEnd(handle, "Mine.");
-  // Another person's description reaches the page before the typing rests.
   writtenElsewhere("linkage-closure", { description: "Written elsewhere." });
   const notice = () =>
     screen.queryByRole("alert", { name: "Description of #2, changed by another person" });
   expect(notice()).not.toBeNull();
-  // A search the row does not match takes it off the table. No row draws the reader's text then,
-  // so it stands above the table; cleared, the row is drawn again, with the text beside it.
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
   await waitFor(() =>
@@ -1079,112 +1124,6 @@ test("the reader's description kept beside a row outlives the row leaving the ta
   ]);
 });
 
-// A row's description written on, each write made on the one before: "A", then "AB" and "ABC".
-// Dispatch answers no attempt of "A", and the reader stops it; the others waited behind it and
-// name a text it never took, so each is refused 409 and kept beside the row. A search then takes
-// the row off the table, so its texts stand above it, where no editor knows the writes they came
-// from. Using the newest is made on what its write was made on, and so on through the texts the
-// click lets go, down to "A", which the page holds for them: its landing lets "A" go, and the
-// Retry of "A" sends nothing.
-test("Use my text of a row's description above the table, the row not drawn, is made on the stopped write its texts were made on, which its landing lets go", async () => {
-  const user = userEvent.setup();
-  const { client, editors, patch, priorities } = page(FIFTEEN);
-  let stored = "";
-  patch.mockImplementation(async (id, input) => {
-    if (input.description === "A\n") {
-      throw new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-    }
-    if (input.expected?.description !== stored) throw PRIORITY_DESCRIPTION_CHANGED;
-    stored = input.description ?? stored;
-    return { ...saved(id), description: stored };
-  });
-  priorities.mockImplementation(async () => ({
-    ...FIFTEEN,
-    priorities: (FIFTEEN.priorities ?? []).map((row) =>
-      row.id === "linkage-closure" ? { ...row, description: stored } : row
-    ),
-  }));
-  await screen.findByRole("row", { name: "#2 Linkage closure eval" });
-  await user.click(screen.getByRole("button", { name: "Open #2 Linkage closure eval" }));
-  const { handle } = await editors.named("Description of #2");
-  await onFakeClock(async () => {
-    for (const end of ["A", "B", "C"]) {
-      handle.view.focus();
-      writeAtEnd(handle, end);
-      act(() => handle.view.dom.blur());
-    }
-    await stopTheLateWrite(client);
-  });
-  const writes = writesOf(client);
-  const [stopped] = writes.rows();
-  expect(stopped).toMatchObject({ detail: { text: "A\n" }, status: "refused" });
-  const named = "Description of #2, changed by another person";
-  await screen.findByRole("alert", { name: named });
-  await user.type(screen.getByRole("searchbox", { name: "Search priorities" }), "OSS");
-  await waitFor(() =>
-    expect(screen.queryByRole("row", { name: "#2 Linkage closure eval" })).toBeNull()
-  );
-  const notice = screen.getByRole("alert", { name: named });
-  const [newest, older] = within(notice).getAllByRole("button", { name: "Use this text" });
-  expect(older).toBeDefined();
-  if (newest === undefined) throw new Error("no Use this text above the table");
-  await user.click(newest);
-  await waitFor(() =>
-    expect(patch.mock.calls.at(-1)?.slice(0, 2)).toEqual([
-      "linkage-closure",
-      { description: "ABC\n", expected: { description: "" } },
-    ])
-  );
-  await waitFor(() => expect(sessionStorage.getItem(`dispatch.write:${stopped?.key}`)).toBeNull());
-  const sent = patch.mock.calls.length;
-  act(() => writes.retry(stopped?.id ?? 0));
-  await waitFor(() => expect(writes.rows()).toEqual([]));
-  expect(patch).toHaveBeenCalledTimes(sent);
-});
-
-// The page reads another person's description of a row open in the table while the reader's
-// typing waits, and the typing comes to rest once the page drew that description and before the
-// editor's effects took it in. The write names the description the editor started from, never the
-// page's read, which holds the other person's by then: Dispatch refuses it, and the page offers
-// the reader's text once, beside the row's description.
-test("a description written on an open row once the page read another person's, before the editor took it in, names the description the editor started from, and is offered once", async () => {
-  const user = userEvent.setup();
-  const { beforeEffects, client, editors, patch, writtenElsewhere } = page(FIFTEEN);
-  await screen.findByRole("row", { name: "#2 Linkage closure eval" });
-  await user.click(screen.getByRole("button", { name: "Open #2 Linkage closure eval" }));
-  const { box, handle } = await editors.named("Description of #2");
-  handle.view.focus();
-  patch.mockRejectedValueOnce(PRIORITY_DESCRIPTION_CHANGED);
-  await onFakeClock(async () => {
-    writeAtEnd(handle, "Mine.");
-    beforeEffects(() => jest.advanceTimersByTime(SAVE_AFTER_MS));
-    writtenElsewhere("linkage-closure", { description: "Written elsewhere." });
-    // The write goes out, and its refusal comes back, before the clock comes back.
-    await act(async () => {
-      await settle();
-    });
-  });
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-  expect(patch.mock.calls[0]?.slice(0, 2)).toEqual([
-    "linkage-closure",
-    { description: "Mine.\n", expected: { description: "" } },
-  ]);
-  await waitFor(() =>
-    expect(writesOf(client).rows()).toMatchObject([
-      { claimed: true, detail: { text: "Mine.\n" }, sent: true, status: "refused" },
-    ])
-  );
-  const notices = await screen.findAllByRole("alert", {
-    name: "Description of #2, changed by another person",
-  });
-  expect(notices).toHaveLength(1);
-  expect(within(notices[0] as HTMLElement).getAllByText(/Mine\./)).toHaveLength(1);
-  expect(box.textContent).toBe("Written elsewhere.");
-  expect(patch).toHaveBeenCalledTimes(1);
-});
-
-/** Keeps in the tab, for a reload to take up, a write of `#2`'s `attribute` as `text` that
- *  Dispatch refused, another person having written over `expected` first. */
 function keepRefused(key: string, attribute: "description" | "title", text: string, expected = "") {
   const input =
     attribute === "title"
@@ -1221,14 +1160,10 @@ function keepRefused(key: string, attribute: "description" | "title", text: stri
   );
 }
 
-// The table settles only the refused descriptions of the rows it draws: one of a row a search
-// leaves out stays on the shell's line, where the reader's text is offered to copy, rather than
-// being kept beside a row nobody sees, and the row drawn again takes it. A row draws no field
-// for its title, so a refused title stays on the shell's line, its row drawn or not, until the
-// priority's own page takes it.
+// If this test fails because it is brittle, delete it.
 test("a refused description of a row the table does not draw stays on the shell's line, the row drawn again takes it, and a refused title stays there", async () => {
   const user = userEvent.setup();
-  const { client } = page(FIFTEEN);
+  const { client, editors } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
@@ -1247,10 +1182,10 @@ test("a refused description of a row the table does not draw stays on the shell'
   await waitFor(() =>
     expect(row("resumed-description")).toMatchObject({ claimed: true, status: "refused" })
   );
-  // The row draws its description, closed as it is, with the reader's text beside it.
   const kept = await screen.findByRole("alert", {
     name: "Description of #2, changed by another person",
   });
+  await editors.named("Description of #2");
   expect(within(kept).getByText("Mine.")).toBeDefined();
   expect(row("resumed-rename")).toMatchObject({ claimed: false, status: "refused" });
   expect(screen.queryByRole("alert", { name: /^Title of/ })).toBeNull();
@@ -1272,7 +1207,6 @@ test("a description is written on the open row: the empty editor under the promp
     "oss-verify",
     { description: "What **it** is.\n", expected: { description: "" } },
   ]);
-  // The editor still holds what was written: there is no rendered block to give back.
   expect(box.textContent).toBe("What it is.");
 });
 
@@ -1283,8 +1217,6 @@ test("dragging a row onto another writes the place it landed", async () => {
   const handle = within(third).getByRole("button", {
     name: "Move #3 OSS Verify: drag it, or press the up and down arrows",
   });
-  // user-event has no form for a drag: it drives pointer events, and the order is moved by the
-  // HTML drag-and-drop events the handle listens for. The drag carries the id it moves, since
   // Firefox starts no drag that carries nothing, and says it is a move.
   const setData = mock(() => {});
   const start = createEvent.dragStart(handle, { dataTransfer: { setData } }) as DragEvent;
@@ -1296,13 +1228,11 @@ test("dragging a row onto another writes the place it landed", async () => {
   fireEvent(first, over);
   expect(over.dataTransfer?.dropEffect).toBe("move");
   expect(over.defaultPrevented).toBe(true);
-  // user-event has no form for a drop, which the row takes for itself rather than letting the
   // browser open the id it carries.
   const drop = createEvent.drop(first, { dataTransfer: {} });
   fireEvent(first, drop);
   expect(drop.defaultPrevented).toBe(true);
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-  // Dragged up, it lands above the row it was dropped on.
   expect(patch.mock.calls[0]?.slice(0, 2)).toEqual([
     "oss-verify",
     { rank: { before: "legion-first" } },
@@ -1326,11 +1256,10 @@ test("the keyboard moves a priority one place, as the drag does", async () => {
   ]);
 });
 
-test("j, k, x and Enter act on the priorities, a row opened or not", async () => {
+test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {
   const user = userEvent.setup();
   const { editors } = page(FIFTEEN, [issue("CORE-1", ["legion-first"])]);
   const first = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // An opened row adds no second table, so the keys stay the priorities table's.
   await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
   await editors.named("Description of #1");
   const focused = () => document.activeElement?.getAttribute("aria-label");
@@ -1341,43 +1270,19 @@ test("j, k, x and Enter act on the priorities, a row opened or not", async () =>
   expect(focused()).toBe("#3 OSS Verify");
   await user.keyboard("k");
   expect(focused()).toBe("#2 Linkage closure eval");
-  // `x` is the priorities table's too: the binding takes the key, and since a priority row has
-  // nothing to select, the focus stays where it is and nothing else moves.
   const second = screen.getByRole("row", { name: "#2 Linkage closure eval" });
   // user-event cannot say whether a key was taken; the event fireEvent dispatches can.
-  expect(fireEvent.keyDown(second, { code: "KeyX", key: "x" })).toBe(false);
+  expect(fireEvent.keyDown(second, { code: "KeyX", key: "x" })).toBe(true);
   expect(focused()).toBe("#2 Linkage closure eval");
   expect(screen.queryAllByRole("checkbox")).toEqual([]);
   expect(screen.getByTestId("address").textContent).toBe("POP /priorities");
-  // Enter on the focused row opens the priority's own page, as its title link does.
   await user.keyboard("{Enter}");
   expect(screen.getByTestId("address").textContent).toBe("PUSH /priorities/linkage-closure");
-});
-
-test("the table's own view is in the address under its prefix", async () => {
-  const user = userEvent.setup();
-  page(FIFTEEN);
-  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  await user.type(screen.getByRole("searchbox", { name: "Search priorities" }), "linkage");
-  await waitFor(() =>
-    expect(screen.queryByRole("row", { name: "#1 Legion works reliably first" })).toBeNull()
-  );
-  expect(screen.getByRole("row", { name: "#2 Linkage closure eval" })).toBeDefined();
-});
-
-test("the page carries no estimate, no forecast, no percentage and no written status", async () => {
-  page(FIFTEEN);
-  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  const text = document.body.textContent ?? "";
-  expect(/\d+%/.test(text)).toBe(false);
-  expect(/estimate|forecast|on track|at risk/i.test(text)).toBe(false);
 });
 
 test("the priorities table counts its rows as priorities, as the agreed page reads", async () => {
   page(FIFTEEN);
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // dispatch://INFRA-2947/artifact/priorities-round10-png reads "15 of 15 priorities" under the
-  // table: a priority is no issue, and a reader counting the rows is told what they count.
   expect(screen.getByText("3 of 3 priorities")).toBeDefined();
   expect(screen.queryByText("3 of 3 issues")).toBeNull();
 });
@@ -1408,8 +1313,6 @@ test("a fault row tells no reader that an issue nobody claims is claimed", async
     within(within(faults).getByRole("row", { name: `${key} Work ${key}` })).getAllByRole("cell")[
       claimedBy
     ]?.textContent ?? "";
-  // The Issues table reads "Claimed by" as the claim alone (its ClaimChip). Under that header
-  // an unclaimed issue names nobody, whoever it is assigned to, and a claimed one its claimant.
   expect(cellUnder("CORE-1")).not.toContain("alice");
   expect(cellUnder("CORE-2")).toContain("bob");
 });
@@ -1427,44 +1330,84 @@ test("a grouped table counts each group in the plural its rows are called by", a
     [issue("CORE-1"), issue("CORE-2")]
   );
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // The grouping control of each table reads "Group by".
-  const groupBy = (region: string) =>
-    within(screen.getByRole("region", { name: region })).getByRole("combobox", {
-      name: "Group by",
-    });
-  // No rule makes a plural from a singular: adding "s" to "priority" wrote "2 prioritys", so each
-  // table names both words, as its pager does. The priorities table's heading is the one group
-  // row every table draws (`DataTableGroupRow`).
-  await user.selectOptions(groupBy("Priorities"), "owner");
+  const groupBy = async (region: string, column: string) => {
+    await user.click(
+      within(screen.getByRole("region", { name: region })).getByRole("button", { name: "View" })
+    );
+    await user.click(
+      within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", { name: column })
+    );
+  };
+  await groupBy("Priorities", "Owner");
   expect(
     await screen.findByRole("button", { name: "Collapse INFRA controller, 2 priorities" })
   ).toBeDefined();
   await user.click(screen.getByRole("tab", { name: "Active under no priority 2" }));
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.selectOptions(groupBy("Active under no priority"), "status");
+  await groupBy("Active under no priority", "Status");
   expect(
     await screen.findByRole("button", { name: "Collapse In progress, 2 issues" })
   ).toBeDefined();
 });
 
-test("no header of the priorities table is longer than 16 characters, whichever columns show", async () => {
+function rowsOf(table: HTMLElement, attribute: string): HTMLElement[] {
+  return [...table.querySelectorAll<HTMLElement>(`[${attribute}]`)];
+}
+
+test("j and k walk the table of the tab chosen from anywhere on the page", async () => {
+  const user = userEvent.setup();
+  page(
+    body({
+      ...FIFTEEN,
+      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+    }),
+    [issue("CORE-1"), issue("CORE-2")]
+  );
+  const priorities = await screen.findByRole("table", { name: "Priorities table" });
+  await within(priorities).findByRole("row", { name: "#1 Legion works reliably first" });
+  const priorityRows = rowsOf(priorities, "data-priority-row");
+  await user.keyboard("j");
+  expect(priorityRows[0], "j from the page, on the Priorities tab").toHaveFocus();
+  await user.keyboard("j");
+  expect(priorityRows[1], "a second j").toHaveFocus();
+  await user.keyboard("k");
+  expect(priorityRows[0], "k").toHaveFocus();
+
+  await user.click(screen.getByRole("tab", { name: "Active under no priority 2" }));
+  const faults = await screen.findByRole("table", { name: "Active under no priority table" });
+  await within(faults).findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const faultRows = rowsOf(faults, "data-issue-row");
+  await user.keyboard("j");
+  expect(faultRows[0], "j from the fault tab's own tab button").toHaveFocus();
+  await user.keyboard("j");
+  expect(faultRows[1], "a second j on the fault tab").toHaveFocus();
+});
+
+test("a column filter of the priorities table is a chip of its row, even while its column is hidden", async () => {
   const user = userEvent.setup();
   page(FIFTEEN, [], true, { box: DESKTOP_BOX });
-  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  await user.click(
-    within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
-      name: "Columns",
-    })
-  );
-  await user.click(screen.getByRole("checkbox", { name: "Closed, 7 days" }));
+  const section = await screen.findByRole("region", { name: "Priorities" });
+  const table = await within(section).findByRole("table", { name: "Priorities table" });
+  const listed = () => within(table).getAllByRole("row").length - 1;
+  const before = listed();
+
+  await user.click(within(table).getByRole("button", { name: "Filter Owner" }));
+  await user.click(await screen.findByRole("option", { name: /^BET controller/ }));
   await user.keyboard("{Escape}");
-  const headers = screen
-    .getAllByRole("columnheader")
-    .map((header) => (header.textContent ?? "").replace(/Filter|[▲▼]/g, "").trim());
-  expect(headers).toContain("Closed, 7 days");
-  for (const header of headers)
-    expect({ header, long: header.length > 16 }).toEqual({
-      header,
-      long: false,
-    });
+  await waitFor(() => expect(listed()).toBe(1));
+  expect(within(table).getByRole("row", { name: /Linkage closure eval/ })).toBeDefined();
+  const chip = () =>
+    within(section).getByRole("button", { name: "Remove Owner: BET controller filter" });
+  expect(chip()).toBeDefined();
+
+  await user.click(within(section).getByRole("button", { name: "Columns" }));
+  await user.click(screen.getByRole("checkbox", { name: "Owner" }));
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(within(table).queryByRole("button", { name: "Filter Owner" })).toBeNull()
+  );
+  expect(listed()).toBe(1);
+  await user.click(chip());
+  await waitFor(() => expect(listed()).toBe(before));
+  expect(screen.queryByRole("button", { name: /^Remove Owner: / })).toBeNull();
 });

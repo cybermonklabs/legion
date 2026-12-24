@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  `agent-secrets NAME -- <command>` no longer asks the broker again for a secret while a request
+  for one of its names already waits for a decision. Every session of one person's sign-in on a
+  machine shares one enrollment, and the broker keeps one pending request for each name of an
+  enrollment, so each other session's ask for that name for another `--ttl` was refused
+  `REQUEST_PENDING`, and a session that ran the command again each minute was refused each
+  minute. The note a sign-in's command leaves for each pending request now names what it asked
+  for, the enrollment it signed as and a hash of the broker address it asked, and the use form
+  reads the notes of its own enrollment and broker address before it asks: a pending request that
+  asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
+  approval runs the command with that request's grant and its denial exits 77, and if it ends
+  expired or cancelled the command asks once for its own; one that holds one of its names and
+  asked for anything else is waited out, and the command asks for its own once it is decided. A
+  `REQUEST_PENDING` refusal names the pending request, so a request an earlier release noted
+  without its names costs the sign-in one refused ask, after which the command waits it out and
+  notes it, and the next run asks nothing; a signer that keeps no notes, a box's or a pod's, is
+  refused once a run and then waits the same way. With `--wait 0s` each of these exits 75 naming
+  the request. `agent-secrets request` still stops on `REQUEST_PENDING`.
+time: 2026-12-17T08:08:44Z
+custom:
+    Issue: INFRA-2773

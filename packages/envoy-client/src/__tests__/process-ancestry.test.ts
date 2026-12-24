@@ -3,18 +3,24 @@ import { isAncestor, nearestAncestorNamed } from "../process-ancestry";
 
 test("isAncestor finds this process and its parent, and not a process outside its chain", () => {
   expect(isAncestor(String(process.pid))).toBe(true);
-  expect(isAncestor(String(process.ppid))).toBe(true);
   expect(isAncestor("1")).toBe(false);
-  const child = Bun.spawnSync([
+  const module = new URL("../process-ancestry.ts", import.meta.url).pathname;
+  const grandchild = `import { isAncestor } from ${JSON.stringify(module)};
+process.stdout.write(\`\${isAncestor(String(process.ppid))} \${process.ppid}\`);`;
+  const child = `const run = Bun.spawnSync([process.execPath, "-e", ${JSON.stringify(grandchild)}]);
+process.stdout.write(\`\${run.stdout.toString()} \${process.pid} \${run.stderr.toString()}\`);`;
+  const chain = Bun.spawnSync([process.execPath, "-e", child]);
+  const [answer, parent, childPid] = chain.stdout.toString().split(" ");
+  expect({ parent, answer }).toEqual({ parent: childPid, answer: "true" });
+  const stranger = Bun.spawnSync([
     process.execPath,
     "-e",
     "process.stdout.write(String(process.pid))",
   ]);
-  expect(isAncestor(child.stdout.toString())).toBe(false);
+  expect(isAncestor(stranger.stdout.toString())).toBe(false);
 });
 
 describe("nearestAncestorNamed", () => {
-  // pid 40 (bash) <- 30 (codex) <- 20 (bash) <- 10 (claude) <- 1
   const table = new Map([
     [40, { command: "bash", parent: 30 }],
     [30, { command: "codex", parent: 20 }],
@@ -33,7 +39,6 @@ describe("nearestAncestorNamed", () => {
   });
 
   test("reads Claude Code's npm binary, claude.exe, as claude", () => {
-    // pid 3 (bash) <- 2 (claude.exe) <- 1 (codex)
     const npm = new Map([
       [3, { command: "bash", parent: 2 }],
       [2, { command: "claude.exe", parent: 5 }],

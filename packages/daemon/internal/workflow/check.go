@@ -2,185 +2,431 @@ package workflow
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
-// CheckLookBound bounds every look of a production check: a check_look row due this long after
-// the look's wake ends a look nobody reported (checkLookEnded). A look that began before the end
-// of the project's latest pause counts it instead from the later of that end and its role's last
-// ready, and counts nothing while that role's launch is still coming up: its row, due earlier,
-// waits until then (internal/daemon's lookBoundAfterPause). A first look publishes to the deploy
-// role and reports pending in minutes; a woken look that drives the change in production is one
-// agent turn, and the longest production checks measured ran within an hour. Without a bound a
-// silent checking agent keeps its pod for the whole of the check's bound, the cost the check after
-// the close exists to remove.
 const CheckLookBound = 2 * time.Hour
 
-// CheckWakeFloor is the soonest a look may follow the report that named it: a wake named less
-// than this far ahead is moved out to it (clampWake). A look costs a pod launch and an agent
-// turn, so a report naming its own moment would spend both faster than a look takes to start.
 const CheckWakeFloor = time.Minute
 
-// The causes a look is woken by: what the check's record names as its last wake, and what the
-// check task tells the checking agent woke it.
 const (
-	wakeMerge = "merge"
-	wakeBound = "bound"
-	wakeNamed = "check wake"
+	wakeMerge  = "merge"
+	wakeBound  = "bound"
+	wakeNamed  = "check wake"
+	wakeResult = "result"
+	wakeRead   = "read"
 )
 
-// checkRole is Config.ProductionCheckRole read in one place, so no two sites can disagree on who
-// a check is for.
 func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 
-// openCheck opens issue's production check on its merged pull request pr and starts its first
-// look, woken by the merge: the record (record.ProductionCheck, bound at the project's
-// ProductionCheckBound from now, carrying the role that works it), the check_bound row due at
-// that bound, then the look (startLook). A project whose `production_check` is off has no role to
-// work a check (checkRole), and opens nothing at all: no record, no bound row and no look, only
-// the line saying the close had nothing to check.
-// wake is only how the open is logged: a lingering tree's member has its claims suspended,
-// so the look's start row is a wake of the checking role's claim, where a running tree's is a task
-// handed to that role's live session; the rows are the same, since the start resumes either. One check
-// per issue: a second merge of the same issue — a rerun's, after a re-entry closed the first —
-// replaces the earlier record, whose bound row the new check then defers to its own bound
-// (checkBound); the same merge seen again — a done child a person parks and sets done again, each
-// move a leave — opens nothing, since the check it has, open or recorded, is that merge's. The
-// check's OpenedAt is its identity (record.ProductionCheck.ID), so it is the clock truncated to the
-// microsecond, Postgres's timestamptz precision: the value the rows and facts of this transaction
-// carry equals the one every later read of the record returns.
-func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, wake bool) error {
-	role := e.checkRole()
-	if role == "" {
-		e.logOnCommit(ctx, "workflow: no production check: this project checks nothing in production", "issue", issue.Key,
-			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number)
-		return nil
-	}
-	existing, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
+	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0, wakeMerge, merge.SHA)
+}
+
+func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
+	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	if existing != nil && e.sameRepository(existing.Repo, pr.Repo) && existing.Number == pr.Number && (existing.MergeSHA == "" || pr.MergeSHA == "" || existing.MergeSHA == pr.MergeSHA) {
-		state := "open"
-		if !existing.Open() {
-			state = "closed as " + string(existing.Outcome)
-		}
-		e.logOnCommit(ctx, "workflow: production check not opened again: the issue's check is this merge's", "issue", issue.Key,
-			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number, "check", existing.OpenedAt, "state", state)
+	if err := e.closeEarlierChecks(ctx, tx, checks, issue.Generation, merge.SHA); err != nil {
+		return err
+	}
+	role := e.checkRole()
+	if role == "" {
+		e.logOnCommit(ctx, "workflow: no production check: this project checks nothing in production", "issue", issue.Key,
+			"mergeCommit", merge.SHA, "pullRequest", merge.Number)
 		return nil
 	}
-	now := e.now().Truncate(time.Microsecond)
-	check := record.ProductionCheck{
-		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: pr.Repo, Number: pr.Number, MergeSHA: pr.MergeSHA,
-		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role,
+	for i := range checks {
+		existing := &checks[i]
+		if e.checkStands(issue, *existing, merge) {
+			state := "open"
+			if !existing.Open() {
+				state = "closed as " + string(existing.Outcome)
+			}
+			e.logOnCommit(ctx, "workflow: production check already opened for this merge", "issue", issue.Key,
+				"generation", issue.Generation, "mergeCommit", merge.SHA, "state", state, "check", existing.OpenedAt)
+			return nil
+		}
 	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{}, check.BoundAt); err != nil {
+	now := e.now().Truncate(time.Microsecond)
+	for _, existing := range checks {
+		if existing.OpenedAt.After(now) {
+			break
+		}
+		if now.Equal(existing.OpenedAt) {
+			now = now.Add(time.Microsecond)
+		}
+	}
+	task, err := e.mergingTask(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	check := record.ProductionCheck{
+		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
+		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role, Generation: issue.Generation, OpenedGeneration: issue.Generation,
+		Task: task, RelookSeq: seq,
+	}
+	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt); err != nil {
 		return err
 	}
 	first := "live"
 	if wake {
 		first = "wake"
 	}
-	e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "mergeCommit", pr.MergeSHA, "pullRequest", pr.Number,
-		"role", role, "bound", check.BoundAt, "firstLook", first)
-	return e.startLook(ctx, tx, issue, &check, wakeMerge, pr.MergeSHA, false)
+	e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "generation", issue.Generation, "mergeCommit", merge.SHA,
+		"pullRequest", merge.Number, "role", role, "bound", check.BoundAt, "firstLook", first)
+	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
-// startLook starts the next look of issue's check, woken by cause with detail, last marking the
-// bound's look: the record counts the look open from now with that wake and no wake standing —
-// the row this look starts from is spent, and only a pending report names the next one — the
-// check's role (record.ProductionCheck.Role, the role the check opened with, never the setting as
-// it stands now) is started on the check task — a start with no phase, fenced on the check and its
-// look (record.SuperviseRequest.CheckLook and CheckOpenedAt) rather than on the generation, and
-// stamped with the generation the issue holds as the delivery's run — and a check_look row due at
-// the look bound, naming the check and the look, ends the look should nobody report it.
+func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.closeEarlierChecks(ctx, tx, checks, generation, replacedBy)
+}
+
+func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
+	for _, check := range checks {
+		if check.Open() && ofRunBefore(check, generation) {
+			if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, replacedBy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) checkNamedOrNewest(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*record.ProductionCheck, error) {
+	if openedAt.IsZero() {
+		return e.store.NewestProductionCheck(ctx, tx, issue)
+	}
+	return e.store.ProductionCheckAt(ctx, tx, issue, openedAt)
+}
+
+func (e *Engine) mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
+	if issue.Merge.Merged() && issue.Merge.Number == pr.Number && e.sameRepository(issue.Merge.Repo, pr.Repo) {
+		return issue.Merge
+	}
+	return pr.MergeSnapshot()
+}
+
+func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) bool {
+	return e.sameRepository(check.Repo, merge.Repo) && check.Number == merge.Number &&
+		(check.MergeSHA == "" || merge.SHA == "" || check.MergeSHA == merge.SHA)
+}
+
+func (e *Engine) checkStands(issue record.Issue, check record.ProductionCheck, merge record.Merge) bool {
+	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
+		return check.CountsFor(issue.Generation, merge)
+	}
+	return e.checkOfMerge(check, issue.Generation, merge)
+}
+
+func (e *Engine) checkOfMerge(check record.ProductionCheck, generation uint64, merge record.Merge) bool {
+	opened := record.CheckGeneration(check)
+	return (opened == 0 || opened == generation) && e.checksMerge(check, merge)
+}
+
+func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return "", err
+	}
+	task, _ := stored.MergingTask()
+	return task, nil
+}
+
+func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
+	return record.CheckWorker(ctx, store, tx, issue.Key, issue.Project, check)
+}
+
+func (e *Engine) checkWorkerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
+	if err != nil || worker == "" {
+		return "", err
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.SuperviseClaimNamed(project, issue.Key, check.Role, worker)
+}
+
+func (e *Engine) checksOn(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, named claim.Token) (bool, error) {
+	of, err := claimOf(issue, check.Role, named)
+	if err != nil {
+		return false, err
+	}
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
+	return err == nil && worker == of, err
+}
+
+func ofRunBefore(check record.ProductionCheck, generation uint64) bool {
+	opened := record.CheckGeneration(check)
+	return opened != 0 && opened < generation
+}
+
+func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
+	return ofRunBefore(check, issue.Generation)
+}
+
+func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for i := range checks {
+		check := &checks[i]
+		if ofRunBefore(*check, issue.Generation) || check.ReplacedAssessment(issue) {
+			if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, issue.Merge.SHA); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(checks, func(check record.ProductionCheck) bool { return !ranAgain(issue, check) }), nil
+}
+
 func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck, cause, detail string, last bool) error {
 	now := e.now()
+	checks, unread, target, err := e.lookChecks(ctx, tx, issue, *check)
+	if err != nil {
+		return err
+	}
 	check.Looks++
 	check.LookOpen, check.LookWakeAt = true, &now
 	check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt = cause, detail, &now
 	check.WakeAt, check.Last = nil, last
+	giveLookID(check)
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Task: checkTask(issue, *check, cause, detail, last)}); err != nil {
+	start, err := e.lookStart(ctx, tx, issue, *check, checks, unread, target)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, now.Add(CheckLookBound)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: production check look started", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks,
-		"role", check.Role, "cause", cause, "detail", detail, "last", last)
+		"role", check.Role, "cause", cause, "detail", detail, "last", last, "checks", checks, "unread", unread)
 	return nil
 }
 
-// checkTaskLead opens every check task: a resumed session tells the check from its last phase
-// task by this line (the phase tasks open with "Continue"), and a test pins it.
+func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) ([]dispatch.CheckBlock, string, string, error) {
+	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, "", "", err
+	}
+	checks, unread, answer := lookChecksOf(read)
+	if unread != "" {
+		if err := e.askCloseRead(ctx, tx, issue); err != nil {
+			return nil, "", "", err
+		}
+	}
+	target := check.MergeSHA
+	if unread == "" && issue.Merge.SHA != "" && check.CountsFor(issue.Generation, issue.Merge) &&
+		strings.EqualFold(check.Repo, issue.Merge.Repo) {
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if readCounted(read, stored, issue.Generation) {
+			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+			if err != nil {
+				return nil, "", "", err
+			}
+			target = facts.LookTarget(answer)
+		}
+	}
+	return checks, unread, target, nil
+}
+
+func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread string, answer record.CheckReadAnswer) {
+	switch {
+	case read == nil:
+		return nil, noReadCause, answer
+	case read.Failure != "":
+		return nil, readFailedCause(read.Failure), answer
+	}
+	var ok bool
+	if answer, ok = record.DecodeCheckAnswer(read.Answer); !ok {
+		return nil, undecodedReadCause, record.CheckReadAnswer{}
+	}
+	for _, block := range answer.Results.Checks {
+		if lookRunsCheck(&block) {
+			checks = append(checks, block)
+		}
+	}
+	return checks, "", answer
+}
+
+func lookRunsCheck(block *dispatch.CheckBlock) bool {
+	return (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == ""
+}
+
+func giveLookID(check *record.ProductionCheck) {
+	check.LookID, check.LookIDLook, check.LookIDOpenedAt = rand.Text(), check.Looks, check.OpenedAt
+}
+
+func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread, target string) (record.SuperviseRequest, error) {
+	named, err := e.checkWorkerNamed(ctx, tx, issue, check)
+	if err != nil {
+		return record.SuperviseRequest{}, err
+	}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
+		Generation: issue.GenerationOf("start", check.Role), CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID,
+		Task: checkTask(issue, check, check.LookID, check.LastWakeKind, check.LastWakeDetail, check.Last, checks, unread, target)}, nil
+}
+
 const checkTaskLead = "Production check of "
 
-// checkTask is what the check's role is told at a look of the closed issue's production check. The
-// session it reaches may be fresh — a woken pod after a lost volume — so the text stands on its
-// own: the issue, the repository, the pull request, the merge commit, the look and what woke it
-// (wokenBy), whether it is the last, and the rules of the check in prose: each requirement only
-// the deploy can show observed as it names it, the three verdicts and what each asks of the pull
-// request, no commit, the wake a pending names for its own next look and the suspension that
-// follows it, and nothing to wait for in the session, since the look ends with the report. A merge
-// production carries with such a requirement still unobserved is a pending while a look follows.
-// A requirement observed as not met is a fail on every look. On the last look one still unobserved
-// is a fail too, whether or not production carries the merge. The last look's task gives pending
-// only for an issue with none of those requirements, a pending that closes the check as not run.
-// The fail clause says so once, the same on every look, in terms of the look that follows.
-// For an issue whose spec is a view on an ancestor's requirements, the line after the first says
-// so (viewSentence), as every phase task of the issue does.
-func checkTask(issue record.Issue, check record.ProductionCheck, cause, detail string, last bool) string {
+func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, detail string, last bool, checks []dispatch.CheckBlock, unread, target string) string {
 	merge := check.MergeSHA
 	if merge == "" {
 		merge = "unknown, read it from the pull request on GitHub"
+	}
+	if target == "" {
+		target = merge
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "%s%s: %s.\n", checkTaskLead, issue.Key, issue.Title)
 	if view := viewSentence(issue); view != "" {
 		text.WriteString(view + "\n")
 	}
-	fmt.Fprintf(&text, "Repository %s, pull request #%d, merge commit %s. Look %d, woken by %s.", check.Repo, check.Number, merge, check.Looks, wokenBy(cause, detail))
+	fmt.Fprintf(&text, "Repository %s, pull request %s, merge commit %s. Look %d, woken by %s.", check.Repo, prName(check.Repo, check.Number), merge, check.Looks, wokenBy(cause, detail))
 	openedAt := check.OpenedAt.UTC().Format(time.RFC3339Nano)
 	fmt.Fprintf(&text, " The check opened at `%s`: your report names it with check_opened_at `%s`.",
 		openedAt, openedAt)
 	if last {
 		text.WriteString(" This is the last look: no look follows.")
 	}
+	if !strings.EqualFold(target, merge) {
+		fmt.Fprintf(&text, "\nProduction target: merge commit %s, which contains the recorded merge.", target)
+	}
+	text.WriteByte('\n')
+	text.WriteString(intake.LookIDLine(lookID))
+	reassessment := check.ReassessmentReasons(issue)
+	if len(reassessment) > 0 {
+		fmt.Fprintf(&text, "\nReassess these carried production failures of next change %d at its retained merge:", issue.NextChange)
+		for _, reason := range reassessment {
+			fmt.Fprintf(&text, "\n- Failure %d, reported at %s: %s", reason.ID, reason.Since.UTC().Format(time.RFC3339Nano), reason.Text)
+		}
+		text.WriteString("\nA pending or failed assessment leaves this change and its child work open.")
+	}
+	switch {
+	case unread != "":
+		fmt.Fprintf(&text, "\nThe newest read of the Verification document is not usable, so this task lists no check. The cause: %s.", unread)
+		fmt.Fprintf(&text, " The daemon asked for a fresh read of the checks. Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
+		text.WriteString(" Run each after_merge or default_branch check it lists that names no ci_check in production, and record each result with dispatch result.")
+		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
+		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
+	case len(checks) == 0:
+		text.WriteString("\nThe newest read of the Verification document names no check for this look to run. Record no result, and name the gap.")
+	default:
+		text.WriteString("\nRun each check below in production, and record each result with dispatch result.")
+	}
+	for _, block := range checks {
+		basis := lookResultBasis(block, merge, target)
+		if basis == "" {
+			fmt.Fprintf(&text, "\nCheck %s, when %s: Dispatch names no applicable merge in %s. Read its checks again before recording a result.",
+				block.BlockID, block.When, block.CIRepo)
+			continue
+		}
+		fmt.Fprintf(&text, "\nCheck %s, when %s: record its result at %s.", block.BlockID, block.When, resultCommit(block, basis))
+	}
 	text.WriteString("\nDo what the deployment instructions say to reach production and read whether production carries the merge. " +
-		"Where it does, drive the changed path and observe each requirement of the issue that only the deploy can show, read from the spec version that bound the review, each as the requirement names it: observing something else is never that requirement observed. " +
-		"Then report with the legion tool's handoff_complete, check_opened_at from this task and a verdict, committing nothing: " +
-		"pass only once you drove the changed path in production and observed every one of those requirements, and recorded the issue's after_merge check with dispatch result at the merge commit, its observed naming each requirement and what you saw of it and what woke this look, and put the line that command prints in the pull request body; " +
-		"fail for a defect, never an issue you file (skill://legion-worker/references/findings.md), and a requirement observed as not met, or still unobserved when no look follows this one, whether or not production carries the merge, is a defect: a defect with a clear fix goes to the controller of the project that repository maps to, or to your own project's controller, the one your Legion addressing line names, when Dispatch maps it to none: a dispatch comment on that controller's report issue with --mention role:<that controller's role token>, and that controller files it; a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask, whose reference you then publish to the controller topic so that the controller follows the ask and files what the answer asks for (skill://legion-worker/references/findings.md, Tell the controller about the ask). Either names this issue, the pull request, the merge commit, what you drove and what failed; record the after_merge check as a fail with dispatch result at the merge commit, and name the comment or the ask in its observed, in the line you put in the pull request body and in the summary.")
-	if last {
-		text.WriteString(" Report pending only for an issue with none of those requirements, the summary naming what you could not drive, with no result recorded. This last look's pending carries no wake_at and closes the check as not run: " +
-			"before reporting it, write on the pull request why the check did not run within the bound.")
+		"A production or graph check reads the current program deploy shown by dispatch results. " +
+		"Its newest eligible observation decides, including fail after pass. " +
+		"Keep earlier valid observations: supersession needs no retraction. Correct false evidence with a retraction. " +
+		"A new deployment or changed observation input needs a new live observation. " +
+		"Record missing deploy evidence as a failed live result only for a production or graph check. Dispatch reads it as not known. " +
+		"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed. " +
+		"The look can still be pending. " +
+		"Do not invent a behaviour failure that nobody observed. " +
+		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
+		"Report pass once each check you run has a result that passes at its commit. " +
+		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
+		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
+		"It goes there too where that deploy does not hold the merge. " +
+		"Dispatch then reads that check as not known, and your report carries the fail. ")
+	if len(reassessment) > 0 {
+		text.WriteString("A fail leaves this next change open for its corrective work. Send it to no controller. ")
 	} else {
-		text.WriteString(" Report pending when production does not carry the merge yet, or carries it with one of those requirements still unobserved and a look still to follow, the summary naming what is missing and what you will look for next, with no result recorded and the pull request body saying the check is still open on the merge commit. A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
-			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. A time less than a minute ahead is moved out to a minute, and a time at or after the check's own bound starts no look of its own, since the look at the bound already stands. " +
-			"At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.")
+		text.WriteString("A fail starts the next change of this issue, so send it to no controller. ")
+	}
+	text.WriteString("A defect outside this issue goes as your role prompt says for a defect outside the change. " +
+		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
+	if last {
+		text.WriteString(" Report pending for a requirement still unobserved. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"This last look's pending carries no wake_at and closes the check as not run. " +
+			"Before reporting it, write on the pull request why the check did not run within the bound.")
+	} else {
+		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
+			"Name what is missing in the summary. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
+			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
+			"A time less than a minute ahead is moved out to a minute. " +
+			"A time at or after the check's own bound starts no look of its own. " +
+			"The session stays reachable between looks until ordinary idle release stops its process and frees its pod. " +
+			"A message resumes the same saved session after release, without starting a look. " +
+			"Your next look gives it a task naming the summary you gave as what woke it.")
 	}
 	text.WriteString(" Wait for nothing in this session: end the turn with the report.")
 	return text.String()
 }
 
-// wokenBy is the check task's wording of a look's wake, from the cause and its detail: the merge
-// that opened the check (wakeMerge, the merge commit as its detail), its bound (wakeBound, the
-// check's own bound and the issue's close it is counted from, and nothing of why the looks before
-// it were pending), or a check_wake row (wakeNamed), whose reason is either the summary the pending
-// report gave (checkReported) or the retry of a look nobody reported (endLook). The last two read
-// as one sentence after the dash, so the lead names who named the wake rather than what it says.
+func lookResultBasis(block dispatch.CheckBlock, merge, target string) string {
+	if strings.TrimSpace(block.CIRepo) != "" {
+		for _, compared := range block.ComparedWith {
+			if compared.Kind == dispatch.CheckBasisBranch && compared.MergeCommit != "" {
+				return compared.MergeCommit
+			}
+		}
+		return ""
+	}
+	if block.When == dispatch.CheckAfterMerge {
+		return target
+	}
+	return merge
+}
+
+func resultCommit(block dispatch.CheckBlock, merge string) string {
+	switch block.Subject {
+	case dispatch.CheckSubjectProduction, dispatch.CheckSubjectGraph:
+		return "the commit dispatch results names as its program's deploy, which must hold merge commit " + merge
+	default:
+		return "a commit of the default branch that holds merge commit " + merge
+	}
+}
+
 func wokenBy(cause, detail string) string {
 	switch cause {
 	case wakeMerge:
@@ -189,55 +435,45 @@ func wokenBy(cause, detail string) string {
 		return "the bound: " + detail
 	case wakeNamed:
 		return "the wake named at the last look — " + detail
+	case wakeResult:
+		return "a result of check " + detail
+	case wakeRead:
+		return "a read of the checks " + detail
 	default:
 		return cause + " " + detail
 	}
 }
 
-// boundText is the check's bound as the bound's look is told it: whole days or hours as such, any
-// other duration as Go prints it.
 func boundText(bound time.Duration) string {
 	switch {
+	case bound == 24*time.Hour:
+		return "1 day"
 	case bound > 0 && bound%(24*time.Hour) == 0:
 		return fmt.Sprintf("%d days", bound/(24*time.Hour))
-	case bound > 0 && bound%time.Hour == 0:
-		return fmt.Sprintf("%d hours", bound/time.Hour)
 	default:
-		return bound.String()
+		return timewords.Words(bound)
 	}
 }
 
-// checkReported records the checking agent's report on a look (intake.CheckReport). A report on an
-// issue with no open check is refused (CHECK_NOT_OPEN), and so is one naming a look that is not
-// the check's current one (CHECK_LOOK_NOT_OPEN: the report is of an earlier look) or carrying no
-// verdict of pass, pending or fail (CHECK_VERDICT_REQUIRED). The look ends;
-// pass closes the check as recorded and fail as a defect (closeCheck), and pending ends the look
-// as one with nothing to show (endLookPending), named for the next look at the time the report
-// carries (intake.CheckReport.WakeAt, which the route holds a pending to), clamped into the
-// record with the look's close, and the summary as its reason, which the route requires of every
-// report (api.handoffComplete, before it reaches its checkReport). A pending that names no time
-// is woken as a look nobody reported is, a look bound out, so the check is never left with no row
-// to wake it. A report of any verdict ends the role's run of failed looks
-// (record.ProductionCheck.FailedLooks): the role came up, so a later failure of its claim is named
-// a look bound out again (failedLookRetry).
-//
-// How the current look ended does not matter: a report of it counts while the check is open,
-// however that look ended — its bound came due, a hold of the operator's or the controller's met
-// its start, or the checking role's claim failed in it (the phase-workflow spec's rule R12). The
-// checking agent drove the change in production and its answer is the fact; refusing it threw that
-// away and left the check to close as not run. A report refused here leaves its event unmarked, so
-// the agent's next send of it applies (intake's ApplyFact).
 func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.CheckReport) (intake.Result, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, fact.Issue)
+	check, err := e.checkNamedOrNewest(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if check == nil || !check.Open() {
-		return refused("CHECK_NOT_OPEN", fmt.Sprintf("%s has no open production check; this report changed nothing", fact.Issue)), nil
+		message := fmt.Sprintf("%s has no open production check at the opening named by this report; this report changed nothing", fact.Issue)
+		newest, err := e.store.NewestOpenProductionCheck(ctx, tx, fact.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if newest != nil {
+			message += ". " + intake.AnotherCheckOpen(newest.Looks)
+		}
+		return refused("CHECK_NOT_OPEN", message), nil
 	}
 	if fact.Look != check.Looks {
-		return refused("CHECK_LOOK_NOT_OPEN", fmt.Sprintf("look %d of %s's production check is not the look to report: the check is at look %d; this report changed nothing",
-			fact.Look, fact.Issue, check.Looks)), nil
+		return refused("CHECK_LOOK_NOT_OPEN", fmt.Sprintf("Look %d of %s's production check is not the current look. The current look of the check is look %d. This report changed nothing. %s",
+			fact.Look, fact.Issue, check.Looks, intake.LookIDRule)), nil
 	}
 	var outcome record.CheckOutcome
 	switch fact.Verdict {
@@ -250,6 +486,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		return refused("CHECK_VERDICT_REQUIRED", fmt.Sprintf("a production check report names a verdict of pass, pending or fail, not %q; this report changed nothing", fact.Verdict)), nil
 	}
 	check.LookOpen, check.FailedLooks = false, 0
+	check.ResultFloor = max(check.ResultFloor, fact.ResultFloor)
 	if outcome == "" {
 		var wake time.Time
 		if fact.WakeAt == nil {
@@ -262,42 +499,92 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
+		return intake.Result{}, err
+	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
 		"cause", check.LastWakeKind, "verdict", fact.Verdict)
 	if outcome == "" {
-		return intake.Result{}, e.endLookPending(ctx, tx, check, fact.Summary)
+		if err := e.endLookPending(ctx, tx, check, fact.Summary); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.judgeCheckIssue(ctx, tx, check.Issue)
 	}
-	return intake.Result{}, e.closeCheck(ctx, tx, check, outcome)
+	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
+		return intake.Result{}, err
+	}
+	if outcome == record.CheckDefect {
+		if err := e.productionFail(ctx, tx, check, fact.Summary); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	return intake.Result{}, e.checkClosed(ctx, tx, check, outcome)
 }
 
-// endLook ends the open look of a check nobody reported — its bound came due, the outbox met a
-// suspension of the operator's or the controller's held over its start (checkLookEnded, which
-// names the next look a look bound out, lookRetry), or its checking role's claim failed in it
-// (endFailedLook) — as a report of pending would (endLookPending), and names the next look at at,
-// clamped (clampWake), the retry with cause as its reason. cause is why, for the log too.
-func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time) error {
+func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	if record.OnNextChange(*issue) {
+		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
+	}
+	if issue.Phase != phase.Verifying {
+		return nil
+	}
+	return e.judgeClose(ctx, tx, *issue)
+}
+
+func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
+	issue, err := e.store.Issue(ctx, tx, check.Issue)
+	if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Generation != check.Generation {
+		return err
+	}
+	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindProduction,
+		Text: summary, Role: check.Role, Head: check.MergeSHA, ReportedAt: e.now()})
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a production check's fail is a reason of the next change", "issue", issue.Key,
+		"generation", issue.Generation, "mergeCommit", check.MergeSHA, "defect", id)
+	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
+	return err
+}
+
+func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time, startHeld bool) error {
 	check.LookOpen = false
-	check.WakeAt = e.clampWake(*check, at)
+	if startHeld {
+		check.WakeAt = nil
+	} else {
+		check.WakeAt = e.clampWake(*check, at)
+	}
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
+	if !check.Last {
+		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+			return err
+		}
+	}
 	e.logOnCommit(ctx, "workflow: production check look ended without a report", "issue", check.Issue, "mergeCommit", check.MergeSHA,
 		"look", check.Looks, "cause", cause, "failedLooks", check.FailedLooks, "wake", check.WakeAt)
-	return e.endLookPending(ctx, tx, check, "the retry of a look nobody reported: "+cause)
+	var err error
+	if startHeld && !check.Last {
+		err = e.nameHoldRecheck(ctx, tx, check)
+	} else {
+		err = e.endLookPending(ctx, tx, check, "the retry of a look nobody reported: "+cause)
+	}
+	if err != nil {
+		return err
+	}
+	return e.judgeCheckIssue(ctx, tx, check.Issue)
 }
 
-// endFailedLook ends the open look whose checking role's claim failed in it (endLook) and counts
-// it a failed look (record.ProductionCheck.FailedLooks), so the next look is named the backoff out
-// (failedLookRetry) rather than a look bound: the circuit breaker's open state, after which that
-// look retries the claim with one attempt left of the budget its failure spent (the daemon's
-// outbox, supervise.RequestRetry.OneAttemptLeft).
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
 	check.FailedLooks++
-	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check))
+	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check), false)
 }
 
-// failedLookCause is the cause a look whose checking role's claim failed ends with, the failedth
-// such look in a row.
 func failedLookCause(failed int) string {
 	if failed <= 1 {
 		return "claim failed"
@@ -305,13 +592,6 @@ func failedLookCause(failed int) string {
 	return fmt.Sprintf("claim failed, %d looks in a row", failed)
 }
 
-// failedLookRetry is when the look after a failed one is due (record.ProductionCheck.FailedLooks,
-// the looks in a row whose checking role's claim failed): a look bound from now for the first,
-// doubled for each failed look in a row before it — 2 h, 4 h, 8 h and so on — and back to a look
-// bound once a look is reported (checkReported). The doubling stops once the wait reaches the
-// check's bound, which clampWake then turns into no wake at all, since the bound's own row starts
-// the last look. It is the half-open circuit breaker's growing wait: a role that cannot start is
-// tried once at each of these looks rather than at every look bound until the check's bound.
 func (e *Engine) failedLookRetry(check record.ProductionCheck) time.Time {
 	wait := CheckLookBound
 	for failed := 1; failed < check.FailedLooks && e.now().Add(wait).Before(check.BoundAt); failed++ {
@@ -320,19 +600,6 @@ func (e *Engine) failedLookRetry(check record.ProductionCheck) time.Time {
 	return e.now().Add(wait)
 }
 
-// failedBetweenLooks counts a failure of the checking role's claim after its look ended, with no
-// look open, as a failed look (record.ProductionCheck.FailedLooks): the look before it ended at its
-// bound or on a report while the claim was still failing its way through a budget, and its role
-// never came up. The next look is then named the backoff out from this failure (failedLookRetry),
-// as a failure inside a look names it, unless the wake standing falls later still — a pending
-// report's own time — which stays, so the failure only ever puts the next look later. A moved wake
-// is a new check_wake row (nameWake), and the row the look's end queued comes due to find the
-// check no longer records its wake and starts nothing (checkWakeDue). A row a release before
-// check_wake rows carried their wake queued names none and cannot be fenced so, and would start the
-// next look at the time the moved wake replaced: it is dropped with the move
-// (record.Store.DropUnfencedCheckWakes). No wake standing stays no
-// wake: the bound's own row starts the last look. The look the wake starts retries the claim with
-// one attempt left (the daemon's outbox), so the next failure is named a longer backoff out.
 func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
 	check.FailedLooks++
 	moved := false
@@ -347,24 +614,15 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 	if !moved {
 		return nil
 	}
-	if err := e.store.DropUnfencedCheckWakes(ctx, tx, check.Issue); err != nil {
+	if err := e.store.DropUnfencedCheckWakes(ctx, tx, *check); err != nil {
 		return err
 	}
-	return e.nameWake(ctx, tx, check, "the retry of a look nobody reported: "+failedLookCause(check.FailedLooks)+" after the look ended")
+	if err := e.nameWake(ctx, tx, check, "the retry of a look nobody reported: "+failedLookCause(check.FailedLooks)+" after the look ended"); err != nil {
+		return err
+	}
+	return e.judgeCheckIssue(ctx, tx, check.Issue)
 }
 
-// checkRoleFailedReason is what a worker-died of the checking role's failed claim says after the
-// look it names (claimFailed): how the claim ended — the supervisor's sentence, then the pod's end
-// or the first line of the runtime's account of the death (deathReason) — the cause word the
-// failure carries, and what the check does next, from check as the failure left it. That is the
-// look that retries the claim and when, or the check's bound where no wake stands before it, and
-// whether that retry has one attempt left of the budget the failure spent (the daemon's outbox,
-// supervise.RequestRetry.OneAttemptLeft) or starts a fresh run, the failure having spent none; or,
-// once the check's last look lost its role, that the check closed as not run. The count of failed
-// looks in a row closes it, which is what the backoff doubles by (failedLookRetry). A claim that
-// failed on OpenAI's cyber-policy refusal is retried by no look, since no start of the daemon's
-// own launches its agent again (supervise.ErrHeldForCyberPolicy), so its notice says only that
-// it does not start again by itself (noStartOfItsOwn) where the look would be named.
 func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck) string {
 	said := deathReason(fact, false)
 	if said == "" {
@@ -375,9 +633,6 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 	}
 	if !check.Open() {
 		return said + "; that was the check's last look, so the check closed as " + string(check.Outcome)
-	}
-	if clause := noStartOfItsOwn(fact); clause != "" {
-		return fmt.Sprintf("%s; %s (failed looks in a row: %d)", said, clause, check.FailedLooks)
 	}
 	how := "with a fresh run, since its failure spent no budget"
 	if fact.Budgets.Spent(fact.Limits) {
@@ -393,54 +648,13 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 	return fmt.Sprintf("%s; %s (failed looks in a row: %d)", said, next, check.FailedLooks)
 }
 
-// endLookPending is what follows a look that ended pending, reported so or with no report
-// (endLook). A look before the last pends a merge production does not carry yet, or carries with a
-// requirement only the deploy can show still unobserved. The last look's task gives pending only
-// for an issue with no such requirement. The last look, reported pending or not reported, closes
-// the check as not run. Every other look names when the check is next looked at (nameWake: the
-// clamped wake the record already carries, with reason as what wakes it), which is the one thing
-// that starts the look after this one — nothing else reads production any more. An issue back in
-// the workflow — a root reopened inside its linger, whose implementer now works the new run —
-// writes that row and suspends nobody: the check waits, its wake row defers itself while the run
-// holds the issue (checkWakeDue), and the check closes with the run's next merge (openCheck) or at
-// its bound (checkBound).
-// The claim of the check's role is then suspended, its session kept, and the issue's Sandbox is
-// deleted with the pod it ran in (record.IssueSuspend): both rows follow the look's start row, so
-// the suspension's fences find no later start and wait for the suspend (store.IssueSuspension),
-// and the pod goes until the next wake, whose launch makes the Sandbox again.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}
-	if err := e.nameWake(ctx, tx, check, reason); err != nil {
-		return err
-	}
-	issue, root, err := e.checkIssue(ctx, tx, *check)
-	if err != nil {
-		return err
-	}
-	if record.InWorkflow(issue) {
-		e.logOnCommit(ctx, "workflow: production check waits while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA,
-			"look", check.Looks, "phase", issue.Phase)
-		return nil
-	}
-	if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
-		return err
-	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation}); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: production check waits", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
-	return nil
+	return e.nameWake(ctx, tx, check, reason)
 }
 
-// clampWake is when check's next look is due from a wake named at at, and nil for one that names
-// no row at all. Three rules, and one helper for them so that no caller can hold a different set:
-// a time less than CheckWakeFloor after now is moved out to that floor, a time at or past the
-// check's own bound names nothing, since the check's bound row already stands and starts its last
-// look, and the time is cut to the microsecond, Postgres's timestamptz precision, so the wake the
-// record returns on every later read equals the one its check_wake row carries (nameWake,
-// checkWakeDue).
 func (e *Engine) clampWake(check record.ProductionCheck, at time.Time) *time.Time {
 	if floor := e.now().Add(CheckWakeFloor); at.Before(floor) {
 		at = floor
@@ -452,16 +666,8 @@ func (e *Engine) clampWake(check record.ProductionCheck, at time.Time) *time.Tim
 	return &at
 }
 
-// lookRetry is a look bound out from now: when a check is looked at again after a look nobody
-// reported, and when a pending report that named no time of its own is looked at next.
 func (e *Engine) lookRetry() time.Time { return e.now().Add(CheckLookBound) }
 
-// nameWake queues the one row that starts check's next look: a check_wake row
-// (record.CheckWakeDue) due at the clamped moment the record already carries (clampWake, written
-// with the look's close), carrying the look the wake was named at, the check instance it was
-// named for, that moment, and reason, which the look it starts is woken by. A wake at or past the
-// check's bound is no wake: WakeAt is unset and no row is written, so the record holds whichever
-// row stands and nothing else.
 func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.WakeAt == nil {
 		e.logOnCommit(ctx, "workflow: production check names no wake: it falls at or past the check's bound", "issue", check.Issue,
@@ -476,38 +682,92 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 	return nil
 }
 
-// closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it:
-// its claim is closed (issue_close: retired, its session kept), and the issue's Sandbox is
-// suspended and deleted with the pod it ran in, whether the issue is a child whose tree runs on or
-// a root, or a child, of a lingering tree whose close would delete it anyway. A tree lingering past
-// its deadline waited for this check (lingerExpired): once no check of the tree is open its close
-// is re-armed with a LingerClose row due now, a duplicate of the waiting row's event, so applying
-// both is harmless. An issue back in the workflow — a root reopened inside its linger — retires
-// nobody and suspends nothing: the claims and the pod are the new run's.
-func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
-	if err := e.markCheckClosed(ctx, tx, check, outcome); err != nil {
+func (e *Engine) nameHoldRecheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
+	at := e.clampWake(*check, e.lookRetry())
+	if at == nil {
+		return nil
+	}
+	if err := e.enqueueAt(ctx, tx, check.Issue, record.CheckWakeDue{Look: check.Looks, OpenedAt: check.OpenedAt,
+		Reason: "the production check's start hold cleared", RecheckHold: true}, *at); err != nil {
 		return err
 	}
+	e.logOnCommit(ctx, "workflow: production check queues a held recheck", "issue", check.Issue,
+		"mergeCommit", check.MergeSHA, "look", check.Looks, "recheck", *at)
+	return nil
+}
+
+func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
+	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
+		return err
+	}
+	return e.checkClosed(ctx, tx, check, outcome)
+}
+
+func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
 		return err
 	}
-	if record.InWorkflow(issue) {
+	if record.RunsAgain(issue) {
 		e.logOnCommit(ctx, "workflow: production check closed while its issue runs again; its claims and pod are the run's", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
+		if check.Reassesses(issue) {
+			return e.askCloseRead(ctx, tx, issue)
+		}
 		return nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
-		Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation}); err != nil {
+	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
+	retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
+	if err != nil {
 		return err
+	}
+	if !retro && !roleStillChecks {
+		named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
+			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+			return err
+		}
+	}
+	if issue.Phase == phase.Verifying {
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return err
+		}
+		check.OwedCloses = append(check.OwedCloses, record.OwedClose{ClosedAt: *check.ClosedAt, Outcome: check.Outcome,
+			Generation: check.Generation, MergeSHA: check.MergeSHA, Entered: stored.Entered})
+		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
+			return err
+		}
+		if err := e.askCloseRead(ctx, tx, issue); err != nil {
+			return err
+		}
+		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
+			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if retro == nil {
+				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+					return err
+				}
+			}
+		}
+	} else if len(openChecks) == 0 {
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+			return err
+		}
 	}
 	if root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
 		return nil
 	}
-	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, root.Tree)
+	open, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return err
 	}
@@ -516,19 +776,59 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 	return e.enqueue(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation})
 }
 
-// markCheckClosed writes the check closed now with outcome, its look closed with it, and logs the
-// close with the issue and the merge commit.
-func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
+func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()
 	check.ClosedAt, check.Outcome, check.LookOpen = &now, outcome, false
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: production check closed", "issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks)
+	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+		return err
+	}
+	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
+	if replacedBy != "" {
+		args = append(args, "replacedBy", replacedBy)
+	}
+	e.logOnCommit(ctx, "workflow: production check closed", args...)
 	return nil
 }
 
-// checkIssue is the check's issue and its tree root as recorded.
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, token claim.Token) error {
+	if check.Looks <= 0 {
+		return nil
+	}
+	issue := record.Issue{Key: check.Issue, Project: check.Project}
+	var named claim.Token
+	var err error
+	if token == "" {
+		named, err = e.checkWorkerNamed(ctx, tx, issue, check)
+	} else {
+		var project string
+		project, err = claim.ProjectToken(check.Project)
+		if err == nil {
+			named, err = record.SuperviseClaimNamed(project, check.Issue, check.Role, token)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
+}
+
+func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) error {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := e.retireLook(ctx, tx, check, false, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) checkIssue(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) (record.Issue, record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, check.Issue)
 	if err != nil {
@@ -547,66 +847,51 @@ func (e *Engine) checkIssue(ctx context.Context, tx pgx.Tx, check record.Product
 	return *issue, *root, nil
 }
 
-// checkLookEnded is a look ending with no report (intake.CheckLookEnded: the look's bound, or a
-// hold of the operator's or the controller's met by its start; a look whose checking role's claim
-// failed is claimFailed's): the look it names, still open, ends as a pending report would
-// (endLook); a look already ended, or a check closed, changes nothing, and so does a look of a
-// check a later merge has replaced, one the fact does not name (record.ProductionCheck.NamedBy),
-// whose look 1 the current check's would otherwise be taken for, logged.
 func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.CheckLookEnded) (intake.Result, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, fact.Issue)
+	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
 	}
-	if !check.NamedBy(fact.OpenedAt) {
-		e.logOnCommit(ctx, "workflow: production check look end ignored: it names a check a later merge replaced", "issue", check.Issue, "mergeCommit", check.MergeSHA,
-			"check", check.OpenedAt, "named", fact.OpenedAt, "look", fact.Look, "cause", fact.Cause)
-		return intake.Result{}, nil
+	if fact.StartHeld {
+		first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if first {
+			next := "The check closes as not run."
+			if !check.Last {
+				next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
+					check.Role, check.BoundAt.UTC().Format(time.RFC3339))
+			}
+			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
+				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
+					check.Repo, check.Number, check.Issue, fact.Cause, next)}
+			if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, time.Time{}, true)
 	}
-	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry())
+	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry(), false)
 }
 
-// checkWakeDue is a check's wake coming due (intake.CheckWakeDue, the check_wake row nameWake
-// queued at ProductionCheck.WakeAt: the time the checking agent named for itself on a pending
-// report, or the retry of a look nobody reported). The next look starts, woken by the row's
-// reason. Five guards stand before that, in this order, and only the last queues the row again:
-//
-//   - no check, or one closed since: the row is spent.
-//   - a check a later merge of the same issue replaced, which the row does not name
-//     (record.ProductionCheck.NamedBy), and whose look 1 this row's would otherwise be taken for.
-//   - a row of a look the check has left, or one whose look is open already: the bound started
-//     the last look, or a report or a retry started another.
-//   - a row of a wake the check no longer records: a failure of the checking role's claim
-//     between looks named the next look later (failedBetweenLooks), whose own row starts it. A
-//     row a release before the field queued names no wake (record.CheckWakeDue.WakeAt) and is
-//     not fenced so.
-//   - an issue back in the workflow — a root reopened inside its linger, whose implementer now
-//     works the new run — keeps the wake rather than dropping it: no look can run while the run
-//     holds the issue's claims and its pod, so the row is queued again a look bound out
-//     (lookRetry, clamped by clampWake, so no row is ever queued past the check's bound), and a
-//     check whose issue re-entered the workflow and closed again on the same merge still holds its
-//     agent's wake. The check's own bound closes it where the run's next merge does not
-//     (checkBound).
-//
-// The first four change nothing and are logged with why; without them the last one's queue
-// would make an orphan row immortal.
 func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckWakeDue) (intake.Result, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, fact.Issue)
+	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	var why string
 	switch {
 	case check == nil:
-		why = "the issue has no production check"
+		why = "the row names no recorded production check"
 	case !check.Open():
 		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	case !check.NamedBy(fact.OpenedAt):
-		why = fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
 	case check.Looks != fact.Look:
 		why = fmt.Sprintf("the check is at look %d", check.Looks)
 	case check.LookOpen:
 		why = fmt.Sprintf("look %d is open", check.Looks)
+	case fact.RecheckHold && !check.CanRecheckHold(fact.Look, e.now()):
+		why = "the held look no longer waits for a recheck"
 	case !fact.WakeAt.IsZero() && (check.WakeAt == nil || !check.WakeAt.Equal(fact.WakeAt)):
 		why = fmt.Sprintf("the check no longer names the wake at %s", fact.WakeAt.UTC().Format(time.RFC3339))
 	}
@@ -619,9 +904,12 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.InWorkflow(issue) {
+	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
+		if fact.RecheckHold {
+			return intake.Result{}, e.nameHoldRecheck(ctx, tx, check)
+		}
 		check.WakeAt = e.clampWake(*check, e.lookRetry())
 		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 			return intake.Result{}, err
@@ -631,41 +919,28 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	return intake.Result{}, e.startLook(ctx, tx, issue, check, wakeNamed, fact.Reason, false)
 }
 
-// checkBound is the check's bound coming due (intake.CheckBound, the check_bound row at its
-// bound_at). A closed check, or one whose last look has started, changes nothing. A row that comes
-// due before the check's bound is an earlier check's of the same issue, replaced by a later merge
-// (openCheck), and is deferred to this check's bound. A look open at the bound defers it by the
-// look bound: the look's own bound ends the look first. An issue back in the workflow — a root
-// reopened inside its linger — closes the check as not run, since no look can run while its
-// implementer works the new run, and the run's own merge opens its own. Otherwise the last look
-// starts, told that it is the last and the check's own bound (BoundAt less OpenedAt, which a later
-// change of the project's bound leaves alone) counted from the issue's close, which opened the
-// check (openCheck) and comes after the merge for a merge that waited on the issues beneath it
-// (closeMerged), and nothing of why the looks before it were pending, which the daemon does not
-// know: production not carrying the merge yet, or a merge it carries with a requirement only the
-// deploy can show still unobserved.
 func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBound) (intake.Result, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, fact.Issue)
+	check, err := e.checkNamedOrNewest(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil || check == nil || !check.Open() || check.Last {
 		return intake.Result{}, err
 	}
 	now := e.now()
 	if now.Before(check.BoundAt) {
 		e.logOnCommit(ctx, "workflow: a production check bound of an earlier check came due; deferred to the check's own", "issue", check.Issue, "bound", check.BoundAt)
-		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{}, check.BoundAt)
+		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt)
 	}
 	if check.LookOpen {
 		e.logOnCommit(ctx, "workflow: production check bound deferred while a look is open", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks)
-		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{}, now.Add(CheckLookBound))
+		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{OpenedAt: check.OpenedAt}, now.Add(CheckLookBound))
 	}
 	issue, _, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.InWorkflow(issue) {
+	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}
 	return intake.Result{}, e.startLook(ctx, tx, issue, check, wakeBound,
-		fmt.Sprintf("%s since the issue closed", boundText(check.BoundAt.Sub(check.OpenedAt))), true)
+		fmt.Sprintf("%s since the check opened", boundText(check.BoundAt.Sub(check.OpenedAt))), true)
 }

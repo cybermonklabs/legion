@@ -17,40 +17,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// citationsJob is the job of the workflow that runs citations: the jobs it needs are the jobs whose
-// reports it can read, since only they have ended when it starts.
 const citationsJob = "spec-citations"
 
-// reportPrefix starts the name of each report artifact, spec-report--<job> or
-// spec-report--<job>--<leg>, a directory that holds the job's report.jsonl.
 const reportPrefix = "spec-report--"
 
-// citationFault is one entry of the --json file, [{"check","rule","detail"}]: a check that CI
-// refuses at the commit, the rule it breaks, and a detail that begins with the rule
-// (specgraph.CitationFault).
+func isCloneTop(stderr io.Writer, repo string) bool {
+	top, err := specgraph.GitHistory{Dir: repo}.Top()
+	if err != nil {
+		say(stderr, "%s: git finds no work tree there: %s", repo, err)
+		return false
+	}
+	repoInfo, repoErr := os.Stat(repo)
+	topInfo, topErr := os.Stat(top)
+	if repoErr != nil || topErr != nil || !os.SameFile(repoInfo, topInfo) {
+		say(stderr, "%s: is not the top of its git clone; pass the top, --repo %s", repo, top)
+		return false
+	}
+	return true
+}
+
 type citationFault struct {
 	Check  string `json:"check"`
 	Rule   string `json:"rule"`
 	Detail string `json:"detail"`
 }
 
-// runCitations is "spec-check citations --dir <dir> --repo <root> --workflow <file> (--changed
-// <file> | --all-changed) --reports <dir> --needs <file> [--json <file>] [--allow-empty]": it
-// names each program check of the spec files that CI refuses at the commit (specgraph.Citations,
-// R48), and answers 1 when it names one, 0 when none, and 2 for an input it cannot read, a root
-// that is not the top of its git clone (isCloneTop) or arguments it does not take. The tie of a
-// check at the commit is what the repository's own go-test-reads.sh derives (derivedTies), and at
-// the base commit of --changed what the base's own script derives in a checkout of the base
-// (baseCheckout). Each answer 2 but a --json file it cannot write comes before it writes that
-// file, so a spec file that does not parse, an input it cannot read and a --needs that does not
-// name exactly the jobs spec-citations needs write no --json file.
 func runCitations(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("citations", flag.ContinueOnError)
 	dir := flags.String("dir", "", "the directory of spec files")
 	repo := flags.String("repo", "", "the top of the git clone of the repository at the commit")
 	workflow := flags.String("workflow", "", "the workflow that holds the spec-citations job")
-	changedFile := flags.String("changed", "", "what spec-check changed printed: the base line, then the paths that changed since the base")
-	allChanged := flags.Bool("all-changed", false, "the commit has no base commit, so every file counts as changed")
+
 	reportsDir := flags.String("reports", "", "the directory of the report artifacts of the run")
 	needsFile := flags.String("needs", "", "toJSON(needs) of the spec-citations job")
 	jsonFile := flags.String("json", "", "the file to write the faults to as JSON")
@@ -58,13 +55,7 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(flags, args, stderr, "dir", "repo", "workflow", "reports", "needs"); !ok {
 		return code
 	}
-	switch {
-	case *changedFile == "" && !*allChanged:
-		return usageFault(stderr, "citations: give --changed <file> or --all-changed")
-	case *changedFile != "" && *allChanged:
-		return usageFault(stderr, "citations: give --changed <file> or --all-changed, not both")
-	}
-	paths := []*string{dir, repo, workflow, changedFile, reportsDir, needsFile, jsonFile}
+	paths := []*string{dir, repo, workflow, reportsDir, needsFile, jsonFile}
 	for _, path := range paths {
 		if *path == "" {
 			continue
@@ -99,29 +90,6 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 		say(stderr, "%s", err)
 		return 2
 	}
-	var changed []string
-	var baseCommit string
-	if *changedFile != "" {
-		if baseCommit, changed, err = readChanged(*changedFile); err != nil {
-			say(stderr, "%s", err)
-			return 2
-		}
-	}
-	// The tie of a check at the commit, and at the base commit of --changed; Citations asks for each
-	// only for a check whose test did not run.
-	tie := newDerivedTies(*repo, nil).tie
-	var baseTie func(specgraph.Check) specgraph.Tie
-	if *changedFile != "" {
-		if head, ok := (specgraph.GitHistory{Dir: *repo}).CommitName("HEAD"); ok && head == baseCommit {
-			// The base is the commit itself, whose tie is the one at the commit (R8: a result counts
-			// at its own commit), so no checkout is made.
-			baseTie = tie
-		} else {
-			base := &baseCheckout{repo: *repo, commit: baseCommit}
-			defer base.close()
-			baseTie = base.tie
-		}
-	}
 
 	j, err := read(stderr, *dir)
 	what, empty := noSpecFile(j, err)
@@ -130,7 +98,6 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 		say(stderr, "%s: %s, and citations reads it as no check to cite only with --allow-empty", *dir, what)
 		return 2
 	case empty:
-		// Git keeps no empty directory, so a repository with no spec file yet has no directory.
 		if !writeFaults(stderr, *jsonFile, nil) {
 			return 2
 		}
@@ -139,13 +106,15 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 	case err != nil:
 		return cannotJudge(stderr, *dir, err)
 	case len(j.problems) > 0:
-		// A block that does not parse is missing from the tree, so a check in it would go uncited.
 		j.sayProblems(stderr)
 		return 2
 	}
 
-	faults := specgraph.Citations(j.tree, specgraph.CitationInput{Code: &specgraph.GoCode{Dir: *repo}, Jobs: jobs, Reports: reports,
-		Changed: changed, AllChanged: *allChanged, Tie: tie, BaseTie: baseTie})
+	code := specgraph.RunnerCode{
+		"go":     &specgraph.GoCode{Dir: *repo},
+		"models": &specgraph.ModelCode{Dir: *repo},
+	}
+	faults := specgraph.Citations(j.tree, specgraph.CitationInput{Code: code, Jobs: jobs, Reports: reports})
 	if !writeFaults(stderr, *jsonFile, faults) {
 		return 2
 	}
@@ -166,16 +135,6 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// usageFault writes the line that names a fault of the arguments, then the usage, and answers 2.
-func usageFault(stderr io.Writer, format string, args ...any) int {
-	say(stderr, format, args...)
-	fmt.Fprintln(stderr, usage)
-	return 2
-}
-
-// readNeeds reads toJSON(needs) of the citations job, {"<job>":{"result":…,"outputs":…}}, and
-// answers whether each awaited job ran: its result is success or failure. The file must name
-// exactly the awaited jobs, each with a result, or the workflow read is not the one that ran.
 func readNeeds(path string, awaited map[string]bool) (map[string]bool, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -206,12 +165,6 @@ func readNeeds(path string, awaited map[string]bool) (map[string]bool, error) {
 	return ran, nil
 }
 
-// readReports reads the report artifacts under dir, one directory spec-report--<job> or
-// spec-report--<job>--<leg> each, with the go test -json report report.jsonl, and answers one
-// JobReport for each leg of an awaited job that left one, and one with no report for each awaited
-// job that left none. A directory that does not exist holds no report: download-artifact makes none
-// when no artifact matches. A report of a job that the citations job does not wait for is passed
-// over with a warning, since that job may still be running.
 func readReports(stderr io.Writer, dir string, awaited, ran map[string]bool) ([]specgraph.JobReport, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -246,9 +199,6 @@ func readReports(stderr io.Writer, dir string, awaited, ran map[string]bool) ([]
 	return reports, nil
 }
 
-// reportJob is the awaited job and the leg that the rest of an artifact's name, after
-// spec-report--, names: "<job>" or "<job>--<leg>", the longest job that fits; ok is false when it
-// names none.
 func reportJob(rest string, awaited map[string]bool) (job, leg string, ok bool) {
 	for candidate := range awaited {
 		if len(candidate) <= len(job) {
@@ -263,7 +213,6 @@ func reportJob(rest string, awaited map[string]bool) (job, leg string, ok bool) 
 	return job, leg, ok
 }
 
-// readReport reads one go test -json report.
 func readReport(path string) ([]specgraph.TestOutcome, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -273,33 +222,6 @@ func readReport(path string) ([]specgraph.TestOutcome, error) {
 	return specgraph.ReadGoTestJSON(f)
 }
 
-// readChanged reads --changed, in the one form that changed prints: the base line "base <object
-// name>", then one path a line. It refuses a list that it cannot read for certain: one with no
-// base line, whose paths would be changes since no known commit, or with an empty line.
-func readChanged(path string) (base string, changed []string, err error) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", nil, fmt.Errorf("%s: cannot be read: %w", path, err)
-	}
-	first, rest, _ := strings.Cut(string(content), "\n")
-	base, ok := strings.CutPrefix(first, baseLine)
-	if !ok || !objectName(base) {
-		return "", nil, fmt.Errorf("%s:1: no base line %q, which spec-check changed writes first", path, baseLine+"<commit>")
-	}
-	n := 1
-	for line := range strings.Lines(rest) {
-		n++
-		text := strings.TrimSuffix(line, "\n")
-		if text == "" {
-			return "", nil, fmt.Errorf("%s:%d: an empty line, where a path was due", path, n)
-		}
-		changed = append(changed, text)
-	}
-	return base, changed, nil
-}
-
-// writeFaults writes the faults to path as one line of JSON with printJSON, [] for none, making its
-// directory, and answers whether it could; with no path it writes nothing.
 func writeFaults(stderr io.Writer, path string, faults specgraph.CitationFaults) bool {
 	if path == "" {
 		return true

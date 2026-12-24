@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// lastWake is the newest check_wake row of issue: when it is due, and the wake it carries.
 func lastWake(t *testing.T, rig checkRig, issue string) (time.Time, record.CheckWakeDue) {
 	t.Helper()
 	rows := checkWakeRows(t, rig.pool, issue)
@@ -23,8 +22,6 @@ func lastWake(t *testing.T, rig checkRig, issue string) (time.Time, record.Check
 	return row.nextAt, decodeWake(t, row)
 }
 
-// startLookAt applies the check_wake row of wake at its time, as the outbox does when the row comes
-// due, and fails the test unless the look after it is then open.
 func startLookAt(t *testing.T, rig checkRig, issue string, at time.Time, wake record.CheckWakeDue) {
 	t.Helper()
 	rig.clock.now = at
@@ -34,8 +31,6 @@ func startLookAt(t *testing.T, rig checkRig, issue string, at time.Time, wake re
 	}
 }
 
-// failLook fails the checking role's claim at at, inside the look the check holds open, and
-// answers when the next look is due and its wake.
 func failLook(t *testing.T, rig checkRig, issue string, at time.Time) (time.Time, record.CheckWakeDue) {
 	t.Helper()
 	rig.clock.now = at
@@ -52,15 +47,6 @@ func failLook(t *testing.T, rig checkRig, issue string, at time.Time) (time.Time
 	return due, wake
 }
 
-// The checking role's claim failing in look after look backs the check off: the first failed look
-// names the next a look bound (2 h) out, and each failed look in a row after it doubles that, so
-// the second and third failures name wakes 4 h and 8 h after their looks, and the fourth 16 h.
-// The doubling never names a wake past the check's bound: the fifth, 32 h out from a look 30 h
-// into a 48 h check, names none, and the bound's own row starts the last look. Each look after a
-// failed one is a start of the checking role, which the outbox runs as the retry of the failed
-// claim with one attempt left (TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft). At main
-// every failed look named its next one 2 h out, so a role that could not start was launched a
-// whole budget's worth of times every two hours until the check's bound.
 func TestACheckRoleFailureDoublesTheNextLookInterval(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -89,10 +75,6 @@ func TestACheckRoleFailureDoublesTheNextLookInterval(t *testing.T) {
 	}
 }
 
-// A look its role reports ends the run of failed looks: after two failed looks (2 h, then 4 h),
-// the third look's tester reports pending with no time of its own, which names the next look a
-// look bound out as every such report does, and the failure of the look after it names its next
-// look 2 h out again, not 8 h.
 func TestAReportedLookResetsTheCheckRoleBackoffToTwoHours(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -119,24 +101,12 @@ func TestAReportedLookResetsTheCheckRoleBackoffToTwoHours(t *testing.T) {
 	}
 }
 
-// A claim of the checking role that fails after its look ended — the look's bound ended it while
-// the claim was still failing its way through its budget, so no look is open — counts as a failed
-// look too, and names the next look the backoff out from the failure, as a failure inside a look
-// does: a look bound for the first failed look in a row, and double that after a failed look
-// before it. The look that ended at its bound named its next a look bound out, and that wake no
-// longer stands: its row comes due and starts nothing, and the new wake's row starts the next
-// look, whose start retries the claim as any look after a failed one does, with one attempt left
-// (the daemon's outbox). The architect is told at once in a worker-died that names the look, the
-// failure's cause and that retry, and the failure of the look the new wake starts doubles the wait
-// again. At main a failure between looks reached nothing at all. A failure that only counts the
-// failed look leaves the look bound's wake standing, so the look after a streak of failures comes
-// a look bound after that bound rather than the doubled wait after the failure.
 func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		streak int           // failed looks in a row before the look that ends at its bound
-		wait   time.Duration // from the failure between looks to the look it names
+		streak int
+		wait   time.Duration
 	}{
 		{name: "the first failed look in a row", streak: 0, wait: CheckLookBound},
 		{name: "after a failed look", streak: 1, wait: 2 * CheckLookBound},
@@ -204,14 +174,6 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 	}
 }
 
-// A check_wake row an earlier release queued carries no wakeAt, and checkWakeDue cannot fence one
-// by the wake it was queued for. A failure of the checking role's claim between looks that moves
-// the next look later queues its replacement and retires such a row of the check, so the row the
-// earlier release queued for the look bound's retry starts no look early: every queued check_wake
-// row is fired at its own time, oldest due first, as the outbox fires them, and the next look
-// starts at the moved wake, the time the worker-died notice and the check's record name. Before
-// the retirement the earlier release's row started look 2 at the look bound's retry, two hours
-// out, and the replacement then found the look advanced and started nothing.
 func TestAFailureBetweenLooksRetiresTheWakeAnEarlierReleaseQueued(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)

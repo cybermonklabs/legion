@@ -2,100 +2,61 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// How a handler's error becomes a response: one function, writeHandlerError, that every route's
-// error goes through, so one failure reads the same whichever route met it.
-
-// The codes writeHandlerError answers a document it cannot read or serve and an unclassified
-// failure with, which a comment's or ask's single read also carries as anchor_block_error
-// (anchorBlock).
-const (
-	codeDocSchema             = "DOC_SCHEMA"
-	codeDocNewerContent       = "DOC_NEWER_CONTENT"
-	codeDocServiceUnavailable = "DOC_SERVICE_UNAVAILABLE"
-	codeDocumentUnloadable    = "DOCUMENT_UNLOADABLE"
-	codeInternal              = "INTERNAL"
-)
-
-// documentErrorCode names an error a document operation returns when it could not read or serve
-// the document, and is empty for any other error. writeHandlerError and anchorBlock both name a
-// document error by it, and both in one order, so the two cannot name one error differently.
-//
-// A room or store that could not serve the document is DOC_SERVICE_UNAVAILABLE whatever failed it,
-// so both take that code before any branch that reads the error's cause. A failed room carries the
-// error another operation failed it with - settlement's schema refusal, a settlement that failed
-// three times (its warm-up refused because the issue had closed, among others), a writer's commit
-// that failed or its client cancelled, a store write or load that failed, a history that did not
-// decode - and that error says nothing of this request: the caller retries once the room is
-// evicted, and its retry meets the document itself.
-//
-// A stored history this request itself could not decode is DOCUMENT_UNLOADABLE, the state a
-// rebuild repairs. A tree holding an element this build does not know is DOC_NEWER_CONTENT: a
-// newer build wrote it while two builds serve one database, so the caller tries again later,
-// perhaps on that build, and no repair applies. A tree outside the schema is DOC_SCHEMA, which both
-// take only after the branches that name the caller's own input or a block the document does not
-// hold, so a refusal whose reason the renderer gave (an ask block that cannot render) stays that
-// refusal.
-func documentErrorCode(err error) string {
+func documentErrorCode(err error) (apicode.Code, bool) {
 	switch {
 	case errors.Is(err, docs.ErrServiceUnavailable):
-		return codeDocServiceUnavailable
+		return apicode.DocServiceUnavailable, true
 	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return codeDocumentUnloadable
+		return apicode.DocumentUnloadable, true
 	case errors.Is(err, docs.ErrDocNewerContent):
-		return codeDocNewerContent
+		return apicode.DocNewerContent, true
 	case errors.Is(err, docs.ErrDocSchema):
-		return codeDocSchema
+		return apicode.DocSchema, true
 	}
-	return ""
+	return apicode.InternalError, false
 }
 
-// editPreconditionCurrent is the `current` object of editPreconditionError: the document token
-// and the block tokens the write found, which a caller re-reads its precondition from, and the
-// number of the version the document stands at, which a refusal whose caller read it beside the
-// write carries (an upload). An edit refuses without reading the version rows and names none,
-// which is what the omitted field says.
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
 	Document string                        `json:"document"`
 	Version  *int                          `json:"version,omitempty"`
 }
 
-// editPreconditionError is the 409 PRECONDITION_FAILED body every document write answers a
-// precondition the document no longer meets.
 type editPreconditionError struct {
-	Code       string                           `json:"code"`
-	Current    editPreconditionCurrent          `json:"current"`
-	Error      string                           `json:"error"`
-	Mismatches []model.EditPreconditionMismatch `json:"mismatches"`
+	Code            string                           `json:"code"`
+	Current         editPreconditionCurrent          `json:"current"`
+	Error           string                           `json:"error"`
+	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
+	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
-// editPreconditionBody reads that body off the refusal: the live document token, the block
-// tokens the write found, and the mismatches that named them. The version is the caller's to
-// fill in, since the write reads no version rows: an edit's refusal names none, and an upload's
-// names the number it read beside its write and adds the sentence saying where a current token
-// is printed (writeUploadDocumentError).
-func editPreconditionBody(failed *docs.ErrPreconditionFailed) editPreconditionError {
-	return preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
+func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
+	body, status := preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+	body.UnguardedBlocks = failed.Unguarded
+	return body, status
 }
 
-// preconditionBody is that body from its parts: the token that stands, the mismatches that named
-// what the caller expected, and the sentence saying so. A block mismatch's current token is
-// listed in current.blocks. A file's upload, whose refusal no document write raises, builds its
-// body here (fileUploadPreconditionBody).
-func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) editPreconditionError {
+func preconditionBody(r *http.Request, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (editPreconditionError, int) {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -104,19 +65,15 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 			})
 		}
 	}
+	code, status := refusalPair(r, apicode.PreconditionFailed)
 	return editPreconditionError{
-		Code:       "PRECONDITION_FAILED",
+		Code:       code,
 		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
-	}
+	}, status
 }
 
-// editLostError is the 409 EDIT_LOST_TO_CONCURRENT_CHANGE body a document write answers when a
-// concurrent browser change removed its text before it could be versioned. A write refused for
-// an accepted comment names that comment in Suggestion and no operation index; any other names
-// the operations in LostOps. Both are pointers, so the body carries exactly the one that
-// applies, as the two map literals behind it did.
 type editLostError struct {
 	Code         string        `json:"code"`
 	Error        string        `json:"error"`
@@ -125,57 +82,68 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
-// deletedPostError is the 409 every write that would put text on a post its author withdrew
-// answers, and the one place that names that refusal's code and its words: a reply under the
-// post, an edit or a delete of it, an accept or a reject of its suggestion, a send or a reply
-// of a delivery of it. kind names the post in the message, as the route's caller met it ("this
-// comment is deleted"). A deleted post keeps its row and its place, so a write that moves no
-// text - a resolve, a reopen - takes it and meets this refusal nowhere.
 func deletedPostError(kind refs.ItemKind) *apiError {
-	return errorf(http.StatusConflict, "POST_DELETED", "this %s is deleted", kind)
+	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
-func (s *server) writeHandlerError(w http.ResponseWriter, err error) {
+func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	err = s.uploadRefusal(err)
+	closed := accesslog.ClosedByClient(w, err)
+	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	var formRefusal *specFormRefusal
+	if errors.As(err, &formRefusal) {
+		code, status := refusalPair(r, apicode.SpecForm)
+		WriteJSON(w, status, formRefusal.body(code))
+		return
+	}
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		if apiErr.retryAfter > 0 {
-			// Before the body: writeError writes the status and the headers go with it.
 			w.Header().Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
 		}
 		if apiErr.scope != "" {
 			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
 		}
-		writeError(w, apiErr.code, apiErr.status, apiErr.message)
-		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if apiErr.status == http.StatusInternalServerError {
-			slog.Error("dispatch: API handler failed", "code", apiErr.code, "error", err)
+		if apiErr.statusOverride != 0 {
+			writeErrorAt(w, r, apiErr.code, apiErr.statusOverride, apiErr.message)
+			return
+		}
+		writeError(w, r, apiErr.code, apiErr.message)
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
-	// A write that R24 refuses names each issue that holds the rule (parent_status_rule.go).
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		WriteJSON(w, http.StatusConflict, conflict.body())
+		code, status := refusalPair(r, apicode.ParentStatusConflict)
+		WriteJSON(w, status, conflict.body(code))
 		return
 	}
-	// An acceptance write refused for an open child of another project names each such child
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
+		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, status, deleted.body(code))
+		return
+	}
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		WriteJSON(w, http.StatusConflict, open.body())
+		code, status := refusalPair(r, apicode.ForeignChildOpen)
+		WriteJSON(w, status, open.body(code))
 		return
 	}
-	documentCode := documentErrorCode(err)
-	switch documentCode {
-	case codeDocServiceUnavailable:
-		writeError(w, documentCode, http.StatusServiceUnavailable, docs.ErrServiceUnavailable.Error())
+	documentCode, documentError := documentErrorCode(err)
+	switch {
+	case documentError && documentCode == apicode.DocServiceUnavailable:
+		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return
-	case codeDocumentUnloadable:
-		writeError(w, documentCode, http.StatusConflict, docs.ErrDocumentUnloadable.Error())
-		slog.Warn("dispatch: API document history cannot load", "error", err)
+	case documentError && documentCode == apicode.DocumentUnloadable:
+		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
-	case codeDocNewerContent:
-		// The message is the document's own (docs.NewerContentError), the same on every route.
+	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
 		message := docs.ErrDocNewerContent.Error()
 		var elements []string
@@ -183,38 +151,32 @@ func (s *server) writeHandlerError(w http.ResponseWriter, err error) {
 			message = newer.Error()
 			elements = newer.Elements
 		}
-		writeError(w, documentCode, http.StatusConflict, message)
-		// The operator's line names the elements the document holds and nothing taken from the
-		// error: its chain carries whatever the request wrapped it in, the caller's own identity
-		// among it, which no log of ours writes (CodeQL go/clear-text-logging).
-		slog.Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
+		writeError(w, r, documentCode, message)
+		s.log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
-	// The edit route's own ambiguity error names the operation and the quote; the bare pmdoc one
-	// still serves every other caller of FindQuote.
 	var ambiguousQuote *docs.ErrAnchorAmbiguous
 	if errors.As(err, &ambiguousQuote) {
-		writeAmbiguousTarget(w, ambiguousQuote.Error(), ambiguousQuote.Candidates)
+		writeAmbiguousTarget(w, r, ambiguousQuote.Error(), ambiguousQuote.Candidates)
 		return
 	}
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	if errors.As(err, &ambiguous) {
-		writeAmbiguousTarget(w, ambiguous.Error(), ambiguous.Candidates)
+		writeAmbiguousTarget(w, r, ambiguous.Error(), ambiguous.Candidates)
 		return
 	}
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		WriteJSON(w, http.StatusConflict, editPreconditionBody(preconditionFailed))
+		body, status := editPreconditionBody(r, preconditionFailed)
+		WriteJSON(w, status, body)
 		return
 	}
-	// A write whose text a concurrent browser change removed before the write could be versioned
-	// (LEGION-269). Nothing was written, so this reads like PRECONDITION_FAILED: re-read the
-	// document and decide again.
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
+		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
 		body := editLostError{
-			Code:         "EDIT_LOST_TO_CONCURRENT_CHANGE",
+			Code:         code,
 			Error:        lostEdit.Error(),
 			Participants: participantsOrEmpty(lostEdit.Participants),
 		}
@@ -223,100 +185,220 @@ func (s *server) writeHandlerError(w http.ResponseWriter, err error) {
 		} else {
 			body.LostOps = &lostEdit.Ops
 		}
-		WriteJSON(w, http.StatusConflict, body)
+		WriteJSON(w, status, body)
 		return
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
-		writeError(w, "INVALID_PRECONDITION", http.StatusBadRequest, invalidPrecondition.Error())
+		writeError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		writeError(w, "EDIT_QUEUE_FULL", http.StatusTooManyRequests, docs.ErrPreconditionBusy.Error())
+		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
+		return
+	}
+	var answeredAskKept *docs.ErrAnsweredAskKept
+	if errors.As(err, &answeredAskKept) {
+		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
 		return
 	}
 	var invalidAskBlock *docs.ErrInvalidAskBlock
 	if errors.As(err, &invalidAskBlock) {
-		writeError(w, "INVALID_ASK_BLOCK", http.StatusBadRequest, invalidAskBlock.Error())
+		writeError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
 		return
 	}
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
-		writeError(w, "INVALID_CI_CHECK", http.StatusBadRequest, invalidCICheck.Error())
+		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
+		return
+	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
+		return
+	}
+	if message, refused := refusalWords[*graphstore.InvalidAttributeValueError](err, graphstore.ErrInvalidAttributeValue); refused {
+		writeError(w, r, apicode.InvalidAttributeValue, message)
+		return
+	}
+	if errors.Is(err, graphstore.ErrAuthorNamesNobody) {
+		writeError(w, r, apicode.AuthorNamesNobody, graphstore.ErrAuthorNamesNobody.Error())
+		return
+	}
+	if message, refused := refusalWords[*graphstore.VisibilityNotAdmittedError](err, graphstore.ErrVisibilityNotAdmitted); refused {
+		writeError(w, r, apicode.VisibilityNotAdmitted, message)
+		return
+	}
+	if message, refused := refusalWords[*graphstore.SupertagNotHeldError](err, graphstore.ErrSupertagNotHeld); refused {
+		writeError(w, r, apicode.SupertagNotHeld, message)
+		return
+	}
+	if message, refused := refusalWords[*graphstore.InvalidPointerError](err, graphstore.ErrInvalidPointer); refused {
+		writeError(w, r, apicode.InvalidPointer, message)
+		return
+	}
+	if message, refused := widerThanParentWords(err); refused {
+		writeError(w, r, apicode.VisibilityWiderThanParent, message)
+		return
+	}
+	if message, refused := refusalWords[*graphstore.PointerAlreadyAssertedError](err, graphstore.ErrPointerAlreadyAsserted); refused {
+		writeError(w, r, apicode.PointerAlreadyAsserted, message)
+		return
+	}
+	if errors.Is(err, graphstore.ErrPointerNotHeld) {
+		writeError(w, r, apicode.NotFound, graphstore.ErrPointerNotHeld.Error())
 		return
 	}
 	var unrepresentableAsk *docs.ErrAskBlockUnrepresentable
 	if errors.As(err, &unrepresentableAsk) {
-		writeError(w, "ASK_BLOCK_TEXT", http.StatusBadRequest, unrepresentableAsk.Error())
+		writeError(w, r, apicode.AskBlockText, unrepresentableAsk.Error())
 		return
 	}
 	var invalidOp *docs.ErrInvalidOp
 	if errors.As(err, &invalidOp) {
-		writeError(w, "INVALID_OP", http.StatusBadRequest, invalidOp.Error())
+		writeError(w, r, apicode.InvalidOp, invalidOp.Error())
 		return
 	}
 	if errors.Is(err, pmdoc.ErrTargetSpansBlocks) {
-		writeError(w, "TARGET_SPANS_BLOCKS", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.TargetSpansBlocks, err.Error())
+		return
+	}
+	var crossed *docs.ErrFindCrossesSpan
+	if errors.As(err, &crossed) {
+		writeError(w, r, apicode.FindCrossesSpan, crossed.Error())
+		return
+	}
+	var doesNotFit *docs.ErrInsertDoesNotFit
+	if errors.As(err, &doesNotFit) {
+		writeError(w, r, apicode.InsertDoesNotFit, doesNotFit.Error())
 		return
 	}
 	if errors.Is(err, pmdoc.ErrTableWidth) {
-		writeError(w, "TABLE_WIDTH", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.TableWidth, err.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrAnchorMissing) {
-		writeError(w, "ANCHOR_MISSING", http.StatusConflict, err.Error())
+		writeError(w, r, apicode.AnchorMissing, err.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrAnchorOrphaned) {
-		writeError(w, "ANCHOR_ORPHANED", http.StatusConflict, err.Error())
+		writeError(w, r, apicode.AnchorOrphaned, err.Error())
 		return
 	}
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
-		writeError(w, "TARGET_NOT_FOUND", http.StatusNotFound, err.Error())
+		writeError(w, r, apicode.TargetNotFound, err.Error())
 		return
 	}
-	// A block pointer refused on any route but the edit route (which answers INVALID_OP) is the
-	// caller's markdown to fix, as a schema refusal of it is.
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
-		writeError(w, "INVALID_MARKDOWN", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
 	if docs.IsTooLarge(err) {
-		writeError(w, "CAP_EXCEEDED", http.StatusRequestEntityTooLarge, err.Error())
-		slog.Warn("dispatch: API refused a document too large to store", "error", err)
+		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
-	// A tree outside the schema that the document holds answers 409 with its one message, the same
-	// on every route whatever the route wrapped it in (docs.OutsideSchemaError). Any other schema
-	// refusal is a tree an operation produced, which is the server's fault.
-	if documentCode == codeDocSchema {
+	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
-			writeError(w, documentCode, http.StatusConflict, outside.Error())
-			slog.Warn("dispatch: API document outside Proof schema", "error", err)
+			writeError(w, r, apicode.DocSchema, outside.Error())
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
-		writeError(w, documentCode, http.StatusInternalServerError, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", "error", err)
+		writeError(w, r, apicode.DocSchemaInternal, err.Error())
+		s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
-		writeError(w, "ISSUE_CLOSED", http.StatusConflict, err.Error())
+		writeError(w, r, apicode.IssueClosed, err.Error())
+		return
+	}
+	var retired *docs.RetiredDocumentError
+	if errors.As(err, &retired) {
+		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
+		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, "NOT_FOUND", http.StatusNotFound, "not found")
+		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	writeError(w, codeInternal, http.StatusInternalServerError, "internal server error")
-	slog.Error("dispatch: API handler failed", "error", err)
+	writeError(w, r, apicode.InternalError, "internal server error")
+	if !closed {
+		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+	}
 }
 
-// errorAnswer records what an error writer (writeHandlerError, writeAuthenticationError) writes:
-// its status, its headers and its body, for a caller that answers it in a form of its own. A test
-// hook sends it as a process's acknowledgement (runTestHook), and the status-change route answers
-// it with the entries of the steps that committed (writeStatusChangeRefusal).
+func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+	args = append(args, "error", docs.LoggedFault(err))
+	if site := handlerSite(); site != "" {
+		args = append(args, "site", site)
+	}
+	if r != nil {
+		if route := accesslog.RouteOf(r.Context()); route != "" {
+			args = append(args, "route", route)
+		}
+	}
+	s.log().Log(context.Background(), level, message, args...)
+}
+
+var handlerErrorWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{
+		(*server).writeHandlerError,
+		(*server).writeAuthenticationError,
+		(*server).writeClaimError,
+		(*server).writeEnvoyError,
+		(*server).writeIDPrefixError,
+		(*server).writeSessionGroupError,
+		(*server).writeUploadDocumentError,
+		(*server).writeTextRefusal,
+		(*server).writeBrokerLookupError,
+		(*server).writeV2DecodeError,
+		(*server).writeUploadNoTokenError,
+		(*server).writeStatusChangeRefusal,
+		(*server).writeRoundTrip,
+		(*server).refuseStatusChangeKey,
+		(*server).refuseKeyed,
+		(*server).refusePriorityWrite,
+	} {
+		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
+	}
+}
+
+func handlerSite() string {
+	var callers [32]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+	writing := false
+	for {
+		frame, more := frames.Next()
+		switch {
+		case handlerErrorWriters[frame.Function]:
+			writing = true
+		case writing:
+			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
+			return function + ":" + strconv.Itoa(frame.Line)
+		}
+		if !more {
+			return ""
+		}
+	}
+}
+
+func refusalWords[T error](err, sentinel error) (string, bool) {
+	if !errors.Is(err, sentinel) {
+		return "", false
+	}
+	var refusal T
+	if errors.As(err, &refusal) {
+		return refusal.Error(), true
+	}
+	return sentinel.Error(), true
+}
+
 type errorAnswer struct {
+	outer  http.ResponseWriter
 	header http.Header
 	status int
 	body   bytes.Buffer
@@ -326,20 +408,19 @@ func (a *errorAnswer) Header() http.Header         { return a.header }
 func (a *errorAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
 func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
 
-// ambiguousTargetError is the 409 TARGET_AMBIGUOUS body a write answers a quote or heading
-// anchor that resolved in several places.
+func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
+
 type ambiguousTargetError struct {
 	Candidates []pmdoc.Candidate `json:"candidates"`
 	Code       string            `json:"code"`
 	Error      string            `json:"error"`
 }
 
-// writeAmbiguousTarget serves a quote that resolved in several places: the caller picks one by
-// the candidates' positions, or narrows the quote.
-func writeAmbiguousTarget(w http.ResponseWriter, message string, candidates []pmdoc.Candidate) {
-	WriteJSON(w, http.StatusConflict, ambiguousTargetError{
+func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
+	code, status := refusalPair(r, apicode.TargetAmbiguous)
+	WriteJSON(w, status, ambiguousTargetError{
 		Candidates: candidates,
-		Code:       "TARGET_AMBIGUOUS",
+		Code:       code,
 		Error:      message,
 	})
 }

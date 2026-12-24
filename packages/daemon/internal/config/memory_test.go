@@ -6,21 +6,14 @@ import (
 	"testing"
 )
 
-// memoryFile is minimalFile with block as DEMO's `memory` value and extra appended at the top
-// level, so a case names only what it is about.
 func memoryFile(block, extra string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {memory: "+block+"}\n", 1) + extra
 }
 
-// kubernetesMemoryFile is kubernetesFile with block as LEGSMOKE's `memory` value and the rolePod
-// mounts, which every role's pod and the image probe carry.
 func kubernetesMemoryFile(block string) string {
 	return strings.Replace(kubernetesFile, "  LEGSMOKE: {}\n", "  LEGSMOKE: {memory: "+block+"}\n", 1) + rolePod
 }
 
-// projects.<KEY>.memory carries the mode, the overlays and the instructions path the file names,
-// the overlays in file order; a key the block leaves out, and a project with no block at all, are
-// the zero value, whose mode a draw records as the word `off`.
 func TestProjectMemoryCarriesTheModeTheOverlaysAndTheInstructions(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string
@@ -68,11 +61,6 @@ func TestProjectMemoryCarriesTheModeTheOverlaysAndTheInstructions(t *testing.T) 
 	}
 }
 
-// Every shape no tree could run is refused at load, naming the key: a block that is not a mapping,
-// a mode that is not one of the three words, a list that is empty or not a list of strings, a path
-// that is relative, unclean, holds PI_CONFIG_FILES' separator or repeats another, a mode other
-// than off that names no overlay, and a mode other than off while an issue role runs on a harness
-// that reads no overlay.
 func TestProjectMemoryRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, block, extra, want string }{
 		{"not a mapping", "[/etc/legion-operator/memory.yml]", "",
@@ -88,17 +76,17 @@ func TestProjectMemoryRefusals(t *testing.T) {
 		{"a list of no strings", "{config_files: [1]}", "",
 			"projects.DEMO.memory.config_files must be an array of non-empty strings"},
 		{"a relative overlay", "{config_files: [memory.yml]}", "",
-			`projects.DEMO.memory.config_files entry "memory.yml" must be a clean absolute path: a memory-group role's Oh My Pi reads it from wherever it starts`},
-		{"an unclean overlay", "{config_files: [/etc/../etc/memory.yml]}", "",
-			`projects.DEMO.memory.config_files entry "/etc/../etc/memory.yml" must be a clean absolute path: a memory-group role's Oh My Pi reads it from wherever it starts`},
+			`projects.DEMO.memory.config_files entry 1 must be a clean absolute path: a memory-group role's Oh My Pi reads it from wherever it starts`},
+		{"an unclean overlay", "{config_files: [/etc/a.yml, /etc/../etc/memory.yml]}", "",
+			`projects.DEMO.memory.config_files entry 2 must be a clean absolute path: a memory-group role's Oh My Pi reads it from wherever it starts`},
 		{"the separator", "{config_files: [/etc/a:b.yml]}", "",
-			"projects.DEMO.memory.config_files entry \"/etc/a:b.yml\" holds `:`, which separates the overlays PI_CONFIG_FILES names"},
+			"projects.DEMO.memory.config_files entry 1 holds `:`, which separates the overlays PI_CONFIG_FILES names"},
 		{"a duplicate overlay", "{config_files: [/etc/a.yml, /etc/b.yml, /etc/a.yml]}", "",
 			"projects.DEMO.memory.config_files names /etc/a.yml twice"},
 		{"a relative instructions path", "{instructions: memory.md}", "",
-			`projects.DEMO.memory.instructions "memory.md" must be a clean absolute path: the daemon reads it at boot from wherever it starts`},
+			`projects.DEMO.memory.instructions must be a clean absolute path: the daemon reads it at boot from wherever it starts`},
 		{"an unclean instructions path", "{instructions: /etc/../etc/memory.md}", "",
-			`projects.DEMO.memory.instructions "/etc/../etc/memory.md" must be a clean absolute path: the daemon reads it at boot from wherever it starts`},
+			`projects.DEMO.memory.instructions must be a clean absolute path: the daemon reads it at boot from wherever it starts`},
 		{"an instructions path that is not a string", "{instructions: [/etc/memory.md]}", "",
 			"projects.DEMO.memory.instructions must be a string"},
 		{"a mode with no overlays", "{mode: on, instructions: /etc/legion-operator/memory.md}", "",
@@ -115,11 +103,6 @@ func TestProjectMemoryRefusals(t *testing.T) {
 	}
 }
 
-// Under kubernetes a memory overlay must be a file one of the operator's mounts holds, since a
-// role's pod and the image probe see only those and the image: a sub_path mount of the file, an
-// item a directory mount of a ConfigMap projects, or any file under a whole Secret volume. A path
-// no mount holds, a directory mount itself and a key the projection leaves out are refused at
-// load, which is what `legion config check` runs.
 func TestProjectMemoryUnderKubernetesMustBeInTheOperatorsMounts(t *testing.T) {
 	for _, tc := range []struct{ name, files, want string }{
 		{"the operator's own sub_path mount", "[/etc/legion-operator/overlay.yml]", ""},
@@ -146,11 +129,6 @@ func TestProjectMemoryUnderKubernetesMustBeInTheOperatorsMounts(t *testing.T) {
 	}
 }
 
-// `mode: off` keeps the two path keys as written, so an operator moving a project to `on` moves
-// one key rather than three — and the files it keeps are not inert: a tree already drawn into the
-// memory group names them under any mode, so every refusal about the files themselves is asked of
-// an off block too. A role on Claude Code, which reads no PI_CONFIG_FILES, and an overlay outside
-// every pod mount are each refused while the mode is off.
 func TestProjectMemoryOffKeepsThePathsItIsGivenAndIsHeldToThem(t *testing.T) {
 	block := "{mode: off, config_files: [/etc/legion-operator/memory.yml], instructions: /etc/legion-operator/memory.md}"
 	cfg, err := Load(writeConfigFile(t, memoryFile(block, "")), noEnv)

@@ -1,14 +1,5 @@
 //go:build e2e
 
-// The share volumes live proof's driver (scripts/e2e/share-volumes-kind.sh, which builds it with
-// `-tags e2e`, owns the throwaway kind cluster and the NFS server it runs on, and reads, writes and
-// probes the shares with kubectl and `legion probe-boot`). Each case's legion.yaml is read by the
-// daemon's own loader, and the `shares` case's Agent Sandbox runtime, built by the daemon's own
-// sandboxOptions, launches one issue's root on the cluster through Agent Sandbox's controller and
-// the gvisor runtime class (share_volumes_kind_test.go and burstable_kind_test.go build both). What
-// the proof stands in for lies outside the volume path, as the Burstable proof's does: the agent is
-// a sleep stub, the store answers as the daemon's does for an issue's first launch, the repository
-// is a public one, and the roles' gh files hold a placeholder token.
 package daemon
 
 import (
@@ -28,14 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// TestShareVolumesMountInAnIssuePodLive writes every case's legion.yaml, holds each to the pod
-// block the loader must read from it, launches the `shares` case's issue pod, and holds that pod,
-// as the API server recorded it, to the block: the claim and the export as volumes, each mounted in
-// the roles container, the claim read-only and the export writable, under gVisor. It writes
-// `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT (`-` for a case it does
-// not launch) for the script.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_RESULT", "LEGION_E2E_SHARE_SERVER"} {
@@ -70,6 +55,7 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 		}
 		fmt.Printf("== %s: %s loads %d volumes, %d mounts\n", tc.name, path, len(cfg.Runtime.Kubernetes.Pod.Volumes), len(cfg.Runtime.Kubernetes.Pod.VolumeMounts))
 		if tc.name != "shares" {
+			putLiveProvidersSecret(ctx, t, cfg, log)
 			results = append(results, fmt.Sprintf("%s - %s", tc.name, path))
 			continue
 		}
@@ -92,16 +78,20 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 			}
 		}
 		for _, c := range pod.Spec.Containers {
+			mounted := true
 			for _, mount := range want[tc.name].VolumeMounts {
 				found := false
 				for _, m := range c.VolumeMounts {
 					found = found || reflect.DeepEqual(m, mount)
 				}
 				if !found {
+					mounted = false
 					t.Errorf("container %s mounts %+v, want %+v among them", c.Name, c.VolumeMounts, mount)
 				}
 			}
-			fmt.Printf("   container %s mounts team at /mnt/team (read-only) and scratch at /mnt/scratch (writable)\n", c.Name)
+			if mounted {
+				fmt.Printf("   container %s mounts team at /mnt/team (read-only) and scratch at /mnt/scratch (writable)\n", c.Name)
+			}
 		}
 		for _, c := range pod.Spec.InitContainers {
 			for _, m := range c.VolumeMounts {
@@ -110,7 +100,9 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 				}
 			}
 		}
-		fmt.Printf("ok %s launched in %s\n", tc.name, time.Since(started).Round(time.Second))
+		if !t.Failed() {
+			fmt.Printf("ok %s launched in %s\n", tc.name, time.Since(started).Round(time.Second))
+		}
 		results = append(results, fmt.Sprintf("%s %s/%s %s", tc.name, pod.Namespace, pod.Name, path))
 	}
 	if err := os.WriteFile(env["LEGION_E2E_RESULT"], []byte(strings.Join(results, "\n")+"\n"), 0o600); err != nil {

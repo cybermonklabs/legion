@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/daemon/internal/dispatch/testdata/resolved/* TestEveryDispatchReadDecodesEachPriorityField reads the listing and detail bodies through ../dispatch/testdata/resolved
-
 import (
 	"context"
 	"encoding/json"
@@ -10,53 +8,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testdata/dispatch-resolved/acme-1549-after-0.json is real Dispatch events: the answer of one GET
-// of an issue's event log, read on 2026-11-25 with the deployment's Dispatch token from a Dispatch
-// release that sends `priority` and no `resolved_priority`, <KEY> being the issue's key in that
-// deployment:
-//
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=0&limit=4"
-//
-// This repository is public, so the answer went through the filter of status_change_test.go's
-// header before it was kept, with `resolved_priority` and `priority_from` added to the keys it
-// keeps of each payload (it keeps `changed` already), which this release does not send, and with
-// each actor cut to its kind and id: these events' actors also name the email of the session's
-// owner and the machine and directory the session ran in.
-//
-//	jq 'map(.actor |= {kind, id} | .payload |= with_entries(select(.key | IN("key", "project",
-//	  "number", "parent", "ancestors", "status", "changed", "closed_at", "last_seq", "labels",
-//	  "blocked_by", "rank", "priority", "claim", "created_at", "updated_at", "id", "issue_key",
-//	  "artifact_id", "name", "resolved_priority", "priority_from"))))'
-//
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
-// issue keeps its number, and the two sessions that wrote the events became
-// 00000000-0000-7000-8000-000000000001 and 00000000-0000-7000-8000-000000000002; every other value
-// is as the filter left it, and the file was then formatted with `bunx biome format --write`. The
-// other files there are written by hand in the shape dispatch://INFRA-5793/spec#b-j-inherit and
-// #b-j-events give, which testdata/dispatch-resolved/README quotes, and so are the HTTP bodies of
-// internal/dispatch/testdata/resolved named resolved-<v> (its README), whose two captures, of the
-// same issue's listing row and detail read, have their commands in internal/dispatch's
-// resolved_test.go.
 const dispatchResolvedDir = "testdata/dispatch-resolved"
 
-// resolvedHTTPDir holds the HTTP bodies of the listing and the detail read (internal/dispatch's
-// testdata/resolved).
 const resolvedHTTPDir = "../dispatch/testdata/resolved"
 
-// fromAbove is the issue an inherited priority of the hand-written files comes from: an issue above
-// the child in another project.
 const fromAbove = "OTHER-5"
 
-// resolvedLogs is each hand-written issue log of testdata/dispatch-resolved but the resolved-only
-// updates (resolved-only.json), with the priority every event of it carries: the issue's own and
-// the one Dispatch resolves it to.
 var resolvedLogs = []struct {
 	file     string
 	own      record.Priority
@@ -70,8 +36,6 @@ var resolvedLogs = []struct {
 	{file: "resolved-own.json", own: record.P2, resolved: record.Resolved{Priority: record.P2, Known: true}},
 }
 
-// resolvedEventLog is the event log testdata/dispatch-resolved/<name> holds, one raw event for each
-// element, as dispatch.Client.EventsAfter hands the events to its caller.
 func resolvedEventLog(t *testing.T, name string) []json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dispatchResolvedDir, name))
@@ -85,7 +49,6 @@ func resolvedEventLog(t *testing.T, name string) []json.RawMessage {
 	return events
 }
 
-// eventType is the type of raw, an event of a log.
 func eventType(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	var event struct {
@@ -97,8 +60,6 @@ func eventType(t *testing.T, raw json.RawMessage) string {
 	return event.Type
 }
 
-// decodeIssueEvent is raw, an issue event of project ACME, through the decoder the boot catch-up
-// and the live consumer share (DecodeDispatchEvent), which must read it whole.
 func decodeIssueEvent(t *testing.T, raw []byte) DispatchIssue {
 	t.Helper()
 	issue, unread := decodeIssueEventNoting(t, raw)
@@ -108,8 +69,6 @@ func decodeIssueEvent(t *testing.T, raw []byte) DispatchIssue {
 	return issue
 }
 
-// decodeIssueEventNoting is raw through DecodeDispatchEvent as decodeIssueEvent reads it, with the
-// notes of the values the decoder named in unread rather than read.
 func decodeIssueEventNoting(t *testing.T, raw []byte) (DispatchIssue, []string) {
 	t.Helper()
 	var event struct {
@@ -129,7 +88,6 @@ func decodeIssueEventNoting(t *testing.T, raw []byte) (DispatchIssue, []string) 
 	return issue, unread
 }
 
-// priorityWords is priority as a failure names it: P0 to P3, or none.
 func priorityWords(priority record.Priority) string {
 	if name := priority.String(); name != "" {
 		return name
@@ -137,7 +95,6 @@ func priorityWords(priority record.Priority) string {
 	return "none"
 }
 
-// resolvedWords is resolved as a failure names it, an unknown one and a known none apart.
 func resolvedWords(resolved record.Resolved) string {
 	if !resolved.Known {
 		return "unknown"
@@ -145,8 +102,6 @@ func resolvedWords(resolved record.Resolved) string {
 	return fmt.Sprintf("%s from %q", priorityWords(resolved.Priority), resolved.From)
 }
 
-// withFields is the JSON object raw with each key of set written as its value, a nil value
-// leaving the key out.
 func withFields(t *testing.T, raw []byte, set map[string]json.RawMessage) []byte {
 	t.Helper()
 	var object map[string]json.RawMessage
@@ -167,7 +122,6 @@ func withFields(t *testing.T, raw []byte, set map[string]json.RawMessage) []byte
 	return changed
 }
 
-// withPayloadFields is raw, an event, with set written on its payload, the issue the event carries.
 func withPayloadFields(t *testing.T, raw []byte, set map[string]json.RawMessage) []byte {
 	t.Helper()
 	var event map[string]json.RawMessage
@@ -177,7 +131,6 @@ func withPayloadFields(t *testing.T, raw []byte, set map[string]json.RawMessage)
 	return withFields(t, raw, map[string]json.RawMessage{"payload": withFields(t, event["payload"], set)})
 }
 
-// withRowFields is body, a listing of one row, with set written on that row.
 func withRowFields(t *testing.T, body []byte, set map[string]json.RawMessage) []byte {
 	t.Helper()
 	var rows []json.RawMessage
@@ -191,7 +144,6 @@ func withRowFields(t *testing.T, body []byte, set map[string]json.RawMessage) []
 	return listing
 }
 
-// readHTTPBody is internal/dispatch's testdata/resolved/<name>.
 func readHTTPBody(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(resolvedHTTPDir, name))
@@ -201,7 +153,6 @@ func readHTTPBody(t *testing.T, name string) []byte {
 	return body
 }
 
-// servedBy is a client of a stand-in Dispatch that answers every request with body.
 func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -209,11 +160,9 @@ func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil))
+	return dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
-// listedFact is the fact the boot's reconcile makes of body, a listing Dispatch serves: the real
-// client's read (dispatch.HTTPClient.ListIssues) of its one row, made a fact (ListedIssue).
 func listedFact(t *testing.T, body []byte) DispatchIssue {
 	t.Helper()
 	issues, err := servedBy(t, body).ListIssues(context.Background(), "ACME", nil)
@@ -223,8 +172,6 @@ func listedFact(t *testing.T, body []byte) DispatchIssue {
 	return ListedIssue(issues[0])
 }
 
-// detailFact is the fact a detail read makes of body, an issue Dispatch serves: the real client's
-// read (dispatch.HTTPClient.GetIssue), made a fact (ObservedIssue).
 func detailFact(t *testing.T, body []byte) DispatchIssue {
 	t.Helper()
 	var served struct {
@@ -233,22 +180,13 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("read the key of %s: %v", body, err)
 	}
-	issue, err := servedBy(t, body).GetIssue(context.Background(), served.Key)
+	issue, err := servedBy(t, body).IssueRow(context.Background(), served.Key)
 	if err != nil {
 		t.Fatalf("get %s: %v", served.Key, err)
 	}
 	return ObservedIssue(issue)
 }
 
-// Each read Dispatch serves decodes each priority field: an issue event (DecodeDispatchEvent), a
-// boot-listing row (the real client's ListIssues through ListedIssue) and a detail read (GetIssue
-// through ObservedIssue), each with every own priority of 0 to 3 and null and every resolved
-// priority of 0 to 3, null and missing. A missing `resolved_priority` is unknown and a present null
-// a known none, never the other way round, and a present `priority_from` is kept. A resolved level
-// Dispatch never writes, 9, on the listing and the detail read is a known none. Each row is a
-// hand-written file of the resolved shape with its priority fields written as the row says. The
-// older capture, whose own priority is unset, makes from each read a fact whose record would not
-// start outside the cap.
 func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 	t.Parallel()
 	owns := []struct {
@@ -259,9 +197,7 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 		{json.RawMessage(`3`), record.P3}, {json.RawMessage(`null`), record.NoPriority},
 	}
 	resolveds := []struct {
-		name string
-		// level and from are `resolved_priority` and `priority_from` as the read carries them,
-		// nil for a field it leaves out.
+		name        string
 		level, from json.RawMessage
 		want        record.Resolved
 	}{
@@ -298,18 +234,12 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 		check(t, "listing row", listedFact(t, withRowFields(t, listing, set)), record.NoPriority, none)
 		check(t, "detail read", detailFact(t, withFields(t, detail, set)), record.NoPriority, none)
 	})
-	// An issue event names a value it cannot read in unread, under the field that carried it,
-	// rather than refusing the event: a resolved level Dispatch never writes is no priority, named
-	// as `resolved_priority`, never as `priority`, the issue's own field; and a `priority_from`
-	// that is no issue key is no issue, as on the listing and the detail read, since the state
-	// serves it as an issue key. An empty `priority_from` is no issue, with no note.
 	for _, tc := range []struct {
 		name  string
 		level string
 		from  string
 		want  record.Resolved
-		// note is the start of the one note unread holds, empty for none.
-		note string
+		note  string
 	}{
 		{name: "a resolved level Dispatch never writes, on an issue event", level: `9`, from: `"OTHER-5"`,
 			want: record.Resolved{From: fromAbove, Known: true}, note: "resolved_priority 9 is no level Dispatch writes"},
@@ -339,7 +269,7 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 			"detail read": detailFact(t, readHTTPBody(t, "detail-acme-1549.json")),
 		}
 		for _, raw := range resolvedEventLog(t, "acme-1549-after-0.json") {
-			if typ := eventType(t, raw); isIssueEvent(typ) {
+			if typ := eventType(t, raw); IsIssueEvent(typ) {
 				facts[typ] = decodeIssueEvent(t, raw)
 			}
 		}
@@ -352,12 +282,6 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 	})
 }
 
-// Every type of issue event the decoder takes (issueEventTypes) carries the resolved shape in
-// each hand-written log: each log holds an event of each type, and each such event decodes to the
-// log's own and resolved priority. A type added to the list fails here until each log holds one.
-// The updates Dispatch appends on an issue whose resolved priority an issue above it changed (J3),
-// which it sends with notify false, decode the same way and as an update of the resolved priority
-// alone.
 func TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape(t *testing.T) {
 	t.Parallel()
 	for _, log := range resolvedLogs {
@@ -400,10 +324,6 @@ func TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape(t *testin
 	}
 }
 
-// An update changed only the priority Dispatch resolves the issue to, and no work of the issue's
-// own, exactly when its `changed` names something and every name is `resolved_priority` or
-// `priority_from`: a list absent or empty says nothing changed, and is no such update. Each row is
-// the first resolved-only update with its `changed` written as the row says.
 func TestTheChangedListDecidesAResolvedOnlyUpdate(t *testing.T) {
 	t.Parallel()
 	update := resolvedEventLog(t, "resolved-only.json")[0]
@@ -432,10 +352,6 @@ func TestTheChangedListDecidesAResolvedOnlyUpdate(t *testing.T) {
 	}
 }
 
-// An issue event of a Dispatch release that resolves no priority carries no `resolved_priority`,
-// and each type the decoder takes (issueEventTypes) decodes to an unknown resolved priority, never
-// a present none, from the captured log; the issue, with no priority of its own, would not start
-// outside the cap.
 func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "acme-1549-after-0.json")
@@ -457,6 +373,31 @@ func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
 		}
 		if rows == 0 {
 			t.Errorf("the captured log holds no %s event: the decoder takes %s as an issue event (issueEventTypes), so the older shape needs one", typ, typ)
+		}
+	}
+}
+
+func TestAnIssuePayloadWithADueDateDecodesAsWithoutIt(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"acme-1549-after-0.json", "resolved-0.json"} {
+		decoded := map[string]int{}
+		for _, raw := range resolvedEventLog(t, file) {
+			typ := eventType(t, raw)
+			if !IsIssueEvent(typ) {
+				continue
+			}
+			decoded[typ]++
+			without := decodeIssueEvent(t, withPayloadFields(t, raw, map[string]json.RawMessage{"due_date": nil}))
+			for _, day := range []json.RawMessage{json.RawMessage(`"2026-12-03"`), json.RawMessage(`null`)} {
+				if got := decodeIssueEvent(t, withPayloadFields(t, raw, map[string]json.RawMessage{"due_date": day})); !reflect.DeepEqual(got, without) {
+					t.Errorf("%s's %s with due_date %s decoded to %+v, want %+v as without the member", file, typ, day, got, without)
+				}
+			}
+		}
+		for _, typ := range issueEventTypes {
+			if decoded[typ] == 0 {
+				t.Errorf("%s holds no %s event: the decoder takes %s as an issue event (issueEventTypes), so each log read here holds one", file, typ, typ)
+			}
 		}
 	}
 }

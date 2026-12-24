@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -25,8 +25,10 @@ import (
 // reason, was (the reason before), and, for a refusal that carries one, detail (Refusal.Detail). A
 // load or a reread that refuses a secret for the reason the live policy already held writes
 // nothing: the line is the record of when the state changed, and broker_unservable_secrets
-// (NewUnservableSecrets) is what holds the standing state. The operate guide documents its text,
-// so the text changes only with that guide.
+// (NewUnservableSecrets) is what holds the standing state. The operate guide documents the line's
+// text, so the text changes only with that guide. No alert this repository describes reads this
+// line: the guide's alert on a secret the broker cannot serve ("What to alert on") reads that
+// gauge.
 const RefusedMessage = "agent secret policy refused"
 
 // ProfilesAppliedMessage is the line Current writes, at INFO, once, at its first publish: served
@@ -46,17 +48,21 @@ const ProxyKindRedundantMessage = "profile's proxy string names its source's pro
 
 // ServableMessage is the line Current writes, at INFO, when a secret the live policy refused is
 // refused no longer: name, reason (the reason it had) and owner as its refusal last held them,
-// and now, which is servable when the policy serves it and absent when the store no longer holds
-// it (deleted, or scheduled for deletion).
+// and now, which is servable when the policy serves it, pending when it waits for its value
+// (PendingMessage) and absent when the store no longer holds it (deleted, or scheduled for
+// deletion). The operate guide documents its text, so the text changes only with that guide. No
+// alert this repository describes reads this line.
 const ServableMessage = "agent secret policy no longer refused"
 
 // PendingMessage is the line Current writes, at INFO, when a secret starts waiting for its value
 // (ReasonPendingValue): name, reason, owner and first_load, as RefusedMessage carries them. The
-// operate guide documents its text, so the text changes only with that guide.
+// operate guide documents its text, so the text changes only with that guide. No alert this
+// repository describes reads this line, and a secret waiting for its value is no refusal, so
+// broker_unservable_secrets holds no series for it.
 const PendingMessage = "agent secret policy waiting for a value"
 
 // PendingValueWindow is how long after its creation a secret `agent-secrets secret create` made
-// before its value (secrets.Listing.Unfilled) is waiting for one (ReasonPendingValue) rather than
+// before its value (secretstore.Listing.Unfilled) is waiting for one (ReasonPendingValue) rather than
 // refused (ReasonNoCurrentValue). It is also the create's value deadline: a create with nothing of
 // the entry typed by then ends its read and discards the secret, so no secret is pending that its
 // create has given up on. A create whose entry is under way at the deadline reads on until the
@@ -77,19 +83,36 @@ func pendingAt(created, now time.Time) bool {
 // LoadFailedMessage is written, at ERROR, by the reload NewCurrent runs every interval, on the
 // first reload of a run that fails while its context is live; the previous policy stays in force,
 // and the reloads of the run after it write nothing until one loads again (LoadRecoveredMessage).
-// requests writes it too, with the name, for one request whose reread of a name failed.
+// requests writes it too, with the name, for each requested name whose reread failed while the
+// request's context was live. The operate guide documents its text, so the text changes only with
+// that guide. No metric tells a failed load from one that loaded (broker_policy_store_reads_total
+// counts each store call, a failed one too), and no alert this repository describes reads this
+// line: a failed load is read in the log.
 const LoadFailedMessage = "agent secret policy load failed; previous policy kept"
 
 // LoadRecoveredMessage is written, at INFO, by the reload NewCurrent runs, on the first reload
-// that succeeds after a run of failed reloads that wrote LoadFailedMessage.
+// that succeeds after a run of failed reloads that wrote LoadFailedMessage. The operate guide
+// documents its text, so the text changes only with that guide, and no alert this repository
+// describes reads this line.
 const LoadRecoveredMessage = "agent secret policy load succeeded again"
+
+// HeadMovedMessage is the line the reload NewCurrent runs writes, at INFO, with the error, in
+// place of LoadFailedMessage, for a reload whose commit was refused because the policy head moved
+// while the load ran (policyrev.ErrHeadMoved): the previous policy stays in force, and the line
+// neither starts nor ends a run of failed reloads.
+const HeadMovedMessage = "broker: policy head moved during load"
+
+// PolicyRevisionMessage is the line Current writes, at INFO, when it publishes a set of a
+// committed revision other than the one it published before, its first among them: identity, the
+// set's head identity (HeadIdentity) as its RFC 8785 text, the object `broker policy-head` prints.
+const PolicyRevisionMessage = "broker: policy revision"
 
 // ValueReadFailedMessage is the line Current writes, at WARN, when it reads a type secret's stored
 // value to decode it (ReasonValueMalformed) and the read fails while that secret's reads had not
 // been failing: name (the secret's whole name in the store), version (the version of the value it
-// read, secrets.Listing.Version) and error (the store's error, which names the call and the class
+// read, secretstore.Listing.Version) and error (the store's error, which names the call and the class
 // of the failure, such as AccessDeniedException, PermissionDenied or a deadline, and never a byte
-// of the value). A read whose value is not text (secrets.ErrValueNotText) is no failed read but
+// of the value). A read whose value is not text (secretstore.ErrValueNotText) is no failed read but
 // the decoder's case, ReasonValueMalformed. A failed read decodes nothing and keeps a
 // value-malformed refusal of the version it read, but a failed read of a version listed since
 // that refusal ends it, the secret servable again until a read decodes the new version. Each load
@@ -105,14 +128,34 @@ const ValueReadRecoveredMessage = "agent secret value read succeeded again"
 // Why a secret under the prefix is refused, as its Refusal's Reason and its RefusedMessage line's
 // reason.
 const (
-	// ReasonNameMalformed: the name under the prefix is not lowercase letters, digits and single
-	// hyphens starting with a letter, so it maps to no name a session can ask for.
+	// ReasonNameMalformed: the name under the prefix gives back no name a session can ask for
+	// (SlugToName): it is neither an uppercase name's slug, lowercase letters, digits and single
+	// hyphens starting with a letter, nor a dotted name's labels joined by underscores. Or the
+	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
+	// that has turned the uppercase names off (Configuration.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
+	// ReasonNameDuplicated: more than one secret of the store holds the name
+	// (secretstore.Listing.Duplicates), as two active items of one title can in a 1Password vault,
+	// so no one of them is the secret a session asks for. It is refused before any tag is weighed,
+	// and its detail names each secret's source, so the owner can archive all but one.
+	ReasonNameDuplicated = "name-duplicated"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
 	// ReasonOwnerTagMalformed: the owner tag is not shared, a lowercase email, a group as
 	// group:<lowercase email>, or a registered service.
 	ReasonOwnerTagMalformed = "owner-tag-malformed"
+	// ReasonNamespaceOwnerMismatch: the secret's dotted name is in a person's namespace, one the
+	// profiles file does not declare (Profiles.Namespaces), and its owner is a person whose email's
+	// local part is not that namespace, as github.bob owned by alice@example.com is. A profile's
+	// owner is its source's, so github.bob.read-all, a profile of an App alice@example.com owns, is
+	// refused too (namespaceFault). Its detail names the namespace and the owner.
+	ReasonNamespaceOwnerMismatch = "namespace-owner-mismatch"
+	// ReasonNamespaceUndeclared: the secret's dotted name is in a namespace the profiles file does
+	// not declare, and its owner is no person: shared, a registered service or a group. Such a
+	// namespace is a person's, and a secret no person owns is in a namespace of the deployment's
+	// own only where the file declares it (namespaceFault). Its detail names the namespace and
+	// the owner.
+	ReasonNamespaceUndeclared = "namespace-undeclared"
 	// ReasonTierTagMissing: the secret has no tier tag.
 	ReasonTierTagMissing = "tier-tag-missing"
 	// ReasonTierTagMalformed: the tier tag is not agent or human.
@@ -129,7 +172,7 @@ const (
 	// value would make it servable.
 	ReasonNoCurrentValue = "no-current-value"
 	// ReasonPendingValue: a secret `agent-secrets secret create` made before its value
-	// (secrets.Listing.Unfilled: the create label and no version) that the store created less than
+	// (secretstore.Listing.Unfilled: the create label and no version) that the store created less than
 	// PendingValueWindow ago, still waiting for that value. It is no refusal: the secret is in
 	// Set.Pending, not Set.Refused, so it is in no broker_unservable_secrets series, and Current
 	// writes PendingMessage for it, once. A request for it is refused ErrPendingValue. Once the
@@ -140,13 +183,13 @@ const (
 	// ReasonMaxGrantMalformed: max-grant is not a Go duration of at least one second
 	// (ParseMaxGrant).
 	ReasonMaxGrantMalformed = "max-grant-malformed"
-	// ReasonGitHubOwnersMissing: a github-app or github-installations secret has no github-owners
-	// tag, or one that names no account (ParseGitHubOwners). A public App can be installed on any
-	// account, so the broker hands over tokens only for the accounts the deployment lists.
+	// ReasonGitHubOwnersMissing: a secret released as GitHub installation tokens
+	// (ServesGitHubTokens) has no github-owners tag, or one that names no account
+	// (ParseGitHubOwners). A public App can be installed on any account, so the broker hands over
+	// tokens only for the accounts the deployment lists.
 	ReasonGitHubOwnersMissing = "github-owners-missing"
-	// ReasonGitHubOwnersMalformed: a github-app or github-installations secret's github-owners
-	// tag holds a comma, its logins being separated by spaces, or an entry that is not a GitHub
-	// login (ParseGitHubOwners).
+	// ReasonGitHubOwnersMalformed: such a secret's github-owners tag holds a comma, its logins being
+	// separated by spaces, or an entry that is not a GitHub login (ParseGitHubOwners).
 	ReasonGitHubOwnersMalformed = "github-owners-malformed"
 	// ReasonDefaultGrantMalformed: default-grant is set to anything but "session".
 	ReasonDefaultGrantMalformed = "default-grant-malformed"
@@ -193,8 +236,9 @@ const (
 	// holds an entry that is no scope name — a whole https://www.googleapis.com/auth/… URL
 	// included (ParseScopes).
 	ReasonScopesMalformed = "scopes-malformed"
-	// ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag
-	// (TagRules). No other minter reads it, so the tag would narrow nothing while saying it had.
+	// ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+	// nor a google-login one a person owns (TagRules). No minter reads the tag there, so it would
+	// narrow nothing while saying it had.
 	ReasonScopesType = "scopes-type"
 	// ReasonProjectMalformed: the dispatch-project tag is not one Dispatch project key
 	// (ParseProject): another case, white space, an empty value or the word none. A tag the
@@ -202,7 +246,7 @@ const (
 	// than to every session as an untagged one would.
 	ReasonProjectMalformed = "project-malformed"
 	// ReasonProjectUnchecked: the secret carries a dispatch-project tag and the broker holds no
-	// client of Dispatch's project access (Loader.ProjectChecks is false), so it cannot tell
+	// client of Dispatch's project access (Configuration.ProjectChecks is false), so it cannot tell
 	// whether the project is private. It is refused rather than served by owner and tier alone,
 	// which would release a private project's secret to every session.
 	ReasonProjectUnchecked = "project-unchecked"
@@ -217,7 +261,7 @@ const (
 	// what the owner who wrote it meant to stop.
 	ReasonProjectTagMisspelled = "project-tag-misspelled"
 	// ReasonValueMalformed: a type secret's stored value is one secrets.ParseValue refuses under
-	// its type, or one that is not text (secrets.ErrValueNotText), so no release could
+	// its type, or one that is not text (secretstore.ErrValueNotText), so no release could
 	// mint from it. It is no tag's: a load sets it from the value Current reads and decodes once
 	// for each version, type it lists, and a mint sets it from its own decode
 	// (Current.RefuseValue). It is keyed on the secret and the version refused: later loads keep
@@ -235,9 +279,10 @@ const (
 	// profile holds is never released as a stored value.
 	ReasonProfileNameTaken = "profile-name-taken"
 	// ReasonProfileBlockMismatch: a profile's github or google block does not fit its source's
-	// type and tags: a github block on a source that is no github-app or github-installations
-	// secret (ServesGitHubTokens), or naming an account the source's github-owners does not; such a
-	// source's profile with no github block; or a google block on a source that is no
+	// type and tags: a github block on a source that is not released as GitHub installation tokens
+	// (ServesGitHubTokens), or naming an account the source's github-owners does not; a github
+	// block whose value is app on a source that is no github-app secret (blockTypeMismatch); such
+	// a source's profile with no github block; or a google block on a source that is no
 	// google-service-account secret, or naming a scope the source's scopes tag does not. Its detail
 	// says which.
 	ReasonProfileBlockMismatch = "profile-block-mismatch"
@@ -301,21 +346,11 @@ const (
 	// and apply serves it as nothing and records it in no Refused, since it is no fault to report.
 	// It goes with the dpop block, once the minted capabilities are a kind of the file.
 	ReasonProfileMinted = "profile-minted"
-	// ReasonGitHubAppNoProfile: a github-app secret no profile names, as its own name or as its
-	// source. Every GitHub token the broker hands over is a profile's, held to that profile's
-	// accounts and permissions, so such a secret is refused by its name rather than released with
-	// every permission its installations hold. Such a secret profiles of other names use is no
-	// refusal: it is served through them (ErrServedOnlyAsProfiles).
-	ReasonGitHubAppNoProfile = "github-app-no-profile"
 	// ReasonGitHubInstallationsNoProfile: a github-installations secret no profile names, as its
-	// own name or as its source, refused by its name for the reason ReasonGitHubAppNoProfile gives:
+	// own name or as its source, refused by its name for the reason ReasonGitHubAppByName gives:
 	// every GitHub token the broker hands over is a profile's.
 	ReasonGitHubInstallationsNoProfile = "github-installations-no-profile"
 )
-
-// slugPattern is a secret's name under the prefix: the lowercase form of an environment-variable
-// name, with each underscore a hyphen.
-var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // emailPattern is an owner tag naming a person: their lowercase email, as their sign-in names them.
 var emailPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
@@ -332,31 +367,48 @@ func ValidGroupOwner(owner string) bool {
 	return ok && emailPattern.MatchString(address)
 }
 
-// Loader reads the policy from the secret store: every secret whose name starts with Prefix, with
-// its owner and tier tags, whether it is on the agent-secrets key, and whether it has a current
-// value.
+// Loader reads the policy from the secret store: every secret whose name starts with the
+// configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
+// whether it has a current value.
 type Loader struct {
-	// Store lists, describes and reads the secrets: secrets.AWS over Secrets Manager and KMS (in
-	// local development and tests, over a secrets.Local), or secrets.GCP over Secret Manager. Its
-	// metadata may answer a write's previous state for up to its ListLag, for which Current keeps
-	// and re-describes what a single-name read settled. Secrets Manager's DescribeSecret shows a
-	// write at once; Secret Manager documents its GetSecret as eventually consistent too, so
-	// there a reread settles a name only once Secret Manager does.
-	Store secrets.Store
-	// Prefix is the namespace every agent secret's name starts with: a Secrets Manager name
-	// prefix ending in "/", or a Secret Manager one, projects/<number>/secrets/<id prefix>-.
-	Prefix string
-	// Services are the registered services a secret's owner tag may name: the broker's
-	// BROKER_SERVICES. An owner tag naming any other service is refused as malformed.
-	Services []string
-	// ServiceAccounts is the deployment's BROKER_SERVICE_ACCOUNT_SECRETS: each google-service-account
-	// and anthropic-federation secret's Name to the one account email the deployment binds to it.
-	// The loader reads it for one rule alone — a secret bound to a dev-<name> account, which is
-	// one person's own, may list no service among its requesters (TagRules) — and the minter is
-	// what refuses a mint for any account but the bound one, so a stored value rewritten to name
-	// another account releases no token. An empty or nil map binds nothing, and every such secret
-	// then stands on its tags alone.
-	ServiceAccounts map[string]string
+	// Revisions binds publication to the database head before the first load: the broker's
+	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
+	Revisions Revisions
+	// Activation is how this process takes part in activating a higher profile generation, which a
+	// roll of profiles or configuration starts: the broker's own (cmd/cipherd), beside Revisions.
+	// Nil takes no part: it announces nothing, and a first load whose commit waits
+	// (policyrev.ErrActivationWaiting) fails NewCurrent.
+	Activation Activation
+	// Configuration is the policy configuration the loader runs with, and the one whose digest
+	// the head certifies (Configuration.Descriptor, which NewCurrentOn hashes); the loader holds
+	// no other copy of it. It reads five of its members:
+	//
+	//   - Prefix, the namespace every agent secret's name starts with: a Secrets Manager name
+	//     prefix ending in "/", or a Secret Manager one, projects/<number>/secrets/<id prefix>-.
+	//   - RegisteredServices, the services a secret's owner tag, and a requesters tag's service
+	//     entry, may name; an owner tag naming any other service is refused as malformed.
+	//   - ServiceAccounts, each google-service-account and anthropic-federation secret's Name to
+	//     the one account email the deployment binds to it, read for one rule alone — a secret
+	//     bound to a dev-<name> account, which is one person's own, may list no service among its
+	//     requesters (TagRules) — while the minter is what refuses a mint for any account but the
+	//     bound one, so a stored value rewritten to name another account releases no token. An
+	//     empty or nil map binds nothing, and every such secret then stands on its tags alone.
+	//   - ProjectChecks, true on a broker that holds a client of Dispatch's project access
+	//     (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
+	//     before Evaluate reads it; false refuses every secret carrying a dispatch-project tag
+	//     (ReasonProjectUnchecked) and serves every other secret as before.
+	//   - UppercaseNamesOff: Load and LoadOne refuse each stored secret of an uppercase name, and
+	//     Current each profile of the profiles file of one (Profiles.apply), ReasonNameMalformed,
+	//     so the broker serves dotted names alone; unset, both forms are served, as a deployment
+	//     serves them while its names move.
+	Configuration Configuration
+	// Store lists, describes and reads the secrets: the store the registry opened for
+	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its
+	// metadata can answer an older view; Current keeps and re-describes local reread anchors
+	// within the driver's ListLag window. Google documents List and Get as eventually consistent
+	// without a maximum convergence time, so the driver's chosen window establishes no order
+	// between provider writes.
+	Store secretstore.Store
 	// Profiles is the deployment's profiles file (BROKER_PROFILES_FILE), the zero Profiles for a
 	// deployment with none. Load and LoadOne read the store alone, and Current applies the
 	// profiles to every set it makes live (withhold): each is served by its name as its source
@@ -374,11 +426,21 @@ type Loader struct {
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
 	Groups record.Directory
-	// ProjectChecks is true when the broker holds a client of Dispatch's project access
-	// (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
-	// before Evaluate reads it. A loader without one refuses every secret carrying a
-	// dispatch-project tag (ReasonProjectUnchecked) and serves every other secret as before.
-	ProjectChecks bool
+	// Rosters are groups no secret need name that every full load names to Groups beside the
+	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
+	// (podperson.Persons.RosterGroups), whose members a person's pod may act for.
+	// Groups' Want replaces the groups it reads, and a group a load leaves out admits nobody.
+	Rosters []string
+	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
+	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
+	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not
+	// bind its secret to, and for a bound one has Cloud KMS sign the App's JSON Web Token and
+	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
+	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
+	// refuses the value as a decode does; any other is a read that failed, and the next load or
+	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
+	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -401,23 +463,53 @@ func (l Loader) clock() time.Time {
 // which keeps the set before, writes the lines a change of state calls for, and reads the values.
 // A failed store call fails the whole load.
 func (l Loader) Load(ctx context.Context) (*Set, error) {
+	set, _, err := l.load(ctx)
+	return set, err
+}
+
+// listAnswer is how one List answered: whether the store gave its last result rather than what it
+// lists now (secretstore.HeldLister).
+type listAnswer struct{ held bool }
+
+// fresh reports whether the List answered what the store lists now, whatever it listed: an empty
+// fresh answer says no source is under the prefix.
+func (a listAnswer) fresh() bool { return !a.held }
+
+// list is the load's one List of the namespace, and whether the store answered it from its last
+// result: a store that keeps one answers that through secretstore.HeldLister, and every other
+// store's List reads the store.
+func (l Loader) list(ctx context.Context) ([]secretstore.Listing, bool, error) {
+	if held, ok := l.Store.(secretstore.HeldLister); ok {
+		return held.ListHeld(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
+	}
+	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
+	return listings, false, err
+}
+
+// load is Load, with how its List answered.
+func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	now := l.clock()
 	l.StoreReads.Inc(readList)
-	listings, err := l.Store.List(ctx, l.Prefix)
+	listings, held, err := l.list(ctx)
 	if err != nil {
-		return nil, err
+		return nil, listAnswer{}, err
 	}
+	answered := listAnswer{held: held}
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
+	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
 		// The namespace is the prefix as written: a name outside it is skipped, whatever the
 		// lister answered.
-		slug, ok := strings.CutPrefix(ls.ID, l.Prefix)
+		slug, ok := strings.CutPrefix(ls.ID, l.Configuration.Prefix)
 		if !ok {
 			continue
 		}
+		var observation *sourceMetadata
+		ls, observation = observeSource(ls)
+		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, err
+			return nil, listAnswer{}, err
 		}
 		switch reason {
 		case "":
@@ -433,14 +525,17 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, served, refused, pending, versions), nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
-// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed, and
-// its superseded-by tag as written.
-func refusalOf(ls secrets.Listing, reason, detail string) Refusal {
+// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed;
+// its superseded-by tag as written; and, for ReasonNameDuplicated, a detail of its own naming the
+// source of each secret that holds the name.
+func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 	switch reason {
+	case ReasonNameDuplicated:
+		return Refusal{Reason: reason, Owner: ls.Tags[TagOwner], Detail: "items " + strings.Join(ls.Duplicates, ", ") + " hold this name", SupersededBy: ls.Tags[TagSupersededBy]}
 	case ReasonOwnerTagMissing, ReasonOwnerTagMalformed:
 		return Refusal{Reason: reason, Detail: detail, SupersededBy: ls.Tags[TagSupersededBy]}
 	}
@@ -449,7 +544,7 @@ func refusalOf(ls secrets.Listing, reason, detail string) Refusal {
 
 // pendingOf is the Pending of the secret ls lists waiting for its value: its owner tag, when
 // the store created it, and its superseded-by tag.
-func pendingOf(ls secrets.Listing) Pending {
+func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
 }
 
@@ -475,6 +570,11 @@ type Lookup struct {
 	supersededBy string
 	// detail is, for a refusal, its Detail, as Refusal carries it.
 	detail string
+	// observed is raw metadata and the actual lazy key-check outcome, never a value.
+	observed *sourceMetadata
+	// held is a Describe's answer the store gave from its last result (secretstore.Listing.Held):
+	// no evidence of a change, so a bound Current keeps the committed head's entry rather than it.
+	held bool
 }
 
 // refusal is the Refusal lk answers, and the zero Refusal for a secret served, absent or pending.
@@ -494,15 +594,15 @@ func (lk Lookup) pending() Pending {
 }
 
 // secretName is the one place that answers whether name can name a secret under the prefix: its
-// slug and its whole name in the store when it can, and ErrNameInvalid when it is not of
-// namePattern's form or is a name the store refuses (Store.ValidName: past its length limit, or
-// outside its character set), so no lookup is made for one.
+// slug and its whole name in the store when it can, and ErrNameInvalid when it is a name of
+// neither form (NameToSlug) or a name the store refuses (Store.ValidName: past its length limit,
+// or outside its character set), so no lookup is made for one.
 func (l Loader) secretName(name string) (slug, id string, err error) {
 	slug, err = NameToSlug(name)
 	if err != nil {
 		return "", "", err
 	}
-	id = l.Prefix + slug
+	id = l.Configuration.Prefix + slug
 	if err := l.Store.ValidName(id); err != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrNameInvalid, err)
 	}
@@ -514,31 +614,69 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
-	slug, id, err := l.secretName(name)
+	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+}
+
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
+func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	_, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
+	return l.loadID(ctx, id, opts)
+}
+
+// loadID also reads a malformed source id returned by List: its raw metadata and refusal must
+// be re-described when they differ from the head, even though no request can name that source.
+// Its Describe is asked with opts, and its answer is marked held where the store answered it from
+// its last result (secretstore.Listing.Held), absent or not.
+func (l Loader) loadID(ctx context.Context, id string, opts secretstore.ReadOptions) (Lookup, error) {
 	l.StoreReads.Inc(readDescribe)
-	ls, err := l.Store.Describe(ctx, id)
+	ls, err := l.Store.Describe(ctx, id, opts)
 	switch {
-	case errors.Is(err, secrets.ErrNotFound):
-		return Lookup{Reason: ReasonAbsent}, nil
+	case errors.Is(err, secretstore.ErrNotFound):
+		return Lookup{Reason: ReasonAbsent, held: ls.Held}, nil
 	case err != nil:
 		return Lookup{}, err
 	}
+	lk, err := l.lookupOf(ctx, id, ls)
+	lk.held = ls.Held
+	return lk, err
+}
+
+// entryOf is the Lookup the committed head records for the source id, observed as the head
+// observed it: absent where the head observed no such source, and otherwise its observation
+// classified as a Describe's listing of it is, with the key check the head recorded (the head
+// records no value version, so a served type secret takes version, the store's own, or none). It
+// asks the store nothing, so a reload whose answer for the source is held keeps the head's entry
+// for it, with its observation, its refusal and the secret it serves.
+func (l Loader) entryOf(ctx context.Context, id string, observed *sourceMetadata, version string) (Lookup, error) {
+	if observed == nil {
+		return Lookup{Reason: ReasonAbsent}, nil
+	}
+	ls := observed.listing()
+	ls.Version = version
+	return l.lookupOf(ctx, id, ls)
+}
+
+// lookupOf is the Lookup of ls, the listing of the source id, by the rules Load applies to each
+// secret it lists, at the loader's clock.
+func (l Loader) lookupOf(ctx context.Context, id string, ls secretstore.Listing) (Lookup, error) {
+	slug := strings.TrimPrefix(id, l.Configuration.Prefix)
+	ls, observation := observeSource(ls)
 	secret, reason, detail, err := l.secret(ctx, slug, ls, l.clock())
 	if err != nil {
 		return Lookup{}, err
 	}
 	if reason == ReasonPendingValue {
 		waiting := pendingOf(ls)
-		return Lookup{Reason: reason, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy}, nil
+		return Lookup{Reason: reason, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy, observed: observation}, nil
 	}
 	if reason != "" {
 		refusal := refusalOf(ls, reason, detail)
-		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, supersededBy: refusal.SupersededBy, detail: refusal.Detail}, nil
+		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, supersededBy: refusal.SupersededBy, detail: refusal.Detail, observed: observation}, nil
 	}
-	lk := Lookup{Secret: secret, Served: true}
+	lk := Lookup{Secret: secret, Served: true, observed: observation}
 	if secret.Type() != "" {
 		lk.version = ls.Version
 	}
@@ -546,13 +684,19 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 }
 
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
-// and that refusal's detail where it has one (a proxy tag's, proxyTags). It asks the store whether
-// the secret is on the agent-secrets key only after every tag check, so a secret refused for its
-// name or tags costs no key lookup; a failed lookup is an error.
-func (l Loader) secret(ctx context.Context, slug string, ls secrets.Listing, now time.Time) (Secret, string, string, error) {
-	s, reason, err := l.storedSecret(ctx, slug, ls)
+// and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
+// tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
+// agent-secrets key after the name, owner, namespace and tier checks, before later tag rules.
+// It preserves that lazy order; a failed key lookup fails the load. A name more than one secret
+// holds is refused before any of that (ReasonNameDuplicated), since the store cannot say which
+// secret the name means.
+func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
+	if len(ls.Duplicates) > 1 {
+		return Secret{}, ReasonNameDuplicated, "", nil
+	}
+	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
-		return Secret{}, reason, "", err
+		return Secret{}, reason, detail, err
 	}
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
 		return Secret{}, reason, detail, nil
@@ -571,21 +715,22 @@ func (l Loader) secret(ctx context.Context, slug string, ls secrets.Listing, now
 	return s, "", "", nil
 }
 
-// proxyTags reads the secret's proxy tags into s against rules' kinds (the profiles file's,
-// Loader.Profiles), after every other tag, so the type and max-grant they weigh are read, and
-// before the value, which only a fault no tag can fix is checked after: proxy-narrowed, whose one
-// value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names a kind the file declares
-// (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no kinds serves a proxy block
-// behind (readsBlocks), whose ways hold the way the secret's type takes (WayOf, ReasonProxyWay)
-// and whose max_grant the secret's max-grant is within (kindMaxGrant, ReasonProxyMaxGrant). A
-// secret behind a kind takes that kind, its way, and the fingerprint of its proxy tags, its kind's
-// allow and its scopes tag (proxyDigest), which ends the grants of its name when either tag, that
-// allow or its scopes change; a secret behind no kind takes the fingerprint of its scopes tag
-// alone (scopesDigest), "" for none. It answers the reason and detail of the first refusal, or ""
-// for a secret its tags serve. A secret that carries a proxy tag and no kinds rollback guard in its
-// requesters tag (KindsRollbackGuard) is served all the same, as one that carries a project tag
-// without the project tags' guard is: the guard keeps an older broker from serving it, and
-// `agent-secrets secret list --json` reports a secret written without it.
+// proxyTags reads the secret's proxy tags into s, a secret whose Name is set, against rules'
+// kinds (the profiles file's, Loader.Profiles), after every other tag, so the type and max-grant
+// they weigh are read, and before the value, which only a fault no tag can fix is checked after:
+// proxy-narrowed, whose one value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names
+// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no
+// kinds serves a proxy block behind (readsBlocks), whose ways hold the way the secret's type
+// takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
+// (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
+// fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
+// grants of its name when either tag, that allow or its scopes change, and is then held to the
+// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag alone
+// (scopesDigest), "" for none, and no kind rule. It answers the reason and detail of the first
+// refusal, or "" for a secret its tags serve. A secret that carries a proxy tag and no kinds
+// rollback guard in its requesters tag (KindsRollbackGuard) is served all the same, as one that
+// carries a project tag without the project tags' guard is: the guard keeps an older broker from
+// serving it, and `agent-secrets secret list --json` reports a secret written without it.
 func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail string) {
 	if raw, tagged := tags[TagProxyNarrowed]; tagged {
 		if raw != ProxyNarrowedTrue {
@@ -611,24 +756,52 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	}
 	s.Proxy, s.Way = kind.Name, way
 	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
-	return "", ""
+	return nameKindFault(*s)
 }
 
-// SecretOfTags is the stored secret whose store source is storeSource and whose store tags are
-// tags, as far as Cipher's proxy reads it, read as the policy load reads it under p (Loader.secret),
-// through the load's own readers: its max-grant, default-grant and type tags, the type with the old
-// kind tag beside it, frozen into its Source (grantAndType), and its proxy-narrowed and proxy tags
-// against p's kinds (proxyTags), which give it its kind, its way and its fingerprint. It answers the
-// reason and detail the load refuses the secret for by one of those tags, in the load's order
-// (ReasonMaxGrantMalformed, ReasonDefaultGrantMalformed, ReasonTypeUnknown, then proxyTags'
-// reasons), and "" for none. It reads no other tag, so a secret it answers no reason for may still
-// be refused for its owner, tier or the rest; and it writes no line where the load writes
-// LegacyTypeTagMessage. storeSource is not "": a typed secret's Source holds it after its type, and
-// Secret.Type reads none from a Source with no store source. `envoy-broker profiles check` reads a
-// store's tags through it, so a source it holds a profile to (ProxyFaults) is the Secret the load
-// would hold it to.
-func (p Profiles) SecretOfTags(storeSource string, tags map[string]string) (Secret, string, string) {
-	s := Secret{Source: storeSource}
+// nameKindFault is the kind rule of the stored secret s, whose proxy tags proxyTags has read: the
+// reason and detail it is refused for where the first label of its dotted name is not the kind its
+// proxy tag names (ReasonNameKindMismatch), and "" for a secret the rule serves, which is one
+// behind no kind, one of an uppercase name, or a dotted name whose first label is its kind.
+// proxyTags holds a secret behind a kind to it, so the load (Loader.secret) and SecretOfTags, which
+// both read the tags through it, refuse a secret for it alike, and `envoy-broker profiles check`
+// refuses one for it as the load does.
+func nameKindFault(s Secret) (reason, detail string) {
+	label, mismatch := kindMismatch(s.Name, s.Proxy)
+	if !mismatch {
+		return "", ""
+	}
+	return ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and the %s tag names %s", label, TagProxy, s.Proxy)
+}
+
+// SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
+// and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
+// policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
+// readers, in the load's order: its name against the access words' shape (wordNameFault); its
+// owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
+// namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
+// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
+// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
+// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
+// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
+// answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
+// which the load refuses for it and this does not report, takes no namespace rule; and it writes
+// no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
+// owner of no other form is read as a service, which is no person. storeSource is not "": a typed
+// secret's Source holds it after its type, and Secret.Type reads none from a Source with no store
+// source. `envoy-broker profiles check` reads a store's names and tags through it, so a source it
+// holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold it to.
+func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
+	if fault := wordNameFault(name); fault.Reason != "" {
+		return Secret{}, fault.Reason, fault.Detail
+	}
+	s := Secret{Name: name, Source: storeSource}
+	if owner, tagged := tags[TagOwner]; tagged {
+		s.Owner, s.ownership = owner, ownershipOf(owner)
+		if reason, detail := namespaceFault(name, s.Owner, s.ownership, p.namespaces); reason != "" {
+			return Secret{}, reason, detail
+		}
+	}
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
@@ -696,54 +869,75 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 	return ""
 }
 
-// storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
-// proxy and proxy-narrowed, answering the reason it is refused when it is.
-func (l Loader) storedSecret(ctx context.Context, slug string, ls secrets.Listing) (Secret, string, error) {
-	if !slugPattern.MatchString(slug) {
-		return Secret{}, ReasonNameMalformed, nil
+// ownershipOf is the kind of owner the owner tag owner names: shared, a group (ValidGroupOwner), a
+// person (ValidPersonOwner), and else a service. The load registers its services
+// (Configuration.RegisteredServices) and refuses an owner of no form that none of them is
+// (ReasonOwnerTagMalformed), so the one it leaves a service is a registered one; SecretOfTags
+// lists none, so for the check an owner of no other form is a service, which is no person.
+func ownershipOf(owner string) ownerKind {
+	switch {
+	case owner == OwnerShared:
+		return ownerShared
+	case ValidGroupOwner(owner):
+		return ownerGroup
+	case ValidPersonOwner(owner):
+		return ownerPerson
 	}
-	s := Secret{Name: SlugToName(slug), Source: ls.Source}
+	return ownerService
+}
+
+// storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
+// proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
+// refusal of the word-name or namespace rule. Its name is the one its slug gives back
+// (SlugToName), of either form; a slug that gives back none, and an uppercase name in a deployment
+// whose uppercase names are off (Configuration.UppercaseNamesOff), is ReasonNameMalformed; a
+// dotted name of a GitHub access word's shape (wordNameFault) is ReasonNameIsAccessWord, whatever
+// else the store holds. Its owner is then held to its name's namespace (namespaceFault), before
+// any other tag, since which owner may hold a name is the name's own rule.
+func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
+	name, named := NameOfSlug(slug)
+	if !named || l.Configuration.UppercaseNamesOff && !isDotted(name) {
+		return Secret{}, ReasonNameMalformed, "", nil
+	}
+	if fault := wordNameFault(name); fault.Reason != "" {
+		return Secret{}, fault.Reason, fault.Detail, nil
+	}
+	s := Secret{Name: name, Source: ls.Source}
 	var ok bool
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
-		return Secret{}, ReasonOwnerTagMissing, nil
+		return Secret{}, ReasonOwnerTagMissing, "", nil
 	}
-	switch {
-	case s.Owner == OwnerShared:
-		s.ownership = ownerShared
-	case ValidGroupOwner(s.Owner):
-		s.ownership = ownerGroup
-	case ValidPersonOwner(s.Owner):
-		s.ownership = ownerPerson
-	case slices.Contains(l.Services, s.Owner):
-		s.ownership = ownerService
-	default:
-		return Secret{}, ReasonOwnerTagMalformed, nil
+	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Configuration.RegisteredServices, s.Owner) {
+		return Secret{}, ReasonOwnerTagMalformed, "", nil
+	}
+	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
+		return Secret{}, reason, detail, nil
 	}
 	if s.Tier, ok = ls.Tags[TagTier]; !ok {
-		return Secret{}, ReasonTierTagMissing, nil
+		return Secret{}, ReasonTierTagMissing, "", nil
 	}
 	if s.Tier != TierAgent && s.Tier != TierHuman {
-		return Secret{}, ReasonTierTagMalformed, nil
+		return Secret{}, ReasonTierTagMalformed, "", nil
 	}
 	if s.ownership == ownerService && s.Tier == TierHuman {
-		return Secret{}, ReasonServiceOwnerHumanTier, nil
+		return Secret{}, ReasonServiceOwnerHumanTier, "", nil
 	}
 	onKey, err := ls.OnKey(ctx)
 	if err != nil {
-		return Secret{}, "", err
+		return Secret{}, "", "", err
 	}
 	if !onKey {
-		return Secret{}, ReasonNotOnAgentSecretsKey, nil
+		return Secret{}, ReasonNotOnAgentSecretsKey, "", nil
 	}
 	secretType, reason := grantAndType(&s, ls.Tags, func() string { return listingType(ls) })
 	if reason != "" {
-		return Secret{}, reason, nil
+		return Secret{}, reason, "", nil
 	}
 	if secretType != "" {
 		if s.GitHubOwners, err = GitHubOwnersFor(secretType, ls.Tags[TagGitHubOwners]); errors.Is(err, ErrGitHubOwnersMissing) {
-			return Secret{}, ReasonGitHubOwnersMissing, nil
+			return Secret{}, ReasonGitHubOwnersMissing, "", nil
 		} else if err != nil {
-			return Secret{}, ReasonGitHubOwnersMalformed, nil
+			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
 		}
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
@@ -757,25 +951,25 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secrets.Listin
 	// only guards is no list.
 	if raw, tagged := ls.Tags[TagRequesters]; tagged {
 		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
-			if s.Requesters, err = ParseRequesters(rest, l.Services); err != nil {
-				return Secret{}, ReasonRequestersMalformed, nil
+			if s.Requesters, err = ParseRequesters(rest, l.Configuration.RegisteredServices); err != nil {
+				return Secret{}, ReasonRequestersMalformed, "", nil
 			}
 		}
 	}
 	if raw, tagged := ls.Tags[TagAdmin]; tagged {
 		if raw != AdminTrue {
-			return Secret{}, ReasonAdminMalformed, nil
+			return Secret{}, ReasonAdminMalformed, "", nil
 		}
 		s.Admin = true
 	}
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {
-			return Secret{}, ReasonScopesMalformed, nil
+			return Secret{}, ReasonScopesMalformed, "", nil
 		}
 	}
 	if raw, tagged := ls.Tags[TagJudge]; tagged {
 		if s.Judge, err = ParseJudge(raw); err != nil {
-			return Secret{}, ReasonJudgeOutOfRange, nil
+			return Secret{}, ReasonJudgeOutOfRange, "", nil
 		}
 	}
 	s.Guidance = ls.Tags[TagGuidance]
@@ -788,36 +982,73 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secrets.Listin
 		Admin:        s.Admin,
 		MaxGrant:     s.MaxGrant,
 		Guidance:     s.Guidance,
-		BoundAccount: l.ServiceAccounts[s.Name],
+		BoundAccount: l.Configuration.ServiceAccounts[s.Name],
 	}); reason != "" {
-		return Secret{}, reason, nil
+		return Secret{}, reason, "", nil
 	}
 	// Read after the rules that weigh the other tags: no rule of TagRules reads the project.
 	// A misspelled key, and then a malformed tag, is the tag's own fault, refused before whether
 	// the broker could check it.
 	if misspelledProjectKey(ls.Tags) {
-		return Secret{}, ReasonProjectTagMisspelled, nil
+		return Secret{}, ReasonProjectTagMisspelled, "", nil
 	}
 	if raw, tagged := ls.Tags[TagProject]; tagged {
 		if s.Project, err = ParseProject(raw); err != nil {
-			return Secret{}, ReasonProjectMalformed, nil
+			return Secret{}, ReasonProjectMalformed, "", nil
 		}
-		if !l.ProjectChecks {
-			return Secret{}, ReasonProjectUnchecked, nil
+		if !l.Configuration.ProjectChecks {
+			return Secret{}, ReasonProjectUnchecked, "", nil
 		}
 	}
 	// The same place, for the same reason: no rule of TagRules reads it, and a value the broker
 	// cannot read names no limit it could apply.
 	if raw, tagged := ls.Tags[TagProjectChannels]; tagged {
 		if raw != ProjectChannelsSlack {
-			return Secret{}, ReasonProjectChannelsMalformed, nil
+			return Secret{}, ReasonProjectChannelsMalformed, "", nil
 		}
 		s.ProjectChannels = raw
 	}
 	// Read as written: only a profile's claim on this secret's name reads it (supersededBy), and a
 	// value that is no profile's source matches none, so the name stays the stored secret's.
 	s.SupersededBy = ls.Tags[TagSupersededBy]
-	return s, "", nil
+	return s, "", "", nil
+}
+
+// namespaceFault is the namespace rule of the secret of name owned by owner, of the kind
+// ownership, under declared, the namespaces the profiles file declares (Profiles.Namespaces),
+// sorted: the reason and detail it is refused for, and "" for a secret the rule serves. It holds a
+// stored secret (Loader.storedSecret) and a profile, whose owner is its source's (Profiles.serve),
+// alike. Its rules, in their order:
+//
+//   - an uppercase name has no namespace, and takes no rule;
+//   - a dotted name's namespace is its second label (Dotted.Namespace), and a namespace the file
+//     declares takes any owner, the one infrastructure code gives it;
+//   - a namespace the file does not declare is a person's, the local part of the owner's email,
+//     so an owner that is no person, shared, a service or a group, is ReasonNamespaceUndeclared.
+//     It is weighed first, since the loader cannot tell a person's namespace from one the file
+//     left out: github.bob owned by shared is refused as slack.spend is;
+//   - a person whose email's local part is not the namespace is ReasonNamespaceOwnerMismatch. A
+//     person whose local part is no label, such as first.last@example.com, owns no namespace,
+//     since every namespace is a label.
+func namespaceFault(name, owner string, ownership ownerKind, declared []string) (reason, detail string) {
+	dotted, err := ParseDotted(name)
+	if err != nil {
+		// The one other form a name the policy serves takes is the uppercase one, which has no
+		// namespace.
+		return "", ""
+	}
+	namespace := dotted.Namespace
+	if _, held := slices.BinarySearch(declared, namespace); held {
+		return "", ""
+	}
+	const personal = "the namespace %s is not one the profiles file declares, so it is "
+	if ownership != ownerPerson {
+		return ReasonNamespaceUndeclared, fmt.Sprintf(personal+"a person's, and its owner %s is no person", namespace, owner)
+	}
+	if local, _, _ := strings.Cut(owner, "@"); local != namespace {
+		return ReasonNamespaceOwnerMismatch, fmt.Sprintf(personal+"the namespace of the person whose email's local part is %s, and its owner is %s", namespace, namespace, owner)
+	}
+	return "", ""
 }
 
 // misspelledProjectKey reports whether tags hold a key that is not TagProject or

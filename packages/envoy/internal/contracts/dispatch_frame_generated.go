@@ -181,6 +181,32 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -201,6 +227,32 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -234,6 +286,14 @@ const dispatchFrameSchemaJSON = `{
                 "deleted_at": {
                   "type": "string"
                 },
+                "quote": {
+                  "type": "string"
+                },
+                "occurrence": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
                 "deleted_by": {
                   "type": "object",
                   "properties": {
@@ -248,6 +308,9 @@ const dispatchFrameSchemaJSON = `{
                       "properties": {
                         "session": {
                           "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean"
                         },
                         "token_id": {
                           "type": "string"
@@ -296,6 +359,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -517,6 +583,32 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -547,6 +639,32 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -724,6 +842,14 @@ const dispatchFrameSchemaJSON = `{
                 "deleted_at": {
                   "type": "string"
                 },
+                "quote": {
+                  "type": "string"
+                },
+                "occurrence": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
                 "deleted_by": {
                   "type": "object",
                   "properties": {
@@ -738,6 +864,9 @@ const dispatchFrameSchemaJSON = `{
                       "properties": {
                         "session": {
                           "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean"
                         },
                         "token_id": {
                           "type": "string"
@@ -786,6 +915,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

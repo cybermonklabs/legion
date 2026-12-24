@@ -10,20 +10,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noticeSummary is the one-line message a notice is published with, "<kind> on <issue>": the
-// summary the listener shows and echoes back in a role-lane exception, which parseNoticeSummary
-// reads.
 func noticeSummary(kind record.NoticeKind, issue string) string {
 	return string(kind) + noticeSummarySeparator + issue
 }
 
-// parseNoticeSummary is the kind and issue noticeSummary wrote into summary, and whether it did.
 func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 	kind, issue, found := strings.Cut(summary, noticeSummarySeparator)
 	return record.NoticeKind(kind), issue, found && kind != "" && issue != ""
@@ -31,71 +29,131 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
-// errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
-// can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (wakeForDelivery's turn, parkedWait).
+const noticeOrigin = "daemon"
+
+type markedNotice struct {
+	record.Notice
+	Origin string             `json:"origin"`
+	Class  record.NoticeClass `json:"class"`
+	Key    string             `json:"key"`
+}
+
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
-// errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
-// not recorded, has no tree or no recorded root, or its keys make no claim token. readNoticeRoute
-// decides it, once, when it reads the tree. Retrying cannot change the record and the outbox has
-// no dead-letter path, so the row finishes undelivered with one log line.
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
-// errNoticeRowGone is a notice row deleted while the runner held its lease: a catch-up a newer
-// ready dropped (record.Store.DropCatchUps).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
-// noticeRoute is what routes a notice of a tree: the tree's project token, its root, and every
-// issue of the tree whose key makes a claim token, by key. An issue whose key makes no claim token
-// owns nothing, so it is left out: a walk that meets it ends at the root, and an earlier notice of
-// it holds nothing back.
+type changesSuperseded struct{ approved int }
+
+func (s changesSuperseded) Error() string {
+	return fmt.Sprintf("the person approved version %d of the document after the changes request", s.approved)
+}
+
+func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
+	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if !leased {
+		return errNoticeRowGone
+	}
+	request, asks := record.ChangesRequest(payload)
+	if !asks {
+		return nil
+	}
+	gates, err := r.records.GatesOf(ctx, tx, row.Issue)
+	if err != nil {
+		return err
+	}
+	if superseded := workflow.NoticeSuperseded(gates, r.gatedSteps, row.Issue, request, record.DecisionDesignChangesRequested); superseded != nil {
+		return changesSuperseded{approved: superseded.By.Version}
+	}
+	return nil
+}
+
 type noticeRoute struct {
 	project string
 	root    record.Issue
 	issues  map[string]record.Issue
 }
 
-// treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
-// notices written before the row, oldest first. The owner walk, the fence, and the linger check
-// all see this one state, so a reparent committing meanwhile cannot show them half of itself.
 type treeSnapshot struct {
 	noticeRoute
-	earlier []record.OutboxRow
+	earlier   []record.OutboxRow
+	phaseRead *closeWaitRead
 }
 
-// readNoticeTree reads row's tree in one repeatable-read transaction: that the row is still in the
-// outbox under its lease, row's issue and the tree's route (readNoticeRoute), then the fence. A row
-// deleted under its lease is errNoticeRowGone, and a notice it cannot route is errNoticeUnroutable.
-func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow) (record.Issue, treeSnapshot, error) {
+func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
+	switch kind {
+	case record.CloseWaitStandingNotice:
+		return issue.Phase == phase.Verifying, true
+	case record.CloseWaitNoResultNotice:
+		return record.InWorkflow(issue), true
+	}
+	return false, false
+}
+
+type closeWaitRead struct {
+	holds  bool
+	phase  phase.Phase
+	status string
+	at     time.Time
+}
+
+func (c closeWaitRead) fields() []any {
+	return []any{"phase", c.phase, "status", c.status, "phase_read_at", c.at}
+}
+
+type recomposedCatchUp struct {
+	tree     record.CatchUpTree
+	reason   string
+	decided  string
+	withheld bool
+}
+
+func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
+	var recomposed *recomposedCatchUp
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-		if err != nil {
+		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
-		if !leased {
-			return errNoticeRowGone
-		}
+		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID)
-		return err
+		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
+			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
+		}
+		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
+			return err
+		}
+		if payload.CatchUp == nil || row.FirstPublish != nil {
+			return nil
+		}
+		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		if err != nil {
+			return err
+		}
+		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
+			decided: payload.CatchUp.Decided}
+		if kept := payload.CatchUp.Kept; kept != nil {
+			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
+			if err != nil {
+				return err
+			}
+			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, *kept)
+			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, kept.KeptApproval)
+		}
+		return nil
 	}); err != nil {
-		return record.Issue{}, treeSnapshot{}, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
+		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
-	return issue, tree, nil
+	return issue, tree, recomposed, nil
 }
 
-// readNoticeRoute reads in tx the tree of the issue key names, and returns the issue as the tree's
-// own issue set holds it with the tree's route. routes holds the routes already read by tree root
-// and keeps the ones read here, so a caller routing several notices in one transaction reads each
-// tree once. A notice is unroutable when its issue is not recorded, has no
-// tree or no recorded root, or its keys make no claim token.
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
 	if !claim.IsIssueKey(key) {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
@@ -130,23 +188,6 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	return route.issues[key], route, nil
 }
 
-// earlierNoticeFor is the oldest of tree's earlier notices that goes to architect as the claims
-// run now — its id, the moment it is due, and whether it is a catch-up the wake pacing still
-// holds in its queue — or 0, the zero moment and false when there is none. Each earlier notice's
-// architect is resolved again rather than recorded when it was held, since a sub-architect can
-// start or end while it waits, and by the rule its own publish follows (noticeArchitect). An
-// earlier row whose architect cannot be resolved is no architect's, so it holds back no later
-// notice; it finishes on its own attempt (notice).
-//
-// The moment is what the row behind it waits for: an earlier row the wake pacing holds is due
-// minutes out — at the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or, for
-// a row waiting out its architect's parked launch, at that launch's turn or parkedWakeBound on,
-// whichever comes first (parkedWait) — and the row behind it runs once, then (deliverNotice's
-// wait.Until), rather than climbing its backoff to it. So a park that ends before its turn holds
-// the row behind it for at most the bound as well. A catch-up the pacing still holds in its
-// queue is due at no moment until the pacer lets its place out (record.CatchUpIsHeld): held is
-// true for it and the moment is the zero time, and the row behind it waits for the pacer's
-// estimate of that place instead (deliverNotice).
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
 		payload, err := record.DecodeOutboxPayload(other)
@@ -171,96 +212,105 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-// noticeArchitect is the architect claim notice, of issue in tree, goes to. A catch-up goes to the
-// architect of its own issue and to no other: it states what that architect owns
-// (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked up to
-// the architect above it while the child's own architect was stopped would be read there as that
-// architect's own state. It waits for its architect, and finishes undelivered once that claim
-// will not hold its role again or, for a child's catch-up, once the child is out of the workflow
-// by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
-// suspended rather than ended. A root's catch-up gets no such check: besides the endings every
-// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. Every other notice
-// goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
-// parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
-// publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
-// all ask this, so each finds a notice the same architect. project is the tree's claim project
-// token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.CatchUp != nil {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
 
-// holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
-// release suspended it), and that decision is not stopping its process for good
-// (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads it,
-// so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
-// notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
-// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
-// catch-up waits for the architect of its own issue (noticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }
 
-// claimEnded is whether a claim in state will not hold its role again: this daemon does not
-// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
-// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
-// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
-// not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
-// it (`legion claims resume`), and the controller's any suspension but the operator's
-// (supervise.Claim.HeldAgainst) — and so does the workflow's
-// next start of its role for a claim the workflow suspended, which for a child's own architect is
-// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
-func claimEnded(state supervise.ClaimState) bool {
-	return state == "" || state == supervise.StateFailed || state == supervise.StateRetired
-}
-
-// supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
-// "", when it does not supervise it. It is the machine's View, which never waits on a decision in
-// flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
-	machine, ok := r.supervisor.Machine(token)
+	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
 	}
 	return machine.View()
 }
 
-// claimState is the state of token's claim, or "" when this daemon does not supervise it.
+func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.ClaimView, error) {
+	if r.supervisor == nil {
+		return supervise.ClaimView{}, nil
+	}
+	if machine, ok := r.supervisor.supervisedMachine(token); ok {
+		return machine.View(), nil
+	}
+	if r.supervisor.store == nil {
+		return supervise.ClaimView{}, nil
+	}
+	var c supervise.Claim
+	var found bool
+	var err error
+	if tx == nil {
+		c, found, err = r.supervisor.store.ClaimOfProject(ctx, r.project, token)
+	} else {
+		c, found, err = r.supervisor.store.ClaimOfProjectTx(ctx, tx, r.project, token)
+	}
+	if err != nil {
+		return supervise.ClaimView{}, fmt.Errorf("read held claim %s: %w", token, err)
+	}
+	if !found {
+		return supervise.ClaimView{}, nil
+	}
+	return supervise.ClaimView{Claim: c}, nil
+}
+
 func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
-// holdsItsRole is holdsRole for token's claim: the outbox's runs for the owner walk
-// (record.OwningArchitect).
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
-// architectEnded says why nobody will hold the role of the owning architect, in state, for a
-// notice of tree, or "" when its claim can hold the role again: a lingering tree's architects are
-// suspended, and a closed tree's retired, until re-admission, which starts each with the tree's
-// record rather than the notices of its close.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
 		return "its tree lingers or has closed"
 	}
-	if claimEnded(state) {
+	if record.ClaimEnded(state) {
 		return "its claim has failed, retired, or is not supervised"
 	}
 	return ""
 }
 
-// stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its finished tree: the tree lingers or has closed (lingers), and the claim holds its role no
-// longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
-// Nothing more is sent to such an architect, not even through the Envoy registration its stopped
-// session left behind: re-admission starts it with the tree's record rather than the notices of its
-// close.
+func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
+	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
+		return false, nil
+	}
+	for _, issue := range tree.issues {
+		owner, err := claim.NewToken(tree.project, issue.Key, claim.RoleArchitect)
+		if err != nil || owner != token {
+			continue
+		}
+		var coming bool
+		err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			run, err := r.records.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
+			if err != nil {
+				return err
+			}
+			run.Claim = nil
+			_, coming = workflow.ArchitectStartPending(issue, 0, run)
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return coming || (state == "" && r.claimState(token) != ""), nil
+	}
+	return false, nil
+}
+
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && !holdsRole(held)
 }

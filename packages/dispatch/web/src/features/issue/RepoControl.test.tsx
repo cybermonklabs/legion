@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import {
@@ -9,10 +11,18 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
+import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -24,6 +34,7 @@ const issue: Issue = {
   closed_at: null,
   created_at: "2026-10-01T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -31,11 +42,14 @@ const issue: Issue = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   project: "CORE",
   rank: "U",
   repo: null,
@@ -50,6 +64,7 @@ const summary: IssueSummary = {
   advances_revision: 0,
   assignee: null,
   blocked_by: [],
+  needs: [],
   claim: null,
   components: issue.components,
   key: issue.key,
@@ -59,10 +74,13 @@ const summary: IssueSummary = {
   parent: null,
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   rank: "U",
   repo: null,
   resolved_repo: "acme/widgets",
+  due_date: null,
   route: null,
   route_holder: null,
   route_status: null,
@@ -75,7 +93,6 @@ const summary: IssueSummary = {
   created_at: issue.created_at,
 };
 
-/** CORE's default repository is acme/widgets, and OTHER's is other/thing. */
 const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
@@ -97,8 +114,6 @@ const projects: Project[] = [
   },
 ];
 
-/** The projects with CORE holding no default repository: a project with none carries no
- *  `default_repo`. */
 const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
   project.key === "CORE" ? project : { ...project, default_repo }
 );
@@ -106,8 +121,6 @@ const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
 const detailKey = ["issue", issue.key] as const;
 const listKey = ["issues", "project", issue.project] as const;
 
-/** The control as the issue page draws it: with the repository its host reads from the cache,
- *  each commit of it recorded with that repository. */
 function CachedControl({ commits }: { commits: Commits<string | null> }): ReactNode {
   const cached = useQuery<IssueDetails>({
     queryKey: detailKey,
@@ -131,9 +144,13 @@ function CachedControl({ commits }: { commits: Commits<string | null> }): ReactN
 
 function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
-  listed: Project[] = projects
+  listed: Project[] = projects,
+  { failFirstRead = false }: { failFirstRead?: boolean } = {}
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
+  if (failFirstRead) {
+    listProjects.mockRejectedValueOnce(new Error("the network dropped the read"));
+  }
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -158,11 +175,13 @@ function renderControl(
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },
   ]);
   const user = userEvent.setup();
-  // What the box holds, the repository its placeholder names, and its description.
   const commits = recordCommits<string | null>(() => {
-    const drawn = box();
-    const description = document.getElementById(drawn.getAttribute("aria-describedby") ?? "");
-    return `${drawn.value} | ${drawn.placeholder} | ${description?.textContent}`;
+    const drawn = trigger();
+    const title = drawn.querySelector(".truncate")?.getAttribute("title");
+    const spoken = document.getElementById(
+      drawn.getAttribute("aria-describedby") ?? ""
+    )?.textContent;
+    return `${title} | ${drawn.querySelector(badge)?.textContent} | ${spoken}`;
   });
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -181,39 +200,38 @@ function renderControl(
   };
 }
 
-function box(): HTMLInputElement {
-  return screen.getByLabelText("Repository of CORE-1") as HTMLInputElement;
+const REPOSITORY = "Repository of CORE-1";
+
+function trigger(): HTMLButtonElement {
+  return screen.getByRole("button", { name: pickNamed(REPOSITORY) }) as HTMLButtonElement;
 }
 
-/** What the box suggests: its `<datalist>`, which no role query reaches. */
-function suggestions(): string[] {
-  const list = document.getElementById(box().getAttribute("list") ?? "");
-  return Array.from(list?.querySelectorAll("option") ?? []).map((option) => option.value);
+const badge = "span.font-mono";
+
+function searchBox(): HTMLInputElement {
+  return screen.getByRole("combobox", { name: "Search repositories" }) as HTMLInputElement;
 }
 
-/** Puts `repo` in the box and leaves it, which is what writes it; `""` empties the box. */
-async function write(user: UserEvent, repo: string): Promise<void> {
-  await user.clear(box());
-  if (repo !== "") {
-    await user.click(box());
-    await user.paste(repo);
-  }
-  await user.tab();
+async function chooseTyped(user: UserEvent, repo: string): Promise<void> {
+  await user.clear(searchBox());
+  await user.click(searchBox());
+  await user.paste(repo);
+  await user.click(screen.getByRole("option", { name: `Use "${repo}"` }));
 }
 
-// The suggestion comes from the project list, the read the sidebar and the issue header share:
-// the control reads no route of its own.
-test("RepoControl suggests the project's default repository, shows the resolved one, and patches repo", async () => {
-  // The one read is the project list, which `renderControl` answers at the api client, and the
-  // write is answered by `answerIssuePatches`, so a request that reaches the network is one the
-  // control should not make.
+async function giveTyped(user: UserEvent, repo: string): Promise<void> {
+  await openList(user, REPOSITORY);
+  await chooseTyped(user, repo);
+}
+
+test("RepoControl lists the project's default repository, shows the resolved one, and patches repo", async () => {
   const network = spyOn(globalThis, "fetch").mockRejectedValue(
     new Error("RepoControl sent a request")
   );
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
-    repo: "acme/gadgets",
-    resolved_repo: "acme/gadgets",
+    repo: "acme/widgets",
+    resolved_repo: "acme/widgets",
     last_seq: 2,
   });
   const { listProjects, queryClient, unmount, user } = renderControl({
@@ -221,22 +239,27 @@ test("RepoControl suggests the project's default repository, shows the resolved 
     resolvedRepo: "acme/widgets",
   });
   try {
-    // The box holds the issue's own repository, which it has none of, so the one it resolves to
-    // is its placeholder.
-    expect(box().value).toBe("");
-    expect(box().placeholder).toBe("acme/widgets");
-    // CORE's default alone; OTHER's is absent.
-    await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
+    expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
+    expect(listProjects).not.toHaveBeenCalled();
+    // A focus with no press before it: user-event has no form for a bare focus.
+    fireEvent.focus(trigger());
+    await waitFor(() => expect(listProjects).toHaveBeenCalled());
+    const list = await openList(user, REPOSITORY);
+    await waitFor(() => expect(rows(list)).toEqual(["✓Inherit", "acme/widgets"]));
     expect(listProjects).toHaveBeenCalledTimes(1);
-    await write(user, "acme/gadgets");
+    await user.click(within(list).getByRole("option", { name: "acme/widgets" }));
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/widgets" }, keyedAttempt)
     );
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
-    expect(box().value).toBe("acme/gadgets");
-    expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.repo).toBe("acme/gadgets");
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
+    expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
+    expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.repo).toBe("acme/widgets");
     expect(network).not.toHaveBeenCalled();
   } finally {
     unmount();
@@ -245,34 +268,42 @@ test("RepoControl suggests the project's default repository, shows the resolved 
   }
 });
 
-// Any `owner/name` is a repository the server takes, so the box is not held to the project's
-// default: what the reader types is what is written.
 test("RepoControl writes an owner/name that is not the project's default", async () => {
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    repo: "zed/elsewhere",
-    resolved_repo: "zed/elsewhere",
-  });
+  const patchIssue = answerIssuePatches()
+    .mockResolvedValueOnce({ ...issue, repo: "other/thing", resolved_repo: "other/thing" })
+    .mockResolvedValueOnce({ ...issue, repo: "zed/elsewhere", resolved_repo: "zed/elsewhere" });
   const { queryClient, unmount, user } = renderControl({
     repo: null,
     resolvedRepo: "acme/widgets",
   });
   try {
-    await write(user, "zed/elsewhere");
+    const list = await openList(user, REPOSITORY);
+    await waitFor(() => expect(rows(list)).toEqual(["✓Inherit", "acme/widgets"]));
+    await chooseTyped(user, "other/thing");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "other/thing" }, keyedAttempt)
+    );
+    await waitFor(() => expect(trigger()).toHaveAccessibleName(`${REPOSITORY} other/thing`));
+    await giveTyped(user, "zed/elsewhere");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
     );
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("zed/elsewhere")
     );
-    expect(box().value).toBe("zed/elsewhere");
+    expect(screen.getByText("zed/elsewhere", { selector: badge })).toBeTruthy();
+    expect(rows(await openList(user, REPOSITORY))).toEqual([
+      "Inherit",
+      "acme/widgets",
+      "✓zed/elsewhere",
+    ]);
   } finally {
     unmount();
     patchIssue.mockRestore();
   }
 });
 
-test("RepoControl sends null for the clear control", async () => {
+test("RepoControl sends null for Inherit", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
     repo: null,
@@ -280,47 +311,53 @@ test("RepoControl sends null for the clear control", async () => {
   });
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
-    // The issue's own repository is in the box before the project list has loaded.
-    expect(box().value).toBe("acme/gadgets");
-    await user.click(screen.getByRole("button", { name: "Clear the repository of CORE-1" }));
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/gadgets`);
+    await pick(user, REPOSITORY, "Inherit");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
-    // Cleared, the issue inherits again: the box is empty, its placeholder names what it
-    // resolves to, and there is nothing left to clear.
-    await waitFor(() => expect(box().placeholder).toBe("acme/widgets"));
-    expect(box().value).toBe("");
-    expect(
-      screen.queryByRole("button", { name: "Clear the repository of CORE-1" })
-    ).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
   } finally {
     unmount();
     patchIssue.mockRestore();
   }
 });
 
-// An emptied box is the same clearing: there is no repository in a blank box to write.
-test("RepoControl sends null for an emptied box", async () => {
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    repo: null,
-    resolved_repo: "acme/widgets",
-  });
-  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+test("Clear × hands the focus on at its press", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(answer.promise);
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl
+      issueKey="CORE-1"
+      project="CORE"
+      repo="acme/gadgets"
+      resolvedRepo="acme/gadgets"
+    />,
+    "inside"
+  );
+  const stopFixup = emulateChromiumFocusFixup();
   try {
-    await write(user, "");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
-    );
+    const clear = screen.getByRole("button", { name: "Clear the repository of CORE-1" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByLabelText(REPOSITORY));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt));
   } finally {
-    unmount();
-    patchIssue.mockRestore();
+    await act(async () => answer.resolve(issue));
+    stopFixup();
+    undraw(view);
+    listProjects.mockRestore();
+    patch.mockRestore();
   }
 });
 
-// The box writes what was typed when it is left, so a press on the clear control must not take
-// focus from it: the press would write the typed repository, which the reader is throwing away,
-// and the click after it would write the clear. One action is one write.
 test("RepoControl sends the clear alone when a repository was typed first", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -329,17 +366,20 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
   });
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
-    await user.clear(box());
-    await user.click(box());
+    const list = await openList(user, REPOSITORY);
+    await user.click(searchBox());
     await user.paste("zed/other");
-    expect(box().value).toBe("zed/other");
-    await user.click(screen.getByRole("button", { name: "Clear the repository of CORE-1" }));
+    expect(within(list).getByRole("option", { name: 'Use "zed/other"' })).toBeTruthy();
+    await user.clear(searchBox());
+    expect(within(list).queryByRole("option", { name: /^Use / })).not.toBeInTheDocument();
+    await user.click(within(list).getByRole("option", { name: "Inherit" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
-    // Cleared, the box is empty and inherits, with what was typed gone from it.
-    await waitFor(() => expect(box().placeholder).toBe("acme/widgets"));
-    expect(box().value).toBe("");
+    await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
     expect(patchIssue.mock.calls.map(([, patch]) => patch)).toEqual([{ repo: null }]);
   } finally {
     unmount();
@@ -347,56 +387,114 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
   }
 });
 
-// A browser compiles the box's `pattern` as `^(?:…)$` with the `v` flag, and under that flag a
-// bare hyphen in a character class is a syntax error, which makes the browser ignore the
-// attribute and log the error. So the attribute is compiled here as a browser compiles it, and
-// held to the names the box's own check takes and refuses.
-test("RepoControl's pattern compiles as a browser compiles it", () => {
-  const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+test("RepoControl's pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/widgets" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
   try {
-    const compiled = new RegExp(`^(?:${box().getAttribute("pattern") ?? ""})$`, "v");
-    // Names GitHub holds, which the pattern must take, and names it could hold no repository at,
-    // which the pattern must refuse: each list keeps the names the pattern got wrong.
-    const held = [
-      "acme/widgets",
-      "Sjawhar/.knives-ledger",
-      "mona-cat_octo/hello--world",
-      "artofcode-/x",
-    ];
-    const notHeld = [
-      "acme gadgets",
-      "x/..",
-      "x/.",
-      "-bad/x",
-      "own%er/x",
-      `owner/${"a".repeat(101)}`,
-    ];
-    expect(held.filter((name) => !compiled.test(name))).toEqual([]);
-    expect(notHeld.filter((name) => compiled.test(name))).toEqual([]);
+    const box = screen.getByLabelText(REPOSITORY);
+    const compiled = new RegExp(`^(?:${box.getAttribute("pattern") ?? ""})$`, "v");
+    expect(
+      GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
+    ).toEqual(serverTakes);
   } finally {
-    unmount();
+    view.unmount();
+    listProjects.mockRestore();
   }
 });
 
-// A typo belongs at the box, not in a 400 a round trip later: the control reads `owner/name`
-// itself, writes nothing, and keeps what was typed for the reader to correct.
+test.each(rowsAsTyped)(
+  "inside NoTooltips the repository box reads $value by the server's rule",
+  async (row) => {
+    const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
+    const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
+    const patchIssue = answerIssuePatches().mockResolvedValue({
+      ...issue,
+      repo: stored,
+      resolved_repo: stored ?? "acme/widgets",
+    });
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const user = userEvent.setup();
+    const own = row.repository === "clear" ? "acme/gadgets" : null;
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NoTooltips>
+          <RepoControl
+            issueKey="CORE-1"
+            project="CORE"
+            repo={own}
+            resolvedRepo={own ?? "acme/widgets"}
+          />
+        </NoTooltips>
+      </QueryClientProvider>
+    );
+    try {
+      const box = screen.getByLabelText(REPOSITORY) as HTMLInputElement;
+      if (row.repository === "clear") {
+        await user.clear(box);
+        await user.keyboard("{Enter}");
+        await waitFor(() =>
+          expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+        return;
+      }
+      await user.click(box);
+      await user.paste(row.value);
+      await user.keyboard("{Enter}");
+      if (row.repository === null) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
+        expect(box.value).toBe(row.value);
+        expect(box).toHaveAttribute("aria-invalid", "true");
+        expect(patchIssue).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: row.typed }, keyedAttempt)
+      );
+      expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      listProjects.mockRestore();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 test("RepoControl refuses a value that is not owner/name without writing it", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
   try {
-    await write(user, "acme gadgets");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Write the repository as owner/name."
-    );
+    const list = await openList(user, REPOSITORY);
+    const panel = list.parentElement as HTMLElement;
+    await chooseTyped(user, "acme gadgets");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
     expect(patchIssue).not.toHaveBeenCalled();
-    expect(box().value).toBe("acme gadgets");
-    expect(box()).toHaveAttribute("aria-invalid", "true");
-    // Corrected, it takes the refusal off and writes.
-    patchIssue.mockResolvedValue({ ...issue, repo: "acme/gadgets", resolved_repo: "acme/gadgets" });
-    await write(user, "acme/gadgets");
+    expect(searchBox().value).toBe("acme gadgets");
+    expect(searchBox()).toHaveAttribute("aria-invalid", "true");
+    expect(searchBox()).toHaveFocus();
+    await user.clear(searchBox());
+    expect(within(panel).queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(searchBox()).not.toHaveAttribute("aria-invalid");
+    patchIssue.mockResolvedValue({ ...issue, repo: "zed/gadgets", resolved_repo: "zed/gadgets" });
+    await chooseTyped(user, "zed/gadgets");
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/gadgets" }, keyedAttempt)
     );
+    expect(screen.queryByRole("listbox", { name: `${REPOSITORY} options` })).toBeNull();
+    expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -404,107 +502,92 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
   }
 });
 
-/** The line `refusal` stands in, and whether it is an item of its own there, apart from the box. */
-function lineOf(refusal: HTMLElement) {
-  let line = box().parentElement;
-  while (line !== null && !line.contains(refusal)) line = line.parentElement;
-  if (line === null) throw new Error("expected the box and the refusal on one line");
-  const item = (node: Element) => {
-    let at: Element = node;
-    while (at.parentElement !== line && at.parentElement !== null) at = at.parentElement;
-    return at;
-  };
-  return { line, ownItem: item(refusal) !== item(box()), placeFills: item(box()).classList };
-}
-
-// Today's Repository line wraps, so either refusal it draws moves whole onto the next line under
-// the box, which fills its line, rather than squeezing it (dispatch://INFRA-5200, c-review F3).
-// `e2e/issue.e2e.ts` measures it at 360 px in an open Details.
-test("RepoControl's line wraps, and each refusal is an item of its own beside a box that fills the line", async () => {
+test("RepoControl's line wraps, and the server's refusal is an item of its own beside a badge that narrows to the line", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(400, { code: "INVALID_ISSUE", error: "repo refused by the server" })
   );
   const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
   try {
-    await write(user, "acme gadgets");
-    const own = lineOf(await screen.findByRole("alert"));
-    expect(own.line.classList.contains("flex-wrap")).toBe(true);
-    expect(own.ownItem).toBe(true);
-    expect(own.placeFills.contains("w-full")).toBe(true);
-
-    await write(user, "acme/gadgets");
-    const server = lineOf(await screen.findByText("repo refused by the server"));
-    expect(server.line.classList.contains("flex-wrap")).toBe(true);
-    expect(server.ownItem).toBe(true);
+    await giveTyped(user, "acme/gadgets");
+    const refusal = await screen.findByText("repo refused by the server");
+    const place = trigger().parentElement;
+    const line = place?.parentElement;
+    if (place == null || line == null) throw new Error("expected the trigger in a line");
+    expect(line.contains(refusal)).toBe(true);
+    expect(line.classList.contains("flex-wrap")).toBe(true);
+    expect(line.classList.contains("w-full")).toBe(true);
+    expect(place.contains(refusal)).toBe(false);
+    expect(place.classList.contains("max-w-full")).toBe(true);
+    expect(place.classList.contains("min-w-0")).toBe(true);
   } finally {
     unmount();
     patchIssue.mockRestore();
   }
 });
 
-// The box holds what is typed to GitHub's own grammar, which is what the server holds it to:
-// a name GitHub could hold no repository at reaches the box's refusal rather than a round trip,
-// and a name GitHub does hold is written whatever its case, its leading dot or its `.git`.
-test("RepoControl refuses a name GitHub could hold no repository at", async () => {
-  const patchIssue = answerIssuePatches();
-  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+test.each(rowsAsTyped)("RepoControl reads $value by the server's rule", async (row) => {
+  const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
+  const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: stored,
+    resolved_repo: stored ?? "acme/widgets",
+  });
+  const { queryClient, unmount, user } = renderControl({
+    repo: null,
+    resolvedRepo: "acme/widgets",
+  });
   try {
-    for (const typed of ["x/..", "x/.", "-bad/x", "own%er/x", `owner/${"a".repeat(101)}`]) {
-      await write(user, typed);
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Write the repository as owner/name."
-      );
-      expect(box().value).toBe(typed);
-      expect(box()).toHaveAttribute("aria-invalid", "true");
+    const list = await openList(user, REPOSITORY);
+    const panel = list.parentElement as HTMLElement;
+    if (row.repository === "clear") {
+      expect(searchBox().value).toBe("");
+      expect(screen.queryByRole("option", { name: /^Use / })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(patchIssue).not.toHaveBeenCalled();
+      return;
     }
-    expect(patchIssue).not.toHaveBeenCalled();
-    patchIssue.mockResolvedValue({
-      ...issue,
-      repo: "sjawhar/.knives-ledger",
-      resolved_repo: "sjawhar/.knives-ledger",
-    });
-    await write(user, "Sjawhar/.knives-ledger.git");
+    await user.clear(searchBox());
+    await user.click(searchBox());
+    await user.paste(row.value);
+    await user.click(screen.getByRole("option", { name: `Use "${row.typed}"` }));
+    if (stored === null) {
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(searchBox().value).toBe(row.value);
+      expect(searchBox()).toHaveAttribute("aria-invalid", "true");
+      return;
+    }
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith(
-        "CORE-1",
-        { repo: "Sjawhar/.knives-ledger.git" },
-        keyedAttempt
-      )
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: row.typed }, keyedAttempt)
     );
+    await waitFor(() =>
+      expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe(stored)
+    );
+    expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // An owner GitHub serves that its sign-up form would refuse a new account - a doubled
-    // hyphen, a hyphen at the end, a managed user's `_<shortcode>` - names a repository the
-    // server takes, so the box takes it too.
-    patchIssue.mockResolvedValue({
-      ...issue,
-      repo: "mona-cat_octo/hello--world",
-      resolved_repo: "mona-cat_octo/hello--world",
-    });
-    await write(user, "mona-cat_octo/hello--world");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith(
-        "CORE-1",
-        { repo: "mona-cat_octo/hello--world" },
-        keyedAttempt
-      )
-    );
   } finally {
     unmount();
     patchIssue.mockRestore();
   }
 });
 
-test("RepoControl restores the issue's repository on Escape", async () => {
+test("RepoControl writes nothing when the list is left by Escape or Tab with a repository typed", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
-    await user.click(box());
-    await user.paste("-typo");
-    expect(box().value).toBe("acme/gadgets-typo");
-    await user.keyboard("{Escape}");
-    expect(box().value).toBe("acme/gadgets");
-    // Escape restored it, so leaving the box writes nothing.
-    await user.tab();
+    for (const leave of [() => user.keyboard("{Escape}"), () => user.tab()]) {
+      await openList(user, REPOSITORY);
+      await user.click(searchBox());
+      await user.paste("acme/gadgets-typo");
+      await leave();
+      expect(screen.queryByRole("listbox", { name: `${REPOSITORY} options` })).toBeNull();
+      expect(trigger()).toHaveFocus();
+      expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/gadgets`);
+    }
+    await openList(user, REPOSITORY);
+    expect(searchBox().value).toBe("");
+    await act(async () => {});
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     unmount();
@@ -512,46 +595,116 @@ test("RepoControl restores the issue's repository on Escape", async () => {
   }
 });
 
-// The placeholder is for sighted readers; the box's description says the same in words, so a
-// screen reader hears the target and whether it is the issue's own.
-test("RepoControl describes the repository the issue resolves to", async () => {
-  const description = () =>
-    document.getElementById(box().getAttribute("aria-describedby") ?? "")?.textContent ?? null;
-  for (const [own, want] of [
-    [
-      { repo: null, resolvedRepo: "acme/widgets" },
-      "acme/widgets, inherited or the project's default",
-    ],
-    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
-    [{ repo: null, resolvedRepo: null }, "No repository"],
-  ] as const) {
-    const { unmount } = renderControl({ ...own });
-    try {
-      await screen.findByLabelText("Repository of CORE-1");
-      expect(description()).toBe(want);
-    } finally {
-      unmount();
-    }
+test("RepoControl's list keeps what was typed on an input method's Escape, and leaves on a plain Escape", async () => {
+  const patchIssue = answerIssuePatches();
+  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  const list = () => screen.queryByRole("listbox", { name: `${REPOSITORY} options` });
+  try {
+    await openList(user, REPOSITORY);
+    await user.click(searchBox());
+    await user.paste("acme/gadgets-typo");
+    const typed = searchBox();
+    pressAsInputMethod(typed, "Escape", {
+      beforePlain: () => {
+        expect(list()).not.toBeNull();
+        expect(typed.value).toBe("acme/gadgets-typo");
+      },
+    });
+    await waitFor(() => expect(list()).toBeNull());
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/gadgets`);
+    expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
   }
 });
 
-// With nothing resolved there is no repository for the placeholder, so it says what the box
-// takes, and the description says there is none.
-test("RepoControl says No repository when nothing resolves", async () => {
-  const { unmount } = renderControl({ repo: null, resolvedRepo: null }, noCoreDefault);
+test("inside NoTooltips an input method's Escape leaves the repository box open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    "inside"
+  );
+  const scope = within(view.container);
+  const field = () => scope.queryByRole("combobox", { name: "Repository of CORE-1" });
   try {
-    // The control is the value of the Repository row of the header's Details, which names it.
-    await screen.findByLabelText("Repository of CORE-1");
-    expect(screen.queryByText("Repository:")).toBeNull();
-    expect(box().placeholder).toBe("owner/name");
-    expect(box()).toHaveAccessibleDescription("No repository");
+    await user.click(
+      scope.getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-1` })
+    );
+    const typed = field();
+    if (!(typed instanceof HTMLInputElement)) throw new Error("the none control opened no box");
+    await settleReads();
+    await user.keyboard("acme/web");
+    expect(
+      pressAsInputMethod(typed, "Escape", {
+        beforePlain: () => {
+          expect(field()).toBe(typed);
+          expect(typed.value).toBe("acme/web");
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(field()).toBeNull();
+  } finally {
+    undraw(view);
+    listProjects.mockRestore();
+  }
+});
+
+test("RepoControl writes nothing for a typed repository the issue already holds", async () => {
+  const patchIssue = answerIssuePatches();
+  const { unmount, user } = renderControl({ repo: "zed/own", resolvedRepo: "zed/own" });
+  try {
+    const list = await openList(user, REPOSITORY);
+    await user.click(searchBox());
+    await user.paste("zed/own");
+    expect(rows(list)).toEqual(["✓zed/own"]);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox", { name: `${REPOSITORY} options` })).toBeNull();
+    await act(async () => {});
+    expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test.each([
+  [
+    "inherited",
+    { repo: null, resolvedRepo: "acme/widgets" },
+    "acme/widgets, inherited or the project's default",
+  ],
+  ["own", { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
+  ["unresolved", { repo: null, resolvedRepo: null }, "No repository"],
+] as const)("RepoControl describes the %s repository", async (_state, own, want) => {
+  const { unmount } = renderControl(own);
+  try {
+    await act(async () => {});
+    expect(trigger()).toHaveAccessibleDescription(want);
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} ${own.resolvedRepo ?? "No repository"}`);
   } finally {
     unmount();
   }
 });
 
-// A project with no default repository has nothing to suggest, and its issues take a repository
-// all the same, so Details carries the item with an empty suggestion list.
+test("RepoControl says No repository when nothing resolves", async () => {
+  const { listProjects, unmount, user } = renderControl(
+    { repo: null, resolvedRepo: null },
+    noCoreDefault
+  );
+  try {
+    expect(await screen.findByText("No repository", { selector: badge })).toBeTruthy();
+    expect(screen.queryByText("Repository:")).toBeNull();
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} No repository`);
+    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
+    await openList(user, REPOSITORY);
+    expect(searchBox()).toHaveAttribute("placeholder", "owner/name");
+  } finally {
+    unmount();
+  }
+});
+
 test("RepoControl shows the item for an issue whose project has no default repository", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -563,15 +716,14 @@ test("RepoControl shows the item for an issue whose project has no default repos
     noCoreDefault
   );
   try {
-    // The project list is read at once; once it is in and React has rendered it, the control has
-    // decided.
     await waitFor(() =>
       expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
-    expect(screen.getByLabelText("Repository of CORE-1")).toBeTruthy();
-    expect(suggestions()).toEqual([]);
-    await write(user, "zed/elsewhere");
+    expect(screen.queryByText("Repository:")).toBeNull();
+    expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
+    expect(rows(await openList(user, REPOSITORY))).toEqual(["✓Inherit"]);
+    await chooseTyped(user, "zed/elsewhere");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
     );
@@ -581,35 +733,203 @@ test("RepoControl shows the item for an issue whose project has no default repos
   }
 });
 
-// What the box lets through, the server decides on: its refusal shows beside the box, and the
-// optimistic write is rolled back.
+test("RepoControl shows a failed project list read with a retry instead of hiding the item", async () => {
+  const { listProjects, queryClient, unmount, user } = renderControl(
+    { repo: null, resolvedRepo: null },
+    projects,
+    { failFirstRead: true }
+  );
+  try {
+    expect(await screen.findByText("Could not load projects.")).toBeTruthy();
+    expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Could not load projects.")).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(rows(await openList(user, REPOSITORY))).toEqual(["✓Inherit", "acme/widgets"]);
+    expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
+  } finally {
+    unmount();
+  }
+});
+
+test("RepoControl shows a failed project list read beside a resolved repository", async () => {
+  const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" }, projects, {
+    failFirstRead: true,
+  });
+  try {
+    // A focus with no press before it: user-event has no form for a bare focus.
+    fireEvent.focus(trigger());
+    expect(await screen.findByText("Could not load projects.")).toBeTruthy();
+    expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  } finally {
+    unmount();
+  }
+});
+
 test("RepoControl rolls back and shows the server's refusal", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(400, {
       code: "INVALID_ISSUE",
-      error: 'repo must be "owner/name" (got "acme/gadgets.git/extra")',
+      error: 'repo must be "owner/name" (got "zed/gadgets.git/extra")',
     })
   );
   const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
   try {
-    await write(user, "acme/gadgets");
+    await giveTyped(user, "zed/gadgets");
     expect(
-      await screen.findByText('repo must be "owner/name" (got "acme/gadgets.git/extra")')
+      await screen.findByText('repo must be "owner/name" (got "zed/gadgets.git/extra")')
     ).toBeTruthy();
-    expect(box().value).toBe("");
-    expect(box().placeholder).toBe("acme/widgets");
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
+    expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
   } finally {
     unmount();
     patchIssue.mockRestore();
   }
 });
 
-// Enter writes what the box holds, and from that press on the control draws it in every commit,
-// with the repository the issue then resolves to: the box, its placeholder and its description.
-// The pick reaches the issue's cache in a microtask of the press, and the control's host only
-// when TanStack Query tells the cache's observers, in a browser a timer later, which the row
-// holds back: a commit before that timer that drew the repository the pick replaces is a frame
-// of it on screen (INFRA-3904).
+test("the issue header's Repository list holds a text box that narrows the repositories, and a pick writes the issue's own", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "acme/widgets",
+    resolved_repo: "acme/widgets",
+  });
+  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  try {
+    const before = new Set(textBoxes());
+    await user.click(screen.getByRole("button", { name: pickNamed("Repository of CORE-1") }));
+    await waitFor(() =>
+      expect(screen.queryAllByRole("option", { name: "acme/widgets" }).length).toBeGreaterThan(0)
+    );
+    const own = textBoxes().filter((box) => !before.has(box));
+    expect(own, "the Repository list holds no text box of its own").toHaveLength(1);
+    const list = listOf(own[0] as HTMLElement);
+    expect(within(list).getByRole("option", { name: "acme/gadgets" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await user.type(own[0] as HTMLElement, "widg");
+    await waitFor(() =>
+      expect(
+        within(list).queryAllByRole("option", { name: "acme/gadgets" }),
+        `"widg" leaves acme/gadgets in the Repository list`
+      ).toHaveLength(0)
+    );
+    expect(
+      within(list).queryAllByRole("option", { name: "Inherit" }),
+      `"widg" leaves Inherit in the Repository list`
+    ).toHaveLength(0);
+    await user.click(within(list).getByRole("option", { name: "acme/widgets" }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/widgets" }, keyedAttempt)
+    );
+    expect(screen.queryByRole("listbox", { name: "Repository of CORE-1 options" })).toBeNull();
+    expect(trigger()).toHaveFocus();
+    await waitFor(() => expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`));
+
+    await user.keyboard("{Enter}");
+    await screen.findByRole("listbox", { name: "Repository of CORE-1 options" });
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox", { name: "Repository of CORE-1 options" })).toBeNull();
+    await act(async () => {});
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("the issue header's Repository list says the repositories are loading where a typed word matches none", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "zed/elsewhere",
+    resolved_repo: "zed/elsewhere",
+  });
+  const { listProjects, unmount, user } = renderControl({
+    repo: null,
+    resolvedRepo: "acme/widgets",
+  });
+  listProjects.mockReturnValue(new Promise(() => {}));
+  try {
+    const list = await openList(user, REPOSITORY);
+    await user.click(searchBox());
+    await user.paste("zed/elsewhere");
+    expect(within(list).getByText("Loading repositories…")).toBeTruthy();
+    await user.click(within(list).getByRole("option", { name: 'Use "zed/elsewhere"' }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("the issue header's Repository list says the repositories could not be loaded when their read fails", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "zed/elsewhere",
+    resolved_repo: "zed/elsewhere",
+  });
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" }, projects, {
+    failFirstRead: true,
+  });
+  try {
+    const failure = "Could not load projects.";
+    const list = await openList(user, REPOSITORY);
+    const panel = list.parentElement as HTMLElement;
+    expect(await within(panel).findByText(failure)).toBeTruthy();
+    expect(rows(list)).toEqual(["✓Inherit"]);
+    await chooseTyped(user, "zed elsewhere");
+    expect(within(panel).getByText(NOT_OWNER_NAME)).toBeTruthy();
+    expect(within(panel).queryByText(failure)).not.toBeInTheDocument();
+    await user.clear(searchBox());
+    expect(within(panel).getByText(failure)).toBeTruthy();
+    await chooseTyped(user, "zed/elsewhere");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("the issue header's Repository badge's tooltip says what the badge means, never the Inherit row's text", async () => {
+  for (const [own, want, name] of [
+    [
+      { repo: null, resolvedRepo: "acme/widgets" },
+      "Inherited or the project's default",
+      "acme/widgets, inherited or the project's default",
+    ],
+    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
+    [{ repo: null, resolvedRepo: null }, "", null],
+  ] as const) {
+    const { unmount } = renderControl({ ...own });
+    try {
+      const shown = await screen.findByRole("button", { name: pickNamed(REPOSITORY) });
+      const which = own.repo ?? (own.resolvedRepo === null ? "no repository" : "inherited");
+      expect(shown.querySelector(".truncate"), `${which}: the trigger's text`).toHaveAttribute(
+        "title",
+        want
+      );
+      const named = shown.querySelector(badge);
+      expect(named?.textContent, `${which}: the badge's name`).toBe(
+        own.resolvedRepo ?? "No repository"
+      );
+      expect(named?.getAttribute("title") ?? null, `${which}: the badge's name's title`).toBe(name);
+    } finally {
+      unmount();
+    }
+  }
+});
+
 test("RepoControl draws the pick, and the repository it resolves to, in every commit from Enter on, while its host still passes the inherited repository it replaces", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
@@ -619,15 +939,15 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
   });
   let notifications: HeldNotifications | undefined;
   try {
-    await user.click(box());
+    await openList(user, REPOSITORY);
+    await user.click(searchBox());
     await user.paste("acme/gadgets");
-    const fromPress = commits.markAt(box(), "keydown");
+    const fromPress = commits.markAt(searchBox(), "keydown");
     notifications = holdNotifications();
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
     );
-    // The cache draws the pick, and its host has not been told.
     expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("acme/gadgets");
     expect(new Set(fromPress().map(({ host }) => host))).toEqual(new Set([null]));
     notifications.tell();
@@ -649,11 +969,33 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
   }
 });
 
-// A pick can land before TanStack Query has told the box's host of it: a background tab holds
-// that timer back while a request's answer still lands. Dispatch drops a `.git` suffix before it
-// stores a repository (canonicalRepo), so a pick of `acme/widgets.git` on an issue that holds
-// `acme/widgets` lands as the repository the host passed at the press, and passes still. The box
-// draws what Dispatch stored once the host is told, and keeps no pick Dispatch did not store.
+test("RepoControl writes nothing on the Enter that confirms an input method's word, and writes on a plain Enter", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "acme/gadgets",
+    resolved_repo: "acme/gadgets",
+    last_seq: 2,
+  });
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+  try {
+    await openList(user, REPOSITORY);
+    await user.click(searchBox());
+    await user.paste("acme/gadgets");
+    expect(pressAsInputMethod(searchBox(), "Enter")).toEqual({
+      composing: true,
+      plain: false,
+      safari: true,
+    });
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
 test("RepoControl draws what Dispatch stored once its host is told, when the pick landed first as the repository its host passed at the press", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -667,8 +1009,9 @@ test("RepoControl draws what Dispatch stored once its host is told, when the pic
   });
   let notifications: HeldNotifications | undefined;
   try {
-    await user.clear(box());
-    await user.click(box());
+    await openList(user, REPOSITORY);
+    await user.clear(searchBox());
+    await user.click(searchBox());
     await user.paste("acme/widgets.git");
     notifications = holdNotifications();
     await user.keyboard("{Enter}");
@@ -676,10 +1019,9 @@ test("RepoControl draws what Dispatch stored once its host is told, when the pic
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/widgets.git" }, keyedAttempt);
-    // The pick landed, and its host has been told of nothing.
     expect(notifications.held()).toBeGreaterThan(0);
     notifications.tell();
-    expect(box().value).toBe("acme/widgets");
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
   } finally {
     notifications?.tell();
     unmount();

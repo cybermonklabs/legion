@@ -1,15 +1,10 @@
 import { run, success } from "./git.ts";
 import type { GraphCommit, GraphForcePush, GraphPullRequest } from "./types.ts";
 
-/** The most pull requests one `gh pr list` call reads (GitHub's search returns at most this many
- * results); a list this long may be cut short. */
 const LIST_CAP = 1000;
 
-/** A pull request as `gh pr list` gives it. */
 type Listed = { number: number; headRefName: string };
 
-/** The pull request's fields, a page of its commits and its force pushes, as the Python run read
- * them, plus `closedAt`. */
 const QUERY = `
 query($owner:String!, $name:String!, $n:Int!, $after:String) {
   repository(owner:$owner, name:$name) {
@@ -43,13 +38,10 @@ interface QueryPage {
   };
 }
 
-/** Runs `gh` and parses its JSON output; throws naming the command and its stderr on failure. */
 async function gh<T>(args: string[]): Promise<T> {
   return JSON.parse((await run(["gh", ...args], success)).stdout) as T;
 }
 
-/** `gh pr list --repo <repo>` with `args`; throws when the list reaches the cap, giving `count`
- * (what the pull requests listed are) and `advice`. */
 async function listOnce(
   repo: string,
   args: string[],
@@ -75,8 +67,7 @@ async function listOnce(
   return prs;
 }
 
-/** Each pull request of `lists` once, by number, sorted by number. */
-export function unionByNumber<T extends { number: number }>(...lists: T[][]): T[] {
+function unionByNumber<T extends { number: number }>(...lists: T[][]): T[] {
   const byNumber = new Map<number, T>();
   for (const list of lists) {
     for (const pr of list) if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
@@ -84,9 +75,6 @@ export function unionByNumber<T extends { number: number }>(...lists: T[][]): T[
   return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
 
-/** Every pull request of `repo` (`owner/name` on GitHub), any state, updated at or after
- * `sinceInstant`, and every one open now, each once and sorted by number; read with the `gh`
- * CLI's credentials. */
 export async function listPullRequests(repo: string, sinceInstant: string): Promise<Listed[]> {
   const [updated, open] = await Promise.all([
     listOnce(
@@ -100,7 +88,6 @@ export async function listPullRequests(repo: string, sinceInstant: string): Prom
   return unionByNumber(updated, open);
 }
 
-/** Pull request `number` of `repo` (`owner/name` on GitHub), every page of its commits read. */
 export async function fetchPullRequest(repo: string, number: number): Promise<GraphPullRequest> {
   const [owner, name] = repo.split("/");
   const commits: GraphCommit[] = [];

@@ -7,18 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim that forgets its session starts a new one, and the Envoy messages sent to the old
-// session that it never read must reach the new one. The registration of the new session names
-// the old one as `replaces` (replacesContract), which the session hands its Envoy role claim as
-// `previous_session_id`, so the Envoy listener moves the old session's unread messages to it.
-
-// registration posts session's registration on the launch bootToken names and answers its body,
-// which must be a 200. A contract other than 0 is the plugin's: stated in the plugin contract
-// header and sent as the body's pluginContract. Contract 0 states no header and sends this
-// daemon's own contract, as harness.register does.
 func (h *harness) registration(bootToken, session string, contract int) []byte {
 	h.t.Helper()
 	var header http.Header
@@ -37,8 +29,6 @@ func (h *harness) registration(bootToken, session string, contract int) []byte {
 	return recorder.Body.Bytes()
 }
 
-// registeredRole is registration for a role's claim, decoded as claim.RegisterResponse, with the
-// answer's keys as a reader of the wire sees them.
 func (h *harness) registeredRole(bootToken, session string, contract int) (claim.RegisterResponse, map[string]any) {
 	h.t.Helper()
 	body := h.registration(bootToken, session, contract)
@@ -49,8 +39,6 @@ func (h *harness) registeredRole(bootToken, session string, contract int) (claim
 	return registered, answerKeys(h.t, body)
 }
 
-// answerKeys is body decoded key by key, so a test tells a key the answer leaves out from one it
-// writes empty.
 func answerKeys(t *testing.T, body []byte) map[string]any {
 	t.Helper()
 	var keys map[string]any
@@ -60,8 +48,6 @@ func answerKeys(t *testing.T, body []byte) map[string]any {
 	return keys
 }
 
-// wantReplaces fails unless the answer's keys carry `replaces` as want, or, where want is "",
-// carry no `replaces` key at all.
 func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 	t.Helper()
 	got, carried := keys["replaces"]
@@ -73,9 +59,6 @@ func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 	}
 }
 
-// abandon has the operator start the claim on a new session, as the fresh-session recovery
-// does: suspended, its session forgotten, and resumed. It returns the boot token of the launch
-// that follows, and fails unless the claim records session as the one it abandoned.
 func (h *harness) abandon(token claim.Token, session string) string {
 	h.t.Helper()
 	h.suspend(token)
@@ -92,13 +75,8 @@ func (h *harness) abandon(token claim.Token, session string) string {
 	return h.bootToken(token)
 }
 
-// A claim that never forgot a session replaces none, and its registration carries no `replaces`.
-// Once it forgets ses_first, the registration of its new session names ses_first, and so does
-// each later registration of the claim, a relaunch resuming the new session among them, since the
-// claim keeps the record until its next forget. An operator's release then frees ses_first's
-// names, and another claim registers ses_first, whose messages are now that claim's: neither that
-// claim's registration nor the next one of the first claim names it.
 func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	owner, boot := h.launch("LEGION-901", claim.RoleImplementer)
 
@@ -140,10 +118,8 @@ func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *te
 	wantReplaces(t, "the registration of a relaunch after the release", keys, "")
 }
 
-// A claim that abandoned ses_first and whose next agent registers ses_first again replaces no
-// session: the session it abandoned is the one registering, so the registration carries no
-// `replaces`.
 func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	owner, boot := h.launch("LEGION-903", claim.RoleImplementer)
 	registered, _ := h.registeredRole(boot, "ses_first", 0)
@@ -154,11 +130,8 @@ func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
 	wantReplaces(t, "the registration of the abandoned session itself", keys, "")
 }
 
-// A plugin below replacesContract did not ask for the session a registration replaces, so a
-// caller that states such a contract is served the registration without `replaces`, while one at
-// replacesContract is served it. The harness relaunches no claim for its contract, so the older
-// plugin's registration is answered rather than refused.
 func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
+	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
 	for _, tc := range []struct {
 		issue, session string
@@ -180,10 +153,8 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 	}
 }
 
-// A registration that replaces no session is the same body at every contract, so writeAnswer
-// reads no claims to place its caller; one that carries `replaces`, a role's or the controller's,
-// is placed by its pod, as every answer a band moves is.
-func TestOnlyARegistrationThatReplacesASessionIsPlacedByItsPod(t *testing.T) {
+func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		id     AnswerID
 		body   any
@@ -193,6 +164,8 @@ func TestOnlyARegistrationThatReplacesASessionIsPlacedByItsPod(t *testing.T) {
 		{AnswerRegister, claim.RegisterResponse{Replaces: "ses_first"}, true},
 		{AnswerRegisterController, ControllerRegisterResponse{}, false},
 		{AnswerRegisterController, ControllerRegisterResponse{Replaces: "ses_first"}, true},
+		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: describedWatchedWorkflows}, true},
+		{AnswerRegisterController, ControllerRegisterResponse{RepositorySkills: goldenRepositorySkills}, true},
 	} {
 		if got := placedByPod(tc.id, tc.body); got != tc.placed {
 			t.Errorf("placedByPod(%s, %+v) = %v, want %v", tc.id, tc.body, got, tc.placed)
@@ -200,10 +173,8 @@ func TestOnlyARegistrationThatReplacesASessionIsPlacedByItsPod(t *testing.T) {
 	}
 }
 
-// The daemon's own controller (`controller: daemon`) holds a claim, which forgets a session as
-// any claim does: its first registration replaces none, and the registration of the session
-// that follows a forget names the one it forgot.
 func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, true)
 	token, boot := h.launchController()
 	wantReplaces(t, "the launched controller's first registration", answerKeys(t, h.registration(boot, "ses_first", 0)), "")
@@ -217,10 +188,8 @@ func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *tes
 	}
 }
 
-// The operator's controller (`controller: operator`) registers on no claim, so no forget records
-// a session it left behind: a later `legion controller start`'s registration of a new session is
-// answered no `replaces`, as the first one is.
 func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, false)
 	for _, session := range []string{"ses_operator_first", "ses_operator_second"} {
 		recorder := h.register(h.mintedSecret(), session)
@@ -228,5 +197,30 @@ func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 			t.Fatalf("register %s with the controller capability = %d, want 200; body %s", session, recorder.Code, recorder.Body)
 		}
 		wantReplaces(t, "the operator's controller's registration of "+session, answerKeys(t, recorder.Body.Bytes()), "")
+	}
+}
+
+func TestReplacedSessionLeavesAnotherAgentsSessionUnhanded(t *testing.T) {
+	t.Parallel()
+	const left = "ses_before"
+	for _, tc := range []struct {
+		name         string
+		sessionAgent plan.AgentID
+		abandoned    plan.AgentID
+		want         string
+	}{
+		{name: "the claim's own agent's session", sessionAgent: "key:b", abandoned: "key:b", want: left},
+		{name: "a session another agent held", sessionAgent: "key:b", abandoned: "step:1:a", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := supervise.Claim{
+				SessionAgent: tc.sessionAgent,
+				Abandoned:    supervise.AbandonedSession{Session: left, Agent: tc.abandoned},
+			}
+			if got := replacedSession(c, "ses_now"); got != tc.want {
+				t.Fatalf("replacedSession of a claim whose abandoned session is %s's and whose agent is %s = %q, want %q",
+					tc.abandoned, tc.sessionAgent, got, tc.want)
+			}
+		})
 	}
 }

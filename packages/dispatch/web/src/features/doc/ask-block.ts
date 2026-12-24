@@ -1,11 +1,19 @@
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import type {
-  EditorView,
-  NodeView,
-  NodeViewConstructor,
-  ViewMutationRecord,
-} from "@milkdown/kit/prose/view";
+import {
+  type AnchoredBlock,
+  type AnchoredBlockHost,
+  AnchoredBlockView,
+  type AskStateOf,
+  askBlockEditingPlugin,
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ProseMirrorNode,
+  portalSlot,
+  readingsInOpenAsksPlugin,
+  SlottedBlockView,
+  type ViewMutationRecord,
+} from "@legion/proof-editor";
 
 import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";
@@ -17,152 +25,89 @@ import {
   renderTypedBlock,
 } from "./typed-block-drawing";
 
-/** The node view of a host-owned typed block other than `ask`: `renderTypedBlock`'s drawing,
- * under the block's id. It stamps `data-block-id` the way `AskBlockView` does, from the node's
- * attribute, since a value import from the editor library would pull the library out of
- * `editor.ts`'s lazy chunk into every page that loads this module. */
 function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
   type: BlockTypeSchema
-): NodeView {
+): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, renderTypedBlock(node, type));
   const blockId = node.attrs.blockId;
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
-  return { contentDOM, dom };
-}
-
-/** The next key a mounted node view's host is published under, for React keys. */
-let nextHostKey = 0;
-
-/**
- * A thread's host slot under the block it is anchored to: the element a React portal fills, and
- * which ProseMirror never reads back (`ignoreMutation`).
- */
-export interface AnchoredBlockHost {
-  readonly blockId: string;
-  /** Stable per mounted view in the editor, for React keys. */
-  readonly key: number;
-  readonly slot: HTMLElement;
-}
-
-/** Which block hosts a thread, and who to tell when its slot comes and goes. */
-export interface AnchoredBlock {
-  readonly blockId: string;
-  /** The live slot, or `undefined` once no view holds one: the block left the document, or the
-   *  editor was torn down. */
-  readonly onHostChange: (host: AnchoredBlockHost | undefined) => void;
-}
-
-/** Draws a node exactly as ProseMirror's own default view would: its schema's `toDOM`, which for
- * every block of the Proof schema is the one that stamps `data-block-id`
- * (`withBlockIdSpec` in `@legion/proof-editor`). Reading the spec rather than writing a drawing of
- * our own is what keeps a plain paragraph or heading drawn the way the document draws it. */
-function renderBlockSpec(
-  node: ProseMirrorNode,
-  document: Document
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
-  const toDOM = node.type.spec.toDOM;
-  if (toDOM === undefined) {
-    throw new Error(`the ${node.type.name} block has no DOM spec of its own to draw`);
-  }
-  const { contentDOM, dom } = DOMSerializer.renderSpec(document, toDOM(node));
   return { contentDOM, dom: dom as HTMLElement };
 }
 
-/**
- * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
- * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
- * that drawing beside a slot a React portal fills, so the thread is drawn inside the document
- * column directly below its block without a line of DOM being injected into the editor's own
- * tree. `AskBlockView` above says why a slot needs a node view: ProseMirror reads a DOM change
- * inside a spec-rendered node as a suspect edit and redraws the node from its state, which would
- * wipe the portal, so `ignoreMutation` excludes the slot and `stopEvent` keeps the composer's
- * keystrokes out of the editor's keymaps.
- *
- * Every other block of the type draws its spec and nothing else, which is what the default view
- * does: one node view per type is installed, and only the anchored block takes a slot.
- */
-class AnchoredBlockView implements NodeView {
+class TypedBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[] = [];
+
+  constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
+    super(node);
+    const drawn = typedBlockView(node, document, type);
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
+  }
+}
+
+let nextHostKey = 0;
+
+function inDocumentOrder<T>(hosts: Iterable<T>, at: (host: T) => Node): T[] {
+  return [...hosts].sort((left, right) =>
+    at(left).compareDocumentPosition(at(right)) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
+}
+
+export interface RequirementBlockHost {
+  readonly blockId: string;
+  readonly key: number;
+  readonly marks: HTMLElement;
+  readonly references: HTMLElement;
+}
+
+export interface RequirementSlots {
+  onHostsChange(hosts: readonly RequirementBlockHost[]): void;
+}
+
+class RequirementBlockView extends SlottedBlockView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
-  private readonly slot: HTMLElement | undefined;
-  private node: ProseMirrorNode;
 
   constructor(
     node: ProseMirrorNode,
     document: Document,
-    blockId: string,
-    private readonly registry: Map<number, AnchoredBlockHost>,
+    type: BlockTypeSchema,
+    private readonly registry: Map<number, RequirementBlockHost>,
     private readonly publish: () => void
   ) {
-    this.node = node;
-    const drawn = renderBlockSpec(node, document);
+    super(node);
+    const drawn = typedBlockView(node, document, type);
+    this.dom = drawn.dom;
     this.contentDOM = drawn.contentDOM;
-    if (node.attrs.blockId !== blockId) {
-      this.dom = drawn.dom;
-      return;
-    }
-    const slot = document.createElement("div");
-    // `not-prose` keeps the editor's Typography off everything React renders into the slot, as
-    // the decision shell's own slots do.
-    slot.className = "not-prose";
-    slot.contentEditable = "false";
-    slot.dataset.dispatchThreadSlot = blockId;
-    const frame = document.createElement("div");
-    frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
-    this.dom = frame;
-    this.slot = slot;
-    this.registry.set(this.key, { blockId, key: this.key, slot });
+    const marks = portalSlot(document, "requirementSlot", "marks");
+    const references = portalSlot(document, "requirementSlot", "references");
+    this.slots = [marks, references];
+    this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(marks);
+    this.contentDOM?.after(references);
+    const blockId = node.attrs.blockId;
+    this.registry.set(this.key, {
+      blockId: typeof blockId === "string" ? blockId : "",
+      key: this.key,
+      marks,
+      references,
+    });
     this.publish();
   }
 
-  update(node: ProseMirrorNode): boolean {
-    // The slot stays mounted, and the portal in it with it, while the block's own text changes;
-    // a changed id, type or attribute is another block, which ProseMirror redraws.
-    if (!node.sameMarkup(this.node)) {
-      return false;
-    }
-    this.node = node;
-    return true;
-  }
-
-  ignoreMutation(mutation: ViewMutationRecord): boolean {
-    if (this.slot?.contains(mutation.target) === true) {
-      return true;
-    }
-    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
-    return this.contentDOM === undefined && mutation.type !== "selection";
-  }
-
-  stopEvent(event: Event): boolean {
-    return (
-      this.slot !== undefined && event.target instanceof Node && this.slot.contains(event.target)
-    );
-  }
-
   destroy(): void {
-    if (this.slot === undefined) {
-      return;
-    }
     this.registry.delete(this.key);
     this.publish();
   }
 }
 
-/** The decision block's ProseMirror node view. It owns only the shell — `renderAskBlockShell`'s
- * drawing, the same spec the text engine draws: the card frame with its urgency accent and tint,
- * a header slot, the content hole, and a footer slot — and hands the slots to React through the
- * host registry; `AskBlockCard` renders everything a reader sees in them. Two things make a plain
- * `toDOM` spec unusable here and justify the node view: ProseMirror treats DOM changes inside a
- * spec-rendered node as a suspect edit and redraws the node from its state (wiping a portal and
- * the reader's half-made choice), so `ignoreMutation` excludes the slots; and the slots are
- * `contenteditable="false"` with `stopEvent` keeping keystrokes in the answer controls away from
- * the editor's keymaps. */
 class AskBlockView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
@@ -192,7 +137,6 @@ class AskBlockView implements NodeView {
   }
 
   private applyShell(): void {
-    // The block's identity is the editor's alone (`renderAskBlockShell` says why).
     const blockId = String(this.node.attrs.blockId);
     this.dom.dataset.blockId = blockId;
     this.dom.dataset.dispatchAskBlock = blockId;
@@ -213,7 +157,6 @@ class AskBlockView implements NodeView {
     if (node.type !== this.node.type) {
       return false;
     }
-    // The content hole stays mounted; only the shell and the card re-render.
     this.node = node;
     this.applyShell();
     this.register();
@@ -234,80 +177,18 @@ class AskBlockView implements NodeView {
   }
 }
 
-/** The document position of the `ask` node the selection head sits inside, or undefined when
- * the caret is outside every decision block. */
-export function editingAskBlockPos(state: EditorState): number | undefined {
-  const $from = state.selection.$from;
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    if ($from.node(depth).type.name === "ask") {
-      return $from.before(depth);
-    }
-  }
-  return undefined;
-}
-
-/** Marks the decision block the caret is inside with `data-dispatch-ask-editing="true"` and
- * clears it from every other, on each state update. The rows in the card render a block's options
- * for everyone; the source `- Option: description` list is the only place a human edits them, so
- * `styles.css` shows it only on the marked block — click into the question and the source appears
- * under it; click anywhere else in the document and it folds away. */
-export const askBlockEditingPlugin = new Plugin({
-  key: new PluginKey("dispatch-ask-block-editing"),
-  view: (view) => {
-    let marked: HTMLElement | undefined;
-    const mark = (current: EditorView): void => {
-      const pos = editingAskBlockPos(current.state);
-      const target = pos === undefined ? null : current.nodeDOM(pos);
-      const next = target instanceof HTMLElement ? target : undefined;
-      if (marked !== undefined && marked !== next) {
-        delete marked.dataset.dispatchAskEditing;
-      }
-      if (next !== undefined) {
-        next.dataset.dispatchAskEditing = "true";
-      }
-      marked = next;
-    };
-    mark(view);
-    return {
-      destroy: () => {
-        if (marked !== undefined) {
-          delete marked.dataset.dispatchAskEditing;
-        }
-      },
-      update: mark,
-    };
-  },
-});
-
-/** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
- * reporting the live set of hosts (in document order) whenever it changes,
- * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
- * every `image` node (a picture whose source is a Dispatch reference draws from its version's
- * bytes route, a version-less one from its latest version's, which `watchPicture` reports), while
- * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
- * right after it is created.
- *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all. */
 export function installTypedBlocks(
   view: EditorView,
   blockSchema: BlockSchema,
   onHostsChange: (hosts: readonly AskBlockHost[]) => void,
   watchPicture: WatchPicture,
-  anchoredBlock?: AnchoredBlock
+  anchoredBlock?: AnchoredBlock,
+  askStateOf?: AskStateOf,
+  requirementSlots?: RequirementSlots
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
-    onHostsChange(
-      [...registry.values()].sort((left, right) =>
-        left.header.compareDocumentPosition(right.header) & Node.DOCUMENT_POSITION_FOLLOWING
-          ? -1
-          : 1
-      )
-    );
+    onHostsChange(inDocumentOrder(registry.values(), (host) => host.header));
   };
   const nodeViews: Record<string, NodeViewConstructor> = {
     ...view.props.nodeViews,
@@ -316,18 +197,40 @@ export function installTypedBlocks(
         .filter((type) => type.name !== "ask")
         .map((type) => [
           type.name,
-          (node: ProseMirrorNode) => typedBlockView(node, view.dom.ownerDocument, type),
+          (node: ProseMirrorNode) => new TypedBlockView(node, view.dom.ownerDocument, type),
         ])
     ),
     ask: (node: ProseMirrorNode) =>
       new AskBlockView(node, view.dom.ownerDocument, registry, publish),
     image: pictureNodeView(view, watchPicture),
   };
+  const requirementType = blockSchema.types.find((type) => type.name === "requirement");
+  if (requirementSlots !== undefined && requirementType !== undefined) {
+    const requirements = new Map<number, RequirementBlockHost>();
+    let telling = false;
+    const publishRequirements = () => {
+      if (telling) {
+        return;
+      }
+      telling = true;
+      queueMicrotask(() => {
+        telling = false;
+        requirementSlots.onHostsChange(
+          inDocumentOrder(requirements.values(), (host) => host.marks)
+        );
+      });
+    };
+    nodeViews.requirement = (node: ProseMirrorNode) =>
+      new RequirementBlockView(
+        node,
+        view.dom.ownerDocument,
+        requirementType,
+        requirements,
+        publishRequirements
+      );
+  }
   if (anchoredBlock !== undefined) {
     const anchored = new Map<number, AnchoredBlockHost>();
-    // One block of the document carries the slot, so the newest published host is the only live
-    // one; a redraw that mounts the next view before destroying the last leaves it last either
-    // way.
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
@@ -350,4 +253,11 @@ export function installTypedBlocks(
     nodeViews,
     plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
   });
+  if (askStateOf !== undefined) {
+    view.updateState(
+      view.state.reconfigure({
+        plugins: [...view.state.plugins, readingsInOpenAsksPlugin(askStateOf)],
+      })
+    );
+  }
 }

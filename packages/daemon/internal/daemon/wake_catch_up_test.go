@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -26,43 +27,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The pace these tests hold the daemon to: the shipped eight wakes a minute in bursts of one
-// (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one wake costs.
 const (
 	testWakeRate     = 8
 	testWakeBurst    = 1
 	testWakeInterval = time.Minute / testWakeRate
 )
 
-// wakeOrigin is the one instant these tests reserve and run from, so every moment reads as an
-// offset from it and no test needs a wall clock.
 var wakeOrigin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-// pacedWakes is the daemon's own wake limiter at the shipped pace, with the jitter the daemon
-// spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule reads
-// the production one, gaps and all.
 func pacedWakes() *wakepace.Limiter {
 	return wakepace.New(testWakeRate, testWakeBurst, rand.N[time.Duration])
 }
 
-// wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the shipped
-// pace: a pacer over that one limiter on the machines' clock, and its Interval, as run and
-// openSupervision build them.
 func wakePaceOf(limiter *wakepace.Limiter, clock supervise.Clock) supervise.WakePace {
 	pacer := supervise.NewPacer(limiter, clock)
 	return supervise.WakePace{Pacer: pacer, Interval: limiter.Interval(), Rate: testWakeRate, Burst: testWakeBurst}
 }
 
-// parkedFor is a wake pacing on clock that lets the first paced launch out wait after the clock's
-// now, wherever before that its place is joined, for a test that needs a launch held to a known
-// moment: a pacer over a limiter of one wake a minute, whose bucket is spent at that now for every
-// whole minute of wait, every paced release after that spread by the rest of wait. A place joined
-// later than the first waits a further interval and that spread behind the one before it. wait is
-// a minute or more. The rate and the burst the wake lines name are that limiter's. It stands where
-// these tests once handed the machines a Reserve that answered a fixed moment, which a pacer,
-// whose limiter gives the turns, has no equal of.
 func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 	minutes := int(wait / time.Minute)
 	var spread atomic.Int64
@@ -77,37 +61,26 @@ func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 	return pace
 }
 
-// lettingOutAtOnce is a wake pacing on clock that lets every paced launch out at its join: a pacer
-// over a limiter that paces nothing. The pacing is on all the same, so each launch is paced, as
-// the wake lines it writes say, and its let-out is told the daemon (supervise.Deps.WakeLetOut).
 func lettingOutAtOnce(clock supervise.Clock) supervise.WakePace {
 	pace := wakePaceOf(wakepace.New(0, 1, nil), clock)
 	pace.Interval, pace.Rate, pace.Burst = time.Minute, 1, 1
 	return pace
 }
 
-// testCatchUpPacing is the daemon's catch-up pacing over limiter on clock, as openWorkflow builds
-// it: the places of the catch-ups the engine writes held, in a pacer of their own here, with no
-// lane to wake.
 func testCatchUpPacing(t *testing.T, pool *store.Pool, limiter *wakepace.Limiter, clock *waveClock) *catchUpPacing {
 	t.Helper()
 	return &catchUpPacing{ctx: t.Context(), pool: pool, pacer: wakePaceOf(limiter, clock).Pacer,
 		now: clock.Now, log: quietLogger()}
 }
 
-// wakeEngine is the workflow engine as the daemon builds it when the pacing is on: its clock now,
-// and the catch-ups it holds joined to pacing (openWorkflow). A nil pacing is the pacing off, which
-// is the daemon giving the engine no HoldCatchUp at all.
 func wakeEngine(records record.Store, pacing *catchUpPacing, now func() time.Time) *workflow.Engine {
 	cfg := workflow.Config{Project: "legion", Repositories: testRepositories, Clock: now}
 	if pacing != nil {
 		cfg.HoldCatchUp = pacing.hold
 	}
-	return workflow.New(records, cfg, quietLogger())
+	return workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 }
 
-// letOutCatchUps moves clock to each of the pacer's next count turns, each of which lets out the
-// place at the head of its queue.
 func letOutCatchUps(t *testing.T, clock *waveClock, count int) {
 	t.Helper()
 	for range count {
@@ -117,14 +90,11 @@ func letOutCatchUps(t *testing.T, clock *waveClock, count int) {
 	}
 }
 
-// runningArchitect records a root of its own tree, in_progress at generation 1, with an architect
-// claim already working: the state an outbox start row finds when a re-admission reaches a tree
-// whose session lived on.
 func runningArchitect(t *testing.T, pool *store.Pool, records record.Store, sup *supervisor, key string) {
 	t.Helper()
 	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: key, Title: "Root " + key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleArchitect, State: supervise.StateWorking,
 	}, ""); err != nil {
@@ -132,15 +102,11 @@ func runningArchitect(t *testing.T, pool *store.Pool, records record.Store, sup 
 	}
 }
 
-// startRow is the start an outbox runs for key's root architect at its current generation.
 func startRow(t *testing.T, key string, now time.Time) record.OutboxRow {
 	t.Helper()
 	return mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, now)
 }
 
-// noticeRow is one outbox notice row as the database holds it: its id, the moment the pacing
-// reserved for it in its payload (the zero time where the pacing holds it to none), when it was
-// written and when it is due.
 type noticeRow struct {
 	id        int64
 	pacedAt   time.Time
@@ -148,11 +114,8 @@ type noticeRow struct {
 	nextAt    time.Time
 }
 
-// paced is whether the pacing reserved a moment for this row (record.Notice.PacedAt).
 func (r noticeRow) paced() bool { return !r.pacedAt.IsZero() }
 
-// noticeRows is every notice row of the project, oldest first, with the reserved moment its
-// payload carries and the two moments the pacing is read from.
 func noticeRows(t *testing.T, pool *store.Pool) []noticeRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, (payload->>'paced_at')::timestamptz, created_at, next_at
@@ -164,7 +127,6 @@ func noticeRows(t *testing.T, pool *store.Pool) []noticeRow {
 	var held []noticeRow
 	for rows.Next() {
 		var row noticeRow
-		// A notice the pacing reserved no moment for carries no paced_at at all (omitzero).
 		var pacedAt *time.Time
 		if err := rows.Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt); err != nil {
 			t.Fatalf("scan a notice row: %v", err)
@@ -181,14 +143,6 @@ func noticeRows(t *testing.T, pool *store.Pool) []noticeRow {
 	return held
 }
 
-// pacedCatchUp writes the catch-up a start row's ready writes for root, and makes its row one the
-// wake pacing holds to at, composed at now. record.CatchUpHeldAt is a row the pacing still holds
-// in its queue, which is how this release writes one (workflow's claimReady). Any other moment is
-// a row whose turn is at: one the pacer let out then, or one a release before the pacing's two
-// queues reserved for then, which this release still finds in an outbox it is upgraded over. The
-// stamp is the test's: the database writes created_at from its own clock while these tests hold
-// theirs still, and only the paced ready writes a held row. Everything else is
-// workflow.QueueCatchUp's own work.
 func pacedCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, launch uint64, now, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -201,21 +155,21 @@ func pacedCatchUp(t *testing.T, pool *store.Pool, records record.Store, root str
 	}); err != nil {
 		t.Fatalf("queue the paced catch-up of %s: %v", root, err)
 	}
+	turns := 0
+	if !record.CatchUpIsHeld(at) && at.After(now) {
+		turns = 1
+	}
 	var id int64
 	if err := pool.QueryRow(ctx, `update outbox set created_at = $2, next_at = $3,
 		payload = payload || jsonb_build_object('paced_at', $4::text, 'paced_from', $5::text)
+			|| jsonb_strip_nulls(jsonb_build_object('paced_turns', nullif($6::int, 0)))
 		where id = (select max(id) from outbox where kind = $1) returning id`, string(record.OutboxKindNotice), now, at,
-		at.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano)).Scan(&id); err != nil {
+		at.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), turns).Scan(&id); err != nil {
 		t.Fatalf("stamp the paced catch-up of %s: %v", root, err)
 	}
 	return id
 }
 
-// stampCreated rewrites row id's created_at, which is the database's own clock at the start of
-// the transaction that wrote the row. A test of what a wake's line says it waited moves that
-// moment away from the reservation's, because the two are different clocks read at different
-// points of one transaction (record.Notice.PacedFrom, workflow's claimReady), and a line that
-// read the wait from created_at would report the distance between them.
 func stampCreated(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), "update outbox set created_at = $2 where id = $1", id, at); err != nil {
@@ -223,13 +177,6 @@ func stampCreated(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	}
 }
 
-// Forty re-admissions whose architects are all still running write forty catch-ups in place of
-// forty launches, and the rows they write are the limiter's schedule: the first is due at once,
-// every later one at least an interval and at most two after the one before it (the jitter the
-// daemon spreads its releases by), and no minute of that schedule holds more than the rate plus
-// the burst. That is the whole point of pacing these wakes: a restart that found every architect
-// alive used to write forty catch-ups due at once, and forty sessions then read their whole
-// context inside the minute that follows.
 func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -241,7 +188,7 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now}
+		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 
 	const starts = 40
 	for i := 1; i <= starts; i++ {
@@ -258,8 +205,6 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 		t.Fatalf("notice rows after %d starts = %d, want one catch-up each", starts, len(rows))
 	}
 	for _, row := range rows {
-		// The payload keeps the moment to the nanosecond and next_at to the microsecond the
-		// column holds, so the two agree to within one of those.
 		if drift := row.pacedAt.Sub(row.nextAt); !row.paced() || drift > time.Microsecond || drift < -time.Microsecond {
 			t.Fatalf("catch-up row %d reserved %s and is due at %s, want the row's moment to be the one the pacing gave it: a ready pulls a row the pacing reserved no moment for forward and the wave goes out at once",
 				row.id, row.pacedAt, row.nextAt)
@@ -289,10 +234,6 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 	}
 }
 
-// A ready of an architect releases the notices that wait for it (releaseWaiting), and a catch-up
-// the pacing holds is not one of them: its wait is the turn the operator's rate gave this wake,
-// not the architect being away. A notice waiting on the outbox's backoff beside it is released as
-// it always was.
 func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -303,11 +244,11 @@ func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(5 * testWakeInterval)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	held := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, now.Add(time.Minute))
+	held := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, now.Add(time.Minute))
 	enqueueOutbox(t, pool, records, held)
 
 	if err := runner.releaseWaiting(ctx, architect); err != nil {
@@ -325,9 +266,6 @@ func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 	}
 }
 
-// A later notice of the tree, written to the same architect while its catch-up waits its turn, is
-// published after the catch-up and never before it: the architect is woken once, by the catch-up,
-// and reads the later notice in the turn that wake starts.
 func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -339,15 +277,13 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 	now := wakeOrigin
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(4 * testWakeInterval)
 	pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
 		Phase: phase.Planning, Summary: "the planner finished"}, now))
 
-	// The later notice is due now and the catch-up is not: it runs, finds the catch-up ahead of
-	// it, and publishes nothing.
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
 	}
@@ -372,10 +308,6 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 	}
 }
 
-// The row the fence holds behind a paced catch-up runs once, at the catch-up's own moment, rather
-// than climbing the outbox's backoff to it: a 49-minute hold on the backoff is some twenty-five
-// attempts, and every attempt from the seventh is a warning (waitWarnAttempts), so each architect
-// of a wave would leave a column of warnings that say only that the pacing is working.
 func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -388,11 +320,11 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	due := now.Add(40 * time.Minute)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect,
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: "max_fix_attempts"}, now))
 
 	if err := runner.RunOnce(ctx); err != nil {
@@ -406,10 +338,9 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	}
 	if !fenced.nextAt.Equal(due) {
 		t.Fatalf("the fenced row is due at %s, want the catch-up's own moment %s rather than its backoff at %s",
-			fenced.nextAt, due, now.Add(record.RetryBackoff(0)))
+			fenced.nextAt, due, now.Add(fault.Backoff(0)))
 	}
 
-	// Nothing more runs until that moment: the row waited once, not on a climbing backoff.
 	attempts := func() int {
 		var attempts int
 		if err := pool.QueryRow(ctx, "select attempts from outbox where id = $1", fenced.id).Scan(&attempts); err != nil {
@@ -436,10 +367,6 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	}
 }
 
-// Neither of the two catch-ups the pacing must not delay is delayed: the one a launch's own ready
-// writes, whose launch already took its turn at the machine's gate, and the one a hand-over
-// writes, which answers a person who is waiting. Both are written while the limiter is spent, so a
-// reservation of their own would be minutes out.
 func TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -452,26 +379,20 @@ func TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed(t *testing.T) {
 	limiter.Reserve(now)
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, limiter, clock), clock.Now)
 
-	// The launch's own ready: the fact the supervision observation applies, which carries no
-	// pacing mark (workflowRuntime.applyTerminal).
 	if _, err := intake.ApplyFact(ctx, pool, "test", "ready:LEGION-1:1",
 		intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: 1}, engine); err != nil {
 		t.Fatalf("apply the launch's ready: %v", err)
 	}
 	assertDueAtOnce(t, pool, now, "the catch-up of a launch's ready")
 
-	// The hand-over's, which drops the ready's as every catch-up does (DropCatchUps): the composer
-	// every released decision's catch-up goes through (workflow.HandOverKept, CatchUpTheTreesOwed).
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return workflow.CatchUpTheTreesOwed(ctx, tx, records, config.DesignGateRootIssues.Steps(), []string{"LEGION-1"}, now)
+		return engine.CatchUpTheTreesOwed(ctx, tx, []string{"LEGION-1"}, now)
 	}); err != nil {
 		t.Fatalf("write the hand-over's catch-up: %v", err)
 	}
 	assertDueAtOnce(t, pool, now, "the catch-up of a hand-over")
 }
 
-// assertDueAtOnce is every notice row in the outbox being unpaced and due at now, which is what
-// "not delayed" means for a catch-up the pacing must not hold.
 func assertDueAtOnce(t *testing.T, pool *store.Pool, now time.Time, what string) {
 	t.Helper()
 	rows := noticeRows(t, pool)
@@ -485,10 +406,6 @@ func assertDueAtOnce(t *testing.T, pool *store.Pool, now time.Time, what string)
 	}
 }
 
-// The outbox writes the one line a wake writes where that wake runs: when it runs a catch-up the
-// pacing held. The shape is internal/supervise's own (its wakeRan), so one grep over the daemon's
-// log finds every wake of a wave, whichever lane caused it, and the pace it names is the one the
-// daemon holds its machines to, read through the supervisor the runner already has.
 func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -502,9 +419,8 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: &holderPublisher{}, supervisor: sup, project: "legion",
-		now: func() time.Time { return now }}
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	// Put the catch-up behind two other places. The first turn was spent before it joined.
 	clock := &waveClock{now: now}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
 	pacing.pacer.Join(wakepace.Second)
@@ -526,8 +442,9 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	want := map[string]any{
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
-		"queue": "other", "turnsWaited": float64(3),
-		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+		"queue": "other", "turnsWaited": float64(3), "letOutAt": now.UTC().Format(time.RFC3339Nano),
+		"dueAtJoin": wakeOrigin.Add(held).Format(time.RFC3339Nano), "passedBy": float64(0), "leftAhead": float64(0),
+		"laterThanDue": float64(0), "rate": float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
 	got := lines[0]
 	delete(got, "time")
@@ -536,22 +453,55 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	}
 }
 
-// A catch-up the burst let straight out waited nothing, and its line says so. The engine writes
-// the row held, and the row joins the pacing in the hook of the fact's commit, some time later on
-// the same clock (workflow's claimReady, catchUpPacing.hold); the pacer lets it out at that join.
-// The time between the write and the join is the commit's and no wait of the pacing's, so the
-// let-out records the moment the hold began as the row's PacedAt (record.ReleaseHeldCatchUp), and
-// the wait the line reads is PacedAt less PacedFrom (the outbox's wakeRan) rather than that
-// moment less the row's created_at, which is the database's clock at the start of the fact's
-// transaction. Read either way, the first wake of every wave would say it was held for as long
-// as the transaction and its commit took, and under clock skew for a wait the other way about;
-// the operator's own check counts those lines and builds a window from each
-// (scripts/wake-windows.py).
-//
-// The negative controls are the wait read from row.CreatedAt in wakeRan, and the let-out's own
-// moment written as PacedAt for a row let out at its join: the line then reads waited=true with a
-// quarter of a second as its waitedFor, where this test wants a line that names no wait at all.
 func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
+	t.Parallel()
+	for _, gap := range []time.Duration{250 * time.Millisecond, 2 * testWakeInterval} {
+		t.Run(gap.String(), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
+			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+			clock := &waveClock{now: wakeOrigin}
+			var logged bytes.Buffer
+			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+				notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+
+			pacing := testCatchUpPacing(t, pool, pacedWakes(), clock)
+			id := pacedCatchUp(t, pool, records, "LEGION-1", 1, clock.Now(), record.CatchUpHeldAt)
+			stampCreated(t, pool, id, clock.Now().Add(-gap))
+			clock.advanceTo(clock.Now().Add(gap))
+			pacing.hold(id, "LEGION-1")
+			if rows := noticeRows(t, pool); len(rows) != 1 || !rows[0].nextAt.Equal(clock.Now()) || !rows[0].pacedAt.Equal(clock.Now()) {
+				t.Fatalf("the catch-up rows after the join = %+v, want the one due at its let-out, %s, and naming that let-out as its PacedAt", rows, clock.Now())
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the catch-up the burst let out: %v", err)
+			}
+
+			lines := wakeLines(t, logged.String())
+			if len(lines) != 1 {
+				t.Fatalf("wake lines = %d, want the one the catch-up wrote: %s", len(lines), logged.String())
+			}
+			want := map[string]any{
+				"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
+				"kind": "catch-up", "waited": false, "paced": true,
+				"queue": "other", "turnsWaited": float64(0), "letOutAt": clock.Now().UTC().Format(time.RFC3339Nano),
+				"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+			}
+			got := lines[0]
+			delete(got, "time")
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the wake line is %v, want %v: this wake waited nothing, came at its turn, and says so", got, want)
+			}
+		})
+	}
+}
+
+func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -563,51 +513,43 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 	clock := &waveClock{now: wakeOrigin}
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now}
+		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
-	// The engine writes the row held at the clock's now; the database stamped it a quarter of a
-	// second earlier, when the transaction began, and the commit's hook joins it a quarter of a
-	// second later, where a fresh bucket lets it out at once.
-	pacing := testCatchUpPacing(t, pool, pacedWakes(), clock)
+	limiter := wakepace.New(testWakeRate, testWakeBurst, nil)
+	limiter.Reserve(clock.Now())
+	pacer := wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
+		clock.advanceTo(at)
+		f()
+	})
+	pacing := &catchUpPacing{ctx: t.Context(), pool: pool, pacer: pacer, now: clock.Now, log: quietLogger()}
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, clock.Now(), record.CatchUpHeldAt)
-	stampCreated(t, pool, id, clock.Now().Add(-250*time.Millisecond))
-	clock.advanceTo(clock.Now().Add(250 * time.Millisecond))
 	pacing.hold(id, "LEGION-1")
-	if rows := noticeRows(t, pool); len(rows) != 1 || !rows[0].nextAt.Equal(clock.Now()) {
-		t.Fatalf("the catch-up rows after the join = %+v, want the one due at its let-out, %s", rows, clock.Now())
+
+	turn := wakeOrigin.Add(testWakeInterval)
+	var turns int
+	var due *time.Time
+	if err := pool.QueryRow(ctx, `select coalesce((payload->>'paced_turns')::int, 0), (payload->>'paced_due')::timestamptz
+		from outbox where id = $1`, id).Scan(&turns, &due); err != nil {
+		t.Fatalf("read the catch-up row: %v", err)
+	}
+	if turns != 1 || due == nil || !due.Equal(turn) {
+		t.Fatalf("the catch-up let out inside its Join carries %d turns and paced_due %v, want 1 turn and the due time its join was given, %s", turns, due, turn)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the catch-up the burst let out: %v", err)
+		t.Fatalf("run the catch-up: %v", err)
 	}
-
 	lines := wakeLines(t, logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("wake lines = %d, want the one the catch-up wrote: %s", len(lines), logged.String())
 	}
-	want := map[string]any{
-		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
-		"kind": "catch-up", "waited": false, "paced": true,
-		"queue": "other", "turnsWaited": float64(0),
-		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+	if got := lines[0]["dueAtJoin"]; got != turn.Format(time.RFC3339Nano) {
+		t.Fatalf("the catch-up's wake line names dueAtJoin %v, want %s: %v", got, turn.Format(time.RFC3339Nano), lines[0])
 	}
-	got := lines[0]
-	delete(got, "time")
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("the wake line is %v, want %v: this wake waited nothing and says so", got, want)
+	if got := lines[0]["laterThanDue"]; got != float64(0) {
+		t.Fatalf("the catch-up's wake line names laterThanDue %v, want 0: it ran at its turn: %v", got, lines[0])
 	}
 }
 
-// The wake a paced catch-up is can be the copy of its row rather than the row: a publish its
-// architect's session does not confirm (504 receipt_timeout) woke nobody, and the notice is
-// queued again as a copy (reholdNotice). The copy carries the moments the pacing gave the row it
-// copies, so the publish that does reach the architect writes the one line that wake owes — the
-// wire payload drops them either way (Notice.Published), and the copy's own next_at is the
-// re-send delay, not a reservation. Before, the copy was built from the published notice alone,
-// so a wake that reached its architect on the second attempt wrote no line at all, and the
-// operator's check neither counted it nor built its window (scripts/wake-windows.py).
-//
-// The negative control is the carry reverted (noticeAnswered's PacedAt and PacedFrom on the
-// copy): the copy then publishes with no line written, which this test reads at the wake lines.
 func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -619,11 +561,9 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	now := wakeOrigin
 	var logged bytes.Buffer
-	// The architect's session is registered and takes no receipt: the listener forwards and waits
-	// for one that never comes, which is a session stopped inside its registration.
 	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_live")}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, now.Add(held))
@@ -660,14 +600,6 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	}
 }
 
-// failFirstPublish writes the one wake line when the catch-up's first attempt fails and its
-// second publishes: the line belongs to the row, not to the attempt. Before, notice wrote it on
-// every attempt, so a catch-up that waited behind an earlier row, found its role topic unheld or
-// met a transient failure counted as two wakes or ten, each in the minute its attempt landed in,
-// and the wait each line named grew with the backoff next_at was rewritten to (the store's
-// RetryOutbox). The operator's own check reads those lines (scripts/wake-windows.py counts every
-// paced line per minute and builds a window for each), so one retried catch-up inflated both
-// halves of it.
 func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -679,12 +611,10 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	var logged bytes.Buffer
-	// The architect is working and will hold its role again, so the attempt that finds its topic
-	// unheld — the session is registering, say — waits and the row retries (errNoticeWaits).
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	reserved := now.Add(held)
@@ -720,11 +650,6 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	}
 }
 
-// A ready releases a paced catch-up whose moment has passed, like any other notice waiting on a
-// backoff: the pacing has had its say, and what the row waits on now is the attempt that failed.
-// Before, every row the pacing had ever marked was skipped, so a catch-up that failed one attempt
-// waited out its backoff after the architect reported ready — the fence holds every later notice
-// of that architect behind it meanwhile.
 func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -737,13 +662,10 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	reserved := now.Add(3 * testWakeInterval)
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, reserved)
-	// Two attempts fail, so the row waits three seconds past its moment on a backoff of its own
-	// (record.RetryBackoff of no attempt, then of one) rather than one second, and a ready
-	// between the two moments is a ready the row is waiting through.
 	for _, at := range []time.Time{reserved, reserved.Add(time.Second)} {
 		now = at
 		if err := runner.RunOnce(ctx); err != nil {
@@ -769,19 +691,13 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	}
 }
 
-// The boot joins the catch-ups the previous daemon left held to the pacer's queue again, in the
-// order of their ids, which is the order they were written in whatever their issues' keys. The
-// state names each with the pacer's estimate for its place, never the held moment its row carries.
-// A held row that a newer catch-up drops gives its place up, so the rows behind it move one turn
-// up, and each row left is made due at the moment the pacer lets it out.
 func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := &waveClock{now: wakeOrigin}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	// These rows were written before the restart and have no places yet. Their issue order is
-	// not their id order. The fresh pacer's first turn has already been spent.
 	pacing.pacer.Join(wakepace.Second)
 	keys := []string{"LEGION-3", "LEGION-2", "LEGION-1"}
 	var ids []int64
@@ -804,7 +720,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 		}
 	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.DropCatchUps(ctx, tx, keys[1], clock.Now())
+		_, err := records.DropCatchUps(ctx, tx, keys[1])
 		return err
 	}); err != nil {
 		t.Fatal(err)

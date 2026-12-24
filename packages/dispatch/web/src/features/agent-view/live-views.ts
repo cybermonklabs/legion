@@ -1,204 +1,410 @@
-/**
- * The live views a person has open (INFRA-812, R2): one entry per session whose view has been
- * opened, holding what that view keeps while the person is elsewhere - the unsent draft, the
- * place in the conversation and the unread count the view opened with - and which views are
- * live.
- *
- * This store is the one owner of three things, and nothing else decides them:
- *
- *  - **The draft and the place.** They belonged to the view before: the draft to assistant-ui's
- *    composer runtime, parked in a ref that died with the view, and the place to
- *    `use-live-follow.ts`, which measured it afresh at every mount. A view that sleeps is
- *    unmounted (D6), so both now live here, written while the view is up and handed back when it
- *    wakes.
- *  - **Which views are live.** The view in front is live, the view left last lingers for
- *    `AGENT_STREAM_WATCH_TTL_MS` - the window a session keeps publishing for, so a view that
- *    comes back inside it finds the session still on the wire - and every other entry sleeps.
- *    Opening a third view puts the first to sleep at once. The rule is this store's: a view
- *    component decides nothing about it, and the shell mounts exactly what `mounted()` names.
- *  - **The state word.** `state()` answers `live`, `live 30s` or `asleep` for a session id, and
- *    the rail row renders what it answers and computes nothing.
- *
- * An entry that falls out of the front and lingering pair is discarded unless the person pinned
- * its session or it holds an unsent draft (D8): every link into a live view makes an entry,
- * pinned or not, and a discarded one costs nothing to make again, since opening the link
- * rebuilds the view from the session's replay. An unsent draft is never thrown away (R2).
- */
-import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts";
+import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
-/** Where a reader was in a view's transcript: the turn they were reading, by the key it carries
- *  in `data-message-id`, and where that turn sat on their screen. `use-live-follow.ts` measures
- *  it and hands it back here, and takes it from here when the view wakes. */
+import { type DraftKind, draftStore } from "../inbox/draft-store";
+import { pageStorage, readEntry, shape } from "../writes/tab-storage";
+import { DEFAULT_PANE_SHARE } from "./workspace-width";
+
 export interface LivePlace {
   readonly id: string;
-  /** Its top edge in pixels below the viewport's own top edge; negative once scrolled past. */
+  readonly dispatchTurn?: string;
   readonly top: number;
 }
 
-/** What a view is doing, in the words its rail row shows: in front and live, lingering for the
- *  watch window after being left, or asleep - holding no subscription, no drawn conversation and
- *  no publishing session, because nothing of it is mounted. */
 export type LiveViewState = "live" | "live 30s" | "asleep";
 
-/** One opened session's view, as this store holds it. */
+interface LiveDraft {
+  readonly text: string;
+  readonly pendingAttachments: number;
+  readonly interruptedAttachment: boolean;
+}
+
+const EMPTY_DRAFT: LiveDraft = { interruptedAttachment: false, pendingAttachments: 0, text: "" };
+
+const LIVE_DRAFTS: DraftKind<LiveDraft> = {
+  empty: EMPTY_DRAFT,
+  fields: ({ interruptedAttachment, pendingAttachments }) => ({
+    unfinishedAttachment: interruptedAttachment || pendingAttachments > 0,
+  }),
+  isEmpty: ({ interruptedAttachment, pendingAttachments, text }) =>
+    text === "" && pendingAttachments === 0 && !interruptedAttachment,
+  kept: ({ text }) => text,
+  parse: (text, entry) => ({
+    interruptedAttachment: entry.unfinishedAttachment === true,
+    pendingAttachments: 0,
+    text,
+  }),
+  same: (left, right) =>
+    left.text === right.text &&
+    left.pendingAttachments === right.pendingAttachments &&
+    left.interruptedAttachment === right.interruptedAttachment,
+};
+
+export interface AttachmentTarget {
+  readonly sessionId: string;
+}
+
 interface Entry {
-  /** Whether the view is mounted: the one in front and the one lingering are. */
   awake: boolean;
-  draft: string;
   place: LivePlace | null;
 }
 
-/** One view in the window snapshot below: a word and a number, nothing of what was written.
- *  Exported for the browser check's own reader (`e2e/live-views.ts`). */
 export interface LiveViewSnapshot {
   readonly draftChars: number;
   readonly state: LiveViewState;
 }
 
-/**
- * What the page reports about its live views on `window`, for a browser check to read (D15).
- * The registry writes `views` and leaves every other key alone, so another owner - the live
- * socket, reporting how many agent subscriptions it holds - reports on the same handle.
- */
 export interface DispatchLiveViews {
   views?: Record<string, LiveViewSnapshot>;
-  /** How many agent subscriptions the page's one live socket holds now
-   *  (`api/live-socket.ts`), which is the live socket's key here, not the registry's. */
   agentSubscriptions?: number;
   [key: string]: unknown;
 }
 
 declare global {
   interface Window {
-    /** Each opened view's state and draft length (D15). */
     __dispatchLiveViews?: DispatchLiveViews;
-    /** Set before the page loads, it turns the sleep rule off: every opened view stays mounted,
-     *  which is the negative control of the check that counts what a sleeping view holds. */
     __dispatchNoViewSleep?: boolean;
   }
 }
 
-/** One array for every store with nothing mounted, so a host reading `mounted()` re-renders only
- *  when the set itself changes. */
 const NOTHING_MOUNTED: readonly string[] = [];
 
-/** Whether two sets hold the same session ids, in any order. */
-function sameSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  if (left.size !== right.size) return false;
-  for (const sessionId of left) {
-    if (!right.has(sessionId)) return false;
-  }
-  return true;
+const openStorageKey = (login: string) => `dispatch.agents.open:${login}`;
+const assignmentStorageKey = (login: string) => `dispatch.agents.last-live:${login}`;
+const shareStorageKey = (login: string) => `dispatch.agents.pane-share:${login}`;
+const storedArray = shape.array(shape.unknown);
+const storedSessionId = (id: unknown): id is string => shape.string(id) && isSessionId(id);
+
+interface PaneAssignment {
+  left: string;
+  right: string | null;
 }
 
-/**
- * The live views of one app, as the shell mounts them and the rail reads them. One per
- * `QueryClient` (`liveViewsOf`), made above the router, so leaving a view - or the page that
- * showed it - drops nothing it holds.
- */
 export class LiveViews {
   readonly #entries = new Map<string, Entry>();
+  readonly #drafts = draftStore("live", LIVE_DRAFTS);
   readonly #listeners = new Set<() => void>();
-  /** The session whose view is in front, or `null` while the person is on another page. */
-  #front: string | null = null;
+  readonly #targets = new Map<string, AttachmentTarget>();
+  #left: string | null = null;
+  #right: string | null = null;
   #linger: number | undefined;
+  #preferredLinger: string | null = null;
+  #fallbackLinger: string | null = null;
+  #last: PaneAssignment | null = null;
   #mounted: readonly string[] = NOTHING_MOUNTED;
-  /** The sessions the person has pinned, which outlive every entry. */
-  #pinned: ReadonlySet<string> = new Set<string>();
+  #open: readonly string[] = NOTHING_MOUNTED;
+  #paneShare = DEFAULT_PANE_SHARE;
+  #login: string | null = null;
+  #ended = false;
 
-  /**
-   * Put `sessionId`'s view in front, making its entry if this is the first time it is opened, or
-   * leave every view behind with `null`. The view that was in front lingers for the watch
-   * window; every view that was already lingering sleeps at once.
-   */
-  show(sessionId: string | null): void {
-    if (sessionId === this.#front) return;
-    const left = this.#front;
-    this.#front = sessionId;
-    if (sessionId !== null) this.#entry(sessionId).awake = true;
-    window.clearTimeout(this.#linger);
-    this.#linger = undefined;
-    // A view the person left is only lingering while its entry is still here: one discarded
-    // while it was in front cannot be, and there is nothing to put to sleep later.
-    const lingering = left !== null && this.#entries.has(left) ? left : null;
-    // `__dispatchNoViewSleep` is the browser check's switch (D15): set before the page loaded,
-    // it leaves every opened view mounted. Read at every move, since nothing else sets it.
-    if (window.__dispatchNoViewSleep !== true) {
-      for (const [id, entry] of [...this.#entries]) {
-        if (entry.awake && id !== sessionId && id !== lingering) this.#sleep(id);
+  constructor(login?: string) {
+    if (login === undefined) this.#drafts.signedIn(undefined);
+    else this.restore(login);
+  }
+
+  restore(login: string): void {
+    if (this.#ended || login === this.#login) return;
+    this.#reset();
+    this.#login = login;
+    this.#drafts.signedIn(login);
+    const storage = pageStorage();
+    if (storage !== undefined) {
+      const stored = readEntry(storage, openStorageKey(login));
+      if (storedArray(stored)) this.#open = [...new Set(stored.filter(storedSessionId))];
+
+      const last = readEntry(storage, assignmentStorageKey(login));
+      if (storedArray(last)) {
+        const [left, right] = last.filter(
+          (id): id is string => shape.string(id) && this.#open.includes(id)
+        );
+        if (left !== undefined) {
+          this.#last = { left, right: right !== left ? (right ?? null) : null };
+        }
       }
-      if (lingering !== null) {
-        this.#linger = window.setTimeout(() => {
-          this.#linger = undefined;
-          this.#sleep(lingering);
-          this.#changed();
-        }, AGENT_STREAM_WATCH_TTL_MS);
-      }
+
+      const share = readEntry(storage, shareStorageKey(login));
+      if (shape.number(share) && share > 0 && share < 1) this.#paneShare = share;
     }
     this.#changed();
   }
 
-  /** What `sessionId`'s view is doing. A session with no entry - never opened, or discarded - is
-   *  asleep: there is nothing of it on the page. */
-  state(sessionId: string): LiveViewState {
-    const entry = this.#entries.get(sessionId);
-    if (entry === undefined || !entry.awake) return "asleep";
-    return sessionId === this.#front ? "live" : "live 30s";
+  isFor(login: string): boolean {
+    return !this.#ended && this.#login === login;
   }
 
-  /** The sessions whose views are mounted now - at most the one in front and the one lingering
-   *  (D6) - in the order they were first opened, so a view the person comes back to is not
-   *  remounted by its place in the list changing. */
+  signOut(login: string): void {
+    if (this.isFor(login)) this.end();
+    else this.#drafts.signedOut(login);
+  }
+
+  end(): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    if (this.#login !== null) this.#drafts.signedOut(this.#login);
+    this.#reset();
+    this.#login = null;
+    this.#changed();
+  }
+
+  #reset(): void {
+    this.#clearLinger();
+    this.#last = null;
+    this.#paneShare = DEFAULT_PANE_SHARE;
+    this.#entries.clear();
+    this.#targets.clear();
+    this.#open = NOTHING_MOUNTED;
+    this.#left = null;
+    this.#right = null;
+  }
+
+  opened = (login: string): readonly string[] =>
+    login === this.#login ? this.#open : NOTHING_MOUNTED;
   mounted = (): readonly string[] => this.#mounted;
 
-  /** What the person has pinned. A pinned entry is kept when it sleeps; an unpinned one is kept
-   *  only by an unsent draft (D8). */
-  setPinned(sessionIds: Iterable<string>): void {
-    const pinned = new Set(sessionIds);
-    // The same set is the set already held, so nothing is dropped and nobody is told. The shell
-    // hands this a fresh array whenever the agent-state query's data changes - a read mark, an
-    // unread-reply count, an optimistic pin write - and without this guard each of those would
-    // rebuild the mounted list and the window snapshot and wake every listener.
-    if (sameSet(pinned, this.#pinned)) return;
-    const unpinned = [...this.#pinned].filter((sessionId) => !pinned.has(sessionId));
-    this.#pinned = pinned;
-    // A pin is known before its view is ever opened and outlives every entry, so it is the
-    // store's own set rather than a field of an entry. Only losing a pin can discard anything.
-    for (const sessionId of unpinned) this.#dropIfNothingKept(sessionId);
+  lastAssignment(login: string): PaneAssignment | null {
+    return login === this.#login ? this.#last : null;
+  }
+
+  paneShare(login: string): number {
+    return login === this.#login ? this.#paneShare : DEFAULT_PANE_SHARE;
+  }
+
+  setPaneShare(login: string, share: number): void {
+    if (login !== this.#login || share === this.#paneShare) return;
+    this.#paneShare = share;
+    this.#save(shareStorageKey, share);
+    this.#notify();
+  }
+
+  #remember(left: string | null, right: string | null): void {
+    if (left === (this.#last?.left ?? null) && right === (this.#last?.right ?? null)) return;
+    this.#last = left === null ? null : { left, right };
+    this.#save(assignmentStorageKey, [left, right]);
+  }
+
+  keepOpen(sessionId: string): void {
+    if (this.#login === null) return;
+    if (this.#addOpen(sessionId)) {
+      this.#saveOrder();
+      this.#changed();
+    }
+  }
+
+  #addOpen(sessionId: string): boolean {
+    if (!isSessionId(sessionId) || this.#open.includes(sessionId)) return false;
+    this.#open = [...this.#open, sessionId];
+    return true;
+  }
+
+  #saveOrder(): void {
+    this.#save(openStorageKey, this.#open);
+  }
+
+  #save(key: (login: string) => string, value: unknown): void {
+    if (this.#login === null) return;
+    try {
+      pageStorage()?.setItem(key(this.#login), JSON.stringify(value));
+    } catch {}
+  }
+
+  reorder(sessionId: string, to: number): void {
+    const from = this.#open.indexOf(sessionId);
+    if (from < 0 || to < 0 || to >= this.#open.length || from === to) return;
+    const order = [...this.#open];
+    order.splice(from, 1);
+    order.splice(to, 0, sessionId);
+    this.#open = order;
+    this.#saveOrder();
     this.#changed();
   }
 
-  /** What the person has written to `sessionId` and not sent. */
+  close(sessionId: string): void {
+    if (!this.#open.includes(sessionId)) return;
+    this.#open = this.#open.filter((id) => id !== sessionId);
+    this.#entries.delete(sessionId);
+    this.#targets.delete(sessionId);
+    this.#drafts.set(sessionId, EMPTY_DRAFT);
+    if (this.#last?.left === sessionId) this.#remember(this.#last.right, null);
+    else if (this.#last?.right === sessionId) this.#remember(this.#last.left, null);
+    if (this.#preferredLinger === sessionId) {
+      this.#preferredLinger = this.#fallbackLinger;
+      this.#fallbackLinger = null;
+    } else if (this.#fallbackLinger === sessionId) {
+      this.#fallbackLinger = null;
+    }
+    if (this.#preferredLinger === null) this.#clearLinger();
+    this.#saveOrder();
+    this.#changed();
+  }
+
+  #clearLinger(): void {
+    window.clearTimeout(this.#linger);
+    this.#linger = undefined;
+    this.#preferredLinger = null;
+    this.#fallbackLinger = null;
+  }
+
+  #startLinger(preferred: string, fallback: string | null = null): void {
+    this.#clearLinger();
+    this.#preferredLinger = preferred;
+    this.#fallbackLinger = fallback;
+    this.#linger = window.setTimeout(() => {
+      if (this.#preferredLinger !== null) this.#sleep(this.#preferredLinger);
+      if (this.#fallbackLinger !== null) this.#sleep(this.#fallbackLinger);
+      this.#clearLinger();
+      this.#changed();
+    }, AGENT_STREAM_WATCH_TTL_MS);
+  }
+
+  show(left: string | null, right: string | null = null, focused: string | null = null): void {
+    if (this.#login === null || (left !== null && !isSessionId(left))) return;
+    if (left === null || right === left || (right !== null && !isSessionId(right))) right = null;
+    if (left === this.#left && right === this.#right) return;
+    const previousLeft = this.#left;
+    const previousRight = this.#right;
+    this.#left = left;
+    this.#right = right;
+
+    const addedLeft = left !== null && this.#addOpen(left);
+    const addedRight = right !== null && this.#addOpen(right);
+    if (addedLeft || addedRight) this.#saveOrder();
+    if (left !== null) this.#remember(left, right);
+
+    if (window.__dispatchNoViewSleep !== true) {
+      if (right !== null || (previousRight !== null && left !== null)) {
+        this.#clearLinger();
+      } else if (previousRight !== null && previousLeft !== null) {
+        if (focused === previousRight) this.#startLinger(previousRight, previousLeft);
+        else this.#startLinger(previousLeft, previousRight);
+      } else if (previousLeft !== null && this.#entries.get(previousLeft)?.awake === true) {
+        this.#startLinger(previousLeft);
+      } else if (left !== null && this.#preferredLinger !== null) {
+        if (this.#preferredLinger === left) this.#preferredLinger = this.#fallbackLinger;
+        this.#fallbackLinger = null;
+        if (this.#preferredLinger === null) this.#clearLinger();
+      }
+      for (const id of this.#mounted) {
+        if (
+          id !== left &&
+          id !== right &&
+          id !== this.#preferredLinger &&
+          id !== this.#fallbackLinger
+        ) {
+          this.#sleep(id);
+        }
+      }
+    }
+    if (left !== null) this.#entry(left).awake = true;
+    if (right !== null) this.#entry(right).awake = true;
+    this.#changed();
+  }
+
+  sleepAll(): void {
+    this.#left = null;
+    this.#right = null;
+    if (window.__dispatchNoViewSleep !== true) {
+      this.#clearLinger();
+      for (const id of this.#mounted) this.#sleep(id);
+    }
+    this.#changed();
+  }
+
+  state(sessionId: string): LiveViewState {
+    if (this.#entries.get(sessionId)?.awake !== true) return "asleep";
+    return sessionId === this.#left || sessionId === this.#right ? "live" : "live 30s";
+  }
+
   draft(sessionId: string): string {
-    return this.#entries.get(sessionId)?.draft ?? "";
+    return this.#drafts.read(sessionId).text;
   }
 
-  /** Writes the view's unsent text. Emptying the draft of a sleeping unpinned view discards it,
-   *  as nothing is left to keep (D8); emptying one of a session with no entry does nothing. */
   setDraft(sessionId: string, text: string): void {
-    const entry = text === "" ? this.#entries.get(sessionId) : this.#entry(sessionId);
-    if (entry === undefined || entry.draft === text) return;
-    entry.draft = text;
-    this.#dropIfNothingKept(sessionId);
-    this.#changed();
+    const draft = this.#drafts.read(sessionId);
+    if (draft.text !== text) this.#setDraft(sessionId, { ...draft, text });
   }
 
-  /** Where the reader was in `sessionId`'s transcript, or `null` when they were following its
-   *  live end. */
+  pendingAttachments(sessionId: string): number {
+    return this.#drafts.read(sessionId).pendingAttachments;
+  }
+
+  hasInterruptedAttachment(sessionId: string): boolean {
+    return this.#drafts.read(sessionId).interruptedAttachment;
+  }
+
+  attachmentTarget(sessionId: string): AttachmentTarget {
+    let target = this.#targets.get(sessionId);
+    if (target === undefined) {
+      target = { sessionId };
+      this.#targets.set(sessionId, target);
+    }
+    return target;
+  }
+
+  startAttachments(sessionId: string, count: number, target?: AttachmentTarget): void {
+    if (target !== undefined && target !== this.#targets.get(sessionId)) return;
+    const draft = this.#drafts.read(sessionId);
+    this.#setDraft(sessionId, { ...draft, pendingAttachments: draft.pendingAttachments + count });
+  }
+
+  acceptsAttachment(sessionId: string, target: AttachmentTarget): boolean {
+    return (
+      !this.#ended &&
+      this.#open.includes(sessionId) &&
+      target === this.#targets.get(sessionId) &&
+      this.#drafts.read(sessionId).pendingAttachments > 0
+    );
+  }
+
+  finishAttachment(
+    sessionId: string,
+    target: AttachmentTarget,
+    append?: (text: string) => string
+  ): void {
+    if (!this.acceptsAttachment(sessionId, target)) return;
+    const draft = this.#drafts.read(sessionId);
+    this.#setDraft(sessionId, {
+      ...draft,
+      pendingAttachments: draft.pendingAttachments - 1,
+      text: append === undefined ? draft.text : append(draft.text),
+    });
+  }
+
+  dismissInterruptedAttachment(sessionId: string): void {
+    const draft = this.#drafts.read(sessionId);
+    if (draft.interruptedAttachment) {
+      this.#setDraft(sessionId, { ...draft, interruptedAttachment: false });
+    }
+  }
+
+  #setDraft(sessionId: string, draft: LiveDraft): void {
+    if (this.#ended || !this.#open.includes(sessionId)) return;
+    this.#drafts.set(sessionId, draft);
+    const reported = window.__dispatchLiveViews?.views;
+    if (reported !== undefined && Object.hasOwn(reported, sessionId)) {
+      reported[sessionId] = { draftChars: draft.text.length, state: this.state(sessionId) };
+    }
+    this.#notify();
+  }
+
   place(sessionId: string): LivePlace | null {
     return this.#entries.get(sessionId)?.place ?? null;
   }
 
   setPlace(sessionId: string, place: LivePlace | null): void {
-    const entry = place === null ? this.#entries.get(sessionId) : this.#entry(sessionId);
+    const entry = this.#entries.get(sessionId);
     const held = entry?.place;
-    // The same turn at the same offset is where the reader already was, which tells nobody
-    // anything: the hook reports the place on every scroll event it answers.
-    if (entry === undefined || (held?.id === place?.id && held?.top === place?.top)) return;
+    if (
+      entry === undefined ||
+      (held?.id === place?.id &&
+        held?.top === place?.top &&
+        held?.dispatchTurn === place?.dispatchTurn)
+    ) {
+      return;
+    }
     entry.place = place;
-    this.#changed();
+    this.#notify();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -211,28 +417,16 @@ export class LiveViews {
   #entry(sessionId: string): Entry {
     let entry = this.#entries.get(sessionId);
     if (entry === undefined) {
-      entry = { awake: false, draft: "", place: null };
+      entry = { awake: false, place: null };
       this.#entries.set(sessionId, entry);
     }
     return entry;
   }
 
-  /** `sessionId`'s view sleeps: it is mounted no longer, so it holds no subscription, draws no
-   *  conversation and marks nothing read, and its entry goes unless something is kept in it. */
   #sleep(sessionId: string): void {
     const entry = this.#entries.get(sessionId);
     if (entry === undefined) return;
     entry.awake = false;
-    this.#dropIfNothingKept(sessionId);
-  }
-
-  /** Drops `sessionId`'s entry when nothing is left to keep: it is asleep, the person has not
-   *  pinned it, and it holds no unsent draft (D8). Opening its link makes it again. */
-  #dropIfNothingKept(sessionId: string): void {
-    const entry = this.#entries.get(sessionId);
-    if (entry === undefined || entry.awake || entry.draft !== "") return;
-    if (this.#pinned.has(sessionId)) return;
-    this.#entries.delete(sessionId);
   }
 
   #changed(): void {
@@ -247,18 +441,20 @@ export class LiveViews {
       this.#mounted = mounted.length === 0 ? NOTHING_MOUNTED : mounted;
     }
     this.#report();
+    this.#notify();
+  }
+
+  #notify(): void {
     for (const listener of this.#listeners) listener();
   }
 
-  /** The snapshot a browser check reads (D15): a word and a number per opened session. */
   #report(): void {
-    const views: Record<string, LiveViewSnapshot> = {};
-    for (const [sessionId, entry] of this.#entries) {
-      views[sessionId] = {
-        draftChars: entry.draft.length,
-        state: this.state(sessionId),
-      };
-    }
+    const views = Object.fromEntries(
+      this.#open.map((sessionId) => [
+        sessionId,
+        { draftChars: this.draft(sessionId).length, state: this.state(sessionId) },
+      ])
+    );
     window.__dispatchLiveViews ??= {};
     window.__dispatchLiveViews.views = views;
   }
@@ -266,7 +462,6 @@ export class LiveViews {
 
 const registries = new WeakMap<QueryClient, LiveViews>();
 
-/** The live views that live with `client`: one store per app, as there is one client. */
 export function liveViewsOf(client: QueryClient): LiveViews {
   let views = registries.get(client);
   if (views === undefined) {
@@ -276,17 +471,27 @@ export function liveViewsOf(client: QueryClient): LiveViews {
   return views;
 }
 
+export function liveViewsSignedIn(client: QueryClient, login: string | undefined): void {
+  if (login === undefined) return;
+  const previous = registries.get(client);
+  if (previous?.isFor(login)) return;
+  previous?.end();
+  registries.set(client, new LiveViews(login));
+}
+
+export function liveViewsSignedOut(client: QueryClient, login: string): void {
+  liveViewsOf(client).signOut(login);
+}
+
 export function useLiveViews(): LiveViews {
   return liveViewsOf(useQueryClient());
 }
 
-/** The word for `sessionId`'s view, re-rendering whenever it changes: what the rail row shows. */
 export function useLiveViewState(sessionId: string): LiveViewState {
   const views = useLiveViews();
   return useSyncExternalStore(views.subscribe, () => views.state(sessionId));
 }
 
-/** The sessions whose views the shell mounts now, re-rendering only when that set changes. */
 export function useMountedLiveViews(): readonly string[] {
   const views = useLiveViews();
   return useSyncExternalStore(views.subscribe, views.mounted);

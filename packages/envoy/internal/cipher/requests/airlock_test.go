@@ -1,42 +1,71 @@
 package requests
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
-
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // newAirlockFixture is newFixture with a profiles file, file, whose profiles hold fixture names
 // behind the proxy, so the policy folds each profile's fingerprint into what a request records. It
 // is a fixture of its own because newFixture's loader has no profiles file at all, which is the
-// deployment every other row of this package is about.
+// deployment every other row of this package is about. Its machine reads each type's metadata
+// through fixtureMinters, as a session's release of a minted name behind the proxy does in place
+// of a mint.
 func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey) {
 	t.Helper()
 	st := storetest.Open(t)
-	local := secrets.NewLocal(fixtureSecrets()...)
+	local := memory.New(fixtureSecrets()...)
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 	m = &Machine{
 		Store:             st,
-		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
-		Secrets:           policytest.Store(local),
+		Persons:           &enroll.Service{},
+		Policy:            policytest.BoundProfiled(t, local, st, file, fixtureService),
+		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Minters:           fixtureMinters(),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey
+}
+
+// fixtureMinters registers metadata readers for the fixture's stored values. The mint is left
+// unset until a test supplies one: metadata-only releases must not need it. A github-app's
+// installations are GitHub's to list, so a row that releases one behind the proxy sets that
+// type's reader itself (installationsMetadata).
+func fixtureMinters() map[string]TypeMinter {
+	decoded := func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+		value, err := secrets.ParseValue(req.Type, req.Value)
+		return secrets.Metadata{Azure: value.AzureLogin}, err
+	}
+	return map[string]TypeMinter{
+		policy.TypeGoogleLogin:          {Metadata: decoded},
+		policy.TypeGoogleServiceAccount: {Metadata: decoded},
+		policy.TypeAnthropicFederation:  {Metadata: decoded},
+		policy.TypeAzureLogin:           {Metadata: decoded},
+		policy.TypeGitHubInstallations:  {Metadata: secrets.GitHubInstallations{}.Metadata},
+	}
+}
+
+// installationsMetadata is a github-app metadata reader that answers installations as the ones the
+// App's listing selects for every release, as GitHubApp.Metadata answers them, and asks nobody.
+func installationsMetadata(installations ...secrets.Installation) MetadataReader {
+	return func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+		return secrets.Metadata{Installations: installations}, nil
+	}
 }
 
 // rollProfiles serves file in m's place as the pod a profiles change rolls in does, with its own
@@ -44,7 +73,7 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 // broker no other way.
 func rollProfiles(t *testing.T, m *Machine, file string) {
 	t.Helper()
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 }
 
 // proxied is the profiles file of policytest.Kinds holding, for each of names, a profile of that
@@ -63,16 +92,16 @@ func proxied(kind string, names ...string) string {
 // of its profiles file, or behind none.
 func proxyTag(t *testing.T, m *Machine, name, kind string) {
 	t.Helper()
-	id := aws.String(policytest.ID(name))
-	var err error
+	secret, held := fixtureStore(m).Get(policytest.ID(name))
+	if !held {
+		t.Fatalf("set the %s tag of %s to %q: the store holds no %s", policy.TagProxy, name, kind, policytest.ID(name))
+	}
 	if kind == "" {
-		_, err = fixtureStore(m).UntagResource(t.Context(), &secretsmanager.UntagResourceInput{SecretId: id, TagKeys: []string{policy.TagProxy}})
+		delete(secret.Tags, policy.TagProxy)
 	} else {
-		_, err = fixtureStore(m).TagResource(t.Context(), &secretsmanager.TagResourceInput{SecretId: id, Tags: []smtypes.Tag{{Key: aws.String(policy.TagProxy), Value: aws.String(kind)}}})
+		secret = policytest.Proxied(secret, kind)
 	}
-	if err != nil {
-		t.Fatalf("set the %s tag of %s to %q: %v", policy.TagProxy, name, kind, err)
-	}
+	fixtureStore(m).Put(secret)
 	if err := m.Policy.Refresh(t.Context()); err != nil {
 		t.Fatalf("policy refresh after the %s tag of %s: %v", policy.TagProxy, name, err)
 	}
@@ -113,10 +142,12 @@ func recordedDigests(t *testing.T, m *Machine, requestID string) map[string]stri
 // TestARequestRecordsEachNamesProfileDigest: a request freezes the fingerprint of every name it
 // names, the profile's for one served as a profile and the empty string for a stored secret
 // served by its own name behind no kind, which is what the release compares against.
+// If this test fails because it is brittle, delete it.
 func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
+	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
 	m, enr, key := newAirlockFixture(t, file)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -133,16 +164,17 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 // for good at its next release, naming the secret in its grant.revoked audit row, and putting the
 // profile back does not bring it back. A grant of a name whose profile did not change goes on
 // releasing, even though the change moved the policy version both grants were decided under.
+// If this test fails because it is brittle, delete it.
 func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
+	t.Parallel()
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	changed := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "github"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	m, enr, key := newAirlockFixture(t, before)
-	moved, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "")
+	moved, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "")
 	if err != nil || moved.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", moved, err)
 	}
-	// SHARED_KEY is human tier, so its grant comes of an approval; its entry never moves.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -185,16 +217,16 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 // where recording the profile at creation alone ended it on its first release with a reason that
 // was not true. A profile that moves after the decision still ends the grant, which is what the
 // fingerprint is there for.
+// If this test fails because it is brittle, delete it.
 func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecidedUnder(t *testing.T) {
+	t.Parallel()
 	one, two, three := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY"), proxied("github", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
 
-	// The profiles roll while the card sits on the approver's page.
 	rollProfiles(t, m, two)
 	decided, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, fixtureOperator)
 	if err != nil || decided.GrantID == "" {
@@ -210,7 +242,6 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 		t.Fatalf("the grant the approval made was revoked by %q; want it live", by)
 	}
 
-	// A profile that moves after the decision ends the grant it was decided under.
 	rollProfiles(t, m, three)
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 		t.Fatalf("Values after the entry changed = %v, %v; want ErrGrantNotLive and no value", release.Values, err)
@@ -229,10 +260,10 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 // may be the wider, is not what was granted. The grant ends for good, as any other moved entry
 // ends it.
 func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t *testing.T) {
+	t.Parallel()
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}

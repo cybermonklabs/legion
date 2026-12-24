@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attesters": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttester"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "steps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "steps",
+    "needs",
+    "attesters"
+  ],
+  "type": "object"
+}

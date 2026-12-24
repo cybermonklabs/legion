@@ -1,0 +1,48 @@
+{
+  "id": "3d52861e-4d02-489b-84ac-a389827a2532",
+  "issue_key": "ACME-6",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-6/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:17:20.49043Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:17:20.489562Z",
+      "size": 55
+    }
+  ],
+  "approval": {
+    "state": "changes_requested",
+    "latest_version": 1,
+    "version": 1,
+    "by": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "at": "2026-12-01T11:18:00.987687Z",
+    "seq": 2,
+    "reason": "Name the regions that go first.",
+    "content_sha256": "cadf187a4a5a76a1450b97414901b4e28a19107ebbd77f01c049c4faa90d88a1",
+    "content_sha256_source": "insert",
+    "kind": "person",
+    "carries_version": null
+  }
+}

@@ -1,8 +1,3 @@
-// handlers_ui_personsignin.go: GET /v1/person-signins and POST /v1/person-signins/{id}/revoke —
-// the sign-ins a person made on their machines with `agent-secrets login`, by machine, and the
-// route that ends one. Part of the routes a listed service calls with its own ServiceAccount
-// token (accountAuth); the person is the one the caller names, as it is for every list and every
-// revoke Dispatch's server relays (handlers_ui_machinelogin.go).
 package api
 
 import (
@@ -47,7 +42,7 @@ func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _ str
 	for i, in := range rows {
 		out[i] = wire.PersonSignInResp{
 			SignInID: in.ID, Machine: in.MachineAccount, Thumbprint: in.Thumbprint,
-			CreatedAt: in.CreatedAt, LastUsedAt: in.LastUsedAt,
+			CreatedAt: in.CreatedAt, LastUsedAt: in.LastUsedAt, Approve: in.Approve,
 		}
 	}
 	writeJSON(w, http.StatusOK, personSignInsResponse{SignIns: out})

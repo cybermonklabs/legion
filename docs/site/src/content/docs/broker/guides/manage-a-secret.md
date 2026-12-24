@@ -6,12 +6,15 @@ sidebar:
 ---
 
 An agent secret is a secret in the broker's own store - AWS Secrets Manager or GCP Secret
-Manager, whichever the broker's deployment uses - under the broker's namespace, encrypted with
-its key, and tagged with owner, tier, optional type and optional max grant
-([Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret)).
-`agent-secrets secret` manages them. It reads and writes the store itself, under whatever cloud
-credential its environment gives it, so that cloud's own IAM decides what it may do; the broker
-never writes a secret. After every write the CLI asks the broker to reread that one secret, and the
+Manager, whichever the broker's deployment uses, or the memory store's file on a local stack
+([Run locally](/legion/broker/guides/run-locally/#write-a-secret-and-see-it-served)) - under the
+broker's namespace and tagged with owner, tier, optional type and optional max grant
+([Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret)). On AWS and GCP
+the secret is encrypted with the broker's key, and `agent-secrets secret` reads and writes the
+store under whatever cloud credential its environment gives it, so that cloud's own IAM decides
+what it may do. The memory store is a plaintext JSON file that the file system's permissions
+alone guard, with no key and no sign-in, for a local stack only. The broker never writes a secret.
+After every write the CLI asks the broker to reread that one secret, and the
 broker that answers tells
 every other broker process serving the same database to reread it too, so the change is served
 across the whole deployment within seconds rather than at each process's next read of the
@@ -153,9 +156,17 @@ name in another store.
 Every form below runs under the same credential, on GCP as on AWS, and a write the store's IAM
 refuses names the identity it refused ([Which sign-in may do what](#which-sign-in-may-do-what)).
 
-- **The name** is the one agents ask for, and the environment variable their command gets it in:
-  uppercase letters, digits and single underscores, starting with a letter. In Secrets Manager it
-  is `<namespace>demo-deploy-token`. Any other name is refused at once (exit 2).
+- **The name** is the name agents ask for and the key their command gets in its environment.
+  Use a dotted name such as `typesafe.alice` or an uppercase name such as `DEMO_DEPLOY_TOKEN`.
+  A dotted name has two or more labels and at most 200 characters. Each label starts with a
+  lowercase letter and uses lowercase letters, digits and single hyphens between groups.
+  An uppercase name starts with a letter and uses uppercase letters, digits and single
+  underscores between groups. An invalid name is refused before the write (exit 2).
+  In Secrets Manager the IDs are `<prefix>typesafe_alice` and `<prefix>demo-deploy-token`.
+  The broker checks a dotted name's first label against its `proxy` tag, if set, and its second
+  label against the owner when the namespace is undeclared.
+  See [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) for the
+  namespace rules and the setting that turns off uppercase names.
 - **`--owner me`** writes the email of the person your credential names, in lowercase: your
   Identity Center session name (AWS) or the email Google's userinfo endpoint answers for the token
   the command runs under (GCP). Where the credential names no person - a machine's role, a service
@@ -173,26 +184,44 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
   sends every use to a person for approval. Both flags are required.
-- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
+- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
+  App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
+  version and no key:
+  `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
+  `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
-  authorized-user Google login, `azure-login` for the Entra ids of the one secret the deployment
-  names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
-  `{"tenant_id": "<tenant>", "client_id": "<client>"}` and which is `--tier human` alone,
+  authorized-user Google login, `azure-login` for the Entra ids of an Azure identity, whose stored
+  value is `{"tenant_id": "<tenant>", "client_id": "<client>"}`, and which signs in as the
+  Kubernetes ServiceAccount named after the secret, so the identity's federated credential names
+  the subject `system:serviceaccount:cipher-azure:<NAME>` and `NAME` is lowercase (letters,
+  digits, `-` and `.`); the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`
+  releases the broker's own projected token instead and is `--tier human` alone,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
-  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, `anthropic-federation` for
   an Anthropic access token the broker gets by federation as one Google service account, whose
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). An `anthropic-federation`
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)), and `userdata` for a
+  person's own prefix of a Cloud Storage bucket, whose stored value names the account, the bucket
+  and the domain of its people:
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`
+  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). When you delete an
+  `azure-login` secret, also delete the federated credential that trusts its subject,
+  `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
+  a secret made later with that name mints the same subject, so it signs in wherever that subject
+  is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
-  3600 or less, or the broker refuses its tokens. A `google-service-account` and an
-  `anthropic-federation` secret are an administrator's to write and to set a new value for, not a
-  self-service step, even for the person who owns one: which account the broker
+  3600 or less, or the broker refuses its tokens. A `google-service-account`, an
+  `anthropic-federation` and a `userdata` secret are an administrator's to write and to set a new
+  value for, not a self-service step, even for the person who owns one: which account the broker
   mints for is the deployment's choice, bound to the secret's name in
   `BROKER_SERVICE_ACCOUNT_SECRETS`, and a secret the deployment has bound to nothing releases no
   token at all, however good its value. Ask whoever runs your deployment to create it and bind it.
@@ -204,7 +233,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   legion-envoy-v13.19.0 to the release before v16.0.0 read, and refuse; it stops no later broker
   from before the `type` tag. So once a secret carries a type, the first release that reads
   `type` is the broker's rollback floor: a rollback past it serves the secret's stored key.
-- **`--github-owners`** is required with `--type github-app` or `--type github-installations`, and
+- **`--github-owners`** is required with `--type github-app`, `--type github-app-kms` or `--type github-installations`, and
   refused with any other type. It lists the GitHub accounts the broker hands installation tokens
   over for, separated by spaces, so the
   shell quotes it: `--github-owners "acme-org ada"`. A comma is refused before anything is written.
@@ -222,17 +251,23 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `--owner group:<address> --requesters group:<address>`. With `--tier human` it may name
   registered services beside that owner, so a service's pod can ask and the owner approves each
   request; with `--tier agent` it may not, and neither may a secret the deployment binds to a
-  `dev-<name>` account, whose token is that one person's own. A comma, an email with a
+  `dev-<name>` account, whose token is that one person's own. A `userdata` secret names a list,
+  people and groups alone, since each person who asks gets their own prefix and a service's pod
+  acts for no person. A comma, an email with a
   capital letter, a `group:` entry whose address is no lowercase email, and a list that names
   nobody are refused
   before anything is written. Whether an entry naming a service is one your deployment registers
   is the broker's to say
   ([what the broker answers after a write](#what-the-broker-answers-after-a-write)).
-- **`--scopes`** is optional, and read with `--type google-service-account` alone; with any other
-  type it is refused before anything is written. It lists the OAuth scopes the minted token
-  carries, each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by
-  spaces, so the shell quotes it: `--scopes "cloud-platform bigquery"`. Without it the token
-  carries `cloud-platform` alone. The short names keep the list inside an AWS tag value's 256
+- **`--scopes`** is optional. It is read with `--type google-service-account`, and with
+  `--type google-login` when `--owner` is a person. With any other type, or on a google-login
+  secret that no person owns, it is refused before anything is written. It lists OAuth scopes,
+  each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by spaces, so
+  the shell quotes it: `--scopes "cloud-platform bigquery"`. On a google-service-account secret
+  they are the scopes the minted token carries, and without the flag the token carries
+  `cloud-platform` alone. On a person's google-login secret they are the scopes the login was
+  consented for, and the broker releases a minted token only when it carries exactly those scopes
+  and acts as the owner. The short names keep the list inside an AWS tag value's 256
   characters. A comma, a whole scope URL, a capital letter, and a scope named twice are each
   refused before anything is written. A retag that changes the list, or takes it off, ends each live
   grant of the secret, and of each profile of it with no `google` block of its own, at its next
@@ -542,6 +577,25 @@ On macOS, `poll(2)` may not report `/dev/tty` ready, so reading the value from i
 (`agent-secrets secret set NAME < /dev/tty`) can leave the prompt waiting after you press Enter;
 Ctrl-C ends it and restores the terminal. Run the command from the terminal's own standard input.
 
+## Store your own credential in your container
+
+Where the broker's deployment declares container kinds, you store your own App key, token or
+Google login through the broker, with no grant on the store. Run it from your own shell, outside
+every agent session, on a machine logged in to the broker:
+
+```console
+$ agent-secrets container set githubtoken.ada --tier human < token.txt
+made githubtoken.ada, at human tier, at the broker AGENT_SECRETS_URL names (GCP Secret Manager)
+the broker serves githubtoken.ada now
+```
+
+The name is `<kind>.<the part of your email before its @>`; `agent-secrets` refuses a kind the
+broker does not declare, and a tier the kind does not offer, before it asks for the value. Give the
+value on standard input, or type it at the prompt. The broker writes the container with you as its
+owner and the kind's tags, and refuses another person's container (`NOT_YOUR_CONTAINER`). Running
+it again stores a new value in the same container
+([A person's container](/legion/broker/concepts/#a-persons-container)).
+
 ## Which sign-in may do what
 
 Before anything is read or written, every form asks AWS whose sign-in it holds
@@ -669,7 +723,7 @@ secret missing an owner or tier tag, name that tag too.
 
 `--type none` removes the type tag, the old `kind` tag and the `mint-service-account` tag written with it,
 `--github-owners none` removes the GitHub owners, `--requesters none` removes the list of who may
-ask, `--scopes none` removes the scopes, so the token carries `cloud-platform` alone again,
+ask, `--scopes none` removes the scopes, so a google-service-account token carries `cloud-platform` alone again and a google-login token is no longer checked,
 `--admin none` removes the administrator's mark, `--project none` removes the project, so the
 secret belongs to no project again, `--project-channels none` removes the channel limit,
 `--max-grant none` removes the max grant, and `--default-grant none` removes the opt-out. A
@@ -728,7 +782,7 @@ and ends that grant.
 Exit 0 is the answer of the one broker process that served the reread, not of every process. That
 process tells the others over Postgres and they reread within seconds, so exit 0 is the usual case
 and the one below is the exception. Five log lines say a process may be behind, and only two of
-them name the secret:
+them name the secret. A sixth, the last below, says a peer ran the reread it was told of:
 
 | Log line | Names a secret? | What it means |
 | --- | --- | --- |
@@ -737,6 +791,7 @@ them name the secret:
 | `broker: a Postgres listener has no connection; redialing channels=… error=… attempt=… wait_ms=…` | no | That process is outside the fan-out **for every name** while it redials, and catches nothing up when it reconnects. |
 | `broker: serving without the boot's catch-up policy load … error=…` | no | A booting process could not take its catch-up read, so a retag served while it was starting may not be in force there. |
 | `broker: binding before the reread listener has had an answer waited=…` | no | A booting process bound without its `LISTEN`, so notifications sent in that gap reached it not at all. |
+| `broker: reread a secret a peer fanned out secret=… sender=… cause=fan-out` | **yes**, `secret` and the peer that sent it | A peer was told and its reread ran. It is not one of the five: it says that peer read the secret again, not which tags it read, so on Secret Manager that peer can still be behind. |
 
 A process left behind serves the secret as stored, and a grant of it there releases the stored
 value raw.
@@ -749,9 +804,10 @@ the window, and it is worth a new name to close it.
 
 Where you must convert, before you store an App key or a Google login:
 
-- Read the broker's log since the retag. **If any of those five lines appears, do not store yet** —
-  not only one naming your secret. Three of the five carry no secret at all, so a process that
-  logged one may be behind on yours and nothing in the line will say so.
+- Read the broker's log since the retag. **If any of the five lines that say a process may be
+  behind appears, do not store yet** — not only one naming your secret. Three of the five carry no
+  secret at all, so a process that logged one may be behind on yours and nothing in the line will
+  say so.
 - Run the retag again and require another exit 0 with none of those lines after it, or, where the
   retag wrote the tags without checking the value, exit 1 on `reason=value-malformed` alone. That
   says **the answering process** has the new tags: its reread reads the one secret directly
@@ -763,9 +819,10 @@ Where you must convert, before you store an App key or a Google login:
   no retag of it says this. For such a secret, `secret set` is
   the next step, and the line its own reread prints, `broker: serving NAME (type <type>)`, says
   the answering process has the new tags.
-- **It says nothing about the peers, and no log line will.** A peer's reread reads the one name
-  too, so on Secret Manager it can succeed while still reading the old tags: the broker warns
-  only when that read returns an error, and a successful read of stale tags is not one. The
+- **It says nothing about the peers, and no log line will settle them.** A peer's reread reads
+  the one name too, so on Secret Manager it can succeed while still reading the old tags: the
+  broker warns only when that read returns an error, and a peer whose reread ran logs
+  `broker: reread a secret a peer fanned out` whichever tags it read. The
   notification is asynchronous besides, so a healthy peer need not have applied the retag by the
   time exit 0 is printed. Neither a second exit 0 nor a clean log establishes the peers — that is
   the residual `dispatch://INFRA-375` tracks, and the reason the paragraph above recommends a new
@@ -773,8 +830,9 @@ Where you must convert, before you store an App key or a Google login:
 - If you cannot read the log, wait at least five minutes after exit 0. That is the pod's own
   reload interval, and the wait is **the right action rather than a guarantee**: the reload is
   another listing read, and a store's listing lags a write by up to five minutes on Secrets
-  Manager and up to six hours on Secret Manager, so on Secret Manager five minutes is not a bound
-  at all. `dispatch://INFRA-375` tracks that
+  Manager and, on Secret Manager, usually by minutes and possibly by a few hours, with no maximum
+  Google states (the broker's Google driver takes six hours as its window), so on Secret Manager
+  five minutes is not a bound at all. `dispatch://INFRA-375` tracks that
   lag and the two ways to close it.
 
 Waiting costs nothing; storing early can hand the raw key to an agent through a process that still
@@ -903,7 +961,8 @@ which says to store no key or login in NAME until the retag it names, run where 
 broker identity, prints `broker: serving NAME from … (type <type>)`. It exits 0.
 
 `<store>` is the store the broker's settings name: `AWS Secrets Manager account <id> in <region>`,
-or `GCP Secret Manager project <number>`. The command exits 0 when the answer is what the write
+`GCP Secret Manager project <number>`, or, on a local stack, `memory file <path>`. The
+command exits 0 when the answer is what the write
 meant. It exits 1 when the answer contradicts the write, and says so on standard error: `the
 broker at <host> refuses NAME after the write to <store> (reason=…)` after a create, set, retag or
 restore, or `the broker at <host> still serves NAME after its delete in <store>`. The write itself
@@ -962,6 +1021,28 @@ curl -s -X POST "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 curl -s -X POST -H "Proof: $(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread")" \
   "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 ```
+
+After a write whose outcome is open, where the broker could not be asked, the CLI prints the first
+of these in a form of its own:
+`u=${AGENT_SECRETS_URL:?…} && curl -sSf -o /dev/null -X POST "${u%"${u##*[!/]}"}/v1/secrets/NAME/reread"`.
+It strips the slashes an address typed by hand may end in, so the path is the broker's own whatever
+curl does with a doubled slash. It prints nothing of the broker's `202`, whose `reason` says the
+write stands, and it exits non-zero on a refusal.
+
+A write can also end with an error that is no refusal: a service fault, an outage, a lost
+connection, or an AWS call one of whose attempts ended another way before the SDK retried it.
+Such an error may follow a write the store carried out, so the form says
+`the store's answer leaves open whether this write landed`, exits 1, and prints the broker's
+answer to the reread without judging it, since the store may hold the write or not. It says what
+to do next: after a `set`, run it again, since `secret show` reads no value; after a `delete`,
+`restore` or `retag`, read the secret with the `secret show` it names.
+
+On a local stack, a `set`, `delete`, `restore` or `retag` replaces the memory store's file whole,
+then syncs the file's directory and reads the file back. When that sync or that read fails, the
+file may already hold the write, so the form answers it as above: it says
+`the store's answer leaves open whether this write landed`, exits 1, asks the broker to reread
+the secret and says what to do next. A write that fails before it replaces the file wrote
+nothing, and its error does not say that the outcome is open.
 
 [Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) lists the messages the
 `secret` forms print and what to do about each.

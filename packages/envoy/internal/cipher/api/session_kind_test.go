@@ -1,6 +1,3 @@
-// session_kind_test.go pins POST /v1/enrollments's kinds on the real broker api_test.go mounts: a
-// machine session enrolls as kind session, and no other kind does, the kinds an
-// agent-secrets-helper before legion-envoy 10 sent (host, box) among them.
 package api_test
 
 import (
@@ -9,6 +6,7 @@ import (
 )
 
 func TestEveryMachineSessionIsOneKind(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	credentialID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	key := newSigningKey(t)

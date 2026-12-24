@@ -9,13 +9,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // An ask's question and its options' labels and descriptions share one bound, held wherever the
 // ask is written: on create, on an edit that sends options alone and is measured against the
-// question the row already holds, and in a document's decision block, where the refusal comes
+// question the row already holds, and in a document's ask block, where the refusal comes
 // back as the one every unreadable ask block gets. They are bounded together because an
 // ask.answered event carries them all at once.
 func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
@@ -24,21 +26,19 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ASKB", "Ask wording bounds", "A spec")
 
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": strings.Repeat("a", 1000) + "\n\n" + strings.Repeat("b", 1000),
+		"question": strings.Repeat("a", 1000),
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
 		"actor":    sessionActor(),
 	})
 	if created.Code != http.StatusCreated {
-		t.Fatalf("a question of two 1,000-unit paragraphs with options: status=%d body=%s", created.Code, created.Body.String())
+		t.Fatalf("a 1,000-unit question with options: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[struct {
 		ID       string `json:"id"`
 		Question string `json:"question"`
 	}](t, created)
 
-	// The edit sends options alone, so what it is held to is the question already stored plus
-	// the options it sends: one unit past the bound between them.
-	room := contracts.DispatchEventBodyMax + 1 - itemblocks.Units16(ask.Question)
+	room := contracts.DispatchEventBodyMax + 1 - text.Units16(ask.Question)
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 		"options": []map[string]string{{"label": "Ship", "description": strings.Repeat("c", room-len("Ship"))}},
 		"actor":   sessionActor(),
@@ -46,25 +46,22 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	assertCapExceeded(t, "an edit sending options alone", edited, "question and options",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 
-	// A decision block is an ask the document writes, so the same bound refuses the document's
-	// save and nothing of it is stored.
 	block := ":::ask{#big urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
 		strings.Repeat("q", contracts.DispatchEventBodyMax) + "\n\n- Ship: Release it\n:::\n"
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 	})
-	// The wording is the 32,000-unit question plus "Ship" and "Release it": 32,014 units.
 	body := refused.Body.String()
 	if refused.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_ASK_BLOCK"`) ||
 		!strings.Contains(body, `ask block \"big\" is 14 characters over the 32000-character limit on its question and options (32014/32000)`) {
-		t.Fatalf("a decision block past the bound: status=%d body=%.400s", refused.Code, body)
+		t.Fatalf("an ask block past the bound: status=%d body=%.400s", refused.Code, body)
 	}
 	text := decodeBody[struct {
 		Markdown string `json:"markdown"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
 	if strings.Contains(text.Markdown, "#big") {
-		t.Fatalf("the document holds the refused decision block: %.200s", text.Markdown)
+		t.Fatalf("the document holds the refused ask block: %.200s", text.Markdown)
 	}
 }
 
@@ -77,7 +74,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "EVT", "Event bounds", "A spec")

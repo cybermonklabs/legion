@@ -1,11 +1,31 @@
 import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
 
-/**
- * Whether a fetched version (`api.getArtifactVersion`) is a document's text, the variant that
- * carries `markdown`, rather than a blob's bytes and checksum.
- */
 export function isText(
   content: ArtifactVersionContent | undefined
 ): content is ArtifactVersionText {
   return content !== undefined && "markdown" in content;
+}
+
+export interface ComparedRead {
+  readonly data: ArtifactVersionContent | undefined;
+  readonly isError: boolean;
+  readonly isSuccess: boolean;
+}
+
+export function comparedTexts(
+  before: ComparedRead,
+  after: ComparedRead
+): { before: string; after: string } | "failed" | "loading" {
+  if (
+    before.isError ||
+    after.isError ||
+    (before.isSuccess && !isText(before.data)) ||
+    (after.isSuccess && !isText(after.data))
+  ) {
+    return "failed";
+  }
+  if (isText(before.data) && isText(after.data)) {
+    return { after: after.data.markdown, before: before.data.markdown };
+  }
+  return "loading";
 }

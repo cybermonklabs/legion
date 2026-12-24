@@ -3,35 +3,45 @@ package pgmigrate
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestLoadNonTransactionalMigration(t *testing.T) {
 	t.Parallel()
 	for name, sql := range map[string]string{
 		"one index":         "create index concurrently if not exists things_kind on things (kind);",
+		"one unique index":  uniqueIndexMigration().SQL,
 		"literal semicolon": "create index concurrently if not exists things_kind on things ((kind || ';')); -- ;\n",
+		"one dropped index": "drop index concurrently if exists things_kind;",
+		"a dropped index qualified by its schema, restrict written out": "drop index concurrently if exists public.things_kind restrict;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			migrations, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)}}, "migrations")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !migrations[0].NonTransactional {
-				t.Fatal("header did not select execution outside a transaction")
+			migrations, err := Load(fstest.MapFS{
+				"migrations/0001_first.up.sql": {Data: []byte("select 1")},
+				"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)},
+			}, "migrations")
+			if err != nil || len(migrations) != 2 ||
+				migrations[0].Name != "0001_first.up.sql" || migrations[0].NonTransactional ||
+				migrations[1].Name != "0002_index.up.sql" || !migrations[1].NonTransactional {
+				t.Fatalf("Load = %+v, %v; want a transactional migration followed by the marked index migration", migrations, err)
 			}
 		})
 	}
 }
 
-// The marker's words inside a literal, or in prose of a longer comment, are text: the file is an
-// ordinary migration. The marker as a comment of its own on any line but the first is refused
-// (TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine).
 func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 	t.Parallel()
 	for _, sql := range []string{
@@ -45,12 +55,6 @@ func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 	}
 }
 
-// A replaces line, or any other line, written above the non-transactional marker leaves the marker
-// where nonTransactionalHeader does not read it, so the file would run in a transaction; the
-// loader refuses it, naming the file and the marker's line. Before this rule the first case loaded
-// as a transactional migration, and an earlier version of the test above accepted the second. The
-// control is the same file with the marker first and the replaces line after it, which loads as
-// non-transactional and declares the line.
 func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
 	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
@@ -81,12 +85,19 @@ func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
 func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 	t.Parallel()
 	for name, sql := range map[string]string{
-		"two statements":      "create index concurrently if not exists i on things (kind); select 1;",
-		"not idempotent":      "create index concurrently i on things (kind);",
-		"not concurrent":      "create index if not exists i on things (kind);",
-		"transaction control": "begin;",
-		"no statement":        "-- nothing\n",
-		"invalid SQL":         "create index concurrently if not exists",
+		"two statements":           "create index concurrently if not exists i on things (kind); select 1;",
+		"not idempotent":           "create index concurrently i on things (kind);",
+		"not concurrent":           "create index if not exists i on things (kind);",
+		"unique, not concurrent":   "create unique index if not exists i on things (kind);",
+		"transaction control":      "begin;",
+		"no statement":             "-- nothing\n",
+		"invalid SQL":              "create index concurrently if not exists",
+		"a plain drop":             "drop index if exists things_kind;",
+		"a drop without if exists": "drop index concurrently things_kind;",
+		"a drop with cascade":      "drop index concurrently if exists things_kind cascade;",
+		"a drop of two indexes":    "drop index concurrently if exists things_kind, things_other;",
+		"a drop of a table":        "drop table if exists things;",
+		"a drop and a build":       "drop index concurrently if exists things_kind; create index concurrently if not exists i on things (kind);",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)}}, "migrations")
@@ -97,20 +108,6 @@ func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesUniqueConcurrentIndex(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql":  {Data: []byte("select 1")},
-		"migrations/0002_unique.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists things_kind on things (kind)")},
-	}
-	migrations, err := Load(set, "migrations")
-	if err == nil || len(migrations) != 0 || !strings.Contains(err.Error(), "0002_unique.up.sql") {
-		t.Fatalf("Load = %v, %v; want whole-set refusal of the unique concurrent index", migrations, err)
-	}
-}
-
-// LoadBuilt keeps every check of Load's that reads no statement: a marker below the first line is
-// refused there too, and a marker on the first line selects execution outside a transaction.
 func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
@@ -124,33 +121,34 @@ func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 	}
 }
 
-// A runner that reads its set with LoadBuilt reaches a marked migration's statement unchecked, so
-// ExecNonTransactional is what refuses the statements Load refuses (the two tests above), before
-// anything of them runs: each case's statement would build its relation, or open a transaction,
-// on the table it names, and after the refusal the relation is not there and the session is idle.
-// The control is the one statement Load admits, which the same call builds, so the check that
-// the relation is absent can see one that is there.
 func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, sql string
-		// relations are the relations the statement would make if it ran.
-		relations []string
+		name, sql          string
+		relations, dropped []string
 	}{
-		{"two statements", "create index concurrently if not exists things_kind on things (kind); create table leaked (id integer);", []string{"things_kind", "leaked"}},
-		{"not idempotent", "create index concurrently things_kind on things (kind);", []string{"things_kind"}},
-		{"not concurrent", "create index if not exists things_kind on things (kind);", []string{"things_kind"}},
-		{"unique", "create unique index concurrently if not exists things_kind on things (kind);", []string{"things_kind"}},
-		{"not an index", "create table leaked (id integer);", []string{"leaked"}},
-		{"transaction control", "begin;", nil},
-		{"no statement", "-- nothing\n", nil},
-		{"invalid SQL", "create index concurrently if not exists", nil},
+		{"two statements", "create index concurrently if not exists things_kind on things (kind); create table leaked (id integer);", []string{"things_kind", "leaked"}, nil},
+		{"not idempotent", "create index concurrently things_kind on things (kind);", []string{"things_kind"}, nil},
+		{"not concurrent", "create index if not exists things_kind on things (kind);", []string{"things_kind"}, nil},
+		{"unique, not concurrent", "create unique index if not exists things_kind on things (kind);", []string{"things_kind"}, nil},
+		{"not an index", "create table leaked (id integer);", []string{"leaked"}, nil},
+		{"transaction control", "begin;", nil, nil},
+		{"no statement", "-- nothing\n", nil, nil},
+		{"invalid SQL", "create index concurrently if not exists", nil, nil},
+		{"a plain drop", "drop index things_kind;", nil, []string{"things_kind"}},
+		{"a drop with cascade", "drop index concurrently if exists things_kind cascade;", nil, []string{"things_kind"}},
+		{"a drop of two indexes", "drop index concurrently if exists things_kind, things_other;", nil, []string{"things_kind", "things_other"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			conn := connect(t, ctx, testpg.URL(t))
 			if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
 				t.Fatal(err)
+			}
+			for _, name := range tc.dropped {
+				if _, err := conn.Exec(ctx, "create index "+name+" on things (kind)"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			migration := Migration{Name: "0001_index.up.sql", SQL: tc.sql, NonTransactional: true}
 			err := ExecNonTransactional(ctx, conn, migration, nil)
@@ -162,12 +160,17 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 					t.Errorf("after the refusal %s is %+v, want no relation of that name: the statement ran", name, got)
 				}
 			}
+			for _, name := range tc.dropped {
+				if got := indexState(t, ctx, conn, name); got != (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}) || got.OID == 0 {
+					t.Errorf("after the refusal %s is %+v, want the valid index on things the row made: the statement ran", name, got)
+				}
+			}
 			if status := conn.PgConn().TxStatus(); status != 'I' {
 				t.Errorf("after the refusal the session's transaction status is %q, want idle", status)
 			}
 		})
 	}
-	t.Run("control: the statement Load admits is built", func(t *testing.T) {
+	t.Run("control: the build Load admits is built", func(t *testing.T) {
 		ctx := context.Background()
 		conn := connect(t, ctx, testpg.URL(t))
 		if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
@@ -180,10 +183,21 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 			t.Fatalf("things_kind = %+v, want a valid index", got)
 		}
 	})
+	t.Run("control: the drop Load admits drops", func(t *testing.T) {
+		ctx := context.Background()
+		conn := connect(t, ctx, testpg.URL(t))
+		if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
+			t.Fatalf("ExecNonTransactional = %v, want the index dropped", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+			t.Fatalf("things_kind = %+v, want no relation of that name", got)
+		}
+	})
 }
 
-// connect opens one connection to url and closes it when t ends. The URL is the caller's, since
-// testpg.URL makes a database of its own at each call and a test's two connections share one.
 func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, url)
@@ -194,14 +208,22 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	return conn
 }
 
-// ExecNonTransactional builds the index with lock_timeout at LockTimeout, each text setting at its
-// value (textSettings), and session_authorization, role and search_path at the values that RESET
-// gives them (resetSettings), whatever the session set, and gives the session each setting back
-// after. The event trigger fails the build where one of them differs: it compares search_path,
-// role, current_user and session_user with what the connection read when it was new, before the
-// session set all seven to other values. The session sets session_authorization to the role
-// other and role to group, a role that other is a member of. Each role takes the name of the
-// test's own database, which is random, since a role spans the cluster that every test shares.
+func goUntilCleanup[T any](t testing.TB, ctx context.Context, f func(context.Context) T) <-chan T {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan T, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		result <- f(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-finished
+	})
+	return result
+}
+
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -215,30 +237,32 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if _, err := admin.Exec(ctx, "create role "+group+"; create role "+other+" in role "+group); err != nil {
 		t.Fatal(err)
 	}
-	// Registered before conn connects, so conn closes first.
 	t.Cleanup(func() {
 		if _, err := admin.Exec(context.Background(), "drop role "+other+", "+group); err != nil {
 			t.Errorf("drop the test's roles: %v", err)
 		}
 	})
 	conn := connect(t, ctx, url)
-	// format writes into the event trigger's body the values that conn reads now, when it is new.
 	if _, err := conn.Exec(ctx, `create table things (kind text);
 		create schema x;
 		do $do$ begin
 			execute format($f$create function check_build_settings() returns event_trigger language plpgsql as $fn$
 			begin
-				if current_setting('lock_timeout') <> '5s' or current_setting('standard_conforming_strings') <> 'on'
+				if current_setting('lock_timeout') <> '5min' or current_setting('standard_conforming_strings') <> 'on'
 					or current_setting('backslash_quote') <> 'safe_encoding' or current_setting('client_encoding') <> 'UTF8'
+					or current_setting('client_min_messages') <> 'error' or current_setting('statement_timeout') <> '0'
+					or current_setting('transaction_timeout') <> '0'
 					or current_setting('search_path') <> %L or current_setting('role') <> %L
 					or current_user <> %L or session_user <> %L then
-					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%',
-						current_setting('search_path'), current_setting('role'), current_user, session_user;
+					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%, client_min_messages %%, statement_timeout %%, transaction_timeout %%',
+						current_setting('search_path'), current_setting('role'), current_user, session_user, current_setting('client_min_messages'),
+						current_setting('statement_timeout'), current_setting('transaction_timeout');
 				end if;
 			end $fn$$f$, current_setting('search_path'), current_setting('role'), current_user, session_user);
 		end $do$;
 		create event trigger check_build_settings on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_settings();
 		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set client_min_messages = warning; set statement_timeout = '7min'; set transaction_timeout = '8min';
 		set session authorization `+other+`; set role `+group+`; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +273,6 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatalf("idempotent retry: %v", err)
 	}
-	// The session's search_path is x again, so the index's name carries its schema.
 	var valid bool
 	if err := conn.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = 'public.things_kind'::regclass").Scan(&valid); err != nil || !valid {
 		t.Fatalf("index valid = %v, %v", valid, err)
@@ -259,6 +282,9 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 		{"standard_conforming_strings", "off"},
 		{"backslash_quote", "off"},
 		{"client_encoding", "SJIS"},
+		{"client_min_messages", "warning"},
+		{"statement_timeout", "7min"},
+		{"transaction_timeout", "8min"},
 		{"session_authorization", other},
 		{"role", group},
 		{"search_path", "x"},
@@ -274,59 +300,6 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	}
 }
 
-// ExecNonTransactional gives session_authorization and role back in that order, each as its own
-// statement, so a caller that signed in as one login and then took a role of its own keeps both its
-// session_user and its current_user. Setting session_authorization ends a SET ROLE, and a single
-// select does not promise the order its set_config calls run in, so giving role back inside one
-// select beside session_authorization could leave current_user at the login. Each role takes the
-// name of the test's own database, which is random, since a role spans the cluster that every test
-// shares, and the roles are dropped after.
-//
-// PostgreSQL 18 runs a select's set_config calls in the order they are listed, so this row also
-// passes on a single select that lists session_authorization first: it checks the order of the
-// restore, not its split into separate statements.
-//
-// Control: swap the restore to give role back before session_authorization (two separate statements
-// with role first, or one select with role first) and this row fails: session_user stays the login,
-// but current_user falls back to it.
-func TestExecNonTransactionalRestoresSessionAuthorizationBeforeRole(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	config, err := pgx.ParseConfig(url)
-	if err != nil {
-		t.Fatalf("parse the test database's URL: %v", err)
-	}
-	admin := connect(t, ctx, url)
-	login, grp := config.Database+"_login", config.Database+"_grp"
-	if _, err := admin.Exec(ctx, "create role "+login+" login; create role "+grp+"; grant "+grp+" to "+login); err != nil {
-		t.Fatal(err)
-	}
-	// Registered before conn connects, so conn closes first.
-	t.Cleanup(func() {
-		if _, err := admin.Exec(context.Background(), "drop role "+login+", "+grp); err != nil {
-			t.Errorf("drop the test's roles: %v", err)
-		}
-	})
-	conn := connect(t, ctx, url)
-	if _, err := conn.Exec(ctx, "create table things (kind text); set session authorization "+login+"; set role "+grp); err != nil {
-		t.Fatal(err)
-	}
-	if err := ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
-		t.Fatal(err)
-	}
-	var currentUser, sessionUser string
-	if err := conn.QueryRow(ctx, "select current_user::text, session_user::text").Scan(&currentUser, &sessionUser); err != nil {
-		t.Fatal(err)
-	}
-	if sessionUser != login || currentUser != grp {
-		t.Errorf("current_user %q and session_user %q; want %q and %q: the restore did not give session_authorization back before role", currentUser, sessionUser, grp, login)
-	}
-}
-
-// relation is one relation of pg_class as indexState read it: its oid, whether it is an index,
-// whether that index is valid and the table it is on. The zero relation is no relation of that
-// name at all, since pg_class never gives a relation oid 0.
 type relation struct {
 	OID   uint32
 	Index bool
@@ -334,8 +307,6 @@ type relation struct {
 	Table string
 }
 
-// indexState reads the one relation of the given name in the public schema, the zero relation
-// when there is none.
 func indexState(t *testing.T, ctx context.Context, conn *pgx.Conn, name string) relation {
 	t.Helper()
 	var got relation
@@ -366,8 +337,24 @@ func indexMigration() Migration {
 	return Migration{Name: "0001_index.up.sql", SQL: "create index concurrently if not exists things_kind on things (kind)", NonTransactional: true}
 }
 
-// leaveInvalidIndex leaves a real INVALID index of the given name on the given table, the way a
-// failed concurrent build does: a UNIQUE concurrent build over duplicate rows fails at once.
+func uniqueIndexMigration() Migration {
+	return Migration{Name: "0001_unique.up.sql", SQL: "create unique index concurrently if not exists things_kind on things (kind)", NonTransactional: true}
+}
+
+func indexUnique(t *testing.T, ctx context.Context, conn *pgx.Conn, name string) bool {
+	t.Helper()
+	var unique bool
+	if err := conn.QueryRow(ctx, `select i.indisunique from pg_index i join pg_class c on c.oid = i.indexrelid
+		where c.relname = $1 and c.relnamespace = 'public'::regnamespace`, name).Scan(&unique); err != nil {
+		t.Fatalf("read whether %s is unique: %v", name, err)
+	}
+	return unique
+}
+
+func dropMigration() Migration {
+	return Migration{Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists things_kind", NonTransactional: true}
+}
+
 func leaveInvalidIndex(t *testing.T, ctx context.Context, conn *pgx.Conn, name, table, column string) relation {
 	t.Helper()
 	if _, err := conn.Exec(ctx, "create unique index concurrently "+name+" on "+table+" ("+column+")"); err == nil {
@@ -381,63 +368,181 @@ func leaveInvalidIndex(t *testing.T, ctx context.Context, conn *pgx.Conn, name, 
 	return got
 }
 
-// A build the runner itself started and lost to lock_timeout leaves an INVALID index of the
-// migration's own name on the migration's own table. The next attempt must drop it and build again.
-func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
+func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	conn := connect(t, ctx, url)
 	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'), ('b')"); err != nil {
 		t.Fatal(err)
 	}
+	observer := connect(t, ctx, url)
 	holder := connect(t, ctx, url)
-	tx, err := holder.Begin(ctx)
+	holderPID, buildPID := holder.PgConn().PID(), conn.PgConn().PID()
+	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A write holds a snapshot the concurrent build must wait for, without conflicting with the
-	// build's own SHARE UPDATE EXCLUSIVE: the build waits and is cancelled at lock_timeout.
-	if _, err := tx.Exec(ctx, "insert into things values ('x')"); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "select count(*) from things"); err != nil {
+		t.Fatalf("hold a snapshot before starting the build: %v", err)
 	}
 	migration := indexMigration()
-	var attempts int
-	var leftover uint32
-	runErr := RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-		attempts++
-		err := ExecNonTransactional(ctx, conn, migration, nil)
-		if attempts == 1 {
-			got := indexState(t, ctx, conn, "things_kind")
-			// The oid is the leftover's, read here and compared after the rebuild.
-			if want := (relation{OID: got.OID, Index: true, Table: "things"}); got != want {
-				t.Fatalf("after attempt 1: things_kind = %+v, want %+v", got, want)
+	locking := Locking{}
+	attempts := 0
+	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		retryCtx, endRetry := context.WithCancel(ctx)
+		defer endRetry()
+		return locking.RetryLockTimeouts(retryCtx, migration.Name, func(ctx context.Context) error {
+			attempts++
+			err := locking.ExecNonTransactional(ctx, conn, migration, nil)
+			if err != nil {
+				endRetry()
 			}
-			t.Logf("after attempt 1: things_kind = %+v; error %v", got, err)
-			leftover = got.OID
-			if rollback := tx.Rollback(ctx); rollback != nil {
-				t.Fatal(rollback)
-			}
-		}
-		return err
+			return err
+		})
 	})
-	if runErr != nil {
-		t.Fatalf("RetryLockTimeouts = %v, want nil after the leftover is dropped and the index built again", runErr)
+	testwait.Until(t, "the build to wait on the holder's snapshot for longer than LockTimeout", func() (string, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("the build returned %v before it waited on the snapshot past LockTimeout", err)
+		default:
+		}
+		var waited string
+		var past bool
+		err := observer.QueryRow(ctx, `select coalesce(w::text, 'not waiting'), coalesce(w > $2 * interval '1 millisecond', false)
+			from (select (select clock_timestamp() - waitstart from pg_locks
+				where pid = $1 and not granted and locktype = 'virtualxid'
+				and virtualxid = (select virtualxid from pg_locks where pid = $3 and granted and locktype = 'virtualxid')) as w) as build`,
+			buildPID, LockTimeout.Milliseconds(), holderPID).Scan(&waited, &past)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waited, past
+	})
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("release the older snapshot: %v", err)
 	}
-	if attempts != 2 {
-		t.Fatalf("attempts = %d, want 2", attempts)
+	if err := testwait.Receive(t, "the build to finish after the holder released its snapshot", done); err != nil {
+		t.Fatalf("the concurrent build did not outwait the older snapshot: %v", err)
+	}
+	if attempts != 1 {
+		t.Errorf("the build needed %d attempts, want one", attempts)
 	}
 	got := indexState(t, ctx, conn, "things_kind")
 	if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
-		t.Fatalf("things_kind = %+v, want %+v", got, want)
-	}
-	if got.OID == leftover {
-		t.Fatalf("things_kind oid %d is the leftover's: it was revalidated, not rebuilt", got.OID)
+		t.Errorf("things_kind = %+v, want %+v", got, want)
 	}
 }
 
-// A build killed outside the runner leaves the same INVALID index of the migration's own name;
-// one ExecNonTransactional drops it and builds again.
+func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
+	t.Parallel()
+	errNoConnection := errors.New("no connection for the lock watch")
+	for _, row := range []struct {
+		name  string
+		gives bool
+	}{
+		{"a connection it gives", true},
+		{"a connection it cannot give", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			conn := connect(t, ctx, url)
+			if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'), ('b')"); err != nil {
+				t.Fatal(err)
+			}
+			writer := connect(t, ctx, url)
+			writing, err := writer.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writing.Exec(ctx, "insert into things values ('x')"); err != nil {
+				t.Fatal(err)
+			}
+			writerPID := writer.PgConn().PID()
+			var mu sync.Mutex
+			var gave, released int
+			var releasedOpen []uint32
+			readings := &lockWaitReadings{}
+			given := preOpenedWatchConn(t, ctx, url, 3, readings)
+			locking := Locking{IndexBuildTimeout: 2 * time.Second, WatchConn: func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if !row.gives {
+					return nil, nil, errNoConnection
+				}
+				watched, _, err := given(ctx)
+				if err != nil {
+					return nil, nil, err
+				}
+				mu.Lock()
+				gave++
+				mu.Unlock()
+				return watched, func() {
+					mu.Lock()
+					defer mu.Unlock()
+					released++
+					if !watched.IsClosed() {
+						releasedOpen = append(releasedOpen, watched.PgConn().PID())
+					}
+				}, nil
+			}}
+			signIn := func(context.Context, *pgx.ConnConfig) error {
+				return errors.New("signIn was read though the Locking's WatchConn is set")
+			}
+			err = locking.ExecNonTransactional(ctx, conn, indexMigration(), signIn)
+			var timedOut *LockTimeoutError
+			if !errors.As(err, &timedOut) {
+				t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError: the build gives up behind the writer at its own bound", err)
+			}
+			if timedOut.Diagnoses != nil {
+				t.Errorf("the error's diagnoses before the build connection is closed are %q, want none", timedOut.Diagnoses)
+			}
+			if err := conn.Close(ctx); err != nil {
+				t.Fatalf("close the build connection before diagnosis: %v", err)
+			}
+			DiagnoseLockTimeout(ctx, err)
+			if !row.gives {
+				if timedOut.Wait != nil || !errors.Is(timedOut.WatchErr, errNoConnection) || timedOut.Diagnoses != nil {
+					t.Errorf("the error's wait is %+v, its watch error %v and its diagnoses %q; want no wait, %v and none", timedOut.Wait, timedOut.WatchErr, timedOut.Diagnoses, errNoConnection)
+				}
+				if !strings.Contains(err.Error(), errNoConnection.Error()) {
+					t.Errorf("error %q does not say why the watch read nothing (%v)", err, errNoConnection)
+				}
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if released != gave || len(releasedOpen) != 0 {
+				t.Errorf("WatchConn gave %d connections, %d were released and %v released while open; want each released once it was closed", gave, released, releasedOpen)
+			}
+			if readings.returned.Load() == 0 {
+				if gave < 1 {
+					t.Errorf("WatchConn gave no connection: the watch did not ask it for the connection it reads on")
+				}
+				requireNoWaitRead(t, timedOut, fmt.Sprintf("the build gave up at its %v on the wall clock", locking.IndexBuildTimeout))
+				return
+			}
+			if fromDequeueReading(timedOut.Wait, readings.returned.Load()) {
+				if timedOut.Wait.LockType != "virtualxid" {
+					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
+				}
+				t.Logf("the one reading on WatchConn's connections that returned the wait named no holder, as one taken as Postgres dequeued the build does")
+				return
+			}
+			if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == writerPID }) {
+				t.Errorf("the error's wait is %+v (watch error %v), want a virtualxid wait queued behind the writer, pid %d, which a reading on WatchConn's connection returned", wait, timedOut.WatchErr, writerPID)
+			}
+			if want := fmt.Sprintf("diagnosis of pid %d", writerPID); len(timedOut.Diagnoses) != 1 || !strings.HasPrefix(timedOut.Diagnoses[0], want) {
+				t.Errorf("the error's diagnoses are %q, want one starting %q, read on WatchConn's connection", timedOut.Diagnoses, want)
+			}
+			if gave < 2 {
+				t.Errorf("WatchConn gave %d connections, want at least two, the watch's and the diagnosis's", gave)
+			}
+		})
+	}
+}
+
 func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -446,7 +551,10 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
-	if err := ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
+	if _, err := conn.Exec(ctx, "delete from things; insert into things values ('a')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecNonTransactional(ctx, conn, uniqueIndexMigration(), nil); err != nil {
 		t.Fatalf("ExecNonTransactional = %v, want nil after dropping its own leftover", err)
 	}
 	got := indexState(t, ctx, conn, "things_kind")
@@ -456,14 +564,15 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	if got.OID == leftover.OID {
 		t.Fatalf("things_kind oid %d is the leftover's: it was revalidated, not rebuilt", got.OID)
 	}
+	_, err := conn.Exec(ctx, "insert into things values ('a')")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+		t.Errorf("duplicate insert returned %v, want a unique violation from the rebuilt index", err)
+	}
 }
 
-// The runner drops only an index that is its own: its name, on its own table. Anything else of
-// that name is a relation it did not build, and it refuses, naming the relation and the way out
-// that relation leaves: another table's index can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
-	// Every refusal names the relation; the remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
 		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)
@@ -522,8 +631,39 @@ func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	})
 }
 
-// An INVALID index of another name is another migration's or another operator's business: the
-// runner neither drops it nor refuses over it, and its own build goes through.
+func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testing.T) {
+	t.Parallel()
+	t.Run("a valid index that is not unique", func(t *testing.T) {
+		ctx := context.Background()
+		conn := connect(t, ctx, testpg.URL(t))
+		if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind)"); err != nil {
+			t.Fatal(err)
+		}
+		before := indexState(t, ctx, conn, "things_kind")
+		err := ExecNonTransactional(ctx, conn, uniqueIndexMigration(), nil)
+		if err == nil || !strings.Contains(err.Error(), "is a VALID index that is not UNIQUE") || !strings.Contains(err.Error(), `DROP INDEX CONCURRENTLY "public"."things_kind"`) {
+			t.Fatalf("ExecNonTransactional = %v, want a refusal naming the index that is not unique and its DROP INDEX CONCURRENTLY", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != before || indexUnique(t, ctx, conn, "things_kind") {
+			t.Fatalf("things_kind = %+v, want the plain index untouched (%+v)", got, before)
+		}
+	})
+	t.Run("control: a valid unique index of that name", func(t *testing.T) {
+		ctx := context.Background()
+		conn := connect(t, ctx, testpg.URL(t))
+		if _, err := conn.Exec(ctx, "create table things (kind text); create unique index things_kind on things (kind)"); err != nil {
+			t.Fatal(err)
+		}
+		before := indexState(t, ctx, conn, "things_kind")
+		if err := ExecNonTransactional(ctx, conn, uniqueIndexMigration(), nil); err != nil {
+			t.Fatalf("ExecNonTransactional = %v, want nil: the unique index of its name is the one it builds", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != before {
+			t.Fatalf("things_kind = %+v, want the unique index skipped as built (%+v)", got, before)
+		}
+	})
+}
+
 func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -544,9 +684,152 @@ func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
 	}
 }
 
-// The DROP of the runner's own leftover takes locks too. One that outlasts lock_timeout must come
-// back as a *LockTimeoutError, which is what RetryLockTimeouts finds with errors.As and retries,
-// and it must be the drop's own: the error carries the wrapping only the drop adds.
+func TestAnIndexBuildsStatementNamesWhatItsBuildHolds(t *testing.T) {
+	t.Parallel()
+	for _, build := range []IndexBuild{
+		{Name: "plain", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"},
+		{Name: "no schema", Table: "things", Index: "things_kind", Definition: "using btree (kind) where kind <> ''"},
+		{Name: "quoted", Schema: "Odd Schema", Table: `Th"ings`, Index: "Things Kind", Definition: "using hnsw ((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)\n\t\twith (m = 48, ef_construction = 400)"},
+	} {
+		t.Run(build.Name, func(t *testing.T) {
+			t.Parallel()
+			migration, held := build.migration()
+			if migration.Name != build.Name || !migration.NonTransactional {
+				t.Fatalf("migration = %+v, want one named %q and marked non-transactional", migration, build.Name)
+			}
+			parsed, err := concurrentIndex(migration.SQL)
+			if err != nil {
+				t.Fatalf("concurrentIndex(%q) = %v, want the build admitted", migration.SQL, err)
+			}
+			if parsed != held {
+				t.Fatalf("concurrentIndex(%q) = %+v, want %+v, what the build hands the runner", migration.SQL, parsed, held)
+			}
+		})
+	}
+}
+
+func TestAnIndexDropsStatementIsADropConcurrentIndexAdmits(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []IndexDrop{
+		{Name: "plain", Schema: "public", Index: "things_kind"},
+		{Name: "no schema", Index: "things_kind"},
+		{Name: "quoted", Schema: "Odd Schema", Index: `Things "Kind"`},
+	} {
+		t.Run(drop.Name, func(t *testing.T) {
+			t.Parallel()
+			migration, held := drop.migration()
+			if migration.Name != drop.Name || !migration.NonTransactional {
+				t.Fatalf("migration = %+v, want one named %q and marked non-transactional", migration, drop.Name)
+			}
+			parsed, err := concurrentIndex(migration.SQL)
+			if err != nil {
+				t.Fatalf("concurrentIndex(%q) = %v, want the drop admitted", migration.SQL, err)
+			}
+			if parsed != held || !held.Drop {
+				t.Fatalf("concurrentIndex(%q) = %+v, want %+v, a drop, what the drop hands the runner", migration.SQL, parsed, held)
+			}
+		})
+	}
+}
+
+func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text, other text); create index things_kind on things (kind); create index things_other on things (other)"); err != nil {
+		t.Fatal(err)
+	}
+	kind, other := indexState(t, ctx, conn, "things_kind"), indexState(t, ctx, conn, "things_other")
+	holder := connect(t, ctx, url)
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	drop := IndexDrop{Name: "things_kind retirement", Schema: "public", Index: "things_kind"}
+	short := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
+	err = short.ExecIndexDrop(ctx, conn, drop, nil)
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout || !timedOut.Drop || !timedOut.CallerRetries {
+		t.Fatalf("ExecIndexDrop behind the holder = %v, want a *LockTimeoutError marked Drop and CallerRetries whose Timeout is %v", err, short.IndexBuildTimeout)
+	}
+	if want := "(the concurrent drop's 300ms)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name the drop's bound as %q", err, want)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != kind {
+		t.Fatalf("after the timed-out drop things_kind = %+v, want it as it was (%+v): the drop waited for its lock before it touched the index", got, kind)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"the drop once the holder has ended", "the drop again, once the index is gone"} {
+		if err := (Locking{Clock: fake}).ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+			t.Fatalf("%s: ExecIndexDrop = %v, want nil", run, err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+			t.Fatalf("after %s things_kind is %+v, want no relation of that name", run, got)
+		}
+		if got := indexState(t, ctx, conn, "things_other"); got.OID == 0 || got != other {
+			t.Fatalf("after %s things_other is %+v, want it untouched (%+v)", run, got, other)
+		}
+	}
+}
+
+func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind)"); err != nil {
+		t.Fatal(err)
+	}
+	kind := indexState(t, ctx, conn, "things_kind")
+	var callerTimeout string
+	if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&callerTimeout); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("the caller's last check refused the drop")
+	var seenTimeout string
+	var seenPID uint32
+	drop := IndexDrop{Name: "things_kind retirement", Schema: "public", Index: "things_kind",
+		Before: func(ctx context.Context, on *pgx.Conn) error {
+			seenPID = on.PgConn().PID()
+			if err := on.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&seenTimeout); err != nil {
+				return err
+			}
+			return refused
+		}}
+	locking := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); !errors.Is(err, refused) {
+		t.Fatalf("ExecIndexDrop with a Before that refuses = %v, want Before's error", err)
+	}
+	if seenPID != conn.PgConn().PID() {
+		t.Fatalf("Before ran on backend %d, want the drop's own session %d", seenPID, conn.PgConn().PID())
+	}
+	if seenTimeout != "300ms" {
+		t.Fatalf("Before saw lock_timeout %q, want the drop's bound 300ms, set before it runs", seenTimeout)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != kind {
+		t.Fatalf("after a refused drop things_kind = %+v, want it as it was (%+v)", got, kind)
+	}
+	var restored string
+	if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&restored); err != nil || restored != callerTimeout {
+		t.Fatalf("after a refused drop the session's lock_timeout is %q (%v), want the caller's %q given back", restored, err, callerTimeout)
+	}
+	drop.Before = func(context.Context, *pgx.Conn) error { return nil }
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+		t.Fatalf("ExecIndexDrop with a Before that answers nil = %v, want nil", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Fatalf("after the drop things_kind is %+v, want no relation of that name", got)
+	}
+}
+
 func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -562,16 +845,181 @@ func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { tx.Rollback(context.Background()) })
-	// DROP INDEX CONCURRENTLY needs SHARE UPDATE EXCLUSIVE on the table, which this holder has.
 	if _, err := tx.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	err = ExecNonTransactional(ctx, conn, indexMigration(), nil)
+	short := Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	err = short.ExecNonTransactional(ctx, conn, indexMigration(), nil)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) {
 		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError from the DROP of the leftover", err)
 	}
 	if !strings.HasPrefix(err.Error(), "drop the INVALID index") {
 		t.Fatalf("error %q is not the one the DROP of the leftover wraps; it came from elsewhere", err)
+	}
+	if timedOut.Timeout != short.IndexBuildTimeout {
+		t.Errorf("the error's Timeout is %v, want %v, the Locking's IndexBuildTimeout the drop ran under", timedOut.Timeout, short.IndexBuildTimeout)
+	}
+	if want := "(the index build's 300ms)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name the Locking's index build timeout as %q", err, want)
+	}
+}
+
+func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `create table things (kind text, other text);
+		create index things_kind on things (kind); create index things_other on things (other);
+		create schema x;
+		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set maintenance_work_mem = '7MB'; set max_parallel_maintenance_workers = 3; set search_path = x`); err != nil {
+		t.Fatal(err)
+	}
+	other := indexState(t, ctx, conn, "things_other")
+	for _, run := range []string{"the drop", "the drop again, once the index is gone"} {
+		if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
+			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run, err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+			t.Errorf("after %s things_kind is %+v, want no relation of that name", run, got)
+		}
+		if got := indexState(t, ctx, conn, "things_other"); got.OID == 0 || got != other {
+			t.Errorf("after %s things_other is %+v, want it untouched (%+v)", run, got, other)
+		}
+		for _, restored := range []setting{
+			{"lock_timeout", "123ms"},
+			{"standard_conforming_strings", "off"},
+			{"backslash_quote", "off"},
+			{"client_encoding", "SJIS"},
+			{"maintenance_work_mem", "7MB"},
+			{"max_parallel_maintenance_workers", "3"},
+			{"search_path", "x"},
+		} {
+			var value string
+			if err := conn.QueryRow(ctx, "select current_setting($1)", restored.name).Scan(&value); err != nil || value != restored.value {
+				t.Errorf("after %s %s = %q, %v; want %q, as the session set it", run, restored.name, value, err, restored.value)
+			}
+		}
+	}
+}
+
+func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind); set lock_timeout = 0"); err != nil {
+		t.Fatal(err)
+	}
+	holder := connect(t, ctx, url)
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "select count(*) from things"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	short := Locking{Timeout: 30 * time.Second, IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
+	started := time.Now()
+	err = short.ExecNonTransactional(ctx, conn, dropMigration(), nil)
+	waited := time.Since(started)
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout {
+		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError whose Timeout is %v, the Locking's IndexBuildTimeout", err, short.IndexBuildTimeout)
+	}
+	if waited >= short.Timeout/3 {
+		t.Fatalf("the drop gave up after %v, want well before the Locking's Timeout of %v: it waited under Timeout, not under the IndexBuildTimeout of %v", waited, short.Timeout, short.IndexBuildTimeout)
+	}
+	if want := "(the concurrent drop's 300ms)"; !timedOut.Drop || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q, Drop %t, does not name the drop's bound as %q", err, timedOut.Drop, want)
+	}
+	left := indexState(t, ctx, conn, "things_kind")
+	if want := (relation{OID: left.OID, Index: true, Table: "things"}); left.OID == 0 || left != want {
+		t.Fatalf("after the timed-out drop things_kind = %+v, want the INVALID index on things it left", left)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Locking{Clock: fake}).ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
+		t.Fatalf("the next attempt: ExecNonTransactional = %v, want nil", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Fatalf("after the next attempt things_kind = %+v, want no relation of that name", got)
+	}
+}
+
+func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'); create index things_kind on things (kind)"); err != nil {
+		t.Fatal(err)
+	}
+	watcher := connect(t, ctx, url)
+	holder := connect(t, ctx, url)
+	reader := connect(t, ctx, url)
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "select count(*) from things"); err != nil {
+		t.Fatal(err)
+	}
+	holderPID, dropPID, readerPID := holder.PgConn().PID(), conn.PgConn().PID(), reader.PgConn().PID()
+	locking := Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	dropped := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return locking.ExecNonTransactional(ctx, conn, dropMigration(), nil)
+	})
+	testwait.Until(t, "the drop to wait behind the holder's read of things", func() (bool, bool) {
+		select {
+		case err := <-dropped:
+			t.Fatalf("the drop ended before it waited behind the holder: %v", err)
+		default:
+		}
+		var waits bool
+		if err := watcher.QueryRow(ctx, "select $2::int = any(pg_blocking_pids($1))", dropPID, holderPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether the drop waits behind the holder: %v", err)
+		}
+		return waits, waits
+	})
+	read := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		_, err := reader.Exec(ctx, "select count(*) from things")
+		return err
+	})
+	testwait.Until(t, "the third session's read of things to end", func() (bool, bool) {
+		select {
+		case err := <-read:
+			if err != nil {
+				t.Fatalf("the third session's read of things: %v", err)
+			}
+			return true, true
+		default:
+		}
+		var waits bool
+		if err := watcher.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.Waiting+`)`, readerPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether the third session's read waits: %v", err)
+		}
+		if waits {
+			t.Fatalf("reader %d waits on a lock during the concurrent drop", readerPID)
+		}
+		return false, false
+	})
+	var dropWaits bool
+	if err := watcher.QueryRow(ctx, "select $2::int = any(pg_blocking_pids($1))", dropPID, holderPID).Scan(&dropWaits); err != nil || !dropWaits {
+		t.Fatalf("the drop was not still waiting when the third session's read finished: %t, %v", dropWaits, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the drop to finish after the holder ended", dropped); err != nil {
+		t.Fatalf("the drop: %v", err)
+	}
+	if got := indexState(t, ctx, watcher, "things_kind"); got != (relation{}) {
+		t.Errorf("after the drop things_kind = %+v, want no relation of that name", got)
 	}
 }

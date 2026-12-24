@@ -1,17 +1,20 @@
-import { dispatchWritingBox } from "@legion/contracts";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
+import { returnFromPlaceOf } from "../../components/focus-place";
+import { heldOrDisabled, heldPress } from "../../components/held-press";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  badgeHigh,
   borderDefault,
   card,
   dangerText,
@@ -19,22 +22,23 @@ import {
   linkText,
   secondaryButtonCompact,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
+import { useAttachmentRange } from "./useAttachmentRange";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
 
 const secondaryButton = secondaryButtonCompact;
 
-/** The write's server-side refusal, under the row it belongs to. */
 function RowError({ error }: { error: string | null }): ReactNode {
   return error === null ? null : (
     <p className={`text-xs ${dangerText}`} role="alert">
@@ -51,15 +55,6 @@ function SavingNote(): ReactNode {
   );
 }
 
-/**
- * The side lists under the tree (spec item 12): **Unassigned** — issues no ancestor chain
- * attached, each with the component picker (`explicit`) and a `Not architectural…` reason form
- * (`none`); **Not architectural** — each with its reason, the ancestor it inherited from, and
- * `Reconsider` (`inherit`) on an issue's own row; **Retired** — issues whose set names components
- * a re-import retired, with the picker to re-attach them. Every write goes through
- * `useIssueComponents`: the row moves in the tree cache at once and stays visible here, in its
- * place, marked saving, until the PATCH resolves; a failure brings it back with the error inline.
- */
 export function AttachmentLists({
   project,
   tree,
@@ -111,14 +106,13 @@ export function AttachmentLists({
   );
 }
 
-/** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
 interface InFlightRegistry<Row> {
-  finish: (key: string) => void;
+  finish: (key: string, owed: boolean, accepted: boolean) => void;
+  inRow: (key: string, node: Node) => boolean;
   start: (row: Row) => void;
 }
 
 interface InFlightRow<Row> {
-  /** The row's index in the list when its write started, so it keeps its place. */
   at: number;
   row: Row;
 }
@@ -136,27 +130,41 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   rows: readonly Row[];
   testId: string;
 }): ReactNode {
-  // A row whose write is in flight has already left `rows` (the optimistic tree write moved
-  // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
-  // The write unmounted the row's controls, so focus fell to the body: once the write settles,
-  // it lands on the row's link (a failure keeps the row) or the row now at its index (success).
-  const pendingFocus = useRef<number | null>(null);
+  const pendingFocus = useRef<{
+    at: number;
+    from: HTMLElement | null;
+    returnFromPlace: () => void;
+  } | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const range = useAttachmentRange(testId);
   const registry: InFlightRegistry<Row> = {
-    finish: (key) =>
+    finish: (key, owed, accepted) => {
+      if (accepted && !owed) range.retain();
+      const list = listRef.current;
+      const item =
+        list?.querySelector<HTMLElement>(`[data-attachment-key="${CSS.escape(key)}"]`) ?? null;
+      if (owed && list !== null && item !== null && item.parentElement === list) {
+        const focused = document.activeElement;
+        const from = focused instanceof HTMLElement && item.contains(focused) ? focused : null;
+        const at = Array.prototype.indexOf.call(list.children, item);
+        pendingFocus.current = { at, from, returnFromPlace: returnFromPlaceOf(from ?? item) };
+      }
       setInFlight((current) => {
-        const { [key]: finished, ...rest } = current;
-        if (finished !== undefined) {
-          pendingFocus.current = finished.at;
-        }
+        const { [key]: _finished, ...rest } = current;
         return rest;
-      }),
-    start: (row) =>
+      });
+    },
+    inRow: (key, node) =>
+      listRef.current
+        ?.querySelector(`[data-attachment-key="${CSS.escape(key)}"]`)
+        ?.contains(node) === true,
+    start: (row) => {
       setInFlight((current) => ({
         ...current,
         [row.key]: { at: rows.findIndex((candidate) => candidate.key === row.key), row },
-      })),
+      }));
+    },
   };
   const visible = [...rows];
   for (const { at, row } of Object.values(inFlight).sort((left, right) => left.at - right.at)) {
@@ -164,75 +172,72 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
       visible.splice(Math.min(at, visible.length), 0, row);
     }
   }
-  useEffect(() => {
-    const at = pendingFocus.current;
-    if (at === null) {
-      return;
-    }
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (pending === null) return;
     pendingFocus.current = null;
-    if (document.activeElement !== document.body && document.activeElement !== null) {
-      return;
-    }
+    if (pending.from?.isConnected || !focusIsLoose(listRef.current)) return;
     const items = listRef.current?.children;
-    if (items === undefined || items.length === 0) {
-      return;
-    }
-    items[Math.min(at, items.length - 1)]?.querySelector("a")?.focus();
+    const link = items?.[Math.min(pending.at, items.length - 1)]?.querySelector("a");
+    if (link) link.focus();
+    else pending.returnFromPlace();
   });
   const headingId = `attachment-list-${testId}`;
   return (
-    <section
-      aria-labelledby={headingId}
-      className={`rounded-xl border p-4 ${card} ${borderDefault}`}
-      data-testid={testId}
-    >
-      <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
-        {heading} <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
-      </h2>
-      {visible.length === 0 ? (
-        <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{emptyMessage}</p>
-      ) : (
-        <ul className="mt-2 space-y-2" ref={listRef}>
-          {visible.map((row) => (
-            <li
-              className={`rounded-lg border px-3 py-2 ${borderDefault}`}
-              data-testid={`attachment-${row.key}`}
-              key={row.key}
-            >
-              {children(row, registry)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <div ref={range.ref}>
+      <section
+        aria-labelledby={headingId}
+        className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+        data-testid={testId}
+      >
+        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+          {heading}{" "}
+          <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
+        </h2>
+        {visible.length === 0 ? (
+          <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{emptyMessage}</p>
+        ) : (
+          <ul className="mt-2 space-y-2" ref={listRef}>
+            {visible.map((row) => (
+              <li
+                className={`rounded-lg border px-3 py-2 ${borderDefault}`}
+                data-attachment-key={row.key}
+                data-testid={`attachment-${row.key}`}
+                key={row.key}
+              >
+                {children(row, registry)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
   );
 }
 
-/** Runs a components write for `issue`, keeping its row in the list while it is in flight. */
 function useListWrite<Row extends ArchitectureTreeIssueRef>(
   issue: Row,
   project: string,
   registry: InFlightRegistry<Row>
 ): IssueComponentsWrite {
   const write = useIssueComponents({ ...issue, project });
+  const leaving = useLeavingWatch();
   return {
     ...write,
     submit: async (input) => {
+      leaving.start(true, (node) => registry.inRow(issue.key, node));
       registry.start(issue);
       const accepted = await write.submit(input);
-      registry.finish(issue.key);
+      registry.finish(issue.key, leaving.take() !== undefined, accepted);
       return accepted;
     },
   };
 }
 
-/** The key · title link and status pill: a full line on phones so the controls stack under it,
- *  sharing the line on wider screens. */
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
-      {/* Phone styles.css makes every `a` inline-flex, so `truncate` must sit on an inner
-          span: a flex container cannot ellipsize its own nowrap text. */}
+      {}
       <Link
         className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
         to={buildIssuePath({ key: issue.key, kind: "issue" })}
@@ -263,57 +268,55 @@ function UnassignedRow({
   const [reason, setReason] = useState("");
   const declareNone = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (reason.trim() === "") {
+    if (write.pending || reason.trim() === "") {
       return;
     }
-    setReasonOpen(false);
     void write.submit({ mode: "none", reason: reason.trim() });
   };
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <>
-            <ComponentPicker
-              components={tree.components ?? []}
-              onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-              saving={false}
-              selected={[]}
-              triggerAriaLabel={`Attach ${issue.key} to components`}
-            >
-              Attach to…
-            </ComponentPicker>
-            <button
-              aria-expanded={reasonOpen}
-              className={secondaryButton}
-              onClick={() => setReasonOpen((open) => !open)}
-              type="button"
-            >
-              Not architectural…
-            </button>
-          </>
-        )}
+        <ComponentPicker
+          components={tree.components ?? []}
+          onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+          saving={write.pending}
+          selected={[]}
+          triggerAriaLabel={`Attach ${issue.key} to components`}
+        >
+          Attach to…
+        </ComponentPicker>
+        <button
+          aria-expanded={reasonOpen}
+          className={secondaryButton}
+          {...heldPress(write.pending, () => setReasonOpen((open) => !open))}
+          type="button"
+        >
+          Not architectural…
+        </button>
+        {write.pending ? <SavingNote /> : null}
       </div>
-      {reasonOpen && !write.pending ? (
+      {reasonOpen ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
-          {/* The form lays its boxes out in a row, so the label the field wraps the box in is
-              what flexes. An empty reason is refused by `declareNone` rather than by the
-              browser, the box being the shared field now. */}
+          {}
           <MentionField
             body={reason}
             className="min-h-11! text-sm"
+            held={write.pending}
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
             labelClassName={`grid flex-1 gap-1 text-xs font-medium ${textSecondaryOnSurface}`}
             onChange={(change) => setReason(change.body)}
+            onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <button className={secondaryButton} type="submit">
+          <button
+            className={secondaryButton}
+            {...heldOrDisabled(write.pending, false)}
+            type="submit"
+          >
             Save reason
           </button>
         </form>
@@ -347,27 +350,26 @@ function NotArchitecturalRow({
               {issue.inherited_from}
             </Link>
           </span>
-        ) : write.pending ? (
-          <SavingNote />
         ) : (
           <button
             className={secondaryButton}
-            onClick={() => void write.submit({ mode: "inherit" })}
+            {...heldPress(write.pending, () => void write.submit({ mode: "inherit" }))}
             type="button"
           >
             Reconsider
           </button>
         )}
+        {write.pending ? <SavingNote /> : null}
       </div>
       <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {/* No `source`: why the reason is no record is the reading list's
-            `not-architectural-reason` (`DISPATCH_READING_SURFACES`). It is drawn from the tree
-            the architecture read sends of it (`reason_tree`). */}
+        {}
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={issue.reason}
           surface="not-architectural-reason"
           tree={issue.reason_tree}
           variant="inline"
+          wholeText
         />
       </p>
       <RowError error={write.error} />
@@ -387,9 +389,6 @@ function RetiredRow({
   tree: ArchitectureTree;
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
-  // The issue's surviving live attachments: its own set's components (`direct`), or the set it
-  // inherits from an ancestor (`inherited`). The picker starts from them so a re-attach adds
-  // the pick instead of replacing the whole set with it.
   const live = (tree.components ?? [])
     .filter((component) =>
       (component.issues ?? []).some(
@@ -410,19 +409,16 @@ function RetiredRow({
             retired: {id}
           </span>
         ))}
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <ComponentPicker
-            components={tree.components ?? []}
-            onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-            saving={false}
-            selected={live}
-            triggerAriaLabel={`Re-attach ${issue.key} to components`}
-          >
-            Re-attach to…
-          </ComponentPicker>
-        )}
+        <ComponentPicker
+          components={tree.components ?? []}
+          onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+          saving={write.pending}
+          selected={live}
+          triggerAriaLabel={`Re-attach ${issue.key} to components`}
+        >
+          Re-attach to…
+        </ComponentPicker>
+        {write.pending ? <SavingNote /> : null}
       </div>
       <RowError error={write.error} />
     </div>

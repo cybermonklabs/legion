@@ -1,46 +1,36 @@
 package daemon
 
-// The Legion reviewer's finding on podreplace.go:191 on #5285 at aae2c628: a round's call that
-// yields to a launch's record moves its read onto that record by the one rule every notice of an
-// act is told by (tellingRecord): a read that found work over one that failed, a read that failed
-// over one that found nothing, and of two reads of one weight the read of the newest record. So, of
-// these two records, the one notice of the act names the same commits whichever commits first, the
-// yield or the launch's finish; with a third record of the act, a tie can go to another read of the
-// same weight (movedRead). Each row writes the launch's record of its delete of the issue's Sandbox
-// over the round's pod and the round's record of its replacement by issue, each over a read that
-// found a commit of its own, in the row's order, yields the round's record to the launch's, and
-// finishes the launch's record: its one notice names the commit of the newer record, and not the
-// other's.
-
 import (
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// roundFirst writes the round's record before the launch's, so the launch's is the newer.
+		name       string
 		roundFirst bool
 		says, not  string
+		repository string
 	}{
-		{name: "the_round's_record_is_the_newer", says: passedOverCommit, not: launchReadCommit},
-		{name: "control:_the_launch's_record_is_the_newer", roundFirst: true, says: launchReadCommit, not: passedOverCommit},
+		{name: "the_round's_record_is_the_newer", says: passedOverCommit, not: launchReadCommit, repository: podUpdateRepo},
+		{name: "control:_the_launch's_record_is_the_newer", roundFirst: true, says: launchReadCommit, not: passedOverCommit, repository: "example/launch-read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := podlessKeptVolumeRound(t)
 			taken := withPodTaken(rig, "launch-volume-1")
-			read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundUnpushed}
+			taken.Repository = "example/launch-read"
+			read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundUnpushed, origin: ghrepo.MustParse(podUpdateRepo)}
 			var round string
 			recordRound := func() {
-				recorded, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read)
-				if !ok {
-					t.Fatal("record the round's replacement by issue")
+				recorded, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read)
+				if err != nil {
+					t.Fatalf("record the round's replacement by issue: %v", err)
 				}
 				round = recorded.Operation
 			}
@@ -79,6 +69,9 @@ func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 			told := rig.architectNotices(record.WorkspaceTakenNotice)
 			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) || strings.Contains(told[0].Reason, tc.not) {
 				t.Fatalf("the architect was told %+v, want one workspace-taken notice naming %s, the newer record's commit, and not %s", told, tc.says, tc.not)
+			}
+			if !strings.Contains(told[0].Reason, "read the issue branch of the repository `"+tc.repository+"`") {
+				t.Fatalf("the notice does not point to the selected read's repository %s: %s", tc.repository, told[0].Reason)
 			}
 		})
 	}

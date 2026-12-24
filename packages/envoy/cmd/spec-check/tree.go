@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// runTree is "spec-check tree --dir <dir> [--allow-empty] [--retired <file>]": it judges one
-// directory and answers 0 for a valid or empty tree, 1 for a refused one, and 2 for a directory or
-// a file it cannot read or arguments it does not take.
 func runTree(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("tree", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
@@ -26,7 +23,7 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	var o specgraph.Options
+	o := specgraph.Options{ModelCode: &modelCode{dir: dir}}
 	if *retiredFlag != "" {
 		path, ok := absolute(stderr, *retiredFlag)
 		if !ok {
@@ -45,14 +42,10 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 	var refused *notes.SizeRefusal
 	switch {
 	case errors.As(err, &refused):
-		// The importer refuses a set with a file above the bound before it parses any, so the tree
-		// is refused with no block read.
 	case empty && !*allowEmpty:
 		say(stderr, "%s: %s, and tree reads it as the empty tree only with --allow-empty", dir, what)
 		return 2
 	case empty:
-		// Git keeps no empty directory, so a repository with no spec file yet has no directory, and
-		// the importer reads a missing directory as the empty set.
 	case err != nil:
 		return cannotJudge(stderr, dir, err)
 	}
@@ -79,9 +72,6 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// readRetired reads the ids of a --retired file: one id a line, white space around it trimmed,
-// and lines that start with "#" and blank lines passed over. An empty file gives an empty list,
-// not nil, so every id is checked against it.
 func readRetired(path string) ([]string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {

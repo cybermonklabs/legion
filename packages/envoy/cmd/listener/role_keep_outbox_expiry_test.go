@@ -11,24 +11,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The line and the counter a walk's expiry notice writes, by the text and the harness's series
-// name for the listener's envoy_role_kept_expiry_notices_total, so a test reads what an operator
-// reads.
 const (
 	expiryNoticeLine          = "listener told Dispatch a kept role message ended"
 	expiryNoticesStored       = `test_role_kept_expiry_notices{result="stored"}`
 	expiryNoticeDispatchLabel = "dispatch_outbox"
 )
 
-// storedNotice is one expiry notice as the stream holds it: the stored message and its body.
 type storedNotice struct {
 	stored bus.StoredMessage
 	notice bus.KeptCopyExpiry
 }
 
-// expiryNotices is every expiry notice the stream holds for role, in stream order.
 func (r *hourRig) expiryNotices(role string) []storedNotice {
 	r.t.Helper()
 	var found []storedNotice
@@ -42,42 +38,21 @@ func (r *hourRig) expiryNotices(role string) []storedNotice {
 	return found
 }
 
-// waitReported waits until both listeners' logs hold n lines named name for role, where that line
-// is the last write of a walk's report of a copy it ended or forwarded. Each report comes after
-// the walk's cursor write for the copy (waitPassed):
-//   - a copy ended with a publish: the claim, the publish, the confirm, then the report
-//     (endKeptCopyWithPublish, reportKeptCopyEnd): the copy's own drop report, the publish's count,
-//     and last the publish's line - the notice's (expiryNoticeLine), the dead letter's
-//     (hourDeadLetterLine), or the refusal's (hourRefusedLine);
-//   - a dead letter refused before its publish: the cursor write, then that same report;
-//   - a copy ended with no publish: the cursor write, then its count and last its line
-//     (hourDropLine, hourUndecodableLine);
-//   - a copy forwarded: the claim, the forward, the confirm, then the forward's report
-//     (finishRoleForward): the delivered count and last the forward's line (hourForwardLine).
-//
-// A sweep does not wait for the walks it starts, and a holder can take a forward before its
-// report, so a row that reads a report's counts or lines waits here first.
 func (r *hourRig) waitReported(role, name string, n int) {
 	r.t.Helper()
-	waitFor(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() bool {
+	testwait.Eventually(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() bool {
 		return len(r.lines(name, map[string]any{"role": role})) >= n
 	})
 }
 
-// keepAttempt writes item to role's kept lane as Dispatch's outbox writes the copy it keeps for
-// the attempt'th time, under bus.KeptAttemptMsgID, and returns the copy the stream holds.
 func (r *hourRig) keepAttempt(role string, item contracts.Envelope, attempt int) laneCopy {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := r.client().PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt)); err != nil {
+	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt)); err != nil {
 		r.t.Fatalf("write attempt %d of event %s to role %s's kept lane: %v", attempt, item.EventID, role, err)
 	}
 	return r.copyOf(role, item.EventID)
 }
 
-// assertNoticeOf fails unless notice is the expiry notice of held, kept for the attempt'th time
-// on role's kept lane and dropped by a walk between droppedAfter and droppedBy.
 func assertNoticeOf(t *testing.T, notice storedNotice, role string, held laneCopy, attempt int, droppedAfter, droppedBy time.Time) {
 	t.Helper()
 	got := notice.notice
@@ -97,22 +72,17 @@ func assertNoticeOf(t *testing.T, notice storedNotice, role string, held laneCop
 	}
 }
 
-// A copy Dispatch's outbox kept on a role's kept lane, and whose hour ends with no session taking
-// it, is told to Dispatch: the walk that drops it stores one expiry notice on the role's expiry
-// subject, naming the event, the role, the copy's own attempt as the message id it was kept under
-// says it, its key and its stream sequence, and when it was kept and dropped, under a message id
-// of that copy's alone, so the two listeners that both walk the lane store one notice. It gets no
-// dead letter: the person or session behind a Dispatch event sent no Envoy message. At legion main
-// the walk drops the copy and tells nobody.
 func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
+	t.Parallel()
 	t.Run("a each outbox copy dropped at the end of its hour stores one expiry notice naming its event, its role and its attempt", func(t *testing.T) {
+		t.Parallel()
 		rig := newHourRig(t)
 		const role = "hour-outbox-told"
 		first := rig.keep(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event routed to the role"))
 		again := rig.keepAttempt(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again"), 2)
 		listened := rig.keep(role, listenerCopy(role, "ses_listener_told_sender", "a publish the listener kept"))
-		rig.startSweeps()
-		rig.letSweepsRun()
+		rig.driveClocks()
+		rig.sweepTogether()
 		if notices := rig.expiryNotices(role); len(notices) != 0 {
 			t.Fatalf("inside the copies' hour the stream holds expiry notices %+v, want none", notices)
 		}
@@ -120,10 +90,11 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		before := rig.now()
 		rig.moveClock(time.Hour + time.Minute)
 		droppedAfter := before.Add(time.Hour)
+		rig.sweepTogether()
 		rig.waitPassed(role, listened.sequence)
 		rig.waitDeadLetter(listened)
 		rig.waitReported(role, expiryNoticeLine, 2)
-		rig.letSweepsRun()
+		rig.sweepTogether()
 		droppedBy := rig.now()
 
 		notices := rig.expiryNotices(role)
@@ -151,16 +122,10 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 	})
 
 	t.Run("b an outbox copy no walk reached until its hour had ended more than an hour before is told to Dispatch all the same", func(t *testing.T) {
+		t.Parallel()
 		rig := newHourRig(t)
 		const role = "hour-outbox-stale"
 		held := rig.keep(role, outboxCopy(role, "ses_outbox_stale_sender", "a Dispatch event nobody walked"))
-		// The clock moves 3 h on below, so every claim reads older than bus.KeptRoleClaimWindow to
-		// the listeners the moment it is written: the second listener's walk could take over the
-		// first walk's claim while that walk's publish is in flight, judge the copy claimed and so
-		// not stale, and the first walk's confirm would then lose to the moved cursor and report
-		// nothing. The second listener's guard is held for the whole row, so its sweep passes the
-		// lane over and one walk judges the copy, as rows (h) and (n) of
-		// TestAKeptRoleCopyIsForwardedOrReturned hold one.
 		release, taken := rig.listeners[1].cfg.roleKeepDrains.hold(context.Background(), role)
 		if !taken {
 			t.Fatalf("take role %s's handover guard on the second listener", role)
@@ -168,10 +133,10 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		defer release()
 		before := rig.now()
 		rig.moveClock(3 * time.Hour)
-		rig.startSweeps()
+		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.letSweepsRun()
+		rig.sweep()
 		notices := rig.expiryNotices(role)
 		if len(notices) != 1 {
 			t.Fatalf("the stream holds %d expiry notices for the stale copy, want one: %+v", len(notices), notices)
@@ -183,30 +148,13 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 	})
 }
 
-// noticeStop is where stoppingNotices stops the walk of the listener it stops.
 type noticeStop int
 
 const (
-	// stopBeforeNotice stops the walk after its claim write and before the notice: the notice is
-	// not stored.
 	stopBeforeNotice noticeStop = iota
-	// stopAfterNotice stops the walk after the notice and before the cursor moves: the notice is
-	// stored and the confirm is not written.
 	stopAfterNotice
 )
 
-// stoppingNotices installs, on both of rig's listeners, the expiry notice's publish as a
-// publishSeam (cfg.publishExpiryNotice) whose first call, made by the walk of listener stopping,
-// stops that walk where stop says and does not return until the test ends, as a listener stopped
-// there would never write again: its walk holds the role's guard on that listener, so that
-// listener's sweeps pass the lane over, and it makes no later write. Before it blocks, the call
-// lets the other listener walk the lane (released). Every later call publishes as main.go does.
-// A test installs it before it starts the sweeps, which copy the configuration they walk with.
-//
-// Cleanups run last-in first-out, and the sweeps' (hourRig.startSweeps) is registered after this
-// one, so when the test ends the sweeps are stopped first and the stopped walk is let go after
-// them. Nothing waits on the walk the seam holds meanwhile: a sweep does not wait for the
-// handovers it starts.
 func stoppingNotices(t *testing.T, rig *hourRig, role string, stop noticeStop, stopping int, released func()) *publishSeam {
 	t.Helper()
 	stopped := make(chan struct{})
@@ -228,30 +176,8 @@ func stoppingNotices(t *testing.T, rig *hourRig, role string, stop noticeStop, s
 	return seam
 }
 
-// R18's two stop rows: a listener whose walk stops between two of its writes for an outbox copy
-// whose hour ended leaves a claim, the other listener's walk takes that claim over once it is past
-// bus.KeptRoleClaimWindow, and the stream then holds one notice for the copy, under the copy's own
-// message id (bus.KeptExpiryMsgID), which only the walk whose confirm landed reports. The rows
-// move the listeners' clock past the copy's hour, so every claim reads older than the window the
-// moment it is written.
-//
-//   - c: the walk stops after its claim write and before the notice. The other listener's walk
-//     finds no notice stored and stores it.
-//   - d: the walk stops after the notice and before the cursor moves. The other listener's walk
-//     stores the notice again under the same id, and the stream keeps the one it holds.
-//
-// Each row fails when its stop is planted one step later: c sees the notice already stored when
-// the other listener takes over, and d, whose walk then finishes, sees one call where it wants
-// two. Each fails too when its recovery is removed: with a walk that takes an expired claim of an
-// outbox copy over ending the copy with no notice (judgeKeptRoleCopy), no walk writes the notice
-// line - the stopped walk never confirms, and the walk that takes over sends no notice - so each
-// row fails waiting for that line (waitReported).
-//
-// Dispatch's outbox reading that one notice and reopening the event's delivery once is the outbox's
-// own row, which stores one notice twice through bus.Client.PublishKeptCopyExpiry under the copy's
-// one message id, as these two walks do (internal/dispatch/outbox,
-// TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce).
 func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		stop       noticeStop
@@ -261,23 +187,44 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 		{"d a listener stopped after the notice and before the cursor moves", stopAfterNotice, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newHourRig(t)
 			role := "hour-outbox-stopped-" + strconv.Itoa(int(row.stop))
 			held := rig.keep(role, outboxCopy(role, "ses_outbox_stopped_sender", "a Dispatch event whose notice a listener stops in"))
-			// The second listener walks first and stops; the first takes its claim over. The first
-			// listener's guard is held until the stop, so its sweeps pass the lane over until then.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 			if !taken {
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
+			passCtx, endPass := context.WithCancel(rig.ctx)
+			var stoppedPass chan struct{}
+			t.Cleanup(func() {
+				endPass()
+				if stoppedPass != nil {
+					testwait.Receive(t, "the stopped listener's pass to end once its walk was let go", stoppedPass)
+				}
+			})
 			var once sync.Once
-			seam := stoppingNotices(t, rig, role, row.stop, 1, func() { once.Do(release) })
+			stopped := make(chan struct{})
+			seam := stoppingNotices(t, rig, role, row.stop, 1, func() {
+				once.Do(func() {
+					release()
+					close(stopped)
+				})
+			})
+			sweepPassEnded(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
 			before := rig.now()
 			rig.moveClock(time.Hour + time.Minute)
-			rig.startSweeps()
+			stoppedPass = make(chan struct{})
+			stopping := rig.listeners[1].cfg
+			go func() {
+				defer close(stoppedPass)
+				sweepOnce(passCtx, stopping)
+			}()
+			testwait.Receive(t, "the second listener's walk to stop in the notice's publish", stopped)
+			rig.sweep()
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
-			rig.letSweepsRun()
+			rig.sweep()
 
 			calls := seam.assertTakenOver(t, "expiry notice", held, row.heldBefore)
 			if calls[0].listener != 1 || calls[1].listener == 1 {

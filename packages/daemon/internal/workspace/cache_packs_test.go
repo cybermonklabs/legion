@@ -22,31 +22,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testPacksBucket is the bucket the stand-in cache keeps its packs in: the placeholder bucket the
-// double's fixtures name.
 const testPacksBucket = "example-legion-packs"
 
-// testPacksPrefix is every object name of acme/widgets in the bucket begins with.
 const testPacksPrefix = "acme/widgets/objects/pack/"
 
-// packsCache stands in for a repository cache of acme/widgets whose packs are in a bucket: a
-// fakeCache answers /healthz and /tar, a tar of the bare clone it was made from, and GET /packs
-// takes the same bearer and answers manifest as JSON, naming acme/widgets, unless packs answers in
-// its place. Each pack and index of the clone is in a Cloud Storage double (fakegcs), served on a
-// loopback address of its own, whose clock runs skew ahead of the test's, and the manifest names
-// each with a V4 address that double signed, as the cache's /packs does. As /tar is asked it records
-// every file the feed's staging repository holds then under objects/pack or refs, and its
-// packed-refs: git init leaves none of them, so any is one the bucket's attempt left.
 type packsCache struct {
 	tar    *fakeCache
 	clone  string
 	double *fakegcs.Server
 	host   string
 	skew   atomic.Int64
-	feed   string
+	gitDir string
 
 	mu           sync.Mutex
 	manifest     PackManifest
@@ -56,9 +47,6 @@ type packsCache struct {
 	leftAtTar    []string
 }
 
-// newPacksCache is a stand-in cache of the bare clone at clone, its /healthz answering not ready to
-// its first notReady asks, every pack and index of the clone uploaded to its double and listed in
-// its manifest.
 func newPacksCache(t *testing.T, clone string, notReady int) *packsCache {
 	t.Helper()
 	c := &packsCache{tar: &fakeCache{body: cacheTar(t, clone), notReady: notReady}, clone: clone}
@@ -73,10 +61,6 @@ func newPacksCache(t *testing.T, clone string, notReady int) *packsCache {
 	return c
 }
 
-// publish uploads each pack and index of the clone to the double, with its SHA-256 as the cache
-// writes it, and answers the manifest the cache's /packs would: the bucket, every other file of the
-// clone a feed takes (FeedEntry) with its exact bytes, and each pack before its index, each with
-// its size, SHA-256 and an address the double signed now.
 func (c *packsCache) publish(t *testing.T) PackManifest {
 	t.Helper()
 	manifest := PackManifest{Bucket: testPacksBucket}
@@ -89,7 +73,7 @@ func (c *packsCache) publish(t *testing.T) PackManifest {
 			return err
 		}
 		name := filepath.ToSlash(relative)
-		if !FeedEntry(name, entry.IsDir()) {
+		if !CacheEntry(name, entry.IsDir()) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -120,7 +104,6 @@ func (c *packsCache) publish(t *testing.T) PackManifest {
 	return manifest
 }
 
-// packFirst orders a pack before its index: the name with its extension made to sort so.
 func packFirst(name string) string {
 	if stem, pack := strings.CutSuffix(name, ".pack"); pack {
 		return stem + ".0"
@@ -128,8 +111,6 @@ func packFirst(name string) string {
 	return strings.TrimSuffix(name, ".idx") + ".1"
 }
 
-// put makes the double hold body under name, with its SHA-256 as the cache's sha256 metadata, and
-// answers the manifest's line for it.
 func (c *packsCache) put(t *testing.T, name string, body []byte) PackObject {
 	t.Helper()
 	sum := sha256.Sum256(body)
@@ -140,11 +121,6 @@ func (c *packsCache) put(t *testing.T, name string, body []byte) PackObject {
 	return PackObject{Name: name, Size: int64(len(body)), SHA256: digest, URL: c.sign(t, name)}
 }
 
-// sign is a V4 signed address of name in the test bucket on the double, signed now by the
-// double's own signBlob, as the cache signs one: GOOG4-RSA-SHA256, its credential scoped to the day
-// of X-Goog-Date, auto, storage, over the host header alone and an unsigned payload, for 900 seconds,
-// path style. The double checks it by Google's description of the scheme, which its own test holds
-// to the pinned Storage module's known answers.
 func (c *packsCache) sign(t *testing.T, name string) string {
 	t.Helper()
 	date := time.Now().UTC().Format("20060102T150405Z")
@@ -162,7 +138,6 @@ func (c *packsCache) sign(t *testing.T, name string) string {
 	return "http://" + c.host + objectPath + "?" + query + "&X-Goog-Signature=" + hex.EncodeToString(c.signBlob(t, []byte(toSign)))
 }
 
-// signBlob is the double's IAM Credentials signBlob of payload, as its own account.
 func (c *packsCache) signBlob(t *testing.T, payload []byte) []byte {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"payload": base64.StdEncoding.EncodeToString(payload)})
@@ -187,8 +162,6 @@ func (c *packsCache) signBlob(t *testing.T, payload []byte) []byte {
 	return signature
 }
 
-// v4Escape percent-encodes s as a V4 canonical query value is: every byte but the unreserved
-// letters, digits, '-', '.', '_' and '~', as %XX in upper-case hex.
 func v4Escape(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
@@ -231,48 +204,42 @@ func (c *packsCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// staged is every file the feed's staging repositories hold under objects/pack or refs, and each
-// packed-refs, by path.
 func (c *packsCache) staged() []string {
 	var found []string
-	stagings, _ := filepath.Glob(filepath.Join(c.feed, "acme", "widgets.git"+cloneSuffix+"*"))
-	for _, staging := range stagings {
-		for _, part := range []string{"objects/pack", "refs", "packed-refs"} {
-			_ = filepath.WalkDir(filepath.Join(staging, part), func(path string, entry os.DirEntry, err error) error {
-				if err == nil && entry.Type().IsRegular() {
-					found = append(found, path)
-				}
-				return nil
-			})
-		}
+	if c.gitDir == "" {
+		return found
+	}
+	for _, part := range []string{"objects/pack", "refs", "packed-refs"} {
+		_ = filepath.WalkDir(filepath.Join(c.gitDir, part), func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				found = append(found, path)
+			}
+			return nil
+		})
 	}
 	return found
 }
 
-// serve starts the stand-in for req's feed and points req at it, with the cache's token.
-func (c *packsCache) serve(t *testing.T, req *FetchRequest) {
+func (c *packsCache) serve(t *testing.T, gitDir string) string {
 	t.Helper()
 	server := httptest.NewServer(c)
 	t.Cleanup(server.Close)
-	c.feed = req.Feed
-	req.CacheURL, req.CacheToken = server.URL, testCacheToken
+	c.gitDir = gitDir
+	return server.URL
 }
 
-// edit changes the manifest /packs answers.
 func (c *packsCache) edit(change func(m *PackManifest)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	change(&c.manifest)
 }
 
-// answer makes /packs answer with answer, in place of the manifest.
 func (c *packsCache) answer(answer http.HandlerFunc) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.packs = answer
 }
 
-// object is the manifest's object whose name ends in suffix (".pack" or ".idx").
 func (m *PackManifest) object(suffix string) *PackObject {
 	for i := range m.Objects {
 		if strings.HasSuffix(m.Objects[i].Name, suffix) {
@@ -282,9 +249,6 @@ func (m *PackManifest) object(suffix string) *PackObject {
 	return nil
 }
 
-// elsewhere serves each object of the clone at its path in the test bucket, as the double would,
-// whatever the address's query, as serve says: it sends the answer's headers, the object's whole
-// length among them, and then what serve does with the object's bytes. It answers its host.
 func (c *packsCache) elsewhere(t *testing.T, serve func(w http.ResponseWriter, r *http.Request, body []byte)) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -298,11 +262,13 @@ func (c *packsCache) elsewhere(t *testing.T, serve func(w http.ResponseWriter, r
 		w.WriteHeader(http.StatusOK)
 		serve(w, r, body)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		testwait.Returns(t, "the bucket double's handlers to return", server.Close)
+	})
 	return server.Listener.Addr().String()
 }
 
-// moved is address with its host made host, its path and signed query kept.
 func moved(t *testing.T, address, host string) string {
 	t.Helper()
 	u, err := url.Parse(address)
@@ -313,48 +279,23 @@ func moved(t *testing.T, address, host string) string {
 	return u.String()
 }
 
-// A fresh feed comes from the cache's bucket only when every part of it holds, and from the
-// cache's /tar otherwise. The control row fills the feed from the bucket, its downloads carrying
-// no Authorization, and asks no /tar. Each other row breaks one part, and the fetch then asks /tar
-// afresh with the cache's token, on a staging repository holding nothing the bucket's attempt
-// wrote, says why in its report's TarReason, and ends with the /tar's feed: a
-// cache of an earlier release or with no bucket (a 404 naming no repository); a 503; an answer that
-// is no manifest; a manifest listing no ref, no object, or neither, which no whole set is, a pack
-// without its index, a pack and its index twice, a ref a feed does not take, an object of another
-// repository, or an address at another host, each refused before any download; an object of
-// another size; a pack and an index whose bytes the bucket changed; a download the bucket refuses
-// for want of the object, one cut off mid-body, one whose signature the bucket refuses, one past
-// its expiry, and one that stalls below the low-speed bound; a pack whose bytes the manifest's
-// SHA-256 vouches for and whose own trailer git refuses; refs naming a commit the packs do not
-// hold; and a history check that runs past what is left of the attempt's bound, whose reason names
-// that bound and not a history that is not whole. No reason names an address or its query. An
-// answer naming another repository and one that refuses the pod's token are refusals, as /tar's
-// are, outside the issue's volume, and nothing asks /tar. A /tar the cache then refuses, or whose
-// history does not verify, keeps the failure and its classification it has without the bucket, and
-// the report still says why /tar was asked.
-func TestFetchFallsBackFromPacksToTar(t *testing.T) {
+//nolint:paralleltest // the stalled-download row replaces downloadWindow, which every bucket read uses. It runs alone before the other rows start together.
+func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 	notFound := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
 	unavailable := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(CacheRepositoryHeader, "acme/widgets")
 		http.Error(w, "the repository cache has listed no complete set of packs in its bucket yet", http.StatusServiceUnavailable)
 	}
 	for _, tc := range []struct {
-		name string
-		// edit makes the row's fault once the stand-in is built, before the fetch.
-		edit func(t *testing.T, run *recordingRunner, c *packsCache)
-		// took, when set, is the clock time each step bucketFirst(cacheFetchStep) names takes on a
-		// test clock (slowSteps), and the fetch runs on that clock; otherwise it runs on the local
-		// runner and the wall clock.
-		took map[string]time.Duration
-		// source is where the report says the feed's history came from; reason is how its
-		// TarReason begins, and says what else it holds.
+		name                 string
+		edit                 func(t *testing.T, run *recordingRunner, c *packsCache)
+		took                 map[string]time.Duration
 		source, reason, says string
-		// fails is what the fetch's failure holds, "" for none, and outside whether it is outside
-		// the issue's volume.
-		fails   string
-		outside bool
+		fails                string
+		outside              bool
+		alone                bool
 	}{
-		{name: "a bucket whose every part holds fills the feed", source: SourceBucket},
+		{name: "a bucket whose every part holds fills the clone", source: SourceBucket},
 		{name: "a cache of an earlier release answers a bare 404", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) { c.answer(notFound) },
 			source: SourceTar, reason: reasonNotServed},
 		{name: "a cache with no bucket answers the mux's plain 404", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) { c.answer(http.NotFound) },
@@ -384,7 +325,7 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 		{name: "a pack and its index listed twice", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
 			c.edit(func(m *PackManifest) { m.Objects = append(m.Objects, m.Objects...) })
 		}, source: SourceTar, reason: reasonInvalid, says: "twice"},
-		{name: "a ref a feed does not take", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
+		{name: "a ref a clone does not take", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
 			c.edit(func(m *PackManifest) {
 				m.Refs = append(m.Refs, PackRef{Path: "config", Bytes: []byte("[core]\n\tfsmonitor = true\n")})
 			})
@@ -456,8 +397,6 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 			c.skew.Store(int64(BucketFetchTimeout + time.Minute))
 		}, source: SourceTar, reason: reasonDownload, says: "the bucket answered 403 Forbidden (ExpiredToken)"},
 		{name: "a download that stalls below the low-speed bound", edit: func(t *testing.T, _ *recordingRunner, c *packsCache) {
-			// Both objects stall half-way. Every window of the downloads' watch passes once both
-			// have reached the server, and not before, so no download is judged before it stalls.
 			released := make(chan time.Time)
 			var reached atomic.Int32
 			host := c.elsewhere(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -476,7 +415,7 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 					m.Objects[i].URL = moved(t, m.Objects[i].URL, host)
 				}
 			})
-		}, source: SourceTar, reason: reasonDownload, says: "the bucket delivered less than 1048576 bytes in 5m0s, the low-speed bound below which a download is ended"},
+		}, source: SourceTar, reason: reasonDownload, says: "the bucket delivered less than 1048576 bytes in 5m0s, the low-speed bound below which a download is ended", alone: true},
 		{name: "a pack whose trailer git refuses, whatever its SHA-256 vouches for", edit: func(t *testing.T, _ *recordingRunner, c *packsCache) {
 			body, err := os.ReadFile(packOf(t, c.clone))
 			if err != nil {
@@ -513,27 +452,33 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 		}, source: SourceTar, reason: reasonUnavailable, fails: "which does not verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.alone {
+				t.Parallel()
+			}
 			run := newLocalRunner(t)
 			pushRemoteBranch(t, run.remote, "main", "history.txt")
 			c := newPacksCache(t, cacheOf(t, run.remote), 0)
-			req := fetchRequest(t)
-			c.serve(t, &req)
+			work := t.TempDir()
+			runSetup(t, work, "git", "init", "--quiet", work)
+			gitDir := filepath.Join(work, ".git")
+			address := c.serve(t, gitDir)
 			if tc.edit != nil {
 				tc.edit(t, run, c)
 			}
 			var runner Runner = run
+			var streamClock Clock = clock.Real()
 			if tc.took != nil {
-				clock := newTestClock()
-				req.Clock = clock
-				runner = &slowSteps{recordingRunner: run, clock: clock, step: bucketFirst(cacheFetchStep), took: tc.took, timeouts: map[string][]time.Duration{}}
+				test := newTestClock()
+				streamClock = test
+				runner = &slowSteps{recordingRunner: run, clock: test, step: bucketFirst(fillStep), took: tc.took, timeouts: map[string][]time.Duration{}}
 			}
-			report, err := Fetch(context.Background(), runner, req)
-			t.Logf("the feed's source: %q, because %q; the fetch's failure: %v", report.Source, report.TarReason, err)
+			report, err := StreamCache(context.Background(), runner, cacheStream(address, streamClock, func(string) {}), gitDir)
+			t.Logf("the clone's source: %q, because %q; the fill's failure: %v", report.Source, report.TarReason, err)
 			if tc.fails == "" && err != nil {
-				t.Fatalf("Fetch = %+v, %v", report, err)
+				t.Fatalf("StreamCache = %+v, %v", report, err)
 			}
 			if tc.fails != "" && (err == nil || !strings.Contains(err.Error(), tc.fails) || errors.Is(err, ErrOutsideVolume) != tc.outside) {
-				t.Fatalf("Fetch = %+v, %v; want it failed naming %q, outside the volume %t", report, err, tc.fails, tc.outside)
+				t.Fatalf("StreamCache = %+v, %v; want it failed naming %q, outside the volume %t", report, err, tc.fails, tc.outside)
 			}
 			if report.Source != tc.source || !strings.HasPrefix(report.TarReason, tc.reason) || !strings.Contains(report.TarReason, tc.says) ||
 				tc.reason == reasonNotServed && report.TarReason != reasonNotServed {
@@ -555,23 +500,23 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 				t.Errorf("%d of the bucket's %d downloads carried an Authorization header", downloads.WithAuthorization, downloads.Requests)
 			}
 			if tc.reason == reasonInvalid && downloads.Requests != 0 {
-				t.Errorf("the fetch refused the manifest as invalid after it asked the bucket for %d downloads, not before any", downloads.Requests)
+				t.Errorf("the fill refused the manifest as invalid after it asked the bucket for %d downloads, not before any", downloads.Requests)
 			}
 			if c.packsAsked != 1 || c.packsBearers[0] != "Bearer "+testCacheToken {
 				t.Errorf("/packs was asked %d times, presenting %q, want once with the cache's token", c.packsAsked, c.packsBearers)
 			}
 			if len(c.leftAtTar) != 0 {
-				t.Errorf("/tar was asked while the staging repository held %q, which the bucket's attempt left", c.leftAtTar)
+				t.Errorf("/tar was asked while the clone's .git held %q, which the bucket's attempt left", c.leftAtTar)
 			}
 			wantTars := 0
 			if tc.source == SourceTar {
 				wantTars = 1
 			}
 			if c.tar.tarAsked != wantTars {
-				t.Errorf("Fetch asked /tar %d times, want %d", c.tar.tarAsked, wantTars)
+				t.Errorf("StreamCache asked /tar %d times, want %d", c.tar.tarAsked, wantTars)
 			}
+			assertNoGitHubTransfer(t, run)
 			if tc.fails != "" {
-				assertNothingFilledTheFeed(t, run, req)
 				return
 			}
 			switch tc.source {
@@ -582,25 +527,28 @@ func TestFetchFallsBackFromPacksToTar(t *testing.T) {
 					want = append(want, BucketObject{Name: object.Name, Size: object.Size, SHA256: object.SHA256})
 					size += object.Size
 				}
-				if !slices.Equal(report.Objects, want) || report.BucketBytes != size || report.CacheBytes != 0 || report.TarReason != "" {
-					t.Errorf("Fetch reported %+v, want the bucket's objects %+v, %d bytes and nothing from /tar", report, want, size)
+				if !slices.Equal(report.Objects, want) || report.BucketBytes != size || report.Bytes != 0 || report.TarReason != "" {
+					t.Errorf("StreamCache reported %+v, want the bucket's objects %+v, %d bytes and nothing from /tar", report, want, size)
 				}
 				if downloads := c.double.Count(fakegcs.RouteDownload).Requests; downloads != len(want) {
 					t.Errorf("the double served %d downloads, want one for each of the %d objects", downloads, len(want))
 				}
 				for _, call := range run.Calls() {
 					if slices.Contains(call.Argv, "index-pack") {
-						t.Errorf("Fetch indexed a pack the bucket gave its index with: %q", call.Argv)
+						t.Errorf("StreamCache indexed a pack the bucket gave its index with: %q", call.Argv)
 					}
 				}
 			case SourceTar:
-				if report.CacheBytes != int64(len(c.tar.body)) || len(report.Objects) != 0 || report.BucketBytes != 0 {
-					t.Errorf("Fetch reported %+v, want the tar's %d bytes and nothing from the bucket", report, len(c.tar.body))
+				if report.Bytes != int64(len(c.tar.body)) || len(report.Objects) != 0 || report.BucketBytes != 0 {
+					t.Errorf("StreamCache reported %+v, want the tar's %d bytes and nothing from the bucket", report, len(c.tar.body))
 				}
 			}
-			runSetup(t, report.Feed, "git", "--git-dir="+report.Feed, "fsck", "--connectivity-only")
-			if got, want := strings.TrimSpace(runSetup(t, report.Feed, "git", "--git-dir="+report.Feed, "rev-parse", "refs/heads/main")), strings.TrimSpace(runSetup(t, report.Feed, "git", "--git-dir="+run.remote, "rev-parse", "main")); got != want {
-				t.Errorf("the feed's main is %s, want the remote's %s", got, want)
+			runSetup(t, work, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
+			if got, want := strings.TrimSpace(runSetup(t, work, "git", "--git-dir="+gitDir, "rev-parse", "refs/heads/main")), strings.TrimSpace(runSetup(t, work, "git", "--git-dir="+run.remote, "rev-parse", "main")); got != want {
+				t.Errorf("the clone's main is %s, want the remote's %s", got, want)
+			}
+			if bare := strings.TrimSpace(runSetup(t, work, "git", "-C", work, "rev-parse", "--is-bare-repository")); bare != "false" {
+				t.Errorf("the clone's .git reads as bare %q after the fill, want the work tree's .git it was", bare)
 			}
 		})
 	}

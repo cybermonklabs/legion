@@ -8,102 +8,112 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// handoffPhasePattern is a handoff's phase, the routes' {phase}: a lowercase slug. Legion writes
-// plan, implement, test and review. The handoffs.phase check (migration 20261101144901_handoffs) holds the same rule,
-// generated from contracts' HANDOFF_PHASE_PATTERN, which the dispatch command checks too.
 var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
 
-// handoffRequestLimit is the most a handoff write's request may hold. The body travels as a JSON
-// string, whose escaping can make each byte of the object up to six on the wire (a client that
-// writes < as \u003c, or a two-byte character as \u00e9), so a body at the cap must fit six times
-// over beside the actor; the cap itself is checked on the decoded body.
 const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
 
-// handoffWritePattern is the handoff write's route pattern, and handoffWriteRoute that route:
-// with the two markdown round trips, one of the three JSON routes whose body limit is its own
-// rather than maxJSONRequestBytes (routeBody), with errHandoffTooLarge the refusal past it, so the
-// drain, the keyed layer and createHandoff answer a body too large for it alike.
 const (
 	handoffWritePattern = "/api/v1/issues/{key}/handoffs/{phase}"
 	handoffWriteRoute   = http.MethodPost + " " + handoffWritePattern
 )
 
-var errHandoffTooLarge = errorf(http.StatusRequestEntityTooLarge, "CAP_EXCEEDED",
+var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
-// handoffColumns is the handoffs select list scanHandoff reads, in scan order.
-const handoffColumns = `id::text, issue_key, phase, version, author, created_at`
+const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial, step_session`
 
 type createHandoffInput struct {
-	Actor *model.Actor `json:"actor"`
-	Body  *string      `json:"body" required:"true"`
+	Actor       *model.Actor `json:"actor"`
+	Body        *string      `json:"body" required:"true"`
+	StepSession *string      `json:"step_session"`
 }
 
-// createHandoff records one phase handoff: POST /api/v1/issues/{key}/handoffs/{phase}. Only a
-// bearer naming its session writes one, since the Legion daemon accepts a handoff only from the
-// session that holds the phase's claim. The version is the next of the issue's phase, taken under
-// the issue's owner lock, and handoff.recorded is appended in the same transaction. A handoff gets
-// no write advice and no reference edges, and its event notifies no one (events.Broker.Notify
-// wakes on a person's writes only).
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if human {
-		writeError(w, "HANDOFF_FORBIDDEN", http.StatusForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
 		return
 	}
 	phase := r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
-		writeHandoffPhaseError(w, phase)
+		writeHandoffPhaseError(w, r, phase)
 		return
 	}
 	var input createHandoffInput
-	limit, tooLarge := routeBody(http.MethodPost, handoffWritePattern)
-	if err := decodeJSONWithin(r, &input, limit, tooLarge); err != nil {
-		s.writeHandlerError(w, err)
+	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
-		s.writeHandlerError(w, err)
+	s.recordHandoffInput(w, r, actor, phase, input)
+}
+
+func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
+	actor, err := bearerSessionActor(r, actor, input.Actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	stepSession, err := s.handoffStepSession(r, actor, input.StepSession)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Body == nil {
-		writeError(w, "HANDOFF_INPUT", http.StatusBadRequest, "body is required: the handoff, one JSON object")
+		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
 		return
 	}
-	body := []byte(*input.Body)
+	text := pmdoc.LineFeeds(*input.Body)
+	body := []byte(text)
 	if length := len(body); length > contracts.DispatchHandoffBodyMax {
-		writeError(w, "CAP_EXCEEDED", http.StatusRequestEntityTooLarge,
+		writeError(w, r, apicode.CapExceededTooLarge,
 			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
 		return
 	}
-	// One valid JSON value whose first token opens an object is one JSON object. Valid JSON holds
-	// no raw control character, so a body that passes holds nothing a text column refuses.
 	if !json.Valid(body) || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
-		writeError(w, "HANDOFF_INPUT", http.StatusBadRequest, "body is not one JSON object: a handoff body is a JSON object")
+		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, *input.Body, actor)
+	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
 }
 
-// recordHandoff writes the handoff as the next version of the issue's phase and appends its
-// handoff.recorded, in one transaction that first locks the open issue.
-func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor) (model.HandoffSummary, error) {
+func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
+	if supplied == nil {
+		return nil, nil
+	}
+	key := r.PathValue("key")
+	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+	if !author.Proven || author.ID != daemon.ID || !s.isIssueDaemon(r, daemon, key) {
+		return nil, errorf(apicode.HandoffForbidden,
+			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write records %s %s",
+			daemon.ID, model.ScopeLegionStatus, author.Kind, author.ID)
+	}
+	if strings.TrimSpace(*supplied) == "" {
+		return nil, errorf(apicode.HandoffInput,
+			"step_session is blank: it names the session of the step the handoff reports")
+	}
+	return supplied, nil
+}
+
+func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -117,15 +127,15 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 		return model.HandoffSummary{}, err
 	}
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb
+		insert into handoffs (issue_key, phase, version, body, author, step_session)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author))
+		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(issueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
-		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version,
+		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
 	}))
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -137,8 +147,6 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	return handoff, nil
 }
 
-// listHandoffs is every handoff of one issue without its body, newest first: GET
-// /api/v1/issues/{key}/handoffs. A closed issue's handoffs read as an open one's.
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -150,28 +158,26 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		order by created_at desc, phase, version desc
 	`, r.PathValue("key"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
 		return scanHandoff(row)
 	})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, handoffs)
 }
 
-// getLatestHandoff is the newest handoff of one phase of an issue, with its body: GET
-// /api/v1/issues/{key}/handoffs/{phase}/latest.
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
-		writeHandoffPhaseError(w, phase)
+		writeHandoffPhaseError(w, r, phase)
 		return
 	}
 	s.writeHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
@@ -183,33 +189,30 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 	`, issueKey, phase)
 }
 
-// getHandoff is one handoff by id, with its body: GET /api/v1/handoffs/{id}.
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	if !requireUUIDPath(w, r, "handoff") {
+	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}
 	id := r.PathValue("id")
-	s.writeHandoff(w, r, "handoff "+id+" not found", `
-		select `+handoffColumns+`, body from handoffs where id = $1
-	`, id)
+	s.writeHandoff(w, r, "handoff "+id+" not found", handoffByIDQuery, id)
 }
 
-// writeHandoff answers the one handoff query selects (handoffColumns, then body), or 404
-// HANDOFF_NOT_FOUND with missing when it selects none. A caller that asked for the trees is given
-// the tree of each text the body's card draws (handoffRead), each read where it stands
-// (shapeBuilt): they are values inside the body, which no writer stores a tree of.
+const handoffByIDQuery = `
+		select ` + handoffColumns + `, body from handoffs where id = $1
+	`
+
 func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
 	var read handoffRead
 	summary, err := scanHandoff(s.deps.Store.Pool.QueryRow(r.Context(), query, args...), &read.Body)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, "HANDOFF_NOT_FOUND", http.StatusNotFound, missing)
+		writeError(w, r, apicode.HandoffNotFound, missing)
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read.HandoffSummary = summary
@@ -217,19 +220,16 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// writeHandoffPhaseError refuses a phase that is not a handoff phase with the rule, worded once in
-// contracts (HANDOFF_PHASE_RULE_WORDS) so the dispatch command and the server say the same thing.
-func writeHandoffPhaseError(w http.ResponseWriter, phase string) {
-	writeError(w, "HANDOFF_INPUT", http.StatusBadRequest,
+func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
+	writeError(w, r, apicode.HandoffInput,
 		fmt.Sprintf("%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule))
 }
 
-// scanHandoff decodes one handoffColumns row; extra receives any columns selected after them.
 func scanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
 	var handoff model.HandoffSummary
 	var author []byte
 	dest := append([]any{
-		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt,
+		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt, &handoff.CheckStatesSerial, &handoff.StepSession,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.HandoffSummary{}, err

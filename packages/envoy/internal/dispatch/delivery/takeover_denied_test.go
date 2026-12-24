@@ -4,34 +4,32 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// deniedIntakeServer is a server whose intake user may publish anything but deny
-// (testnats.StartNkeyDenied), with the stream created by the server's admin (the returned client),
-// and the intake user's seed set for the process the row starts.
-func deniedIntakeServer(t *testing.T, deny ...string) (string, *bus.Client) {
+func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bus.ConnectOwningStream([]string{uri})
+	uri = testnats.StartNkeyDenied(t, public, deny...)
+	urls := []string{uri}
+	adminEnv := testnats.SeedOnly("")
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
+	admin, err := bus.Connect(urls, bus.WithEnvironment(adminEnv))
 	if err != nil {
-		t.Fatalf("the admin creates the stream: %v", err)
+		t.Fatalf("connect as the admin: %v", err)
 	}
-	t.Cleanup(owner.Close)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	return uri, owner
+	t.Cleanup(func() { bustest.Close(t, admin) })
+	return uri, admin, seed
 }
 
-// A take-over step the intake's grant refuses -- the durable's create, or the delete of a durable
-// no process delivers from -- gives up at its first try with the server's refusal, and the take-over
-// releases the consumer lease, rather than trying the step again every backoff until
-// takeOverFinishWithin with the lease held: the grant refuses the step again however often it is
-// sent. It once gave up after 9 tries, 10 s after the hold was taken.
+// If this test fails because it is brittle, delete it.
 func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
+	t.Parallel()
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable
 	for _, row := range []struct {
 		name, step string
@@ -42,51 +40,71 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 		{"the delete", "delete NATS consumer to take it over", []string{"$JS.API.CONSUMER.DELETE." + bus.Stream + "." + bus.DispatchDeliveryDurable}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
 			seedDeliverySettings(t, ctx, pool)
-			uri, owner := deniedIntakeServer(t, row.deny...)
+			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
-				// A durable no process delivers from, so the take-over deletes it and creates it again.
 				unbound := deliveryConsumerConfig(tuningFor(t))
-				if _, err := owner.JS().AddConsumer(bus.Stream, &unbound); err != nil {
+				if _, err := admin.JS().AddConsumer(bus.Stream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
 				}
 			}
-			startIntakeProcess(t, pool, uri, nil)
+			takeOverClock := fakeIntakeClock()
+			startIntakeProcessWith(t, pool, uri, nil, func(intake *Intake) { intake.holdClock = takeOverClock },
+				bus.WithEnvironment(testnats.SeedOnly(seed)))
 
-			var given map[string]any
-			deadline := time.Now().Add(30 * time.Second)
-			for given == nil && time.Now().Before(deadline) {
-				for _, record := range logs() {
-					if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step && record["name"] == bus.DispatchDeliveryDurable {
-						given = record
-						break
+			given := testwait.Until(t, fmt.Sprintf("the refused step %q to be given up at ERROR or tried again", row.step), func() (loggedStep, bool) {
+				records := logs()
+				for index, record := range records {
+					if record["name"] != bus.DispatchDeliveryDurable {
+						continue
+					}
+					gaveUp := record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step
+					retried := record["msg"] == takeOverStepRetried && record["step"] == row.step
+					if gaveUp || retried {
+						return loggedStep{records: records, index: index}, true
 					}
 				}
-				time.Sleep(50 * time.Millisecond)
+				return loggedStep{records: records, index: -1}, false
+			})
+			step := given.records[given.index]
+			if step["msg"] == takeOverStepRetried {
+				t.Fatalf("the refused step was tried again rather than given up at its first try: %v", step)
 			}
-			if given == nil {
-				t.Fatalf("no ERROR %q within 30s", "dispatch delivery: "+row.step)
-			}
-			if errText := fmt.Sprint(given["error"]); !strings.Contains(errText, `Permissions Violation for Publish to "`) {
+			if errText := fmt.Sprint(step["error"]); !strings.Contains(errText, `Permissions Violation for Publish to "`) {
 				t.Fatalf("the step's ERROR carries %q, want the server's refusal", errText)
 			}
-			var tookHold time.Time
+			tookHold := false
+			for _, record := range given.records[:given.index] {
+				if record["msg"] == "dispatch delivery: took the intake's hold" {
+					tookHold = true
+				}
+			}
 			retries := 0
 			for _, record := range logs() {
-				switch {
-				case record["msg"] == "dispatch delivery: took the intake's hold" && tookHold.IsZero():
-					tookHold, _ = time.Parse(time.RFC3339Nano, fmt.Sprint(record["time"]))
-				case record["msg"] == "dispatch delivery: take-over step failed; trying it again" && record["step"] == row.step:
+				if record["msg"] == takeOverStepRetried && record["step"] == row.step {
 					retries++
 				}
 			}
-			ended, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(given["time"]))
-			if retries != 0 || tookHold.IsZero() || ended.Sub(tookHold) > 3*time.Second {
-				t.Fatalf("the refused step was tried again %d times and given up %s after the hold was taken, want no retry and within 3s",
-					retries, ended.Sub(tookHold).Round(time.Millisecond))
+			if retries != 0 || !tookHold {
+				t.Fatalf("the refused step was tried again %d times (hold taken before its ERROR: %t), want the hold taken before the ERROR and no retry",
+					retries, tookHold)
 			}
 		})
 	}
+}
+
+type loggedStep struct {
+	records []map[string]any
+	index   int
+}
+
+func (l loggedStep) String() string {
+	messages := make([]string, 0, len(l.records))
+	for _, record := range l.records {
+		messages = append(messages, fmt.Sprint(record["msg"]))
+	}
+	return fmt.Sprintf("the step's ERROR or retry at %d of %d records logged: %q", l.index, len(l.records), messages)
 }

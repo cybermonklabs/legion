@@ -5,41 +5,21 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A connection life ends as soon as its status listener receives a drop report. nats.go drops a
-// report its listener has no room for, so the connection watch compares the reconnect count the
-// first window pinned in that life read after CONNECTED. A later count ends the life even when the
-// report was missed; removing the listener stands in for that missed report.
-//
-// The row drives the watch itself (lifeCheckEvery is set past the row) and decides by events:
-//   - one missed report: a listener removed before one drop leaves the old life current until one
-//     check ends it; the windows it carried are refused and a fresh window pins;
-//   - a drop between the life and connected reads: the old life closes before the pin can record it,
-//     so the loop takes a fresh life after the reconnect; that fresh window survives two checks;
-//   - a clean reconnect: a reported drop ends the old life, and the post-reconnect window survives
-//     two checks.
-//
-// The controls: a pinIf that ignores its ch argument lets a stale life pin, so the second row's
-// window is refused. A check that never ends a pinned life fails the first; a >= rather than > in
-// endReconnected fails both the second and the third. The tests' waits end on what they wait for,
-// and their one bound, the test binary's deadline (testwait), only guards against NATS not changing
-// state.
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
-	every := lifeCheckEvery.Swap(int64(time.Hour))
-	t.Cleanup(func() { lifeCheckEvery.Store(every) })
-
+	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t)
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
-		if err := old.pinToSend(); err != nil {
+		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the missed report"); err != nil {
 			t.Fatalf("control: pin the old window: %v", err)
 		}
 		life := lifeOf(conn)
@@ -52,20 +32,34 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t)
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
+		testnats.OwnConnectTimeout(t, conn)
 		w := client.WindowUntil(nil).(*window)
 		original := lifeOf(conn).current()
+		hookFailed := make(chan error, 1)
+		ended := make(chan struct{})
+		failed := func(err error) {
+			select {
+			case hookFailed <- err:
+			default:
+			}
+		}
 		var once sync.Once
 		var held <-chan struct{}
 		startDrop := func() {
 			once.Do(func() {
 				held = hold.Hold()
-				waitForLifeEnded(t, original)
+				if err := waitInHook("control: nats.go's report of the drop to end the old life", original, ended); err != nil {
+					failed(err)
+				}
 			})
 		}
 		releaseAfterCount := func() {
-			testwait.Receive(t, "the reconnect handshake to reach the hold", held)
+			if err := waitInHook("the reconnect handshake to reach the hold", held, ended); err != nil {
+				failed(err)
+				return
+			}
 			hold.Release()
 		}
 		w.afterConnected.Store(&startDrop)
@@ -73,10 +67,17 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 		t.Cleanup(func() {
 			w.afterConnected.Store(nil)
 			w.pinCountRead.Store(nil)
+			close(ended)
 			hold.Release()
 		})
-		if err := w.pinToSend(); err != nil {
-			t.Fatalf("a window whose life read the drop before connected answered %v, want nil", err)
+		pinned := firstSend(t, w, "the window's first send to pin the life after the staged drop and reconnect (its wait for a connection is on the held window clock)")
+		select {
+		case err := <-hookFailed:
+			t.Fatalf("a hook of the staged drop failed: %v; the pin answered %v", err, pinned)
+		default:
+		}
+		if pinned != nil {
+			t.Fatalf("a window whose life read the drop before connected answered %v, want nil", pinned)
 		}
 		life := lifeOf(conn)
 		life.check()
@@ -87,10 +88,10 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a clean reconnect", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t)
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
-		if err := old.pinToSend(); err != nil {
+		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the clean reconnect"); err != nil {
 			t.Fatalf("control: pin the old window: %v", err)
 		}
 		life := lifeOf(conn)
@@ -109,37 +110,19 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 }
 
-// The watch's check reads nats.go's reconnect count on a goroutine of its own, and the life that
-// count was read against can end before the check acts on it: the drain takes a late report of
-// the drop, which ends the old life, and a new window pins the next life on the reconnected
-// connection. That window pinned a good connection after the reconnect, so the check keeps it.
-//
-// The row stages that overlap by events. The listener is removed before the drop, so the old life
-// stays current through the reconnect; the check reads a count past the old life's pin; then, in
-// the check's read hook, the row ends the old life as the drain does when it takes a report (end),
-// and a new window pins the next life; then the check acts.
-//
-// The controls: when the hook runs, the old life is still current and pinned at a count below the
-// one nats.go reports, so the check has a life to end; the new window pinned that connection's
-// next life at the count nats.go reports; the old window is refused after the check. The negative
-// control is the check as it was, with this row's hook run where it released its lock to put a new
-// listener in place of the old: it then ended whatever life was current, and the new window
-// answered ErrUnavailable although its connection never dropped after its pin.
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
-	every := lifeCheckEvery.Swap(int64(time.Hour))
-	t.Cleanup(func() { lifeCheckEvery.Store(every) })
-
-	client, hold := heldHandshakeClient(t)
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)
-	if err := old.pinToSend(); err != nil {
+	if err := firstSend(t, old, "control: the old window's first send to pin the connection before the drop"); err != nil {
 		t.Fatalf("control: pin the old window: %v", err)
 	}
 	life := lifeOf(conn)
 	conn.RemoveStatusListener(life.reports)
 	before := conn.Stats().Reconnects
 	hold.Cut()
-	cutUntilReconnecting(t, conn, hold)
+	cutUntilReconnecting(t, conn)
 	hold.Restore()
 	waitForReconnect(t, conn, before)
 
@@ -154,7 +137,7 @@ func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 		life.end(nats.RECONNECTING)
 		waitForLifeEnded(t, old.life)
 		fresh = client.WindowUntil(nil).(*window)
-		if err := fresh.pinToSend(); err != nil {
+		if err := firstSend(t, fresh, "control: a new window's first send, in the check's read hook, to pin the connection's next life"); err != nil {
 			t.Fatalf("control: a window's first send after the old life ended answered %v, want nil", err)
 		}
 		life.mu.Lock()
@@ -178,19 +161,9 @@ func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	requireStale(t, old, "the old window after the check")
 }
 
-// A count the watch read past a life's pin, acted on while nats.go's report of the drop still
-// waits in the listener, leaves the life to that report. Ending the life at the count as well would
-// leave the report, which came before the next life, to end that one too.
-//
-// The row builds a life by hand, with no connection, since endReconnected and the drain read none:
-// it pins the life, puts a report in its listener and acts on a count past the pin.
-//
-// The control: once the drain runs, it takes the report and ends the pinned life. The negative
-// control is an endReconnected that ends the life whatever waits in the listener: the read ends
-// the pinned life at once.
 func TestAWatchsReadLeavesALifeToAReportTheDrainHasNotTaken(t *testing.T) {
 	t.Parallel()
-	l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
+	l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
 	pinned := l.current()
 	if !l.pinIf(pinned, 0) {
 		t.Fatal("control: pin the hand-built life")
@@ -205,13 +178,11 @@ func TestAWatchsReadLeavesALifeToAReportTheDrainHasNotTaken(t *testing.T) {
 	waitForLifeEnded(t, pinned)
 }
 
-// dropAndPin cuts conn through hold, lets it reconnect, and returns a window pinned before the
-// caller's check notices its listener was removed.
 func dropAndPin(t *testing.T, client *Client, conn *nats.Conn, hold *testnats.HandshakeHold) *window {
 	t.Helper()
 	before := conn.Stats().Reconnects
 	hold.Cut()
-	cutUntilReconnecting(t, conn, hold)
+	cutUntilReconnecting(t, conn)
 	hold.Restore()
 	return pinAfterReconnect(t, client, conn, before)
 }
@@ -226,51 +197,62 @@ func requireStale(t *testing.T, w *window, what string) {
 func requireFresh(t *testing.T, client *Client, after string) {
 	t.Helper()
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := firstSend(t, w, "the first send of a fresh window after "+after+" to pin the connection"); err != nil {
 		t.Errorf("a fresh window after %s answered %v, want nil", after, err)
 	}
 }
 
 func waitForLifeEnded(t *testing.T, life <-chan struct{}) {
 	t.Helper()
-	testwait.Receive(t, "nats.go's report of the drop to end the old life (control)", life)
+	testwait.Receive(t, "control: nats.go's report of the drop to end the old life", life)
 }
 
-// cutUntilReconnecting waits, with hold's link cut, until nats.go reads conn as RECONNECTING: it has
-// reported the drop. The wait is bounded only by the test binary's deadline (testwait.UntilPolling);
-// one that gives up fails the test inside testwait, so hold's link is restored on the way out.
-func cutUntilReconnecting(t *testing.T, conn *nats.Conn, hold *testnats.HandshakeHold) {
-	t.Helper()
-	reconnecting := false
-	defer func() {
-		if !reconnecting {
-			hold.Restore()
+func waitInHook(what string, ch, stop <-chan struct{}) error {
+	select {
+	case <-ch:
+		return nil
+	default:
+	}
+	either := make(chan struct{})
+	go func() {
+		defer close(either)
+		select {
+		case <-ch:
+		case <-stop:
 		}
 	}()
-	testwait.UntilPolling(t, time.Millisecond, "nats.go to read the connection as reconnecting after the cut (control)", func() (nats.Status, bool) {
+	if _, err := testwait.ReceiveInHelper("bus", what, either); err != nil {
+		return err
+	}
+	select {
+	case <-ch:
+		return nil
+	default:
+		return fmt.Errorf("the row ended before %s", what)
+	}
+}
+
+func cutUntilReconnecting(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	testwait.Until(t, "control: nats.go to read the connection as reconnecting once the link is cut", func() (nats.Status, bool) {
 		status := conn.Status()
 		return status, status == nats.RECONNECTING
 	})
-	reconnecting = true
 }
 
-// waitForReconnect waits until nats.go has reconnected conn, with the reconnect counted past before,
-// bounded only by the test binary's deadline (testwait.Until).
 func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
 	t.Helper()
-	testwait.Until(t, "nats.go to reconnect after the cut (control)", func() (string, bool) {
+	testwait.Until(t, "control: nats.go to reconnect after the cut, with the reconnect counted", func() (string, bool) {
 		status, reconnects := conn.Status(), conn.Stats().Reconnects
 		return fmt.Sprintf("status %v, %d reconnect(s)", status, reconnects-before), status == nats.CONNECTED && reconnects != before
 	})
 }
 
-// pinAfterReconnect waits until nats.go has reconnected conn, with the reconnect counted past before,
-// and returns a new window of client whose first send pinned it.
 func pinAfterReconnect(t *testing.T, client *Client, conn *nats.Conn, before uint64) *window {
 	t.Helper()
 	waitForReconnect(t, conn, before)
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := firstSend(t, w, "control: a new window's first send after the reconnect to pin the connection"); err != nil {
 		t.Fatalf("control: a window's first send after the reconnect answered %v, want nil", err)
 	}
 	return w

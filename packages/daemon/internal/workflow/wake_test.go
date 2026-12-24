@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,48 +21,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// wakeAt is when every wake of these tests reaches the daemon, and wakeIssueGeneration the run
-// the released pod was serving.
 var wakeAt = time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 
 const wakeIssueGeneration = 7
 
-// wakeRig is a released pod the tests wake: a root LEGION-208 implementing at generation 7, its
-// pull request sjawhar/legion#42 open at head1, and its implementer and architect claims both
-// suspended with the source `released`, which is the state a release leaves a pod in.
 type wakeRig struct {
 	pool   *pgxpool.Pool
 	engine *Engine
 	logged *bytes.Buffer
 	apply  func(id string, fact intake.Fact) intake.Result
+	clock  *checkClock
 }
 
 func newWakeRig(t *testing.T) wakeRig {
+	t.Helper()
+	return newWakeRigOn(t, nil)
+}
+
+func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 	t.Helper()
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
-		slog.New(slog.NewTextHandler(logged, nil)))
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		slog.New(slog.NewTextHandler(logged, nil)), testCore)
+	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	if ownPlan == nil {
+		seedAt(t, pool, issue, phase.Implementing)
+	} else {
+		seedIssue(t, pool, issue)
+		ownPlan(pool)
+	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
 	seedReleasedClaim(t, pool, claim.RoleImplementer, "session-implementer")
 	seedReleasedClaim(t, pool, claim.RoleArchitect, "session-architect")
-	return wakeRig{pool: pool, engine: engine, logged: logged, apply: applyFacts(t, pool, engine)}
+	return wakeRig{pool: pool, engine: engine, logged: logged, apply: applyFacts(t, pool, engine), clock: clock}
 }
 
-// wakePods is the project's pod records as the daemon hands them to the engine
-// (store.Store.PodRecordsOf, over the project key alone): the engine carries no spelling of the
-// project of its own, and the store derives the one its claim-keyed tables hold.
 func wakePods(t *testing.T, pool *pgxpool.Pool) Pods {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -72,10 +79,6 @@ func wakePods(t *testing.T, pool *pgxpool.Pool) Pods {
 	return records
 }
 
-// wakeProjectToken is the project as a claim token spells it, which is what `claims.project` and
-// the pod tables of the release hold — never the key "LEGION", which only the record's own tables
-// hold. The two differ (claim.ProjectToken lower-cases), and a fixture that seeded the key on both
-// sides is what hid the engine reading those tables under the key.
 func wakeProjectToken(t *testing.T) string {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -85,31 +88,36 @@ func wakeProjectToken(t *testing.T) string {
 	return project
 }
 
-// wakeToken is the claim token of LEGION-208's role, which a role topic is named by.
 func wakeToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken(wakeProjectToken(t), "LEGION-208", role)
+	return wakeTokenOf(t, "LEGION-208", role)
+}
+
+func wakeTokenOf(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken(wakeProjectToken(t), issue, role)
 	if err != nil {
-		t.Fatalf("derive the %s token: %v", role, err)
+		t.Fatalf("derive the %s token of %s: %v", role, issue, err)
 	}
 	return token
 }
 
-// seedReleasedClaim records one claim of LEGION-208's pod as a release leaves it: suspended, with
-// the source `released`, its session kept and the generation it was serving recorded.
 func seedReleasedClaim(t *testing.T, pool *pgxpool.Pool, role claim.Role, session string) {
 	t.Helper()
-	token := wakeToken(t, role)
+	seedReleasedClaimOf(t, pool, "LEGION-208", role, session, wakeIssueGeneration)
+}
+
+func seedReleasedClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, session string, serving int64) {
+	t.Helper()
+	token := wakeTokenOf(t, issue, role)
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
 		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $5, 'LEGION-208', 'LEGION-208', $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
-		string(token), string(role), session, int64(wakeIssueGeneration), wakeProjectToken(t)); err != nil {
-		t.Fatalf("seed the released %s claim: %v", role, err)
+		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
+		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
+		t.Fatalf("seed the released %s claim of %s: %v", role, issue, err)
 	}
 }
 
-// claimSuspendedBy re-stamps a released claim's suspension source, which is what every path that
-// takes a released claim over does (supervise's suspendedAgain).
 func claimSuspendedBy(t *testing.T, pool *pgxpool.Pool, role claim.Role, source string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set suspended_by = $2 where token = $1`,
@@ -118,16 +126,12 @@ func claimSuspendedBy(t *testing.T, pool *pgxpool.Pool, role claim.Role, source 
 	}
 }
 
-// wakeStart is one supervise start row a wake wrote: the role it starts, the task it carries, and
-// whether the row says its task holds the daemon's two sentences of the review round
-// (record.SuperviseRequest.RoundNamed).
 type wakeStart struct {
 	Role       claim.Role
 	Task       string
 	RoundNamed bool
 }
 
-// wakeStarts is every supervise `start` row in the outbox, oldest first.
 func wakeStarts(t *testing.T, pool *pgxpool.Pool) []wakeStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = 'supervise' order by id`)
@@ -156,10 +160,14 @@ func wakeStarts(t *testing.T, pool *pgxpool.Pool) []wakeStart {
 	return starts
 }
 
-// wakeResumes is every pod_resumes row of LEGION-208, oldest first, as (role, kind) pairs.
 func wakeResumes(t *testing.T, pool *pgxpool.Pool) [][2]string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = 'LEGION-208' order by id`)
+	return podResumesOf(t, pool, "LEGION-208")
+}
+
+func podResumesOf(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = $1 order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the pod resumes: %v", err)
 	}
@@ -178,86 +186,336 @@ func wakeResumes(t *testing.T, pool *pgxpool.Pool) [][2]string {
 	return resumes
 }
 
-// oneWake fails the test unless exactly one start row woke role with a task naming each of names.
 func oneWake(t *testing.T, pool *pgxpool.Pool, role claim.Role, kind string, names ...string) {
 	t.Helper()
-	starts := wakeStarts(t, pool)
-	if len(starts) != 1 {
-		t.Fatalf("supervise start rows = %+v, want the one wake of the %s", starts, role)
-	}
-	if starts[0].Role != role {
-		t.Fatalf("the wake started %s, want %s", starts[0].Role, role)
-	}
-	for _, name := range names {
-		if !strings.Contains(starts[0].Task, name) {
-			t.Fatalf("the woken role's task = %q, want it to name %q", starts[0].Task, name)
-		}
-	}
-	resumes := wakeResumes(t, pool)
-	if len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
-		t.Fatalf("pod resumes = %v, want the one %s wake of the %s", resumes, kind, role)
-	}
+	oneWakeOf(t, pool, "LEGION-208", role, kind, names...)
 }
 
-// settlement is one CI settlement of LEGION-208's pull request at head.
+func oneWakeOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, kind string, names ...string) record.SuperviseRequest {
+	t.Helper()
+	if all := wakeStarts(t, pool); len(all) != 1 {
+		t.Fatalf("supervise start rows = %+v, want the one wake of %s's %s", all, issue, role)
+	}
+	starts := superviseRowsOf(t, pool, issue, "start")
+	if len(starts) != 1 {
+		t.Fatalf("start rows of %s = %+v, want the one wake of its %s", issue, starts, role)
+	}
+	start := starts[0]
+	if start.Role != role || start.WakeKind != kind {
+		t.Fatalf("the wake started %s of %s with kind %q, want %s with kind %q", start.Role, issue, start.WakeKind, role, kind)
+	}
+	for _, name := range names {
+		if !strings.Contains(start.Task, name) {
+			t.Fatalf("the woken role's task = %q, want it to name %q", start.Task, name)
+		}
+	}
+	if resumes := podResumesOf(t, pool, issue); len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
+		t.Fatalf("pod resumes of %s = %v, want the one %s wake of its %s", issue, resumes, kind, role)
+	}
+	return start
+}
+
 func settlement(head string, failing ...string) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, Generation: 1,
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
-// laterSettlement is the listener's settlement of head at a later generation of the head's record,
-// as it settles a head again when another of its checks finishes. It is newer than settlement's
-// (classify.ClassifySettlement), so it applies, and a wake reads it as a settlement of the head
-// rather than as a redelivery, which wakes nobody (wakeOnSettlement).
+type listedCheck struct {
+	name, word string
+	run, app   int64
+}
+
+type listedStatus struct{ context, state string }
+
+func readListed(t *testing.T, text string) (checks []listedCheck, checksLeft int, statuses []listedStatus, statusesLeft int) {
+	t.Helper()
+	entries := func(list string, parenthesis bool) (names, rests []string, after string) {
+		for {
+			quoted, err := strconv.QuotedPrefix(list)
+			if err != nil {
+				return names, rests, list
+			}
+			name, err := strconv.Unquote(quoted)
+			if err != nil {
+				t.Fatalf("unquote the listed name %s: %v", quoted, err)
+			}
+			rest := list[len(quoted):]
+			end := strings.IndexAny(rest, ",;.")
+			if parenthesis {
+				end = strings.Index(rest, ")") + 1
+			}
+			if end <= 0 {
+				end = len(rest)
+			}
+			names, rests = append(names, name), append(rests, strings.TrimSpace(rest[:end]))
+			next, more := strings.CutPrefix(rest[end:], ", ")
+			if !more {
+				return names, rests, rest[end:]
+			}
+			list = next
+		}
+	}
+	left := func(after string) int {
+		var n int
+		if _, err := fmt.Sscanf(after, listedLeftOut, &n); err != nil {
+			return 0
+		}
+		return n
+	}
+	_, list, found := strings.Cut(text, listedChecksLead)
+	if !found && !strings.Contains(text, listedNoChecks) {
+		t.Fatalf("the text %q lists no check runs", text)
+	}
+	if found {
+		names, rests, after := entries(list, true)
+		for i, name := range names {
+			word, about, ok := strings.Cut(rests[i], " (")
+			if !ok {
+				t.Fatalf("the listed check %q reads %q, want its word and its parenthesis", name, rests[i])
+			}
+			check := listedCheck{name: name, word: word}
+			for part := range strings.SplitSeq(strings.TrimSuffix(about, ")"), ", ") {
+				var err error
+				switch {
+				case strings.HasPrefix(part, listedRun):
+					check.run, err = strconv.ParseInt(strings.TrimPrefix(part, listedRun), 10, 64)
+				case strings.HasPrefix(part, listedApp):
+					check.app, err = strconv.ParseInt(strings.TrimPrefix(part, listedApp), 10, 64)
+				case part == listedNoApp:
+				default:
+					t.Fatalf("the listed check %q has the part %q", name, part)
+				}
+				if err != nil {
+					t.Fatalf("the listed check %q has the part %q: %v", name, part, err)
+				}
+			}
+			checks = append(checks, check)
+		}
+		checksLeft = left(after)
+	}
+	if _, list, found := strings.Cut(text, listedStatusesLead); found {
+		names, rests, after := entries(list, false)
+		for i, name := range names {
+			statuses = append(statuses, listedStatus{context: name, state: rests[i]})
+		}
+		statusesLeft = left(after)
+	}
+	return checks, checksLeft, statuses, statusesLeft
+}
+
 func laterSettlement(head string, generation int64, failing ...string) intake.PullRequestChecks {
 	fact := settlement(head, failing...)
 	fact.Generation, fact.Snapshot = generation, fmt.Sprintf("%s-snapshot-%d", head, generation)
 	return fact
 }
 
-// R2: a settlement on the head of the issue's pull request wakes the released phase worker whose
-// phase is open, and the woken role's task names the head and what the settlement came to.
-func TestACISettlementWakesTheReleasedPhaseWorker(t *testing.T) {
+func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	rig.apply("settled", settlement("head1", "build"))
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+	implementer := string(wakeToken(t, claim.RoleImplementer))
+	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the first settlement = %v, want none to the implementer it woke", told)
+	}
+	rig.apply("settled-again", laterSettlement("head1", 2))
+	if told := roleMessageTokens(t, rig.pool); !slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the second settlement = %v, want one to the woken implementer %s", told, implementer)
+	}
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
 }
 
-// R2: one head settles again as each of its checks finishes, and each settlement of that head
-// wakes the pod at most once. The second settlement is of a later generation, so it applies and is
-// turned away by the role's open resume, not as the redelivery of the first.
-func TestASecondSettlementOfTheSameHeadWakesThePodNoSecondTime(t *testing.T) {
+func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
-	rig.apply("settled", settlement("head1", "build"))
-	rig.apply("settled-again", laterSettlement("head1", 2))
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
-	if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 {
-		t.Fatalf("pod resumes after a second settlement of the same head = %v, want the one", resumes)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 11, GitHubConclusion: "success", AppID: 15368},
+		{Name: "image", ID: 12, GitHubConclusion: "cancelled", AppID: 15368},
+		{Name: "merge-window", ID: 13, GitHubConclusion: "success", AppID: 5341305},
+		{Name: "old", ID: 14, GitHubConclusion: "success"},
+		{Name: "unit", ID: 15, GitHubConclusion: "timed_out", AppID: 15368},
+	}
+	fact.Cancelled = []string{"image"}
+	fact.Statuses = []record.CommitStatus{{Context: "deploy", State: record.CommitStatusFailure, CreatedAt: wakeAt.Add(-time.Minute)}}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	if summary, _, _ := strings.Cut(task, listedChecksLead); summary != strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(fact), StoppedByRelease), ".") {
+		t.Fatalf("the woken role's task opens %q, want what the settlement came to and then its list", summary)
+	}
+	checks, checksLeft, statuses, statusesLeft := readListed(t, task)
+	wantChecks := []listedCheck{
+		{name: "image", word: "cancelled", run: 12, app: 15368},
+		{name: "unit", word: "timed_out", run: 15, app: 15368},
+		{name: "build", word: "success", app: 15368},
+		{name: "merge-window", word: "success", app: 5341305},
+		{name: "old", word: "success"},
+	}
+	if !slices.Equal(checks, wantChecks) || checksLeft != 0 {
+		t.Fatalf("the task lists the checks %+v, %d left out; want %+v, none left out", checks, checksLeft, wantChecks)
+	}
+	if want := []listedStatus{{context: "deploy", state: string(record.CommitStatusFailure)}}; !slices.Equal(statuses, want) || statusesLeft != 0 {
+		t.Fatalf("the task lists the statuses %+v, %d left out; want %+v, none left out", statuses, statusesLeft, want)
+	}
+	if !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task = %q, want the list's last sentence to end it", task)
 	}
 }
 
-// R2 and the late-apply rule of dispatch://INFRA-1575: a settlement wakes a released worker only
-// when it is one the record applies for the pull request's head now. A settlement of a head the
-// pull request has left, or one of the head that is older than the settlement the record holds
-// (classify.SettlementStale), wakes nobody, however late it arrives: a webhook delivered late, or a
-// message the intake gave up on and replayed. The woken worker's task would name a verdict that is
-// no longer the head's. In every case after the first the newer settlement woke the pod, the worker
-// came back and its pod was released again, so the late settlement finds the role released with no
-// open resume, which is the one state a wake can be taken in. The pull request closed and reopened
-// at the head between the two empties its check fence; the late settlement is then weighed against
-// the fence the record remembers for the head (classify.SettlementFor), so one that names fewer
-// checks than the newer one, or an older commit status, is stale as it is with the fence standing.
+func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
+	t.Parallel()
+	const checks = 2000
+	rig := newWakeRig(t)
+	fact := settlement("head1", "zz-unit")
+	fact.CheckRuns = []record.AttemptRun{{Name: "zz-unit", ID: checks + 1, GitHubConclusion: "failure", AppID: 15368}}
+	for i := range checks {
+		fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{Name: fmt.Sprintf("check-%04d-%s", i, strings.Repeat("x", 40)),
+			ID: int64(i + 1), GitHubConclusion: "success", AppID: 15368})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	listed, left, _, _ := readListed(t, task)
+	if len(listed) < 2 || listed[0] != (listedCheck{name: "zz-unit", word: "failure", run: checks + 1, app: 15368}) || listed[1].name != fact.CheckRuns[1].Name {
+		t.Fatalf("the list opens with %+v, want the failed check first and then the others in name order", listed[:min(len(listed), 2)])
+	}
+	if left == 0 || len(listed)+left != checks+1 {
+		t.Fatalf("the list names %d checks and says it left out %d, want a list cut short that accounts for all %d", len(listed), left, checks+1)
+	}
+	_, list, _ := strings.Cut(task, listedChecksLead)
+	if size := strings.Index(list, fmt.Sprintf(listedLeftOut, left)); size > wakeChecksBytes {
+		t.Fatalf("the listed checks take %d bytes, want at most wakeChecksBytes (%d)", size, wakeChecksBytes)
+	}
+}
+
+func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
+	t.Parallel()
+	const statuses = 400
+	rig := newWakeRig(t)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 1, GitHubConclusion: "success", AppID: 15368},
+		{Name: "unit", ID: 2, GitHubConclusion: "failure", AppID: 15368},
+	}
+	for i := range statuses {
+		fact.Statuses = append(fact.Statuses, record.CommitStatus{Context: fmt.Sprintf("status-%03d-%s", i, strings.Repeat("s", 40)),
+			State: record.CommitStatusSuccess, CreatedAt: wakeAt.Add(-time.Minute)})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	checks, checksLeft, listed, statusesLeft := readListed(t, task)
+	if want := []listedCheck{{name: "unit", word: "failure", run: 2, app: 15368}}; !slices.Equal(checks, want) || checksLeft != 1 {
+		t.Fatalf("the task lists the checks %+v, %d left out; want %+v and the passed check left out", checks, checksLeft, want)
+	}
+	if len(listed) == 0 || statusesLeft == 0 || len(listed)+statusesLeft != statuses {
+		t.Fatalf("the task lists %d statuses and says it left out %d, want a cut list that accounts for all %d", len(listed), statusesLeft, statuses)
+	}
+	if !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task ends %q, want the list's last sentence", task[len(task)-200:])
+	}
+}
+
+func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.Statuses = []record.CommitStatus{status("deploy", record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	kept := fact
+	kept.Statuses = []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}
+	summary, _, _ := strings.Cut(task, listedChecksLead)
+	if want := strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(kept), StoppedByRelease), "."); summary != want {
+		t.Fatalf("the woken role's task opens %q, want the summary of the kept statuses, %q", summary, want)
+	}
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
+	}
+}
+
+func TestASettlementWakeSaysItsStatusesWereUnread(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.StatusesUnread = true
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
+	}
+	if !strings.Contains(task, listedStatusesUnread) || !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task = %q, want it to say this settlement's statuses were unread, and to end with where a status's state is", task)
+	}
+}
+
+func TestASettlementWakesSummaryIsBounded(t *testing.T) {
+	t.Parallel()
+	const failed = 2000
+	rig := newWakeRig(t)
+	fact := settlement("head1")
+	fact.CheckRuns = nil
+	for i := range failed {
+		name := fmt.Sprintf("fail-%04d-%s", i, strings.Repeat("f", 40))
+		fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{Name: name, ID: int64(i + 1)})
+		fact.Failing = append(fact.Failing, name)
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	summary, _, found := strings.Cut(task, listedChecksLead)
+	if !found {
+		t.Fatalf("the woken role's task = %.300q, want its list after the summary", task)
+	}
+	var left int
+	if cut := strings.LastIndex(summary, " and "); cut < 0 {
+		t.Fatalf("the summary ends %q, want it to say how many names it left out", summary[max(0, len(summary)-200):])
+	} else if _, err := fmt.Sscanf(summary[cut:], summaryLeftOut, &left); err != nil || left == 0 {
+		t.Fatalf("the summary ends %q, want the count it left out: %v", summary[cut:], err)
+	}
+	if named := strings.Count(summary, "fail-"); named+left != failed {
+		t.Fatalf("the summary names %d checks and says it left out %d, want all %d accounted for", named, left, failed)
+	}
+	if preamble := strings.TrimSuffix(WakeTask(pods.WakeChecks, "", StoppedByRelease), "."); len(summary)-len(preamble) > wakeChecksBytes+len("head1 failed ")+len(fmt.Sprintf(summaryLeftOut, left)) {
+		t.Fatalf("the summary takes %d bytes after the preamble, want at most wakeChecksBytes (%d) of names", len(summary)-len(preamble), wakeChecksBytes)
+	}
+}
+
+func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	long := "deploy-" + strings.Repeat("d", wakeChecksBytes)
+	fact := settlement("head1", "build")
+	fact.Statuses = []record.CommitStatus{status(long, record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	summary, _, found := strings.Cut(task, listedChecksLead)
+	if !found {
+		t.Fatalf("the woken role's task = %.300q, want its list after the summary", task)
+	}
+	if strings.Contains(summary, long) || !strings.HasSuffix(summary, fmt.Sprintf(summaryLeftOut, 1)) {
+		t.Fatalf("the summary ends %q, want the status left out and counted", summary[max(0, len(summary)-200):])
+	}
+}
+
 func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 	t.Parallel()
 	ofRun := func(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
 		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, Generation: generation,
 			Snapshot: fmt.Sprintf("%s-%d", head, generation), CheckRuns: []record.AttemptRun{{Name: "build", ID: id}}, Failing: failing}
 	}
-	// wokeBy applies newer, which wakes the implementer with a task naming each of names, and has
-	// the worker take the resume up, after which a later idle release leaves its claim released
-	// again; reopened then closes and reopens the pull request at head1.
 	wokeBy := func(newer intake.PullRequestChecks, reopened bool, names ...string) func(t *testing.T, rig wakeRig) {
 		return func(t *testing.T, rig wakeRig) {
 			rig.apply("settled", newer)
@@ -284,10 +542,8 @@ func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 		return settlement
 	}
 	for _, tc := range []struct {
-		name string
-		// newer is what the record applied before the late settlement.
+		name  string
 		newer func(t *testing.T, rig wakeRig)
-		// wakes is how many wakes the outbox holds at the end: the newer settlement's own, if any.
 		wakes int
 		late  intake.PullRequestChecks
 	}{
@@ -317,9 +573,6 @@ func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 	}
 }
 
-// seedRelease records one release of LEGION-208's pod as the idle rule and the unowned rule write
-// them: roles names the roles it suspended, empty for a release of a pod no claim of the issue can
-// use, which suspends none. It answers the row's id, which is what a resume is recorded against.
 func seedRelease(t *testing.T, pool *pgxpool.Pool, roles string, at time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -331,25 +584,16 @@ func seedRelease(t *testing.T, pool *pgxpool.Pool, roles string, at time.Time) i
 	return id
 }
 
-// seedOpenResume records a wake of role that no first turn ever stamped, against release: the row
-// that says a pod is coming back for that role, which the role's next wake is refused by.
-//
-// seen_release is read here as the take reads it (store's newestPodRelease): the issue's newest
-// release of whatever kind at this moment. So a resume seeded before a release is one the heal
-// finds stale and a resume seeded after every release there is, is one it leaves alone, which is
-// the difference the cases below turn on.
 func seedOpenResume(t *testing.T, pool *pgxpool.Pool, release int64, role claim.Role, kind string, at time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, kind, at, seen_release)
-		values ($1, $2, 'LEGION-208', $3, $4, $5,
+	if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, seen_release)
+		values ($1, $2, 'LEGION-208', $3, $6, $4, $5,
 			coalesce((select max(id) from pod_releases where project = $2 and issue = 'LEGION-208'), 0))`,
-		release, wakeProjectToken(t), string(role), kind, at); err != nil {
+		release, wakeProjectToken(t), string(role), kind, at, string(wakeToken(t, role))); err != nil {
 		t.Fatalf("seed the open resume of the %s: %v", role, err)
 	}
 }
 
-// openResumes is how many resumes of LEGION-208's role no first turn has stamped and nothing has
-// closed: what the one-open-resume index counts, and what a refused wake reads.
 func openResumes(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
 	t.Helper()
 	var open int
@@ -361,20 +605,6 @@ func openResumes(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
 	return open
 }
 
-// R2 and R5: a wake of a role whose open resume is of a pod that has gone away arrives rather
-// than being refused, and the wake after it is refused as any second wake is. The state is the
-// one an unowned release leaves (internal/daemon's
-// TestAnIssueWithNoLiveClaimHasItsSandboxReleased): the idle release that suspended the
-// implementer, a wake of it that no first turn ever stamped, and then the release of the pod no
-// claim of the issue could use, which suspends no role and so closes no resume. Without the heal
-// that open row refuses every later wake of the role for as long as the issue lives — the
-// settlement below queues nothing, and the backstop is spent on the refusal, since podBackstopDue
-// fires the row first.
-//
-// The second wake is what tells a sound heal from one that reads the resume it has just taken as
-// stale: the row this wake wrote was written after every release there is, so nothing stands
-// above it, and a heal keyed on the release a wake pairs with would close it and queue a second
-// start row against R6's one task per wake.
 func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -393,7 +623,7 @@ func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 			name: "the backstop",
 			wake: func(rig wakeRig) {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 			},
 			kind: pods.WakeBackstop,
 			task: "backstop",
@@ -419,11 +649,6 @@ func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 				t.Fatalf("pod resumes = %v, want the stale one and then this wake's %s", resumes, tc.kind)
 			}
 
-			// The pod this wake brought back is coming, and the next wake of the role writes
-			// nothing: not a start row, not a resume, and it does not close the resume that is
-			// bringing the pod. The settlement is of a later generation of the head than the first
-			// wake of the CI settlement row, so in each row it applies and reaches the take, where a
-			// redelivery of that first settlement would wake nobody before it (wakeOnSettlement).
 			rig.apply("settled-again", laterSettlement("head1", 2))
 
 			if starts := wakeStarts(t, rig.pool); len(starts) != 1 {
@@ -439,12 +664,6 @@ func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 	}
 }
 
-// R2: a wake of a role whose open resume is of the pod now coming back is refused, which is the
-// case the heal must not swallow. The resume is the newest fact of the issue in both of these:
-// in the first no release followed it, and in the second a release of a pod no claim could use
-// came before the wake, which is the state that fools a heal reading the release a wake pairs
-// with — that release is roleless, so the pairing passes over it and the resume's own pairing
-// release stays older than it for ever.
 func TestAWakeIsRefusedWhileThePodOfTheOpenResumeIsComingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -486,18 +705,6 @@ func TestAWakeIsRefusedWhileThePodOfTheOpenResumeIsComingBack(t *testing.T) {
 	}
 }
 
-// R3: a message published to the role topic of a role of the pod wakes that role, whatever the
-// publish kept, and the woken role's task says a message was sent to its topic.
-func TestARoleMessageWakesTheReleasedRole(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleImplementer)
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token), "role topic")
-}
-
-// R3: the same report delivered twice wakes the pod once; the mark is keyed on the listener's own
-// report id.
 func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -508,18 +715,6 @@ func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token))
 }
 
-// R3: a role message for a released sub-architect wakes the architect, which stays the message's
-// owner.
-func TestARoleMessageWakesAReleasedArchitect(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleArchitect)
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, string(token))
-}
-
-// R4: a message sent to the agent subject of a released session wakes the role that kept that
-// session, and the woken role's task names the session.
 func TestAnAgentMessageWakesTheReleasedSession(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -527,8 +722,6 @@ func TestAnAgentMessageWakesTheReleasedSession(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeAgentMessage, "session-implementer", "sent to your session")
 }
 
-// R4: a report naming a session no released claim of this daemon's project kept wakes nothing.
-// Every daemon consumes the subject, and only the one that owns the session acts.
 func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -538,7 +731,17 @@ func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	}
 }
 
-// R7: the listener's liveness report is recorded and wakes nothing.
+func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	const topic = "notifications.team.review"
+	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"})
+	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+topic+"`)")
+	if start.WakeDetail != topic {
+		t.Fatalf("wake detail = %q, want the topic %q", start.WakeDetail, topic)
+	}
+}
+
 func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -555,7 +758,6 @@ func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 	}
 }
 
-// armBackstop arms one backstop of LEGION-208's role, due at due, and answers its row id.
 func armBackstop(t *testing.T, pool *pgxpool.Pool, role claim.Role, due time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -566,23 +768,11 @@ func armBackstop(t *testing.T, pool *pgxpool.Pool, role claim.Role, due time.Tim
 	return id
 }
 
-// R5: the backstop wakes the phase worker it was armed for, and its task says the backstop ran
-// out.
-func TestTheBackstopWakesThePhaseWorker(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
-}
-
-// R5: a backstop two passes read fires once. The row's conditional fire is what decides it, so
-// the second fact changes nothing even under a different event id.
 func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer}
+	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer}
 	rig.apply("backstop", fact)
 	rig.apply("backstop-again", fact)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
@@ -595,11 +785,107 @@ func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 	}
 }
 
-// R5: an architect gets no backstop. OpenPhaseRole is the one statement of "the worker of the
-// open phase" — which role a release arms a backstop for, which role a CI settlement wakes, and
-// which live claim has a phase reminder armed in it — and it answers none for a phase the
-// architect works and none for a phase no role works. Admitted and accepting are the two the
-// architect works (phase.RoleFor).
+func armBackstopArmedAt(t *testing.T, pool *pgxpool.Pool, role claim.Role, armed, due time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)
+		values ($4, 'LEGION-208', $1, 0, $2, $3) returning id`, string(role), armed, due, wakeProjectToken(t)).Scan(&id); err != nil {
+		t.Fatalf("arm the %s backstop: %v", role, err)
+	}
+	return id
+}
+
+func rearmBackstopAt(t *testing.T, pool *pgxpool.Pool, id int64, armed time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update pod_wake_backstops set armed_at = $2 where id = $1`, id, armed); err != nil {
+		t.Fatalf("move the arm time of backstop %d: %v", id, err)
+	}
+}
+
+func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
+	t.Helper()
+	var fired bool
+	if err := pool.QueryRow(context.Background(), `select fired from pod_wake_backstops where id = $1`, id).Scan(&fired); err != nil {
+		t.Fatalf("read backstop %d: %v", id, err)
+	}
+	return fired
+}
+
+func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
+			return err
+		}
+		return records.ReleaseSlotForWait(t.Context(), tx, key, at)
+	})
+}
+
+func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
+			return err
+		}
+		return records.ClearReleasedForWait(t.Context(), tx, key)
+	})
+}
+
+func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {
+	t.Parallel()
+	fact := func(id int64) intake.PodBackstopDue {
+		return intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer}
+	}
+	heldUnderADay := func(t *testing.T, rig wakeRig, id int64) {
+		t.Helper()
+		if result := rig.apply("backstop", fact(id)); !result.Unspent {
+			t.Errorf("the backstop of a waiting issue armed under a day ago was spent, want it unspent: the next tick reads the row again")
+		}
+		if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+			t.Fatalf("supervise start rows = %+v, want none: the backstop of an issue waiting on another issue wakes its pod a day after the release armed it", starts)
+		}
+		if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+			t.Fatalf("pod resumes = %v, want none", resumes)
+		}
+		if backstopFired(t, rig.pool, id) {
+			t.Fatalf("the backstop is marked fired, want it open: a fired row is never read again, and the pod would never come back")
+		}
+	}
+
+	t.Run("armed under a day ago, then more than a day ago", func(t *testing.T) {
+		rig := newWakeRig(t)
+		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
+		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+
+		heldUnderADay(t, rig, id)
+
+		rearmBackstopAt(t, rig.pool, id, wakeAt.Add(-WaitSilenceBound-time.Minute))
+		rig.apply("backstop", fact(id))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+
+	t.Run("the mark cleared", func(t *testing.T) {
+		rig := newWakeRig(t)
+		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
+		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+
+		heldUnderADay(t, rig, id)
+
+		giveTheSlotBack(t, rig.pool, "LEGION-208", wakeAt)
+		rig.apply("backstop", fact(id))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+
+	t.Run("the control: an issue with no mark", func(t *testing.T) {
+		rig := newWakeRig(t)
+		id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
+		rig.apply("backstop", fact(id))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+}
+
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -616,15 +902,18 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "done", p: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenPhaseRole(tc.p); got != tc.want {
-				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.want)
+			standing := pods.StepStanding{Phase: tc.p}
+			var got claim.Role
+			if open := OpenStepsOf(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
+				got = open[0].Role
+			}
+			if got != tc.want {
+				t.Fatalf("the worker of the open step of an issue at %s = %q, want %q", tc.p, got, tc.want)
 			}
 		})
 	}
 }
 
-// R8: a linger, a park and a close each take the issue out of the workflow or stop its tree, and
-// a wake of any kind then does nothing.
 func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	lingerUntil := wakeAt.Add(time.Hour)
@@ -642,12 +931,12 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Generation, issue.Rank, issue.LastDispatchSeq = wakeIssueGeneration, "U", 2
-			seedIssue(t, rig.pool, issue)
+			seedAt(t, rig.pool, issue, issue.Phase)
 			token := wakeToken(t, claim.RoleImplementer)
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
 			rig.apply("agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-2"})
 			id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("supervise start rows after %s = %+v, want none", tc.name, starts)
 			}
@@ -658,8 +947,6 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// R8: an operator's suspend of a released claim re-stamps its suspension source, and a wake then
-// finds no released claim to act on.
 func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -672,8 +959,6 @@ func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
-// over the same way, and a wake then does nothing either.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -684,58 +969,6 @@ func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R6: every wake's task names the wake, so the woken agent's first turn reads why its pod came
-// back without reading anything else.
-func TestWakeTaskNamesItsWake(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
-			if !strings.Contains(task, tc.want) || !strings.Contains(task, "released") {
-				t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", tc.kind, task, tc.want)
-			}
-		})
-	}
-}
-
-// Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
-// The project was paused, its pause stopped the session, and the pod, the workspace and the
-// unpushed work are as the session left them; the pod was never released. The lines about the
-// message that woke it stay.
-func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic (legion-LEGION-208-implementer) while your session was stopped. Envoy keeps a role message for one hour"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches you in this session."},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "your backstop running out"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByPause)
-			for _, want := range []string{"Your project was paused, and its pause stopped your session.",
-				"Your pod, your workspace and any work you had not pushed are as you left them.", tc.want} {
-				if !strings.Contains(task, want) {
-					t.Fatalf("WakeTask(%s) after a pause = %q, want it to say %q", tc.kind, task, want)
-				}
-			}
-			if strings.Contains(task, "released") || strings.Contains(task, "pod was gone") {
-				t.Fatalf("WakeTask(%s) after a pause = %q, want no word of a release: the pause kept the pod", tc.kind, task)
-			}
-		})
-	}
-}
-
-// seedWakePause opens a pause of project LEGION at at, as the pause's own transaction writes it,
-// and answers its id.
 func seedWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -746,10 +979,6 @@ func seedWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	return id
 }
 
-// Decision 15 of dispatch://INFRA-3759: a wake taken while the project is paused is held by the
-// pause. Its resume records the pause and pairs with release 0, though the issue has a release
-// recorded, and its start row names the wake's kind and the pause. A wake taken once the pause has
-// ended is an ordinary wake again.
 func TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -794,25 +1023,14 @@ func TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease(t *te
 	}
 }
 
-// Decision 16 of dispatch://INFRA-3759, through the engine: the task of a wake says the pause
-// stopped the session when the role's newest stop is a pause's stop that ended as `stopped` after
-// both the issue's newest pod release and the role's last ready, and says the release did once a
-// release is recorded after that stop. The same read decides whose wake it is (decision 15): a
-// wake of a role the ended pause stopped last is that pause's held wake, which pairs with no
-// release, and the wake of a role a later release stopped pairs with that release and names no
-// pause. A role whose agent was ready after the pause's stop was launched since, by the resume:
-// an idle release that stops it suspends it before its teardown records the release, and a wake
-// taken in between is the release's, which names no pause and pairs with the issue's newest
-// release.
 func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
 		releaseAt time.Duration
-		// readyAt is when the role's agent was last ready, relative to the wake; 0 for never.
-		readyAt time.Duration
-		paused  bool
+		readyAt   time.Duration
+		paused    bool
 	}{
 		{name: "the pause's stop is newer than the release", releaseAt: -2 * time.Hour, paused: true},
 		{name: "a release is newer than the pause's stop", releaseAt: -10 * time.Minute, paused: false},
@@ -870,54 +1088,13 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 	}
 }
 
-// A role message wake tells the woken role what Envoy kept for it (dispatch://INFRA-2846/spec
-// R7): a message kept for the role reaches the woken session as an Envoy card that shows kept_at,
-// possibly before the wake's task, unless its hour ended first; Envoy keeps a role message for one
-// hour and tells its sender when it drops one; and a message sent with keep: false is not kept, so
-// its sender sends it again. Each clause is matched on its own, so a sentence that drops one fails
-// and names it. The task says the same whether an idle release or a project's pause stopped the
-// session.
-func TestTheRoleMessageWakeTaskSaysWhatWasKept(t *testing.T) {
-	t.Parallel()
-	for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
-		task := WakeTask(pods.WakeRoleMessage, "legion-LEGION-208-implementer", stop)
-		for _, clause := range []struct{ rule, want string }{
-			{rule: "a message kept for the role reaches the woken session as a card", want: "a message kept for your role reaches this session as an Envoy card"},
-			{rule: "the card shows kept_at", want: "shows kept_at"},
-			{rule: "the card can arrive before the task", want: "possibly before this task"},
-			{rule: "a copy whose hour ended before the role came back does not reach it", want: "unless its hour ended before you came back"},
-			{rule: "Envoy keeps a role message for one hour", want: "Envoy keeps a role message for one hour"},
-			{rule: "Envoy tells the sender when it drops one", want: "Envoy tells its sender when it drops one"},
-			{rule: "a message sent with keep: false is not kept", want: "A message sent with keep: false is not kept"},
-			{rule: "the sender of such a message sends it again", want: "its sender sends it again"},
-		} {
-			if !strings.Contains(task, clause.want) {
-				t.Errorf("WakeTask(%s, stop %d) = %q, want it to say %s (%q)", pods.WakeRoleMessage, stop, task, clause.rule, clause.want)
-			}
-		}
-		if strings.Contains(task, "which nothing kept") {
-			t.Errorf("WakeTask(%s, stop %d) = %q, want no %q: Envoy keeps a role message for the role's next holder", pods.WakeRoleMessage, stop, task, "which nothing kept")
-		}
-	}
-}
-
-// A settlement that wakes a released worker also tells the roles what it says (tellChecks), and
-// one of those roles is the very worker it woke. Its message's listener report then arrives while
-// the claim is still released, and the mark's key, the wake's own identity, does not hold it: a
-// second kind is a second wake. Two things keep R6's one task per wake — the woken role is told no
-// message of the settlement that woke it, and a release takes one resume whatever else reaches it
-// — so the record names the cause that brought the pod back, `checks`, rather than describing the
-// daemon's own settlement to the worker as a message somebody published to its topic. The
-// architect is told as before, since no settlement wakes it.
 func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		phase phase.Phase
 		woken claim.Role
-		// told is every role the settlement must still reach, each exactly once: the roles
-		// tellChecks addresses less the one this settlement woke.
-		told []claim.Role
+		told  []claim.Role
 	}{
 		{"the implementer holds the phase", phase.Implementing, claim.RoleImplementer,
 			[]claim.Role{claim.RoleArchitect}},
@@ -944,7 +1121,6 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 					told, want, tc.woken)
 			}
 
-			// The listener reports that very message, which is the sequence the defect was in.
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 				Role: string(wakeToken(t, tc.woken)), At: wakeAt, Report: "report-1"})
 			oneWake(t, rig.pool, tc.woken, pods.WakeChecks, "head1", "build")
@@ -952,15 +1128,11 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	}
 }
 
-// setWakeIssuePhase moves the rig's issue to the phase whose worker the settlement wakes.
 func setWakeIssuePhase(t *testing.T, pool *pgxpool.Pool, p phase.Phase) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `update issues set phase = $1 where key = 'LEGION-208'`, string(p)); err != nil {
-		t.Fatalf("set the issue's phase to %s: %v", p, err)
-	}
+	seedAt(t, pool, *issueRecord(t, pool, "LEGION-208"), p)
 }
 
-// roleMessageTokens is the role topic of every role message queued, in the order they were.
 func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload->>'role' from outbox where kind = 'role_message' order by id`)
@@ -980,4 +1152,324 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatalf("read the role messages: %v", err)
 	}
 	return tokens
+}
+
+func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		wake func(t *testing.T, rig wakeRig)
+		told bool
+	}{
+		{name: "a CI settlement", told: true, wake: func(t *testing.T, rig wakeRig) {
+			rig.apply("settled", settlement("head1", "build"))
+		}},
+		{name: "a backstop", wake: func(t *testing.T, rig wakeRig) {
+			id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
+			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			resume, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+				Role: claim.RoleImplementer, Generation: wakeIssueGeneration}, wakeAt)
+			if err != nil {
+				t.Fatalf("encode the cancel's resume: %v", err)
+			}
+			if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+				values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(resume.Kind), string(resume.Payload)); err != nil {
+				t.Fatalf("queue the cancel's resume: %v", err)
+			}
+			tc.wake(t, rig)
+
+			if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0] != (wakeStart{Role: claim.RoleImplementer}) {
+				t.Fatalf("supervise start rows = %+v, want the cancel's one start of the implementer: the wake queues no second one", starts)
+			}
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+				t.Fatalf("pod resumes = %v, want none: the pod never went away", resumes)
+			}
+			implementer := string(wakeToken(t, claim.RoleImplementer))
+			if told := slices.ContainsFunc(roleMessageTokens(t, rig.pool), func(token string) bool {
+				return strings.HasSuffix(token, implementer)
+			}); told != tc.told {
+				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
+			}
+		})
+	}
+}
+
+func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.SuperviseRequest {
+	t.Helper()
+	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
+	if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].WakeKind != kind || !starts[0].ExitWake {
+		t.Fatalf("start rows = %+v, want the one %s wake of the architect, marked as an exit's wake", starts, kind)
+	}
+	if task := starts[0].Task; !strings.HasPrefix(task, exitWakePreamble) || strings.Contains(task, "released") {
+		t.Fatalf("the woken architect's task = %q, want it to begin %q and name no release", task, exitWakePreamble)
+	}
+	if resumes := wakeResumes(t, pool); len(resumes) != 0 {
+		t.Fatalf("pod resumes = %v, want none: an exit pairs with no release", resumes)
+	}
+	return starts[0]
+}
+
+func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
+	t.Parallel()
+	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }
+	roleMessage := func(t *testing.T) intake.ListenerWake {
+		return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architect(t), At: wakeAt, Report: "report-exit"}
+	}
+
+	t.Run("every suspension source", func(t *testing.T) {
+		t.Parallel()
+		wakes := map[supervise.SuspendSource]bool{
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByDaemon:         false,
+			supervise.SuspendedByUnknown:        false,
+			supervise.SuspendedByProjectRelease: false,
+		}
+		for _, source := range supervise.SuspendSources() {
+			want, ok := wakes[source]
+			if !ok {
+				t.Fatalf("suspension source %q has no row: say whether a role message wakes a root architect it suspended", source)
+			}
+			t.Run(string(source), func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeRig(t)
+				claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(source))
+				rig.apply("role-message", roleMessage(t))
+				switch {
+				case source == supervise.SuspendedByExit:
+					exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
+				case want:
+					oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, architect(t))
+				default:
+					if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+						t.Fatalf("supervise start rows after a role message to an architect suspended by %s = %+v, want none", source, starts)
+					}
+				}
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		report intake.ListenerWake
+		kind   string
+	}{
+		{"a message to its session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-architect", At: wakeAt, Report: "report-agent"}, pods.WakeAgentMessage},
+		{"a message on a topic it follows", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-architect", Topic: "notifications.team.review", At: wakeAt, Report: "report-followed"}, pods.WakeFollowedTopic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+			rig.apply("report", tc.report)
+			exitWakeStart(t, rig.pool, tc.kind)
+		})
+	}
+
+	lingerUntil := wakeAt.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		issue record.Issue
+	}{
+		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
+		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			issue := tc.issue
+			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
+			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
+			issue.Generation, issue.Rank, issue.LastDispatchSeq = wakeIssueGeneration, "U", 2
+			seedIssue(t, rig.pool, issue)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+			rig.apply("role-message", roleMessage(t))
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("supervise start rows when %s = %+v, want none", tc.name, starts)
+			}
+		})
+	}
+
+	t.Run("a start already queued takes the wake", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+		queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+			Role: claim.RoleArchitect, Generation: wakeIssueGeneration, Task: "Your admission start."}, wakeAt)
+		if err != nil {
+			t.Fatalf("encode the queued start: %v", err)
+		}
+		if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(queued.Kind), string(queued.Payload)); err != nil {
+			t.Fatalf("queue the start: %v", err)
+		}
+		rig.apply("role-message", roleMessage(t))
+		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Task != "Your admission start." {
+			t.Fatalf("supervise start rows = %+v, want the one start already queued: the wake queues no second one", starts)
+		}
+	})
+
+	t.Run("a pause holds the project", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+		pause := seedWakePause(t, rig.pool, wakeAt.Add(-time.Minute))
+		rig.apply("role-message", roleMessage(t))
+		if start := exitWakeStart(t, rig.pool, pods.WakeRoleMessage); start.Pause != pause {
+			t.Fatalf("the exit wake's start names pause %d, want the open pause %d", start.Pause, pause)
+		}
+	})
+
+	architectToken := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
+	closedTree := func(t *testing.T, source supervise.SuspendSource) *retroRig {
+		t.Helper()
+		r := newRetroRig(t)
+		r.engine.cfg.Pods = wakePods(t, r.pool)
+		r.root(t, phase.Admitted)
+		r.runTo(t, "LEGION-208", phase.Implementing)
+		r.person(t, "LEGION-208", "done")
+		lingering(t, r.pool, "LEGION-208")
+		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", string(source), "session-architect")
+		return r
+	}
+	architectStarts := func(t *testing.T, r *retroRig) []outboxRow {
+		t.Helper()
+		mark := lastOutboxID(t, r.pool)
+		r.apply("finding", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken, At: r.clock.now, Report: "report-finding"})
+		var starts []outboxRow
+		for _, row := range rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindSupervise), mark) {
+			if request := decodeSupervise(t, row); request.Op == "start" && request.Role == claim.RoleArchitect {
+				starts = append(starts, row)
+			}
+		}
+		return starts
+	}
+	oneRetroWake := func(t *testing.T, starts []outboxRow, source supervise.SuspendSource) record.SuperviseRequest {
+		t.Helper()
+		if len(starts) != 1 {
+			t.Fatalf("starts of the root architect suspended by %s after a role message = %d, want one retro's wake", source, len(starts))
+		}
+		request := decodeSupervise(t, starts[0])
+		if !request.RetroWake {
+			t.Fatalf("the start of the root architect suspended by %s = %+v, want it marked as a retro's wake", source, request)
+		}
+		return request
+	}
+
+	t.Run("a retro after the tree's close, every suspension source", func(t *testing.T) {
+		t.Parallel()
+		wakes := map[supervise.SuspendSource]bool{
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByDaemon:         true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByProjectRelease: true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByUnknown:        false,
+		}
+		for _, source := range supervise.SuspendSources() {
+			want, ok := wakes[source]
+			if !ok {
+				t.Fatalf("suspension source %q has no row: say whether a role message in a retro after the close wakes a root architect it suspended", source)
+			}
+			t.Run(string(source), func(t *testing.T) {
+				t.Parallel()
+				starts := architectStarts(t, closedTree(t, source))
+				if !want {
+					if len(starts) != 0 {
+						t.Fatalf("starts of the root architect suspended by %s after a role message = %d, want none", source, len(starts))
+					}
+					return
+				}
+				request := oneRetroWake(t, starts, source)
+				if source == supervise.SuspendedByExit && (request.ExitWake || request.Task != retroArchitectWakeTask(architectToken)) {
+					t.Fatalf("the start of the root architect its own exit suspended = %+v, want the retro's wake task and no exit's mark", request)
+				}
+			})
+		}
+	})
+
+	t.Run("a retro after the tree's close while a pause holds the project", func(t *testing.T) {
+		t.Parallel()
+		r := closedTree(t, supervise.SuspendedByExit)
+		seedWakePause(t, r.pool, r.clock.now.Add(-time.Minute))
+		starts := architectStarts(t, r)
+		oneRetroWake(t, starts, supervise.SuspendedByExit)
+		ctx := context.Background()
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the read of the rows the pause holds: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		held, err := record.NewStore().PauseHeldRows(ctx, tx, "LEGION", time.Now())
+		if err != nil {
+			t.Fatalf("read the rows the pause holds: %v", err)
+		}
+		if !slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.ID == starts[0].id }) {
+			t.Fatalf("the rows the pause holds = %+v, want the retro's wake start, row %d, among them", held, starts[0].id)
+		}
+	})
+}
+
+func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeChecks, pods.WakeBackstop} {
+		task := WakeTask(kind, "detail", StoppedByExit)
+		if !strings.HasPrefix(task, "Your session ended on its own, and its exit stopped your role.") {
+			t.Errorf("the %s wake task of an exit = %q, want it to say the exit stopped the session", kind, task)
+		}
+		if strings.Contains(task, "released") || strings.Contains(task, releaseAway) || strings.Contains(task, releaseBackstop) {
+			t.Errorf("the %s wake task of an exit = %q, want no word of a release", kind, task)
+		}
+	}
+}
+
+func TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			ctx := context.Background()
+			moved := issueRecord(t, rig.pool, "LEGION-208")
+			moved.Generation = wakeIssueGeneration + 1
+			seedAt(t, rig.pool, *moved, phase.Implementing)
+			root := record.Issue{Key: "LEGION-208"}
+			var generation, treeGeneration int64
+			if err := rig.pool.QueryRow(ctx, `select tree, generation, tree_generation from issues where key = 'LEGION-208'`).Scan(
+				&root.Tree, &generation, &treeGeneration); err != nil {
+				t.Fatalf("read the root: %v", err)
+			}
+			root.Generation, root.TreeGeneration = uint64(generation), uint64(treeGeneration)
+			if root.Tree != "LEGION-208" || root.Generation != wakeIssueGeneration+1 || root.TreeGeneration != wakeIssueGeneration {
+				t.Fatalf("the root after its next change = %+v, want its own generation %d and its tree's run %d: the case's premise",
+					root, wakeIssueGeneration+1, wakeIssueGeneration)
+			}
+			resume, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+				Role: role, Generation: root.GenerationOf("start", role)}, wakeAt)
+			if err != nil {
+				t.Fatalf("encode the cancel's resume: %v", err)
+			}
+			if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+				values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(resume.Kind), string(resume.Payload)); err != nil {
+				t.Fatalf("queue the cancel's resume: %v", err)
+			}
+
+			token := wakeToken(t, role)
+			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
+
+			if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0] != (wakeStart{Role: role}) {
+				t.Errorf("supervise start rows = %+v, want the cancel's one start of the %s: the wake queues no second one", starts, role)
+			}
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+				t.Errorf("pod resumes = %v, want none: the pod never went away", resumes)
+			}
+		})
+	}
 }

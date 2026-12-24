@@ -2,9 +2,6 @@ package redact
 
 import "testing"
 
-// Withheld replaces each word wherever it stands, the longest first, and withholds a text that still
-// holds a 10-character run of a word, compared without case, unless the word is Exact; a word
-// shorter than the run never withholds. The secret is made up.
 func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 	const secret = "madeUpWithheldSecret0123"
 	for _, tc := range []struct {
@@ -28,5 +25,43 @@ func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 				t.Fatalf("Withheld(%q) = %q, %v; want %q, %v", tc.text, got, ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"AKIA" + "MADEUP0123456789", true},
+		{"AKIA" + "QWERTYUIOPASDFGH", true},
+		{"MADEUP_TOKEN_DEADBEEF", true},
+		{"madeup0token1base36", true},
+		{"ANTHROPIC_API_KEY", false},
+		{"OPENROUTER_API_KEY", false},
+		{"CLOUDFLARE_API_TOKEN", false},
+		{"GEMINI_API_KEY", false},
+		{"HUGGINGFACE_HUB_TOKEN", false},
+		{"GOOGLE_APPLICATION_CREDENTIALS", false},
+		{"omp-proxy-wrapper", false},
+		{"pod_update_max_open_rounds", false},
+	} {
+		if got := TokenShaped(tc.name); got != tc.want {
+			t.Errorf("TokenShaped(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTokenRunsShownReplacesEachRunTokenShapedFinds(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"error: key DEADBEEF01 not found", "error: key [run] not found"},
+		{"token madeup0token1base36 refused", "token [run] refused"},
+		{"app/" + "AKIA" + "QWERTYUIOPASDFGH" + ": denied", "app/[run]: denied"},
+		{"--name=" + "akia" + "qwertyuiopasdfgh", "--name=[run]"},
+		{"the secretsd daemon is unreachable", "the secretsd daemon is unreachable"},
+	} {
+		if got := TokenRunsShown(tc.text, "[run]"); got != tc.want {
+			t.Errorf("TokenRunsShown(%q) = %q, want %q", tc.text, got, tc.want)
+		}
 	}
 }

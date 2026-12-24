@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,14 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// withIssueMessages is deps posting through a Dispatch API server of its own on the rig's database
-// and broker, as cmd/dispatch passes it (api.Background.PostSystemMessage): the message about the
-// events a role did not take is written by the issue message route's own writer.
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	t.Helper()
-	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -32,9 +34,9 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	if err != nil {
 		t.Fatalf("parse agent token: %v", err)
 	}
-	people := store.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: r.database, Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Store: r.database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {
@@ -46,13 +48,11 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	return deps
 }
 
-// systemMessage is one message an outbox's system actor posted on an issue.
 type systemMessage struct {
 	id   string
 	body string
 }
 
-// systemMessages is every message on issue key written by a system actor, oldest first.
 func systemMessages(t *testing.T, database *store.Store, key string) []systemMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -73,9 +73,6 @@ func systemMessages(t *testing.T, database *store.Store, key string) []systemMes
 	return found
 }
 
-// expireToTheBound ends eventID's copies for role undelivered: it runs the event's copies through
-// every keep of the bound (expireUpTo), so the outbox keeps the event again until its bound and
-// then records it undelivered.
 func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64) {
 	t.Helper()
 	expireUpTo(t, rig, outbox, unfenced{}, role, eventID, maxRoleKeeps)
@@ -84,7 +81,6 @@ func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, e
 	}
 }
 
-// endWindows moves every unposted window of role back past its hour, as the hour passing would.
 func endWindows(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -95,18 +91,11 @@ func endWindows(t *testing.T, database *store.Store, role string) {
 	}
 }
 
-// restarted is a second outbox on deps, as a Dispatch process started after the first one stopped
-// has: an instance of its own, holding the publisher hold, and nothing in memory of the first.
 func restarted(t *testing.T, deps Deps) *Outbox {
 	t.Helper()
 	return holding(t, deps)
 }
 
-// An issue event a role never took is told on the issue: once its window's hour has ended, one
-// message written by the outbox's system actor names the event, its type, the post it carries, the
-// role and its keeps. Inside the hour nothing is posted. The window is opened by one outbox process
-// and posted by another, started afresh with nothing in memory of it, so its state is in Postgres.
-// With the window pass taken away (role.undelivered alone), nothing is posted on the issue.
 func TestAnIssueEventARoleNeverTookIsToldOnTheIssueWhenItsWindowEnds(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -156,8 +145,6 @@ func TestAnIssueEventARoleNeverTookIsToldOnTheIssueWhenItsWindowEnds(t *testing.
 	}
 }
 
-// Two events one role did not take on one issue within the window's hour are named in one message.
-// With the window pass taken away, nothing is posted.
 func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -185,9 +172,6 @@ func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.
 	}
 }
 
-// An event a role did not take after its window's hour has ended opens a window of its own, posted
-// in a message of its own once that hour ends; the first window's message names the first event
-// alone. With the window pass taken away, nothing is posted.
 func TestAnEventARoleDidNotTakeAfterItsWindowEndedOpensANewWindow(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -218,12 +202,6 @@ func TestAnEventARoleDidNotTakeAfterItsWindowEndedOpensANewWindow(t *testing.T) 
 	}
 }
 
-// A document event a role did not take is told on the document's issue, whose route the role is,
-// as an issue message that names the document and links it by the address the dashboard copies
-// for it (refs.ArtifactRef): an issue's primary document, as here, is dispatch://<issue>/spec. A
-// document of an issue writes its events on that issue (store.OwnerOf), naming the document in
-// their payload, as a person's settled edit does here. With the window pass taken away, nothing is
-// posted; with the address written by hand, it reads dispatch://T-1/artifact/spec.
 func TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -265,14 +243,6 @@ func TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue(t *testing.T) {
 	}
 }
 
-// A project document's event reaches no role, so no message about it is owed: an event's route is
-// read from its issue or from its document's issue (readBatchSQL, coalesce(i.route, ai.route)),
-// and a project document has neither. The outbox keeps no copy of such an event for the role its
-// project's issue routes to, names no role among its destinations, records no expiry or
-// role.undelivered event for it, notes it for no window and posts no message about it. The
-// issue's own event, routed to the same role, is kept on the role's kept lane in the same scan, so
-// the lane read sees a copy where one is kept. With a route planted on every event of no issue in
-// the batch read, the project document's event is kept for the role and the test fails.
 func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -329,5 +299,95 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	}
 	if notes != 0 || messages != 0 {
 		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
+	logs := &storetest.LockedLog{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "project-document-answer-role"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
+		t.Fatalf("create the project: %v", err)
+	}
+	var artifactID string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('TT', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&artifactID); err != nil {
+		t.Fatalf("create the project's document: %v", err)
+	}
+	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	const question = "Which region goes first?"
+	var askID string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"session","id":"session-asker"}', $2)
+		returning id::text
+	`, artifactID, question).Scan(&askID); err != nil {
+		t.Fatalf("create the document's ask: %v", err)
+	}
+	seedFollower(t, rig.database, askID, asker.ID)
+	appendEvent(t, rig.database, rig.broker, model.Event{
+		ArtifactID: new(artifactID), Type: "ask.opened", Actor: asker,
+		Payload: model.NewAskEventPayload(model.Ask{
+			ID: askID, ArtifactID: new(artifactID), Author: asker, Question: question, State: "open",
+		}, model.ReferenceChanges{}, ""),
+	})
+	answerAs(t, answerRoute(t, rig.database, rig.broker), askID, "alice",
+		"East first. [@Reviewer](dispatch://role/"+role+") takes it from here.")
+	event := answeredEvent(t, rig.database, askID)
+
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	if lane := keptLane(t, rig.client, role); len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(event) {
+		t.Fatalf("role %s's kept lane holds %d copies, want the answer's one", role, len(lane))
+	}
+	expireToTheBound(t, rig, outbox, role, event)
+	endWindows(t, rig.database, role)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	var recordIssue, recordDocument *string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select issue_key, artifact_id::text from events where type = $1 and (payload ->> 'event_id')::bigint = $2
+	`, model.RoleUndeliveredEventType, event).Scan(&recordIssue, &recordDocument); err != nil {
+		t.Fatalf("read event %d's role.undelivered record: %v", event, err)
+	}
+	if recordIssue != nil || recordDocument == nil || *recordDocument != artifactID {
+		t.Fatalf("event %d's role.undelivered record is on issue %v, document %v; want the document %s alone", event, recordIssue, recordDocument, artifactID)
+	}
+	rows := expiryRows(t, rig.database, event, role)
+	if len(rows) != maxRoleKeeps {
+		t.Fatalf("the outbox recorded %d expiries of event %d, want %d", len(rows), event, maxRoleKeeps)
+	}
+	for _, row := range rows {
+		if !row.settled || row.failures != 0 {
+			t.Fatalf("expiry %d of event %d is %+v, want settled with no failed attempt", row.attempt, event, row)
+		}
+	}
+	if last := rows[len(rows)-1]; last.outcome == nil || *last.outcome != expiryUndelivered {
+		t.Fatalf("the last expiry of event %d settled %v, want %s", event, last.outcome, expiryUndelivered)
+	}
+	var notes, messages int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select (select count(*) from outbox_role_undelivered_notes),
+		       (select count(*) from messages where author ->> 'kind' = 'system')
+	`).Scan(&notes, &messages); err != nil {
+		t.Fatalf("count the notes and system messages: %v", err)
+	}
+	if notes != 0 || messages != 0 {
+		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
+	}
+	if logged := logs.Lines("is of neither an issue nor an issue's document"); logged != "" {
+		t.Fatalf("the outbox logged the project document's event at Error:\n%s", logged)
+	}
+	notice := logs.Lines("is of a project document")
+	for _, want := range []string{"level=INFO", fmt.Sprintf("event_id=%d", event), "role=" + role, "document_id=" + artifactID} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("the outbox's line about the project document's event does not say %q:\n%s", want, notice)
+		}
 	}
 }

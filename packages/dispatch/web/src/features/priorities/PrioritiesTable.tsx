@@ -1,24 +1,31 @@
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
   DataTableGroupRow,
+  type DataTableNames,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
-import { textMutedOnSurfaceMuted } from "../../theme/classes";
-import { useTableLayout } from "../project/issues-table-layout";
+import type { PagerOptions } from "../../components/Pager";
+import { useTableLayout } from "../../components/table-layout";
+import { useTableAddress } from "../../lib/page-address";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
-import { NewPriority } from "./NewPriority";
+import { newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {
   buildPriorityItems,
   matchesPrioritySearch,
   PRIORITY_COLUMNS,
   PRIORITY_COLUMNS_BY_ID,
+  PRIORITY_GROUP_ATTRIBUTE,
   PRIORITY_LAYOUT,
+  PRIORITY_LINK_ATTRIBUTE,
   PRIORITY_PHONE_HIDDEN,
+  PRIORITY_ROW_ATTRIBUTE,
   PRIORITY_SORTING,
   type PriorityItem,
   rankMove,
@@ -26,40 +33,42 @@ import {
 import { TableToolbar } from "./priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "./priority-table-model";
 import { TableBodyRow } from "./priority-table-rows";
-import { useTableView } from "./priority-table-view";
+import { priorityTableGrammar } from "./priority-table-view";
 import { type EditedText, textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
-/** What a row of this table is, which its pager and its group headings count in. */
-const NOUN: RowNoun = { many: "priorities", one: "priority" };
-/** The layout key of the priorities table: one table, one deployment, one stored layout. */
-const LAYOUT_KEY = "priorities";
-/** The address prefix of this table's own view, so the two fault lists keep their own. */
+const NOUN: RowNoun = {
+  group: { one: "group", many: "groups" },
+  line: { one: "row", many: "rows" },
+  many: "priorities",
+  one: "priority",
+};
+const NAMES: DataTableNames = {
+  groupAttribute: PRIORITY_GROUP_ATTRIBUTE,
+  keymap: {
+    next: { id: "priorities-next", keys: "j", label: "Next priority" },
+    open: { id: "priorities-open", keys: "o", label: "Open priority" },
+    openOnEnter: { id: "priorities-open-enter", keys: "Enter", label: "Open the focused priority" },
+    previous: { id: "priorities-previous", keys: "k", label: "Previous priority" },
+    scope: "project",
+  },
+  linkAttribute: PRIORITY_LINK_ATTRIBUTE,
+  rowAttribute: PRIORITY_ROW_ATTRIBUTE,
+};
+const PAGER: PagerOptions = {
+  allRows: ALL_ROWS,
+  pageSizes: PAGE_SIZES,
+  testId: "priorities-table-pager",
+};
+const LAYOUT_KEY = "dispatch.project-table.priorities";
 const VIEW_PREFIX = "p";
-/** The priorities a table draws while it draws none. */
+const VIEW_ADDRESS = priorityTableGrammar(VIEW_PREFIX, PRIORITY_COLUMNS, PRIORITY_SORTING);
 const NONE_DRAWN: readonly string[] = [];
-/** The one text of a priority a row writes: its description. A title is written on the
- *  priority's own page, so a refused write of one is that page's, or the shell's line's. */
 const ROW_TEXTS: readonly EditedText[] = ["description"];
 
-/**
- * The priorities themselves: one row per priority in the one order, with the counts that say
- * what is happening under each. A reader who may write a priority adds one, writes its
- * description and drags its order here, and renames it on its own page, which its title links
- * to; every reader opens a row, which shows the whole of that priority's description. The work
- * advancing a priority is listed on that priority's own page, so this tab draws one table and
- * the keys every table is walked with (`j`, `k`, `x`, `o`, Enter) are this table's alone. The
- * reader's own texts kept beside a priority's description (`ChangedMeanwhile`) stand beside its
- * row, or above the table while the view leaves the row out.
- */
 export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): ReactNode {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(VIEW_PREFIX, PRIORITY_COLUMNS, PRIORITY_SORTING);
-  // On a desktop the title fills the box: it takes the width the other shown columns leave, so
-  // the table fits the window and nothing scrolls sideways (`PRIORITY_LAYOUT`'s `fills`). A
-  // phone's box draws the place and the title alone, whatever the reader shows, and the title's
-  // cell names what the others hold (`PRIORITY_PHONE_HIDDEN`); what the reader shows stays
-  // theirs, since a change under Columns writes the reader's own visibility, never this one.
+    useTableAddress(VIEW_ADDRESS);
   const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
   const { compact } = stored.responsive;
   const visibility = useMemo(
@@ -71,11 +80,10 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const [openId, setOpenId] = useState<string>();
   const [dragging, setDragging] = useState<string>();
   const [openFilter, setOpenFilter] = useState<string>();
+  const section = useRef<HTMLElement>(null);
+  const newPriority = useNewPriority({ opener: () => newPriorityActionIn(section.current) });
   const items = useMemo(() => buildPriorityItems(rows), [rows]);
   const order = useMemo(() => items.map((item) => item.priority.id), [items]);
-  // A drag writes the place the reader can see. Under another sort, a grouping or a page of
-  // rows that is not the whole order, where a row lands is not where it was dropped, so the
-  // handle is not drawn at all.
   const canReorder =
     view.grouping.length === 0 &&
     view.sorting.length === 1 &&
@@ -93,6 +101,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     columns: PRIORITY_COLUMN_DEFS,
     getRowId: (item) => item.priority.id,
     layout,
+    names: NAMES,
     state: {
       sorting: view.sorting,
       grouping: view.grouping,
@@ -116,11 +125,6 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     },
   });
   const { table } = model;
-  // The priorities the table draws now: the rows of the page and view the reader is on, drawn or
-  // scrolled away, and not those a filter, another page or a closed group leaves out. Each
-  // drawn one's refused descriptions are the table's to settle with the reader
-  // (`usePriorityWrites`); one it does not draw stays on the shell's line, with the reader's
-  // text to copy, and so does every refused title.
   const drawnKey = model.displayRows
     .filter(({ row }) => !row.getIsGrouped())
     .map(({ row }) => row.original.priority.id)
@@ -173,8 +177,6 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     (id: string, text: string) => keptMadeOn(id, "description", text),
     [keptMadeOn]
   );
-  // One object while nothing a row can do changes: every cell reads it
-  // (`PriorityRowActionsContext`), and is drawn again when it changes.
   const actions = useMemo(
     () => ({
       canReorder,
@@ -206,12 +208,6 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
       openId,
     ]
   );
-  // The reader's descriptions kept beside a priority the table no longer draws - one the other
-  // person's change took out of the search, or onto another page - which no row shows, so they
-  // are shown above the table, each as its editor would show it. One the reader uses there is
-  // written over the description the page reads, which no editor stands over: they chose it. It
-  // is made on what its own write was made on, as the page holds it, through each kept text the
-  // click lets go (`usedOn`), and else on the description it goes over.
   const undrawn = keeping.flatMap(({ id }) => {
     const item = drawn.includes(id) ? undefined : items.find((one) => one.priority.id === id);
     if (item === undefined) return [];
@@ -235,16 +231,16 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const visibleColumns = table.getVisibleLeafColumns().length;
 
   return (
-    <section aria-label="Priorities" className="space-y-3">
+    <section aria-label="Priorities" className="space-y-3" ref={section}>
       <div className="space-y-3" ref={attachAbove}>
         <TableToolbar
+          actions={newPriority.action === undefined ? undefined : [newPriority.action]}
           compact={compact}
           searchLabel="Search priorities"
-          searchPlaceholder="Search priorities: title, owner"
           table={table}
-        >
-          <NewPriority />
-        </TableToolbar>
+        />
+        {}
+        {newPriority.form}
         {undrawn.map(({ item, mine }) => (
           <ChangedMeanwhile
             key={item.priority.id}
@@ -255,7 +251,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
               const { description, id } = item.priority;
               const known = usedOn(text, mine, (one) => descriptionMadeOn(id, one));
               keepDescription(id, NOTHING_KEPT);
-              onDescribe(item, text, description, known ?? description);
+              void onDescribe(item, text, description, known ?? description);
             }}
           />
         ))}
@@ -269,14 +265,13 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
           label="Priorities table"
           model={model}
           noun={NOUN}
+          pager={PAGER}
           onOpenFilterChange={setOpenFilter}
           openFilter={openFilter}
           renderGroup={({ entry: { continued, row, shown }, index, measure }) => {
             const heading = String(row.groupingValue ?? "");
             const leaves = row.getLeafRows().filter((leaf) => !leaf.getIsGrouped()).length;
             const counted = `${leaves} ${leaves === 1 ? NOUN.one : NOUN.many}`;
-            // What the reader can see under this heading, which a page boundary can make fewer
-            // than the group holds: "1 of 2 priorities" rather than a count of rows not here.
             const count = (shown ?? leaves) === leaves ? counted : `${shown} of ${counted}`;
             return (
               <DataTableGroupRow
@@ -314,8 +309,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
             />
           )}
           scrollTestId="priorities-table-scroll"
-          // A phone draws `#` beside the one cell that holds the rest of the row, too narrow for
-          // a filter's touch target beside its sort's.
+          size="compact"
           sortOnlyOnPhone="order"
         />
       </PriorityRowActionsContext.Provider>

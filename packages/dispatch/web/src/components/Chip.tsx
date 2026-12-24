@@ -1,25 +1,54 @@
-import type { ReactNode } from "react";
-
+import type { MouseEvent, ReactNode, Ref } from "react";
 import {
   askBlockPill,
+  forcedColorsPressedOutline,
+  pageComposer,
+  pageComposerControl,
+  pageFailedText,
+  pageHairBg,
+  pageHairBorder,
+  pageInkBorder,
+  pagePaperBg,
+  surfaceMutedStrongBg,
+} from "../theme/classes";
+import {
   borderDefault,
   borderStrong,
   borderTransparent,
-  controlHoverBorder,
+  dangerText,
+  focusVisibleRing,
+  pageInkFill,
+  pageMutedText,
+  secondaryButtonHoverBorder,
   surfaceMutedBg,
-  surfaceMutedStrongBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-  toolbarControlHeight,
-} from "../theme/classes";
+} from "../theme/shell-classes";
+import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { TruncatedText } from "./TruncatedText";
+import { useTooltips } from "./tooltips";
 
-/** The fill a chip takes while selected: the neutral strong surface, or an ask urgency's badge
- *  (the margin composer's Urgency row). At rest every tone is the same quiet outlined pill. */
-export type ChipTone = "neutral" | keyof typeof askBlockPill;
+type ChipTone = "neutral" | keyof typeof askBlockPill;
 
-const restingChip = `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
-const selectedChip: Record<ChipTone, string> = {
+type ChipSize = ControlSize | "narrow-or-short";
+
+type ChipPageShape = "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
+
+type ChipLook = ChipTone | "resting" | "warning";
+
+const chipFrame =
+  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
+const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
+const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
+
+const chipPadding: Record<ChipSize, string> = {
+  ...controlPadding,
+  "narrow-or-short": "min-h-8 px-2 py-1 narrow-or-short:min-h-11 narrow-or-short:max-w-40",
+};
+
+const chipColours: Record<ChipLook, string> = {
+  resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
+  warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
   neutral: `${borderStrong} ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
   blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
   high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
@@ -27,48 +56,93 @@ const selectedChip: Record<ChipTone, string> = {
   med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
 };
 
-/**
- * The one interactive chip: a single element carrying the border, the fill and the 44 px hit
- * area, so the outline is always the shaded shape (a border on a tall button wrapped around a
- * small `Pill` draws a bigger ring than the fill). `selected` renders `aria-pressed` and the
- * selected fill; `removable` appends a `×` glyph and the whole chip is the remove control, so the
- * host names the action in `aria-label` (`Remove Label: docs filter`). The chip is never wider
- * than its row: text that does not fit ends in an ellipsis, and a host whose text can be that
- * long passes the whole of it as `title`. `inToolbar` is a host's that stands it among a table
- * toolbar's controls, where from 1280 px up it takes their one height (`toolbarControlHeight`)
- * rather than 44 px.
- */
+const pageChipColours: Record<ChipLook, string> = {
+  resting: `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
+  warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,
+  neutral: `${pageInkFill} ${pageInkBorder}`,
+  blocking: "border-page-failed bg-page-failed text-page-paper",
+  high: "border-page-waiting-text bg-page-waiting-text text-page-paper",
+  low: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
+  med: "border-page-question bg-page-question text-page-paper",
+};
+
+const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
+function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
+  if (shape === "pill") return `${pagePillShape} ${colours}`;
+  const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
+  return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
+}
+
 export function Chip({
+  "aria-disabled": ariaDisabled,
+  "aria-expanded": ariaExpanded,
+  "aria-haspopup": ariaHasPopup,
   "aria-label": ariaLabel,
   children,
-  inToolbar = false,
+  hooks,
   onClick,
+  pageShape,
+  ref,
   removable = false,
   selected,
+  size = "comfortable",
   title,
   tone = "neutral",
+  warns = false,
+  wraps = false,
 }: {
+  "aria-disabled"?: boolean;
+  "aria-expanded"?: boolean;
+  "aria-haspopup"?: "dialog";
   "aria-label"?: string;
   children: ReactNode;
-  inToolbar?: boolean;
-  onClick: () => void;
-  removable?: boolean;
+  hooks?: { readonly [name: `data-${string}`]: string };
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+  pageShape?: ChipPageShape;
+  ref?: Ref<HTMLButtonElement>;
+  removable?: boolean | { readonly title: string };
   selected?: boolean;
+  size?: ChipSize;
   title?: string;
   tone?: ChipTone;
+  warns?: boolean;
+  wraps?: boolean;
 }): ReactNode {
+  const tooltips = useTooltips();
+  const named = typeof removable === "object" ? removable : undefined;
+  const shape = tooltips ? undefined : pageShape;
+  const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
+  const colours = tooltips
+    ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
+    : pageChipColours[look];
+  const className =
+    shape === undefined
+      ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
+      : pageShapeClass(shape, colours, selected === true);
   return (
     <button
+      {...hooks}
+      aria-disabled={ariaDisabled}
+      aria-expanded={ariaExpanded}
+      aria-haspopup={ariaHasPopup}
       aria-label={ariaLabel}
       aria-pressed={selected}
-      className={`inline-flex min-h-11 max-w-full shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium whitespace-nowrap ${inToolbar ? `${toolbarControlHeight} ` : ""}${controlHoverBorder} ${
-        selected === true ? selectedChip[tone] : restingChip
-      }`}
+      className={className}
+      data-control={CONTROL.chip}
       onClick={onClick}
+      ref={ref}
+      title={tooltips ? named?.title : undefined}
       type="button"
     >
-      <TruncatedText title={title}>{children}</TruncatedText>
-      {removable ? <span aria-hidden="true">×</span> : null}
+      {shape === undefined && !wraps ? (
+        <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
+      ) : typeof shape === "object" ? (
+        children
+      ) : (
+        <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+      )}
+      {named !== undefined ? " ✕" : removable ? <span aria-hidden="true">×</span> : null}
     </button>
   );
 }

@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The re-parented root of these tests, which ran as a tree of its own, and its new parent, the root
-// of a live tree, with the parent's primary document.
 const (
 	reparentedRoot = "LEGION-500"
 	reparentParent = "LEGION-208"
@@ -26,33 +25,26 @@ const (
 	reparentRan    = "it ran as a tree of its own"
 )
 
-// reparentDispatch is outboxDispatch with each document version's markdown, by document id and
-// version.
 type reparentDispatch struct {
 	outboxDispatch
-	versions map[string]string
+	versions map[string][]dispatch.DocumentBlock
 }
 
-func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
-	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifactID, version)]
+func (d *reparentDispatch) VersionBlocks(_ context.Context, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
+	blocks, ok := d.versions[fmt.Sprintf("%s@%d", artifactID, version)]
 	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifactID)
+		return nil, fmt.Errorf("no version %d of %s", version, artifactID)
 	}
-	return markdown, nil
+	return blocks, nil
 }
 
-// The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and
-// status, its primary document's approval and that version's requirement blocks. Where the parent
-// carries the legion label, is not accepted, holds a person's approval of its latest version and
-// marks a requirement block there, the root and the parent's tree's architect are told R1's path:
-// the root can be written as a view on the parent and register its design gate on that approval
-// (dispatch://INFRA-3320, R2). Where any of those fails, both are told today's words: the root's
-// work reaches the parent's tree only through that tree's own issues.
+var reparentRequirement = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**R1.** The first requirement."}}
+
 func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
 	session := dispatch.Actor{Kind: "session", ID: "session-architect"}
-	const requirements = ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"
 	approved := func(version, latest int, by dispatch.Actor) dispatch.Approval {
 		return dispatch.Approval{IssueKey: reparentParent, State: "approved", Version: &version, LatestVersion: latest, By: by, At: approvedAt, Primary: true}
 	}
@@ -60,7 +52,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		reparentedRoot, reparentParent, reparentRan, reparentParent)
 	today := stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", reparentParent)
 	path := stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person approved version 7 of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of %s can write it as a view on %s. "+
 		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
 		"with register_gate's basis.", reparentParent, reparentedRoot, reparentParent, reparentedRoot)
 	for _, tc := range []struct {
@@ -68,30 +60,29 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		labels   []string
 		status   string
 		approval dispatch.Approval
-		markdown string
+		blocks   []dispatch.DocumentBlock
 		want     string
 	}{
-		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), requirements, path},
-		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), "No requirement here.\n", today},
-		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), requirements, today},
-		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), requirements, today},
-		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), requirements, today},
-		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), requirements, today},
+		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), reparentRequirement, path},
+		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), nil, today},
+		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), reparentRequirement, today},
+		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), reparentRequirement, today},
+		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), reparentRequirement, today},
+		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), reparentRequirement, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-			client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": tc.markdown, reparentDoc + "@6": tc.markdown}}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			client := &reparentDispatch{versions: map[string][]dispatch.DocumentBlock{reparentDoc + "@7": tc.blocks, reparentDoc + "@6": tc.blocks}}
 			client.issue = dispatch.Issue{Key: reparentParent, Status: tc.status, Labels: tc.labels, PrimaryArtifactID: reparentDoc}
 			client.approval = tc.approval
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
-				handlers: []intake.Handler{engine}, now: time.Now}
+				handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			putOutboxIssue(t, pool, records, record.Issue{Key: reparentParent, Tree: reparentParent, Project: "LEGION", Title: "parent", Phase: phase.Planning,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
 				DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 			openTree(t, pool, "LEGION", reparentParent)
-			// The root as tellReparented left it: told under the parent, the seed queued.
 			putOutboxIssue(t, pool, records, record.Issue{Key: reparentedRoot, Tree: reparentedRoot, Project: "LEGION", Title: "a tree of its own",
 				Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z", HandedOver: true, TakenBack: true,
 				ToldParent: reparentParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -110,7 +101,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				t.Fatalf("the child-status notices to the tree of %s = %q, want one reading %q", reparentParent, notices, tc.want)
 			}
 
-			// The same row run again is the same fact, and tells nothing again.
 			if err := runner.execute(context.Background(), mustOutboxRow(t, reparentedRoot, seed, time.Now())); err != nil {
 				t.Fatalf("execute the re-parent seed again: %v", err)
 			}
@@ -121,7 +111,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	}
 }
 
-// reparentOutbox is the one text column query reads off the outbox rows of issue, in its order.
 func reparentOutbox(t *testing.T, pool *store.Pool, query, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, issue)

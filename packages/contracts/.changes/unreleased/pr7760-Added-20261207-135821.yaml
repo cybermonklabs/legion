@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `isAttachment(headers)` of `@legion/contracts/http-status` says whether an answer's
+  `Content-Disposition` gives the disposition type `attachment`, in any letter case and with or
+  without parameters. Such an answer is a stored file's bytes, which can spell any JSON, so a reader
+  of Dispatch's JSON refuses it before it decodes the body.
+time: 2026-12-07T13:58:21Z
+custom:
+  Issue: pr7760

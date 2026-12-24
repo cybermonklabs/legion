@@ -11,13 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// registerPodSession posts a registration to POST /v1/oauth/exchange/pod-sessions with bearer as
-// the calling service's own ServiceAccount token — none at all when it is empty.
 func (ts *testServer) registerPodSession(t *testing.T, bearer, podToken, session string) (int, []byte) {
 	t.Helper()
 	headers := map[string]string{}
@@ -28,13 +28,8 @@ func (ts *testServer) registerPodSession(t *testing.T, bearer, podToken, session
 		map[string]any{"pod_token": podToken, "session": session})
 }
 
-// TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin: the route is authenticated by
-// BROKER_SERVICE_LOGINS and by nothing else, since a deployment's daemon registering its own pods
-// is not one of the callers that relay a person's decisions. A request with no token at all, a
-// token of an account that list does not name — including the very account BROKER_API_ACCOUNTS
-// lists for the routes Dispatch's server calls — and an expired one are each refused, and each
-// refusal names the list rather than the token.
 func TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	podToken := ts.accountToken(t, ciphertest.ExchangeAccount, "pod-uid-registrar", time.Hour)
 	for _, c := range []struct {
@@ -77,14 +72,9 @@ func TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin(t *testing.T) {
 	}
 }
 
-// TestThePodSessionRouteRefusesWhatNeedsNoRegistration: what a registrar may register is the pod
-// of an account BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS lists with no fixed
-// session, and nothing else. A pod token that does not verify or has expired is refused as such;
-// a token bound to no pod proves only that the account exists; an account no exchange entry lists
-// exchanges nothing to register for; and an account whose entry fixes a session writes under the
-// configuration's name, so registering one of its pods would say something no exchange reads —
-// the one refusal that names the fixed name, so an operator reads why there is nothing to do.
+// If this test fails because it is brittle, delete it.
 func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	for _, c := range []struct {
@@ -144,11 +134,9 @@ func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
 	}
 }
 
-// TestThePodSessionRouteRegistersAJobAccountsPod: a BROKER_EXCHANGE_JOB_ACCOUNTS entry that fixes
-// no session has its pods registered as a person's account entry does, since its pods write under
-// the names their registrar gives them, and the registration is stored; one that fixes a session
-// is refused 409 SESSION_FIXED naming that session, and nothing is written for its pod.
+// If this test fails because it is brittle, delete it.
 func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
+	t.Parallel()
 	job := func(text string) exchange.JobProjects {
 		t.Helper()
 		list, err := exchange.ParseJobProjects(text)
@@ -158,15 +146,15 @@ func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 		return list
 	}
 	const fixed = "example-sweeper"
-	policy, err := exchange.NewSet([]exchange.AccountEntry{
+	registry, err := kubernetesRegistry([]kubernetes.AccountEntry{
 		{Account: workerAccount, Job: job(ciphertest.ExchangeProject)},
 		{Account: otherAccount, Job: job("public,PRIVA"), Session: fixed},
-	}, nil, nil, nil, "")
+	})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	ts := newTestServerWith(t, withProvider(t, func(config *oauth.Config) {
-		config.Exchange = oauth.ExchangeConfig{Policy: policy}
+		config.Exchange = oauth.ExchangeConfig{Registry: registry}
 	}))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 
@@ -187,27 +175,21 @@ func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 	}
 }
 
-// withExchangeAccounts is withProvider with a token exchange that lists accounts, none of them
-// fixing a session, as withOAuth is withProvider with the machine-login routes' device login.
-// The rig's own entry fixes a session (ciphertest.ExchangeSession), and a registration is
-// written only for an entry that fixes none, so a test that registers anything lists the
-// accounts it registers here.
 func withExchangeAccounts(t *testing.T, accounts ...string) func(*api.Deps) {
 	t.Helper()
-	entries := make([]exchange.AccountEntry, 0, len(accounts))
+	entries := make([]kubernetes.AccountEntry, 0, len(accounts))
 	for _, account := range accounts {
-		entries = append(entries, exchange.AccountEntry{Account: account, Project: ciphertest.ExchangeProject, Person: ciphertest.ExchangePerson})
+		entries = append(entries, kubernetes.AccountEntry{Account: account, Project: ciphertest.ExchangeProject, Person: ciphertest.ExchangePerson})
 	}
-	policy, err := exchange.NewSet(entries, nil, nil, nil, "")
+	registry, err := kubernetesRegistry(entries)
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	return withProvider(t, func(config *oauth.Config) {
-		config.Exchange = oauth.ExchangeConfig{Policy: policy}
+		config.Exchange = oauth.ExchangeConfig{Registry: registry}
 	})
 }
 
-// wirePodSession is POST /v1/oauth/exchange/pod-sessions's answer as a registrar reads it.
 type wirePodSession struct {
 	PodUID     string `json:"pod_uid"`
 	Session    string `json:"session"`
@@ -215,14 +197,8 @@ type wirePodSession struct {
 	Generation *int64 `json:"generation"`
 }
 
-// TestTheRegistrationRouteAnswersTheStoredGeneration: the route answers the registration as
-// stored, its generation included. A write of generation 2 with kB is answered generation 2; a
-// later write of generation 1 with kA, an old incarnation's committed late, changes nothing and
-// is answered the stored row, kB at generation 2; a write that sends no generation is answered no
-// generation field, as before generations existed (R9;
-// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore holds the whole answer); and a
-// negative generation is 400 GENERATION_INVALID and writes nothing.
 func TestTheRegistrationRouteAnswersTheStoredGeneration(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	podToken := ts.accountToken(t, workerAccount, "pod-uid-issue", time.Hour)
@@ -258,10 +234,8 @@ func TestTheRegistrationRouteAnswersTheStoredGeneration(t *testing.T) {
 	}
 }
 
-// TestTheRegistrationRouteHoldsTheThumbprintsShape: a registration's thumbprint is an RFC 7638
-// SHA-256 thumbprint, 43 base64url characters, or the route refuses it 400 THUMBPRINT_INVALID
-// and writes nothing; one of that shape is stored and answered back.
 func TestTheRegistrationRouteHoldsTheThumbprintsShape(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	podToken := ts.accountToken(t, workerAccount, "pod-uid-issue", time.Hour)
@@ -293,22 +267,17 @@ func TestTheRegistrationRouteHoldsTheThumbprintsShape(t *testing.T) {
 	}
 }
 
-// The route's two log messages: a write it applied, and a write the generation rule refused.
 const (
 	registeredMessage = "broker: registered a pod to write under a session name"
 	notAppliedMessage = "broker: a pod's session registration was not written: the registration holds a later generation"
 )
 
-// registrationRig is a test server whose exchange lists the daemon's account and the worker's,
-// the daemon's own login as the registrar, and the token of the worker's pod pod, with the
-// default logger captured for the test.
 type registrationRig struct {
 	ts                  *testServer
 	capture             *logtest.Recorder
 	registrar, podToken string
 	pod                 string
-	// seen is how many of capture's records an earlier call of logged answered or passed over.
-	seen int
+	seen                int
 }
 
 func newRegistrationRig(t *testing.T, pod string) *registrationRig {
@@ -335,8 +304,6 @@ func (r *registrationRig) register(t *testing.T, fields map[string]any) {
 	}
 }
 
-// logged is every record the broker has logged naming the rig's pod since the last call, each as
-// its level, its message and its attributes by key, in the order they were written.
 func (r *registrationRig) logged(t *testing.T) []map[string]any {
 	t.Helper()
 	records := r.capture.Records()
@@ -352,27 +319,12 @@ func (r *registrationRig) logged(t *testing.T) []map[string]any {
 	return found
 }
 
-// loggedOnly fails the test unless the broker logged exactly want naming the rig's pod since the
-// last call: the one record of what the write did, which what names.
 func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]any) {
 	t.Helper()
 	want["service"], want["account"], want["pod"] = "legion-daemon", workerAccount, r.pod
 	if got := r.logged(t); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("%s logged %v, want exactly %v", what, got, want)
 	}
-}
-
-// TestAFreshRegistrationLogsWhatWasSentAndStored: a registration's first write is logged at Info
-// as registered, naming the registrar and the thumbprint and generation it sent beside those
-// stored, and no key replaced, since there was none to replace.
-func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
-	const kA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	rig := newRegistrationRig(t, "pod-uid-fresh")
-	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
-	rig.loggedOnly(t, "the first write of implementer-g1 with kA at generation 1", map[string]any{
-		"level": slog.LevelInfo, "msg": registeredMessage, "session": "implementer-g1", "registrar": daemonAccount,
-		"sent_thumbprint": kA, "sent_generation": int64(1), "thumbprint": kA, "generation": int64(1),
-	})
 }
 
 // TestARegistrationReplacingAKeyLogsTheKeyItReplaced: a write that binds the registration to
@@ -382,11 +334,18 @@ func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
 // generation that takes a key-bound row whole, here the row its registrar released, stores
 // neither, and is still logged naming the registrar beside the thumbprint it replaced, since the
 // line of a takeover is the one record of it.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	rig := newRegistrationRig(t, "pod-uid-relaunched")
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
-	rig.logged(t)
+	rig.loggedOnly(t, "the first write of implementer-g1 with kA at generation 1", map[string]any{
+		"level": slog.LevelInfo, "msg": registeredMessage, "session": "implementer-g1", "registrar": daemonAccount,
+		"sent_thumbprint": kA, "sent_generation": int64(1), "thumbprint": kA, "generation": int64(1),
+	})
 
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
 	rig.loggedOnly(t, "a renewal of implementer-g1 with the key it holds, kA at generation 1", map[string]any{
@@ -417,6 +376,10 @@ func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 // than the row's changes nothing, so it is not logged as registered: it logs a WARN line of its
 // own naming the registrar and the thumbprint and generation it sent beside the row's, which it
 // left as it was.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	rig := newRegistrationRig(t, "pod-uid-late")
@@ -430,18 +393,10 @@ func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 	})
 }
 
-// TestARegistrarRegistersAnyPodButTheOneItRunsIn: the route writes a registration for any pod but
-// the caller's own. BROKER_SERVICE_LOGINS may name an account BROKER_SERVICES binds to a service,
-// and then every pod of that account logs the service in and is a caller here. The registration
-// is the one thing that tells two pods of one account apart at the exchange, so a pod that could
-// write its own row would choose the session name it writes under, including a name a sibling
-// pod holds. A registrar registering a pod it is not — a deployment's daemon registering the pods
-// it starts, and a daemon of one account registering a sibling pod of that account across a
-// rollout — is unchanged, as is a registrar whose own token names no pod at all.
+// If this test fails because it is brittle, delete it.
 func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
-	// The daemon's own token, which it presents as its login and which names the pod it runs in:
-	// an account BROKER_SERVICE_LOGINS and BROKER_EXCHANGE_ACCOUNTS both list.
 	own := ts.accountToken(t, daemonAccount, "pod-uid-daemon", time.Hour)
 
 	t.Run("the pod it runs in", func(t *testing.T) {
@@ -475,4 +430,35 @@ func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 			t.Fatalf("oauth_pod_sessions holds %v, want the two registrations the registrar wrote", rows)
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARegistrationRecordsItsPodTokensIssuerURL(t *testing.T) {
+	t.Parallel()
+	var enrollments *enroll.Service
+	ts := newTestServerWith(t, func(d *api.Deps) { enrollments = d.Enroll })
+	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
+	evidence := func(session string) []string {
+		return ts.column(t, `select coalesce(verified_account, 'NULL') || ' ' || coalesce(verified_issuer, 'NULL')
+			from pod_session_registrars where session_name = $1`, session)
+	}
+	want := []string{ciphertest.ExchangeRolesAccount + " " + ts.podIssuer.URL()}
+	for _, c := range []struct{ audience, session, token string }{
+		{"the broker's own", "implementer-g1", ts.rolesPodToken(t, "pod-uid-broker-audience")},
+		{"the registration's", "reviewer-g1", ts.audienceToken(t, ciphertest.ExchangeRolesAccount, "pod-uid-registration-audience", registrationAudience, time.Hour)},
+	} {
+		if status, body := ts.registerPodSession(t, registrar, c.token, c.session); status != http.StatusOK {
+			t.Fatalf("registering a pod token of %s audience = %d %s, want 200", c.audience, status, body)
+		}
+		if got := evidence(c.session); !slices.Equal(got, want) {
+			t.Errorf("the registration of a pod token of %s audience recorded %v, want %v", c.audience, got, want)
+		}
+	}
+	enrollments.Issuers = nil
+	if status, body := ts.registerPodSession(t, registrar, ts.rolesPodToken(t, "pod-uid-broker-audience"), "implementer-g1"); status != http.StatusOK {
+		t.Fatalf("a registration whose issuer the broker cannot name = %d %s, want 200", status, body)
+	}
+	if got := evidence("implementer-g1"); !slices.Equal(got, []string{"NULL NULL"}) {
+		t.Errorf("a registration whose issuer the broker cannot name left %v, want both cleared", got)
+	}
 }

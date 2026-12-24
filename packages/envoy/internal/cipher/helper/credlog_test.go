@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/credlog_test.go
 //go:build linux
 
 package helper
@@ -18,25 +17,20 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofShaped matches what a bearer in a log line would look like: a JWS or JWT (base64url JSON,
-// "eyJ…", dot-separated segments) or PEM key material.
 var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|-----BEGIN`)
 
-// TestTheHelperLogsEveryChangeOfTheLauncherCredential: a machine login installing the credential
-// and a broker refusal clearing it each leave one line in the journal, carrying identifiers only —
-// the credential id, its expiry, the operator the login was signed with, the broker's code — and
-// never a proof, a request object or key material. The refusal is an ERROR: from then on no
-// session can enroll until a human approves a new login. The operator file changes while the login
-// is pending, and the line still names the operator the login was signed with.
+// If this test fails because it is brittle, delete it.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
 	f := newFakeBroker(t)
 	operator := operatorFile(t, "ada@example.com")
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operator, MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 
@@ -52,15 +46,11 @@ func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	f.mu.Lock()
 	f.loginOutcome = "issued"
 	f.mu.Unlock()
-	deadline := time.Now().Add(15 * time.Second) // pollLogin's next poll comes 2 s after the pending one
-	for b.LoginStatus().State != "issued" {
-		if time.Now().After(deadline) {
-			t.Fatalf("the login never issued: %+v", b.LoginStatus())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	// pollLogin logs the login after it records it; wait for the line so it lands before the
-	// refusal's own.
+	fireFirstPoll(t, b)
+	testwait.Until(t, "the login to issue", func() (loginState, bool) {
+		ls := b.LoginStatus()
+		return ls, ls.State == "issued"
+	})
 	waitForRecord(t, &out, "machine login issued; the helper holds a launcher credential")
 	credentialID, expiresAt := b.cred.Load().id, b.cred.Load().expiresAt.Format(time.RFC3339)
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {

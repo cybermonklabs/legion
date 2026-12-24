@@ -3,7 +3,7 @@ package requests
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -18,8 +18,9 @@ import (
 // tester's finding on cybermonklabs/legion#4135: the judge's project check read only the secret's
 // tag, so a private project's pod request of an untagged secret reached the model.
 func TestTheJudgeLeavesAPrivateProjectsPodRequestToAPerson(t *testing.T) {
+	t.Parallel()
 	m, enr, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	set, err := exchange.NewSet([]exchange.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}}, nil, nil, nil, "")
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -43,9 +44,11 @@ func TestTheJudgeLeavesAPrivateProjectsPodRequestToAPerson(t *testing.T) {
 // a pod whose exchange entry names a project asking for an untagged secret is judged exactly as the
 // merge base judged it — JudgeProject false, no call to Dispatch. With a client, a pod whose entry
 // names a public project is judged as before too: only a private named project refers it.
+// If this test fails because it is brittle, delete it.
 func TestTheJudgeOfAPodWithAProjectAndNoProjectAccessDecidesAsBefore(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	set, err := exchange.NewSet([]exchange.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider}}, nil, nil, nil, "")
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}

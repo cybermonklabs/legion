@@ -9,15 +9,6 @@ import {
 } from "../src/dispatch-api";
 import { dispatchFrameCorpus } from "./dispatch-frame-corpus";
 
-// gen-go's Dispatch frame outputs: the shapes a host reads a Dispatch envelope's payload by
-// (readDispatchPayload, which the plugin's renderInbound calls), rendered as JSON Schema from the
-// zod schemas themselves - the event's header and, for a targeted frame, the two delivery lines and
-// the two payloads a frame of each kind carries - and the verdict readDispatchPayload gives each
-// payload of dispatchFrameCorpus. The choice among the shapes - a message.created event with a
-// message's delivery line and a message's payload, or a comment.created event with a comment's - is
-// DispatchTargetedFrameSchema's refinement, which JSON Schema cannot say; the edge listener's Go
-// reader makes it by hand (DispatchPayloadIsEvent), and the verdict fixture holds the two together.
-
 function dispatchShape(schema: z.ZodType) {
   const { $schema: _, ...shape } = z.toJSONSchema(schema, {
     io: "input",
@@ -27,7 +18,6 @@ function dispatchShape(schema: z.ZodType) {
   return shape;
 }
 
-/** The JSON Schema of the shapes, as schemas/dispatch-frame.schema.json holds it. */
 export function renderDispatchFrameSchema() {
   return `${JSON.stringify(
     {
@@ -47,7 +37,6 @@ export function renderDispatchFrameSchema() {
   )}\n`;
 }
 
-/** fixtures/dispatch-frame-verdicts.json: readDispatchPayload's kind for each corpus payload. */
 export function renderDispatchFrameVerdicts() {
   return `${JSON.stringify(
     dispatchFrameCorpus().map(({ name, payload }) => {
@@ -64,8 +53,6 @@ export function renderDispatchFrameVerdicts() {
   )}\n`;
 }
 
-/** The Go file that carries the schema for DispatchPayloadIsEvent, rendered from the same string
- *  as schemas/dispatch-frame.schema.json. */
 export function renderDispatchFrameSchemaGo(schema: string) {
   if (schema.includes("`")) {
     throw new Error("the Dispatch frame schema holds a backtick, which a Go raw string cannot");

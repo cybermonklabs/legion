@@ -15,7 +15,7 @@ import (
 )
 
 // adoptionInFlight is an adoption of enrollment from, held open: a transaction that locks from's
-// row for update, as enroll.adopt locks its predecessors, and runs move under that lock, not yet
+// row for update, as enroll.Service.adopt locks its predecessors, and runs move under that lock, not yet
 // committed, so a test can wait for another backend to block on it (waitBlockedBy) before it
 // commits.
 func adoptionInFlight(t *testing.T, m *Machine, from string, move func(tx pgx.Tx) error) pgx.Tx {
@@ -67,7 +67,9 @@ func waitBlockedBy(t *testing.T, m *Machine, holder pgx.Tx, done <-chan error) {
 // default to REPEATABLE READ (storetest.RepeatableReadByDefault), since revokeJudged names READ
 // COMMITTED: without the name, the second case's transaction reads the grant as it was before the
 // move, and the grant's update fails with a serialization error instead.
+// If this test fails because it is brittle, delete it.
 func TestARevokeWaitingOnAnAdoptionDecidesOnWhereTheAdoptionLeftTheGrant(t *testing.T) {
+	t.Parallel()
 	for _, repeatableRead := range []bool{false, true} {
 		name := "the server's default level"
 		if repeatableRead {
@@ -115,7 +117,9 @@ func TestARevokeWaitingOnAnAdoptionDecidesOnWhereTheAdoptionLeftTheGrant(t *test
 // committed before the revoke (the control) or commits while the revoke waits on its lock, the
 // name is withheld on the second box, where the session's next request asks, and not on the box
 // it left.
+// If this test fails because it is brittle, delete it.
 func TestAnOperatorsRevokeDuringTheirSessionsAdoptionWithholdsWhereTheSessionRuns(t *testing.T) {
+	t.Parallel()
 	for _, inFlight := range []bool{false, true} {
 		name := "the adoption committed before the revoke"
 		if inFlight {

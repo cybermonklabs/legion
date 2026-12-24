@@ -1,42 +1,37 @@
-import { Children, isValidElement, type ReactNode, useId, useState } from "react";
+import { Children, isValidElement, type ReactNode, useId, useMemo, useState } from "react";
 
-import {
-  focusVisibleRing,
-  surfaceMutedStrongBg,
-  textSecondaryHoverToPrimary,
-} from "../theme/classes";
+import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
+import { focusVisibleRing } from "../theme/shell-classes";
 
-/** The most entries a group whose length comes from data shows before its "+N" control, the
- *  layout rule's cap (`packages/dispatch/web/src/AGENTS.md`, Layout; INFRA-1196's R13). */
 export const LAYOUT_GROUP_MAX = 10;
 
-/**
- * A group whose length comes from data - labels, components, links, checks, subscribers,
- * options - drawn as the layout rule asks: at most `max` entries (10 unless given), then one
- * button reading "+N" that shows the rest in place in one click. Open, the same button reads
- * "Show fewer" and folds them back, so the reader decides which way the group is drawn. The
- * button stays where it was in the DOM while the rest are inserted before it, so it keeps the
- * focus across the press.
- *
- * Each direct child of the group element is one entry, except the one "+N" control, which is
- * marked `data-layout-more`: that is what `e2e/layout-measure.ts` counts against the cap. So
- * each child must be one chip. A child that draws several chips - a Fragment, or a component
- * that renders a few - is still one entry, and the group can show more chips than its cap and
- * pass. The group element carries `data-layout-group={name}`, and `data-layout-max` whenever
- * its cap is not 10, so the measure sees a cap above the rule's too; while the reader has it open
- * it carries `data-layout-open` too, since then it shows more than its cap by the reader's own
- * choice.
- *
- * `label` is the group in words, a plural noun ("labels"), which ends the button's name. Closed,
- * the name opens with the visible "+N", so a voice reader who says what the button reads presses
- * it (WCAG 2.5.3), then counts the whole group, which is at least two: "+3, show all 13 labels".
- * Open, it reads "Show fewer labels". `className` lays the group out; `contents`
- * lets its entries flow in the row around it, beside a control the host draws after them.
- *
- * Given `list`, the group is a list named by it: a `ul` with each entry in an `li`, and the
- * control in an `li` of its own, which then carries `data-layout-more`, since the measure skips
- * only a direct child that carries it.
- */
+export type CappedGroupOpenState =
+  | { open: boolean; onOpenChange: (open: boolean) => void }
+  | { open?: never; onOpenChange?: never };
+
+export interface OpenedGroups {
+  readonly stateFor: (key: string) => { open: boolean; onOpenChange: (open: boolean) => void };
+}
+
+export function useOpenedGroups(): OpenedGroups {
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  return useMemo(
+    () => ({
+      stateFor: (key: string) => ({
+        onOpenChange: (open: boolean) =>
+          setOpened((current) => {
+            const next = new Set(current);
+            if (open) next.add(key);
+            else next.delete(key);
+            return next;
+          }),
+        open: opened.has(key),
+      }),
+    }),
+    [opened]
+  );
+}
+
 export function CappedGroup({
   children,
   className = "",
@@ -44,6 +39,8 @@ export function CappedGroup({
   list,
   max = LAYOUT_GROUP_MAX,
   name,
+  onOpenChange,
+  open: heldOpen,
 }: {
   children: ReactNode;
   className?: string;
@@ -51,8 +48,13 @@ export function CappedGroup({
   list?: string;
   max?: number;
   name: string;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
+} & CappedGroupOpenState): ReactNode {
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = heldOpen ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    if (heldOpen === undefined) setOwnOpen(next);
+    onOpenChange?.(next);
+  };
   const groupId = useId();
   const entries = Children.toArray(children);
   const hidden = entries.length - max;
@@ -67,7 +69,7 @@ export function CappedGroup({
         }
         className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         data-layout-more={list === undefined ? "" : undefined}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => setOpen(!open)}
         type="button"
       >
         <span

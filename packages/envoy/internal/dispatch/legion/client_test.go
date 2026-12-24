@@ -1,18 +1,25 @@
 package legion
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stateServer is a daemon stand-in answering GET /legion/v1/state with body, and anything else
-// with 404.
+var capSizedReads sync.Mutex
+
 func stateServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,13 +34,88 @@ func stateServer(t *testing.T, body string) *httptest.Server {
 	return server
 }
 
-// TestTheStateReadIsBoundedByTheRequestTimeout: the window is sixty seconds, room for a full read
-// of the INFRA daemon's state (10.9 to 11.9 s on 2026-11-21, about 3.4 ms more with each issue),
-// and New gives it to every client it builds, so a daemon that accepts a connection and never
-// answers ends one pass rather than holding the minute's loop for good.
+type stuffing struct{}
+
+func (stuffing) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	return len(p), nil
+}
+
+func paddedState(size int) io.Reader {
+	const head = `{"daemon":{"project":"INFRA"},"issues":{"INFRA-1":{"key":"INFRA-1","phase":"implementing","pad":"`
+	const tail = `"}}}`
+	return io.MultiReader(strings.NewReader(head), io.LimitReader(stuffing{}, int64(size-len(head)-len(tail))), strings.NewReader(tail))
+}
+
+func streamedState(t *testing.T, size int, declared bool) (server *httptest.Server, written <-chan int64) {
+	t.Helper()
+	wrote := make(chan int64, 1)
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != StatePath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if declared {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+		}
+		sent, _ := io.Copy(w, paddedState(size))
+		select {
+		case wrote <- sent:
+		default:
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, wrote
+}
+
+func TestTheStateReadAsksForTheObservedView(t *testing.T) {
+	t.Parallel()
+	asked := make(chan *http.Request, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r
+		_, _ = w.Write([]byte(`{"issues":{}}`))
+	}))
+	defer server.Close()
+
+	if _, _, err := New(server.URL).State(t.Context()); err != nil {
+		t.Fatalf("read the state: %v", err)
+	}
+	request := <-asked
+	if request.URL.Path != StatePath {
+		t.Errorf("the read asked for %s, want %s", request.URL.Path, StatePath)
+	}
+	if query := request.URL.Query(); len(query) != 1 || !slices.Equal(query["view"], []string{"observed"}) {
+		t.Errorf("the read's query is %v, want view=observed alone", query)
+	}
+}
+
+func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
+	t.Parallel()
+	const size = 9 << 20
+	server, _ := streamedState(t, size, false)
+
+	state, bytes, err := New(server.URL).State(t.Context())
+	if err != nil {
+		t.Fatalf("a read of a %d-byte state: %v", size, err)
+	}
+	if bytes != size {
+		t.Errorf("bytes = %d, want the %d the daemon sent", bytes, size)
+	}
+	observed := slices.ContainsFunc(state.Observations(), func(o Observation) bool {
+		return o.IssueKey == "INFRA-1" && o.Field == FieldPhase && JSONString(o.Value) == PhaseImplementing
+	})
+	if !observed {
+		t.Errorf("observations = %v, want INFRA-1's phase %q", state.Observations(), PhaseImplementing)
+	}
+}
+
 func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
+	t.Parallel()
 	if RequestTimeout != 60*time.Second {
-		t.Fatalf("RequestTimeout = %s, want 60s", RequestTimeout)
+		t.Fatalf("RequestTimeout = %s, want the daemon's own 60s bound on the read", RequestTimeout)
 	}
 	if window := New("http://daemon.internal.example").http.Timeout; window != RequestTimeout {
 		t.Fatalf("New gives a client a %s window, want RequestTimeout (%s)", window, RequestTimeout)
@@ -43,8 +125,6 @@ func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	}))
 	defer silent.Close()
 
-	// The client's window is what ends the read, shrunk here so the test does not wait the
-	// production sixty seconds out.
 	client := New(silent.URL, WithTimeout(150*time.Millisecond))
 
 	started := time.Now()
@@ -60,49 +140,113 @@ func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	}
 }
 
-// stateOfSize is a state document of exactly size bytes, valid JSON throughout, so what refuses
-// one is the cap and not the decode.
 func stateOfSize(size int) string {
 	const head, tail = `{"issues":{},"pad":"`, `"}`
 	return head + strings.Repeat("a", size-len(head)-len(tail)) + tail
 }
 
-// TestABodyOverTheCapIsAFailedRead: a daemon answering more than ResponseLimit, 32 MiB, is a
-// failed read, never a parse of the first 32 MiB, and the refusal names the cap it passed. A body
-// exactly at the cap is read, so the bound refuses only what is over it.
 func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
-	if ResponseLimit != 32<<20 {
-		t.Fatalf("ResponseLimit = %d, want 32 MiB (%d)", ResponseLimit, 32<<20)
+	t.Parallel()
+	capSizedReads.Lock()
+	defer capSizedReads.Unlock()
+	if ResponseLimit != 64<<20 {
+		t.Fatalf("ResponseLimit = %d, want 64 MiB (%d)", ResponseLimit, 64<<20)
 	}
-	over := stateServer(t, stateOfSize(32<<20+1))
+	stopped := fmt.Sprintf("the answer is over the %d-byte cap: it declares no Content-Length, and the read stopped at %d bytes",
+		ResponseLimit, ResponseLimit+1)
+	for _, over := range []struct {
+		name      string
+		size      int
+		declared  bool
+		failure   string
+		bytes     int64
+		sentBelow int64
+	}{
+		{"one byte over the cap, chunked", ResponseLimit + 1, false, stopped, ResponseLimit + 1, 0},
+		{"with its Content-Length", 70_000_000, true, "the answer of 70000000 bytes is over the 67108864-byte cap", 70_000_000, ResponseLimit},
+		{"chunked", 70_000_000, false, stopped, ResponseLimit + 1, 0},
+		{"chunked and without end", 1 << 40, false, stopped, ResponseLimit + 1, 2 * ResponseLimit},
+	} {
+		t.Run(over.name, func(t *testing.T) {
+			t.Parallel()
+			if !over.declared {
+				capSizedReads.Lock()
+				defer capSizedReads.Unlock()
+			}
+			server, written := streamedState(t, over.size, over.declared)
+
+			_, bytes, err := New(server.URL).State(t.Context())
+			if !errors.Is(err, ErrResponseTooLarge) || !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("a read of a body over the cap: err = %v, want one wrapping both ErrResponseTooLarge and ErrUnavailable", err)
+			}
+			if !strings.Contains(err.Error(), over.failure) {
+				t.Errorf("the failure reads %q, want it to name the cap and what the read knows of the size: %q", err, over.failure)
+			}
+			if int64(bytes) != over.bytes {
+				t.Errorf("bytes = %d, want %d", bytes, over.bytes)
+			}
+			if over.sentBelow == 0 {
+				return
+			}
+			if sent := testwait.Receive(t, "the daemon to stop writing after the read ended and the client hung up", written); sent >= over.sentBelow {
+				t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
+			}
+		})
+	}
+
+	over := stateServer(t, stateOfSize(ResponseLimit+1))
 
 	_, bytes, err := New(over.URL).State(t.Context())
 	if !errors.Is(err, ErrResponseTooLarge) || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("a read of a body over the cap: err = %v, want one wrapping both ErrResponseTooLarge and ErrUnavailable", err)
 	}
-	if !strings.Contains(err.Error(), "33554432-byte cap") {
-		t.Errorf("the refusal = %q, want it to name the 33554432-byte cap", err)
+	if !strings.Contains(err.Error(), "67108864-byte cap") {
+		t.Errorf("the refusal = %q, want it to name the 67108864-byte cap", err)
 	}
-	if bytes != 32<<20+1 {
-		t.Errorf("bytes = %d, want the point the read stopped (%d)", bytes, 32<<20+1)
+	if bytes != ResponseLimit+1 {
+		t.Errorf("bytes = %d, want the point the read stopped (%d)", bytes, ResponseLimit+1)
 	}
 
-	atTheCap := stateServer(t, stateOfSize(32<<20))
+	atTheCap, _ := streamedState(t, ResponseLimit, false)
 	state, bytes, err := New(atTheCap.URL).State(t.Context())
 	if err != nil {
 		t.Fatalf("a read of a body exactly at the cap: %v", err)
 	}
-	if bytes != 32<<20 {
-		t.Errorf("bytes = %d, want the cap (%d)", bytes, 32<<20)
+	if bytes != ResponseLimit {
+		t.Errorf("bytes = %d, want the cap (%d)", bytes, ResponseLimit)
 	}
-	if len(state.Issues) != 0 {
-		t.Errorf("issues = %v, want none", state.Issues)
+	if phase := state.Issues["INFRA-1"].Phase; phase != PhaseImplementing {
+		t.Errorf("INFRA-1's phase = %q, want %q", phase, PhaseImplementing)
 	}
 }
 
-// TestANineMiBStateIsReadWhole: a state past the 8 MiB the cap was before, as the INFRA daemon's
-// will be from about 2026-11-23, is read whole and parsed, not refused.
+func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
+	t.Parallel()
+	capSizedReads.Lock()
+	defer capSizedReads.Unlock()
+	const sent = ResponseLimit + 1<<20
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.Copy(w, io.LimitReader(paddedState(2*sent), sent))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+
+	_, bytes, err := New(server.URL).State(t.Context())
+	if !errors.Is(err, ErrResponseTooLarge) || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a read of a body cut short past the cap: err = %v, want one wrapping both ErrResponseTooLarge and ErrUnavailable", err)
+	}
+	if want := fmt.Sprintf("the answer is over the %d-byte cap: it declares no Content-Length, and the read stopped at %d bytes",
+		ResponseLimit, ResponseLimit+1); !strings.Contains(err.Error(), want) {
+		t.Errorf("the failure reads %q, want %q", err, want)
+	}
+	if bytes != ResponseLimit+1 {
+		t.Errorf("bytes = %d, want the %d the read stopped at", bytes, ResponseLimit+1)
+	}
+}
+
 func TestANineMiBStateIsReadWhole(t *testing.T) {
+	t.Parallel()
 	server := stateServer(t, stateOfSize(9<<20))
 	state, bytes, err := New(server.URL).State(t.Context())
 	if err != nil {
@@ -116,11 +260,6 @@ func TestANineMiBStateIsReadWhole(t *testing.T) {
 	}
 }
 
-// newFieldsState is a state document as a daemon on dispatch://INFRA-980 serves it: every issue
-// holding a slot in admission.active, children included; waiting ordered by tree root; a blocked
-// parent waiting for its children; a new admission.trees; a new per-issue tree; and a higher
-// contract version. Every one of those is a field this package names nowhere, except tree, which
-// it keeps optional.
 const newFieldsState = `{
   "daemon": {"project": "INFRA", "contract": 47, "schema": 212},
   "admission": {
@@ -128,6 +267,7 @@ const newFieldsState = `{
     "active": ["INFRA-1", "INFRA-2"],
     "waiting": ["INFRA-3"],
     "trees": ["INFRA-1"],
+    "rank": ` + readAdmissionRank + `,
     "blocked": [{"issue": "INFRA-1", "waitingOn": ["INFRA-2"], "kind": "children"}]
   },
   "issues": {
@@ -150,19 +290,18 @@ const newFieldsState = `{
   "settings": {"concurrency": 4}
 }`
 
-// TestAStateWithTheNewAdmissionFieldsParses: the decode is loose, so a daemon that grows the route
-// under dispatch://INFRA-980 is still read. Nothing here assumes a slot holder is a root: INFRA-2
-// is a child of INFRA-1 and holds slot 1, and its slot is read from its own record.
 func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
+	t.Parallel()
 	server := stateServer(t, newFieldsState)
 
 	state, bytes, err := New(server.URL).State(t.Context())
 	if err != nil {
 		t.Fatalf("read a state carrying dispatch://INFRA-980's new fields: %v", err)
 	}
-	if bytes != len(newFieldsState) {
+	if int64(bytes) != int64(len(newFieldsState)) {
 		t.Errorf("bytes = %d, want the %d the daemon sent", bytes, len(newFieldsState))
 	}
+	assertAdmissionRankJSON(t, encodeValue(state.Admission.Rank), json.RawMessage(readAdmissionRank))
 	if len(state.Issues) != 2 {
 		t.Fatalf("issues = %v, want both", state.Issues)
 	}
@@ -178,9 +317,8 @@ func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	}
 }
 
-// TestAStateFromTodaysDaemonParses: the same decode reads a daemon that carries none of those
-// fields — no tree, no admission.trees — so the two shapes are read by one reader.
 func TestAStateFromTodaysDaemonParses(t *testing.T) {
+	t.Parallel()
 	const today = `{"daemon":{"project":"INFRA","contract":46},
 	  "admission":{"cap":4,"active":["INFRA-1"],"waiting":[],"blocked":[]},
 	  "issues":{"INFRA-1":{"key":"INFRA-1","phase":"reviewing","status":"doing",
@@ -198,14 +336,8 @@ func TestAStateFromTodaysDaemonParses(t *testing.T) {
 	}
 }
 
-// TestTheStateReadStatesNoContractAndKeepsP0Holders: the sampler's read states no plugin
-// contract, so a daemon places it in no pod and serves it the body of the daemon's own contract,
-// which carries `admission.p0Holders` (the daemon's api.contractsFor; the daemon's own row,
-// TestACallerInNoPodStatingNoContractIsServedTheP0Holders, pins that side). The decode keeps the
-// number and the read's admission observation records it, which is what the board's header
-// copies (dispatch://INFRA-5636). A read that stated a contract below the P0 start's entry would
-// be served no number, and every board would give null.
 func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
+	t.Parallel()
 	const body = `{"admission":{"cap":2,"p0Holders":3,"active":["ACME-1","ACME-2","ACME-3","ACME-4","ACME-5"]},
 	  "issues":{"ACME-1":{"key":"ACME-1","phase":"implementing","slot":{"index":0}}}}`
 	asked := make(chan http.Header, 1)
@@ -229,7 +361,6 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	default:
 		t.Fatal("the daemon was asked nothing, so this test proves nothing")
 	}
-	// The daemon's pluginContractHeader (packages/daemon/internal/api/shaping.go).
 	if stated := header.Values("Legion-Plugin-Contract"); len(stated) != 0 {
 		t.Errorf("the read states Legion-Plugin-Contract %v, want none: the daemon serves its own body, P0 holders included, to a caller in no pod that states none", stated)
 	}
@@ -248,10 +379,8 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Fatal("the read records no admission block, so the board has no number to copy")
 }
 
-// TestAMalformedOrRefusedAnswerIsAFailedRead: a body that is not the route's JSON, and a status
-// that is not 200, are each a failed read, so the sampler records the failure and leaves the last
-// good observations standing.
 func TestAMalformedOrRefusedAnswerIsAFailedRead(t *testing.T) {
+	t.Parallel()
 	malformed := stateServer(t, `{"issues": {`)
 	if _, bytes, err := New(malformed.URL).State(t.Context()); !errors.Is(err, ErrUnavailable) || bytes == 0 {
 		t.Fatalf("a malformed body: err = %v bytes = %d, want a failed read of what it sent", err, bytes)
@@ -267,10 +396,8 @@ func TestAMalformedOrRefusedAnswerIsAFailedRead(t *testing.T) {
 	}
 }
 
-// TestAStateReadFollowsNoRedirect: a daemon answers its own routes and redirects nowhere, so a
-// 3xx is the answer it gave — a failed read naming the status — and not a second call. Following
-// one would read a state at a host no project's setting names.
 func TestAStateReadFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
 	elsewhere := stateServer(t, `{"issues":{"INFRA-1":{"key":"INFRA-1","phase":"implementing"}}}`)
 	var followed int
 	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,14 +418,8 @@ func TestAStateReadFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestAFailedCallNamesNoAddress: legion_reads.error is shown on the project's board to every
-// reader of the project, and the daemon's address belongs to the deployment, so what is recorded
-// is the transport's reason without the URL net/http's *url.Error carries or the host and port
-// its *net.OpError names.
 func TestAFailedCallNamesNoAddress(t *testing.T) {
-	// A port that refuses every dial: the dial fails, which is the failure a daemon that is down
-	// gives, and the one whose text names the address. The test holds the port until it ends; a
-	// closed server's port is any process's to take, and one that takes it answers.
+	t.Parallel()
 	address := testport.Refused(t)
 
 	_, _, err := New("http://" + address).State(t.Context())

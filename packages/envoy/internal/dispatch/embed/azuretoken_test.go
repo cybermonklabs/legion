@@ -13,13 +13,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeEntra answers Entra's token endpoint with "token-<n>" for its n-th exchange and records
-// every form it received. expiresIn is sent verbatim as expires_in's JSON value.
 type fakeEntra struct {
 	expiresIn string
-	delay     time.Duration
+	release   <-chan struct{}
 
 	hits  atomic.Int32
 	mu    sync.Mutex
@@ -34,9 +34,20 @@ func (f *fakeEntra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.forms = append(f.forms, r.PostForm)
 	f.paths = append(f.paths, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type"))
 	f.mu.Unlock()
-	time.Sleep(f.delay)
+	if f.release != nil {
+		<-f.release
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":%s,"access_token":"token-%d"}`, f.expiresIn, n)
+}
+
+func (f *fakeEntra) holdExchanges(t *testing.T) (release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	f.release = gate
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return release
 }
 
 func (f *fakeEntra) form(i int) map[string][]string {
@@ -45,8 +56,6 @@ func (f *fakeEntra) form(i int) map[string][]string {
 	return f.forms[i]
 }
 
-// testEntra starts fake behind a test server and returns a token source pointed at it, reading
-// assertion from a token file the test may rewrite, on a clock the test moves.
 func testEntra(t *testing.T, fake http.Handler, assertion string) (*EntraTokenSource, string, *time.Time) {
 	t.Helper()
 	server := httptest.NewServer(fake)
@@ -102,8 +111,6 @@ func TestEntraTokenSourceSendsTheClientCredentialsForm(t *testing.T) {
 	}
 }
 
-// The scope is the caller's: one Azure AI Foundry resource answers on endpoints that accept
-// different scopes, so a source built for one of them asks for that one and not the default.
 func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3599"}
 	server := httptest.NewServer(fake)
@@ -131,8 +138,6 @@ func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 	}
 }
 
-// TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry moves the clock to just inside
-// and then exactly at the refresh point, with expires_in sent as a string.
 func TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry(t *testing.T) {
 	fake := &fakeEntra{expiresIn: `"3600"`}
 	source, _, now := testEntra(t, fake, "assertion")
@@ -183,19 +188,37 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 	}
 }
 
-// TestEntraTokenSourceRunsOneExchangeForConcurrentCallers holds the one exchange open while every
-// caller arrives: they wait for it and share its token rather than each signing in.
+type arrivedContext struct {
+	context.Context
+	arrived *atomic.Int32
+	once    sync.Once
+}
+
+func (c *arrivedContext) Done() <-chan struct{} {
+	c.once.Do(func() { c.arrived.Add(1) })
+	return c.Context.Done()
+}
+
 func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
-	fake := &fakeEntra{expiresIn: "3600", delay: 100 * time.Millisecond}
+	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
+	release := fake.holdExchanges(t)
 	const callers = 16
 	tokens := make([]string, callers)
 	errs := make([]error, callers)
+	var arrived atomic.Int32
 	var wg sync.WaitGroup
 	for i := range callers {
-		wg.Go(func() { tokens[i], errs[i] = source.Token(context.Background()) })
+		wg.Go(func() {
+			tokens[i], errs[i] = source.Token(&arrivedContext{Context: context.Background(), arrived: &arrived})
+		})
 	}
-	wg.Wait()
+	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {
+		n, hits := arrived.Load(), fake.hits.Load()
+		return fmt.Sprintf("%d of %d callers arrived, %d exchanges reached Entra", n, callers, hits), n == callers && hits > 0
+	})
+	release()
+	testwait.Returns(t, "every caller to return once the exchange is answered", wg.Wait)
 	for i := range callers {
 		if errs[i] != nil || tokens[i] != "token-1" {
 			t.Errorf("caller %d: Token() = %q, %v; want token-1", i, tokens[i], errs[i])
@@ -207,21 +230,35 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 }
 
 func TestEntraTokenSourceStopsWaitingWhenItsContextEnds(t *testing.T) {
-	fake := &fakeEntra{expiresIn: "3600", delay: 300 * time.Millisecond}
+	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
-	go func() { _, _ = source.Token(context.Background()) }()
-	for fake.hits.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	release := fake.holdExchanges(t)
+	type answer struct {
+		token string
+		err   error
 	}
+	first := make(chan answer, 1)
+	go func() {
+		token, err := source.Token(context.Background())
+		first <- answer{token, err}
+	}()
+	testwait.Until(t, "the first caller's exchange to reach Entra", func() (int32, bool) {
+		n := fake.hits.Load()
+		return n, n == 1
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := source.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	var err error
+	testwait.Returns(t, "the caller whose context ended to stop waiting for the held exchange", func() { _, err = source.Token(ctx) })
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Token while another exchange runs, context ending = %v, want context.DeadlineExceeded", err)
+	}
+	release()
+	if got := testwait.Receive(t, "the first caller to answer once Entra lets its exchange go", first); got.err != nil || got.token != "token-1" {
+		t.Errorf("the caller whose exchange the other waited on: Token() = %q, %v; want token-1", got.token, got.err)
 	}
 }
 
-// TestEntraFailuresArePlainErrors: an Entra refusal, even a 429, names the status and Entra's
-// error field and is never a throttle; it never carries the assertion.
 func TestEntraFailuresArePlainErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -248,9 +285,6 @@ func TestEntraFailuresArePlainErrors(t *testing.T) {
 	}
 }
 
-// TestEntraFailureReachesAzureEmbedAsANonThrottle wires the token source into an AzureClient: a
-// refused sign-in fails the batch as ordinary infrastructure, not a throttle, and Azure is never
-// called without a token.
 func TestEntraFailureReachesAzureEmbedAsANonThrottle(t *testing.T) {
 	source, _, _ := testEntra(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -317,10 +351,6 @@ func TestNewEntraTokenSourceRefusesAMissingSetting(t *testing.T) {
 	}
 }
 
-// TestEntraExchangeNeverFollowsARedirect: the exchange posts the federated assertion, which is
-// a credential like any other, so an authority answering 3xx must not have this process send it
-// to another host. The redirect is refused and the exchange fails on the 302; the other host is
-// never called.
 func TestEntraExchangeNeverFollowsARedirect(t *testing.T) {
 	var calls int
 	var gotAssertion string

@@ -11,15 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The reconcile sends a member's news to the claim that holds its phase, by a news-only start of
-// its own: a start of no entry and no task, naming the phase it tells, which reads what it carries
-// when it runs. Run against a reviewer that was given its phase's entry and is between turns, it
-// hands the reviewer its news as a task.
 func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -31,7 +29,7 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 		t.Fatalf("reconcile the tree's news: %v", err)
 	}
 	starts := r.newsStarts()
-	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, News: true}
+	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: planwords.DefaultTask, News: true}
 	if len(starts) != 1 || starts[0].row.Issue != reconcileRoot || !reflect.DeepEqual(starts[0].request, want) {
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}
@@ -49,22 +47,13 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 	}
 }
 
-// A news-only start goes only where nothing else will carry the news, and never where the record
-// says nothing may: not to a claim owed its phase start (that start carries the news), not to a
-// retired or failed claim (the phase's own repair revives it with a start that carries the news),
-// not to an agent a suspension that holds is over (the operator's or the controller's, which no
-// start the daemon queues gets past), and not into a tree that lingers or to an issue not at work,
-// which are owed nothing. The reconcile queues none for such a claim, and a
-// news-only start that meets one when it runs finishes without acting. The live claim is the
-// control: the same reconcile queues its start, and the same start hands it the news.
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		by    supervise.SuspendSource
-		given int64
-		// lingers puts the tree in its linger, and held stands the member in held.
+		name          string
+		state         supervise.ClaimState
+		by            supervise.SuspendSource
+		given         int64
 		lingers, held bool
 		queued        bool
 	}{
@@ -103,7 +92,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 				t.Fatalf("the pair recorded = %t, want it recorded only where a member is owed it", recorded)
 			}
 
-			// The start as it would meet the claim when it runs, queued or not.
 			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
@@ -114,7 +102,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("run the news-only start: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if delivered := machine.Claim().Pending != nil; delivered != tc.queued {
 				t.Fatalf("the claim holds %+v after the news-only start, want a task delivered: %t", machine.Claim().Pending, tc.queued)
 			}
@@ -125,16 +113,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	}
 }
 
-// A claim whose worker has not yet taken the task it holds — a delivery pending with no
-// confirmation — takes no second task before it does: a news-only start queued then would only
-// wait behind it, retrying on its backoff. So the reconcile queues none, and the news stays owed
-// until a turn takes that task. The root architect's summary says so of the member
-// (workflow.NewsWaitsForTask), never that a task tells it now nor that its next start carries it.
-// A claim whose pending task a turn has taken is the control: its confirmation is recorded, the
-// reconcile queues its start, and the summary says a task tells it now. So is a claim that holds
-// only the daemon's own delivery of a relaunch's record, unconfirmed: that delivery is no task
-// (supervise.HoldsTask), and a newer task takes its place while no prompt of it waits on a result,
-// carrying its sentence in front of the news.
 func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -152,8 +130,6 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, "", 1)
-			// The phase's task names its phase and run; the relaunch's delivery names neither, and
-			// its text is the record's sentence alone (supervise's queueRelaunch).
 			id, task, generation, worked := "outbox:7", "Review the change.", 1, string(phase.Reviewing)
 			if tc.relaunch {
 				id, task, generation, worked = "relaunch:QXKZ7TRWJ5", "Your previous process ended.", 0, ""
@@ -180,7 +156,7 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), newNewsClaims(*root, nil))
+				drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
 				return err
 			})
 			want := workflow.NewsWaitsForTask
@@ -194,9 +170,6 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 	}
 }
 
-// A claim an idle pod release suspended still holds its role, and the news goes to it: the
-// reconcile queues its news-only start, and the start wakes the claim as any start wakes one,
-// resuming its kept session and handing it the news.
 func TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -224,9 +197,6 @@ func TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended(t *testing.T) {
 	}
 }
 
-// The root architect is owed its own summary of the tree, and the holder form of each member in
-// accepting it owns: one news-only start carries both, queued once for the tree, and a second run
-// of the reconcile while that start is still to run queues no second.
 func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -266,9 +236,6 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 	}
 }
 
-// A member in accepting is held by the architect that owns it: a sub-architect running for its
-// parent owns it, so the news goes to that sub-architect's claim, in the holder form, and the root
-// architect, owed nothing of its own, is queued nothing.
 func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -302,15 +269,6 @@ func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 	}
 }
 
-// An issue in accepting is told an approved new version through the architect that owns it by the
-// owner walk (record.OwningIssue): the walk that routed the reviewer's approval notice which moved
-// it there, and the architect sign_off accepts it from. A child whose own architect holds its role
-// is owned by that architect, so the child's news goes to it, in the holder form, by a news-only
-// start of its own, and the root's architect is handed none of it. The root's architect still gets
-// its one summary of the tree, which names the child's own architect as the one told, never the
-// root's architect as the one to answer. The control is TestTheRootArchitectsStartIsQueuedOncePerTree:
-// the same tree with no architect on the child, whose news the root's architect carries and
-// answers itself.
 func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -330,8 +288,6 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 		t.Fatalf("the news-only starts = %v, want the root architect's summary and the start of %s's own architect", got, reconcileChild)
 	}
 
-	// Both architects run when either start does, so each start reads the other's claim as the
-	// outbox holds it. The root's goes first, while the child's architect holds no task yet.
 	root := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	own := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	for _, start := range starts {

@@ -1,15 +1,5 @@
 package supervise
 
-// The start by Oh My Pi's own lookup (dispatch://INFRA-4108 R3). A pod's launcher older than the
-// lookup has not said in its hello that it can look a session up by its id, so the runtime answers
-// a resume by the id alone runtime.ErrSessionLookupUnavailable, having started nothing, and the
-// same try resumes the session a second time with ResumeByAgent: the agent's own command carries
-// `--resume=<session id>`, which Oh My Pi resolves. The claim marks that start's generation
-// (Claim.AgentResumeGeneration) in the write that records its process. Where the start registers
-// as the session, the claim records its file again and the mark goes. Where it does not — its
-// process ends first, or its registration deadline passes — that end is charged nothing, and the
-// next try forgets the session, charged nothing either.
-
 import (
 	"errors"
 	"log/slog"
@@ -20,19 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// byIDQueued is the claim queued at generation 2, the generation of its last launch, recording
-// idSession and no file, with no start of Oh My Pi's own lookup outstanding, carrying failures
-// launch failures.
 func byIDQueued(failures int) Claim {
 	c := byIDClaim(StateQueued, 2)
 	c.Budgets.LaunchFailures = failures
 	return c
 }
 
-// markedClaim is the claim after a start by Oh My Pi's own lookup that did not register, as the
-// store holds it for that start's next try: queued at the start's generation, 3, with the mark
-// naming it, its session and no file. It carries failures launch failures and what a forget starts
-// again, the outcomes of its session's turns and its run of provider errors.
 func markedClaim(failures int) Claim {
 	c := byIDClaim(StateQueued, 3)
 	c.AgentResumeGeneration = 3
@@ -42,11 +25,6 @@ func markedClaim(failures int) Claim {
 	return c
 }
 
-// startByAgentLookup launches the rig's queued claim as row 1 says the launch goes through a
-// launcher without the lookup: a Resume of the session by its id, which the runtime refuses, then
-// one in the same generation that Oh My Pi resolves, and the mark at that generation. It answers
-// the generation. A launch that went any other way ends the case here, since every row that starts
-// from row 1 reads what follows it.
 func (r *byIDRig) startByAgentLookup() uint64 {
 	r.t.Helper()
 	from := len(r.rt.Calls())
@@ -59,11 +37,6 @@ func (r *byIDRig) startByAgentLookup() uint64 {
 	return g
 }
 
-// wantUnchargedEnd is what rows 3 and 4 say of the end of a start by Oh My Pi's own lookup that did
-// not register, at generation g: one line for it, nothing charged — the claim keeps its failures
-// launch failures, counts no death and does not fail — and the relaunch made through launch, which
-// waits no backoff, where relaunchAfterFailure's charged relaunch waits one (backOff). slept is how
-// many backoffs the machine had waited before the end.
 func (r *byIDRig) wantUnchargedEnd(g uint64, failures, slept int) {
 	r.t.Helper()
 	if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
@@ -79,13 +52,6 @@ func (r *byIDRig) wantUnchargedEnd(g uint64, failures, slept int) {
 	}
 }
 
-// wantForgotAfterAgentLookup is row 7, from the runtime's call numbered from on: the try after a
-// start by Oh My Pi's own lookup that did not register asks the launcher for the lookup once more,
-// is refused it, and forgets the session in the same try with the cause not-resumed-by-id. It
-// makes no second Resume with ResumeByAgent and spawns one fresh agent, built with that cause and
-// resuming nothing. The workflow is told once, the claim abandons the session, the mark goes, the
-// outcomes of the session's turns and its run of provider errors start again, as at every forget,
-// and the claim keeps its failures launch failures.
 func (r *byIDRig) wantForgotAfterAgentLookup(from, failures int) {
 	r.t.Helper()
 	r.wantNoSpawnWhileRecorded()
@@ -112,9 +78,6 @@ func (r *byIDRig) wantForgotAfterAgentLookup(from, failures int) {
 	r.wantBudgets(Budgets{LaunchFailures: failures})
 }
 
-// wantResumedThroughTheLauncher is row 8's resume, from the runtime's call numbered from on: one
-// Resume by the session id through a launcher that can now make the lookup, with no ResumeByAgent
-// and no Spawn.
 func (r *byIDRig) wantResumedThroughTheLauncher(from int) {
 	r.t.Helper()
 	if starts := r.starts(from); len(starts) != 1 || !resumedByID(starts[0]) {
@@ -122,12 +85,8 @@ func (r *byIDRig) wantResumedThroughTheLauncher(from int) {
 	}
 }
 
-// Each subtest is one row of the plan's table "The start by Oh My Pi's own lookup, by state and
-// event" (dispatch://INFRA-4108), and asserts what the row's last column says. G is the generation
-// of the start by Oh My Pi's own lookup, and the mark is Claim.AgentResumeGeneration.
 func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *testing.T) {
-	// seeded is the launch failures a claim carries in the rows that charge nothing: one below
-	// the harness's limit of three, so a charge would fail the claim.
+	t.Parallel()
 	const seeded = 2
 
 	t.Run("row 1: a launch whose first Resume the launcher cannot look up resumes by Oh My Pi's own lookup", func(t *testing.T) {
@@ -227,9 +186,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		g := r.startByAgentLookup()
 		r.connect()
 
-		// The older launcher's pod carries the earlier release's plugin, so the registration
-		// speaks an older contract: the mark names this generation, which is what keeps the
-		// roll edge's rule from it.
 		if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
 			t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409, as today", otherSession, err)
 		}
@@ -323,8 +279,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 
 			r.observe(runtime.Gone)
 
-			// The mark names an earlier generation than this start's, so its end is charged as
-			// today: one launch failure, and the relaunch waits its backoff.
 			r.wantBudgets(Budgets{LaunchFailures: 1})
 			if waits := r.slept()[slept:]; len(waits) != 1 {
 				t.Errorf("the relaunch waited %v first; want the one backoff of a charged relaunch", waits)
@@ -334,8 +288,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 
 	t.Run("row 9: the runtime refuses the Resume with ResumeByAgent", func(t *testing.T) {
 		r := newByIDRig(t, byIDQueued(0), olderLauncher)
-		// A Resume the launcher cannot look up is refused before the scripted answers, so this
-		// answer is the second Resume's.
 		r.rt.ScriptResume(fake.SpawnResult{Err: errBoom})
 
 		r.must(RequestSpawn{Claim: testToken})
@@ -392,8 +344,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 				r := newByIDRig(t, byIDQueued(seeded), olderLauncher)
 				r.startByAgentLookup()
 
-				// As today, a suspension of a launch that has not registered is held until the
-				// agent is ready, and its registration deadline ends the hold in the suspension.
 				if err := r.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("the operator's suspend = %v; want it held until the agent is ready, %v", err, ErrSuspendHeld)
 				}
@@ -429,8 +379,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r.wantForgotAfterAgentLookup(0, 0)
 		r.connect()
 
-		// The forget ran in a pod kept from before the boot, which carries the earlier release's
-		// plugin: the stale-plugin relaunch resumes the fresh agent's new file.
 		from := len(r.rt.Calls())
 		err := r.registerAs(newSession, newSessionFile, r.olderContract())
 		var refusal claim.Refusal
@@ -461,4 +409,36 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		}
 		r.wantLost(SessionLossNotResumedByID)
 	})
+}
+
+func TestAnEndThePolicyChargesNothingIsNoEndOfTheControllersSession(t *testing.T) {
+	t.Parallel()
+	for _, end := range []struct {
+		name string
+		end  func(r *byIDRig)
+	}{
+		{"its process is reported gone", func(r *byIDRig) { r.observe(runtime.Gone) }},
+		{"its registration deadline passes", func(r *byIDRig) { r.advance(deadline) }},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			c := byIDClaim(StateLaunching, 3)
+			c.Token, c.Tree, c.Issue, c.Role = controllerClaim().Token, "", "", claim.RoleController
+			c.Locator.Claim = c.Token
+			r := newByIDRig(t, c, nil)
+			r.connect()
+			if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
+				t.Fatalf("the registration as %s on the earlier release's contract = %v; want the same-agent refusal, 409", otherSession, err)
+			}
+			from := len(r.rt.Calls())
+
+			end.end(r)
+
+			r.wantBudgets(Budgets{})
+			r.wantFirstStartResumesByID(from)
+			if s := r.claim().Session; s != idSession {
+				t.Fatalf("the claim records session %q after the uncharged end; want %s resumed", s, idSession)
+			}
+			r.wantEnds(0)
+		})
+	}
 }

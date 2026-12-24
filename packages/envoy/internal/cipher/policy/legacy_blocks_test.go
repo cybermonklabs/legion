@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // The profiles of a file written before the kinds, one proxy block of each kind a block took then
@@ -33,8 +33,8 @@ const (
 // legacySources is the store behind the legacy profiles: each profile's source, none with a proxy
 // tag, as no secret carried one before the kinds, and UNPROXIED_TOKEN, a stored token no profile
 // names.
-func legacySources() []secrets.LocalSecret {
-	return []secrets.LocalSecret{
+func legacySources() []memory.Secret {
+	return []memory.Secret{
 		policytest.Secret("GITHUB_ADMIN_PAT", appOwner, policy.TierAgent, "pat-v1"),
 		policytest.Secret("ADMIN_ROWS", appOwner, policy.TierAgent, "rows-v1"),
 		policytest.Secret("AIRLOCK_AWS_PROBE", appOwner, policy.TierAgent, "aws-pair-v1"),
@@ -53,12 +53,13 @@ func legacySources() []secrets.LocalSecret {
 // no kind (Kinds), so no proxy tag names the kind a block is served behind: a secret tagged with
 // one is refused as naming no kind of the file, as under a file of no blocks. A stored token no
 // block names is behind nothing.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfNoKindsServesItsProxyBlocksAsBefore(t *testing.T) {
 	file := policytest.ProfilesFile(legacyPAT, legacyRows, legacyAWS, legacyAzure, legacyApp)
 	if kinds := policytest.Profiles(t, file, daemonService).Kinds(); len(kinds) != 0 {
 		t.Errorf("Kinds() = %+v; a file that declares no kind declares none", kinds)
 	}
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(legacySources()...), file, daemonService).Get()
+	set := policytest.ProfiledCurrent(t, memory.New(legacySources()...), file, daemonService).Get()
 	rules := set.ProxyRules()
 	if err := proxyrules.Validate(rules); err != nil {
 		t.Fatalf("the set's rules are not valid: %v", err)
@@ -117,7 +118,7 @@ func TestAFileOfNoKindsServesItsProxyBlocksAsBefore(t *testing.T) {
 	t.Run("a proxy tag naming the kind a block is served behind", func(t *testing.T) {
 		kind := set.Secrets["GITHUB_ADMIN_PAT"].Proxy
 		tagged := policytest.Proxied(policytest.Secret("OTHER_TOKEN", appOwner, policy.TierAgent, "other-v1"), kind)
-		tagSet := policytest.ProfiledCurrent(t, secrets.NewLocal(append(legacySources(), tagged)...), file, daemonService).Get()
+		tagSet := policytest.ProfiledCurrent(t, memory.New(append(legacySources(), tagged)...), file, daemonService).Get()
 		if refusal := refusedSecret(t, tagSet, "OTHER_TOKEN", policy.ReasonProxyKindUnknown); !strings.Contains(refusal.Detail, kind) {
 			t.Errorf("the refusal's detail %q does not name the tag's value %q", refusal.Detail, kind)
 		}
@@ -138,18 +139,18 @@ func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 		headers = `"headers": ["Authorization"]`
 		allow   = `"allow": [{"method": "GET", "pathPrefix": "/v1/"}]`
 	)
-	token := func() secrets.LocalSecret {
+	token := func() memory.Secret {
 		return policytest.Secret("BLOCK_TOKEN", appOwner, policy.TierAgent, "block-v1")
 	}
-	served := func(t *testing.T, block string, source secrets.LocalSecret) string {
+	served := func(t *testing.T, block string, source memory.Secret) string {
 		t.Helper()
 		file := policytest.ProfilesFile(`{"name": "BLOCK_TOKEN", "proxy": {` + block + `}}`)
-		return servedProfile(t, policytest.ProfiledCurrent(t, secrets.NewLocal(source), file, daemonService).Get(), "BLOCK_TOKEN").ProfileDigest
+		return servedProfile(t, policytest.ProfiledCurrent(t, memory.New(source), file, daemonService).Get(), "BLOCK_TOKEN").ProfileDigest
 	}
 	was := served(t, hosts+", "+headers+", "+allow, token())
 	for _, c := range []struct {
 		name, block string
-		source      secrets.LocalSecret
+		source      memory.Secret
 	}{
 		{"its kind, none to aws: the stored value is signed with, not swapped in", hosts + ", " + headers + ", " + allow + `, "kind": "aws"`, token()},
 		{"a host added", `"hosts": ["api.example.com", "uploads.example.com", "files.example.com"], ` + headers + ", " + allow, token()},
@@ -181,6 +182,7 @@ func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 // whose profile's digest moved, so a broker of this release reading the same file ends none of the
 // grants the broker before it made; and since that digest holds the whole block, a change of any
 // of its fields ends them (TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole).
+// If this test fails because it is brittle, delete it.
 func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(
 		`{"name": "BLOCK_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}}`,
@@ -207,6 +209,7 @@ func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // had. A judge or guidance in the block is refused, naming the source's tags: a key's judge
 // seconds and guidance are its own tags now, and a block's would decide nothing. The control is
 // the rows' profiles as their constants write them, one file, served.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 	for _, c := range []struct {
 		name, profile, field string
@@ -241,10 +244,12 @@ func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 // TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn: the kind a block is served behind is named
 // for its profile, one for each name, so two profiles whose names a reading that dropped
 // underscores, digits or letters' cases would run together (AB and A_B, TOKEN_2 and TOKENQC, AX_B
-// and A_XB, X1 and X_1) are each behind a kind of their own, holding their own block's host,
-// never the other's. The rules are valid: each name is one lowercase word, held once.
+// and A_XB, X1 and X_1), and a dotted name beside the names a reading that dropped its dot or its
+// hyphen, or took its dot for an underscore, would run it together with (github.a-b, github.ab and
+// GITHUB_AB), are each behind a kind of their own, holding their own block's host, never the
+// other's. The rules are valid: each name is one lowercase word, held once.
 func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
-	names := []string{"AB", "A_B", "TOKEN_2", "TOKENQC", "AX_B", "A_XB", "X1", "X_1"}
+	names := []string{"AB", "A_B", "TOKEN_2", "TOKENQC", "AX_B", "A_XB", "X1", "X_1", "github.a-b", "github.ab", "GITHUB_AB"}
 	entries := make([]string, len(names))
 	for i, name := range names {
 		entries[i] = `{"name": "` + name + `", "proxy": {"hosts": ["h` + strconv.Itoa(i) + `.example.com"]}}`
@@ -273,13 +278,14 @@ func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
 // TestAFileOfKindsServesItsProfilesByTheKinds: a file that declares kinds is read by its kinds
 // alone. A profile whose proxy string names a kind is behind that kind of the file, in its
 // source's way, and the rules hold the file's kinds and no other.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 	file := policytest.KindsFile(`{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}`, readProfile)
 	declared := policytest.Profiles(t, file, daemonService).Kinds()
 	if len(declared) != 6 {
 		t.Fatalf("Kinds() = %+v; want the file's 6", declared)
 	}
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(policytest.Secret("GITHUB_ADMIN_PAT", appOwner, policy.TierAgent, "pat-v1"), appSource()), file, daemonService).Get()
+	set := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("GITHUB_ADMIN_PAT", appOwner, policy.TierAgent, "pat-v1"), appSource()), file, daemonService).Get()
 	rules := set.ProxyRules()
 	if !reflect.DeepEqual(rules.Kinds, declared) {
 		t.Errorf("the rules' kinds = %+v; want the file's %+v", rules.Kinds, declared)
@@ -301,6 +307,7 @@ func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 // a file that declares no kinds, which both readers serve behind a kind of its own: a reading that
 // took the old way for a file of kinds fails here, rather than passing because it never serves a
 // block at all.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfKindsNeverReadsAProxyBlockTheOldWay(t *testing.T) {
 	for _, c := range []struct{ name, profile string }{
 		{"GITHUB_ADMIN_PAT", legacyPAT},

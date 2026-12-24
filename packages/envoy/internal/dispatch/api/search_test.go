@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,13 +12,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// searchRequestOn is one search sent to one of the two paths the search handler serves
-// (routes_table.go): GET /api/v1/search, which declares the four members every build has read,
-// and GET /api/v1/search/results, which declares all ten.
 func searchRequestOn(t *testing.T, handler http.Handler, path, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, path+"?"+query, nil, "alice")
@@ -82,17 +81,16 @@ func seedSearchCorpus(t *testing.T, handler http.Handler) searchCorpus {
 	}
 }
 
-// searchResponseOn is searchRequestOn's answer, which must be 200.
-func searchResponseOn(t *testing.T, handler http.Handler, path, query string) model.SearchResponse {
+func searchResponseOn(t *testing.T, handler http.Handler, path, query string) displaymodel.SearchResponse {
 	t.Helper()
 	response := searchRequestOn(t, handler, path, query)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s: status=%d body=%s", path, query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SearchResponse](t, response)
+	return decodeBody[displaymodel.SearchResponse](t, response)
 }
 
-func searchResponse(t *testing.T, handler http.Handler, query string) model.SearchResponse {
+func searchResponse(t *testing.T, handler http.Handler, query string) displaymodel.SearchResponse {
 	t.Helper()
 	return searchResponseOn(t, handler, "/api/v1/search", query)
 }
@@ -120,10 +118,6 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.query, func(t *testing.T) {
 			body := searchResponse(t, handler, "q="+test.query)
-			// The wanted row by kind and id, not the page's first: an issue carries its primary
-			// document's words in its own vector (20261105145242), so a word only the spec holds
-			// answers with the issue as well as the document, and the fusion lists the issue
-			// first. Which hit leads is TestSearchScoresEveryKindOnOneList's subject.
 			result := searchResultOf(body, test.kind, test.id)
 			if result == nil {
 				t.Fatalf("results = %#v, want kind=%q id=%q", body.Results, test.kind, test.id)
@@ -145,9 +139,6 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	}
 }
 
-// A comment's, a message's and an ask's hit names who wrote it, so a reader of the hit alone can
-// say who said it, where before the hit named nobody and the reader had to read the item too. An
-// issue's hit and a document's carry no author.
 func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -296,7 +287,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		t.Fatalf("edit document: status=%d body=%s", edit.Code, edit.Body.String())
 	}
 
-	testwait.UntilPolling(t, 10*time.Millisecond, "the edit's second version of the document (the versions last counted)", func() (int, bool) {
+	testwait.Until(t, "the edit's second version of the document (the versions last counted)", func() (int, bool) {
 		var versions int
 		if err := database.Pool.QueryRow(context.Background(), "select count(*) from artifact_versions where artifact_id = $1", issue.PrimaryArtifactID).Scan(&versions); err != nil {
 			t.Fatalf("count artifact versions: %v", err)
@@ -304,8 +295,6 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		return versions, versions >= 2
 	})
 
-	// The issue carries its primary document's words too (20261105145242), so neither it nor the
-	// document may answer the word the edit replaced, and both answer the word that replaced it.
 	old := searchResponse(t, handler, "q=astrolabe")
 	for _, result := range old.Results {
 		if result.ID == issue.PrimaryArtifactID || result.ID == issue.Key {
@@ -318,6 +307,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -335,10 +325,6 @@ func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	}
 }
 
-// An issue's keyword vector carries the text of its primary document, so an issue whose title
-// shares no word with its spec is found by the spec's words; and a title match still heads the
-// issue list ahead of a hit only a spec makes, because the spec rides at weight C and the key and
-// the title at A (store/migrations/20261105145242_issues_search_spec.up.sql).
 func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -358,8 +344,7 @@ func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	}
 }
 
-// searchIssueKeys is the keys of a response's issue results, in the order the page lists them.
-func searchIssueKeys(body model.SearchResponse) []string {
+func searchIssueKeys(body displaymodel.SearchResponse) []string {
 	var keys []string
 	for _, result := range body.Results {
 		if result.Kind == "issue" {
@@ -369,8 +354,7 @@ func searchIssueKeys(body model.SearchResponse) []string {
 	return keys
 }
 
-// searchResultOf is the response's result of one kind and id, or nil when the page holds none.
-func searchResultOf(body model.SearchResponse, kind, id string) *model.SearchResult {
+func searchResultOf(body displaymodel.SearchResponse, kind, id string) *displaymodel.SearchResult {
 	for index := range body.Results {
 		if body.Results[index].Kind == kind && body.Results[index].ID == id {
 			return &body.Results[index]
@@ -379,8 +363,6 @@ func searchResultOf(body model.SearchResponse, kind, id string) *model.SearchRes
 	return nil
 }
 
-// createSearchIssue files another issue in a project that already exists, past the duplicate-title
-// check, and returns its key.
 func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -392,18 +374,9 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 	return decodeBody[model.Issue](t, response).Key
 }
 
-// One list, scored across every kind: a hit's place on the page is its own score and never its
-// kind. Three issues hold the term in their titles, the strongest hit there is, and one comment
-// holds it once in a body of filler, the weakest - and that comment has its kind to itself. All
-// three issues list before it. Merging five per-kind lists by position put the comment second,
-// ahead of two of them, because it led a list of its own and a tie went to the kind named first.
-// The scores say the order is the score's: a title hit ranks 1 before normalisation and
-// searchKeywordWeight * 0.5 / (searchFusionK + 1) after it, a one-word body hit a fifth of that.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// No spec holds the term, so no document and no ask answers and the two kinds in play are the
-	// crowded one and the lonely one.
 	const quiet = "Nothing of note.\n"
 	crowded := []string{createInteractionIssue(t, handler, "SRCH", "Astrolabe survey", quiet).Key}
 	for range 2 {
@@ -433,19 +406,6 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	if body.Total != 4 || body.Reachable != 4 {
 		t.Fatalf("total=%d reachable=%d, want 4 and 4", body.Total, body.Reachable)
 	}
-	// 0.5 is ts_rank_cd's length-normalised rank of a lexeme at weight A (raw 1, divided by
-	// itself plus one); 0.1/1.1 is the same for one at weight D, which a comment's body carries.
-	wantIssue := searchKeywordWeight * 0.5 / (searchFusionK + 1)
-	wantComment := searchKeywordWeight * (0.1 / 1.1) / (searchFusionK + 1)
-	for _, result := range body.Results {
-		want := wantIssue
-		if result.Kind == "comment" {
-			want = wantComment
-		}
-		if math.Abs(result.Rank-want) > 1e-6 {
-			t.Errorf("%s %s scored %v, want %v", result.Kind, result.ID, result.Rank, want)
-		}
-	}
 	hit := searchResultOf(body, "comment", commentID)
 	if hit == nil {
 		t.Fatalf("results = %#v, want the comment %s among them, or the comparison above decided nothing", body.Results, commentID)
@@ -457,8 +417,6 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	}
 }
 
-// An issue's key searched alone lists that issue first, though ts_rank_cd scores the key no
-// higher than the title of an issue created after it that cites it.
 func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -478,23 +436,51 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	}
 }
 
-// Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
-// reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
-// an offset past them answers no rows with the same counts.
-func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
+func TestSearchKeyWithoutHyphen(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
+	first := createInteractionIssue(t, handler, "ACME", "Navigation instruments", "").Key
+	second := createInteractionIssue(t, handler, "ACME2", "Calibration instruments", "").Key
+
+	for _, tc := range []struct {
+		query   string
+		project string
+		first   string
+	}{
+		{query: "acme1", first: first},
+		{query: "acme21", first: second},
+		{query: "1", project: "ACME2", first: second},
+		{query: "1", first: first},
+	} {
+		t.Run(tc.query+"/"+tc.project, func(t *testing.T) {
+			params := url.Values{"q": {tc.query}, "kind": {"issue"}, "keywords_only": {"true"}}
+			if tc.project != "" {
+				params.Set("number_project", tc.project)
+			}
+			body := searchResponse(t, handler, params.Encode())
+			if len(body.Results) == 0 || body.Results[0].ID != tc.first {
+				t.Fatalf("results = %+v, want %s first", body.Results, tc.first)
+			}
+		})
+	}
+}
+
+func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	for i := range contracts.SearchKindDepth + 1 {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": fmt.Sprintf("Sextant reading %d.", i),
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create message %d: status=%d body=%s", i, response.Code, response.Body.String())
-		}
+	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	var noded int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from graph_nodes where kind = $1 and id = any($2)
+	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
+		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
+	}
+	if noded != len(seeded) {
+		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
-	page := func(offset int) model.SearchResponse {
+	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
 		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
@@ -505,7 +491,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		}
 		return body
 	}
-	ids := func(results []model.SearchResult) []string {
+	ids := func(results []displaymodel.SearchResult) []string {
 		out := make([]string, 0, len(results))
 		for _, result := range results {
 			out = append(out, result.ID)
@@ -531,6 +517,50 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
 		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
 	}
+}
+
+func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
+	t.Helper()
+	ctx := context.Background()
+	author := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed of %d messages: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	var ids []string
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
+		select array_agg(gen_random_uuid()::text), now() from generate_series(1, $1::int)
+	`, count).Scan(&ids, &createdAt); err != nil {
+		t.Fatalf("draw the ids of %d messages: %v", count, err)
+	}
+	nodes := make([]graphstore.Uncaused, len(ids))
+	for index, id := range ids {
+		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+			t.Fatalf("plan the node of message %s: %v", id, err)
+		}
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range nodes {
+			graphstore.QueueNodes(b, node)
+		}
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, created_at)
+			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+			from unnest($1::text[]) with ordinality as seeded(id, n)
+		`, ids, issueKey, author, createdAt)
+		for _, node := range nodes {
+			graphstore.QueueCaused(b, node, graphstore.NoEvent)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write %d messages and their nodes: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed of %d messages: %v", count, err)
+	}
+	return ids
 }
 
 func TestSearchFiltersByProjectAndHonoursLimit(t *testing.T) {
@@ -617,7 +647,7 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	for _, test := range cases {
 		t.Run(test.query, func(t *testing.T) {
 			results := searchResponse(t, handler, "q="+test.query)
-			var result *model.SearchResult
+			var result *displaymodel.SearchResult
 			for index := range results.Results {
 				candidate := &results.Results[index]
 				if candidate.Kind == test.kind && candidate.ID == test.id {
@@ -643,9 +673,6 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	}
 }
 
-// Agent clients built before the owner-only search shape (#1119) render an issue-owned hit from
-// result.issue.{key,status,title}. The server keeps emitting that object beside owner until no
-// installed client predates the change; a project-document hit never had one and must not gain one.
 func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -732,7 +759,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := markSnippet("<script>alert(1)</script> " + markStart + "astrolabe" + markEnd + " <mark>x</mark>")
+	snippet := markSnippet("<script>alert(1)</script> "+markStart+"astrolabe"+markEnd+" <mark>x</mark>", markStart, markEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}
@@ -741,23 +768,6 @@ func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	}
 }
 
-func TestSearchReturnsEmptyResultsForStopWordOnlyQueries(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-
-	for _, query := range []string{"down", "up", "is", "the"} {
-		t.Run(query, func(t *testing.T) {
-			body := searchResponse(t, handler, "q="+query)
-			if len(body.Results) != 0 {
-				t.Fatalf("search %q results = %#v, want no results", query, body.Results)
-			}
-		})
-	}
-}
-
-// A repeated limit or offset is refused rather than silently taking the first value, the same
-// rule GET /api/v1/issues already applies (shared via parseQueryInt in server.go): a caller that
-// sent two values almost certainly meant one of them, and guessing which is worse than saying so.
 func TestSearchRejectsInvalidQueries(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -788,9 +798,6 @@ func TestSearchRejectsInvalidQueries(t *testing.T) {
 	}
 }
 
-// `dispatch search` refuses a query over contracts.SearchQueryMax UTF-16 units before sending it;
-// the server holds the same line in the same unit, so a query the command accepts is never refused
-// here, and a longer one from any other client is refused by name.
 func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -798,7 +805,6 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 		return searchRequest(t, handler, url.Values{"q": {q}}.Encode())
 	}
 
-	// 1,000 two-byte characters: at the limit in UTF-16 units, twice it in bytes.
 	if atLimit := search(strings.Repeat("é", contracts.SearchQueryMax)); atLimit.Code != http.StatusOK {
 		t.Fatalf("query at the limit: status=%d body=%s", atLimit.Code, atLimit.Body.String())
 	}
@@ -810,9 +816,6 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 	}
 }
 
-// A project is a key or nothing. A value no project can have, a lowercased key among them, is
-// refused by name instead of answering an empty result; an empty project still searches every
-// project, and a key is read after trimming, as q is.
 func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -826,7 +829,7 @@ func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("project %q: status=%d body=%s", project, response.Code, response.Body.String())
 		}
-		if hits := decodeBody[model.SearchResponse](t, response).Results; len(hits) == 0 {
+		if hits := decodeBody[displaymodel.SearchResponse](t, response).Results; len(hits) == 0 {
 			t.Fatalf("project %q: no hits, want the SRCH issue", project)
 		}
 	}

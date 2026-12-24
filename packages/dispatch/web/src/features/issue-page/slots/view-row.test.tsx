@@ -1,30 +1,38 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
-import type { ArtifactBlock, ReferenceTarget } from "../../../api/types";
+import {
+  artifactBlocksQuery,
+  issueQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../../api/queries";
+import type {
+  ArtifactBlock,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceTarget,
+} from "../../../api/types";
+import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { issueDetails, KEY, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
+import { replyRow } from "../../threads/replies-fixture";
+import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { readComment, TWO_THREADS } from "../outline-fixtures";
-import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
+import { TWO_THREADS } from "../outline-fixtures";
+import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
+import type { Filter } from "../presets";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";
 
-/**
- * The view row's counts. Each is read off the issue's tree, which lacks the nodes of a read
- * still out or failed, so a count read before every read holds its answer is short - often a
- * `0` - and reads as the real one. The row draws no count, unit word or flag until then, and the
- * real counts once it holds them.
- */
-
-/** A `requirement` block of the spec, as the blocks read answers it: a statement, which the Spec
- *  view counts. */
 function requirementBlock(id: string): ArtifactBlock {
   return {
     attributes: [],
@@ -37,7 +45,6 @@ function requirementBlock(id: string): ArtifactBlock {
   };
 }
 
-/** The address of the step `blocksWithStep` gives the spec, which the names read names it by. */
 const STEP = buildDispatchReference({
   block: { id: "t1" },
   key: KEY,
@@ -45,9 +52,6 @@ const STEP = buildDispatchReference({
   slug: SPEC_SLUG,
 });
 
-/** The blocks read's answer for the document `id`: the spec's two statements and a step (`STEP`),
- *  which the Plan view counts and whose words come from the names read alone; none for any other
- *  document. */
 function blocksWithStep(id: string): never {
   return Promise.resolve(
     id === "artifact-spec"
@@ -60,21 +64,33 @@ function blocksWithStep(id: string): never {
   ) as never;
 }
 
-/** What the row draws once every read has answered: the spec's two statements, and the two
- *  threads the reader began, which are Conversation's entries. */
-const ANSWERED_COUNTS: Readonly<Record<Preset, string>> = {
-  conversation: "2",
+const ANSWERED_COUNTS: Readonly<Record<Filter, string>> = {
   decisions: "0",
   plan: "0",
   spec: "2",
   verification: "0",
 };
 
-/** The row's text with each control's name alone, which is all it draws with no signals. */
 const NAMES_ALONE = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join("");
 
-/** Answers every read the row reaches: the tree's six reads, the documents' blocks, the reader
- *  and the names. A case changes the answer of the read it holds out or fails. */
+function unreadReplies(rows: readonly MyReplyRow[]): MyRepliesResponse {
+  return {
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  };
+}
+
+function personThread(id: string): MyReplyRow {
+  return replyRow(id, { root_author: { id: "bob", kind: "user" } });
+}
+
+const DAEMON_THREAD = replyRow("daemon-thread", {
+  root_author: { id: `legion-daemon:${issueDetails().project}`, kind: "session" },
+});
+
 function answerReads() {
   return {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
@@ -86,24 +102,18 @@ function answerReads() {
     ),
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    } as never),
+    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };
 }
 
-/** The view row of the fixtures' issue at `path`, its own address unless given, under the page's
- *  providers. Each case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row is
- *  the row of five. */
 function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
   const issue = issueDetails();
-  const route = { key: issue.key, kind: "issue" } as const;
+  const route = { key: issue.key, kind: "conversation" } as const;
   return render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -117,7 +127,6 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
   );
 }
 
-/** Each count the row draws, by the view it is drawn for (its `data-preset-count`). */
 function drawnCounts(container: HTMLElement): Record<string, string> {
   return Object.fromEntries(
     [...container.querySelectorAll<HTMLElement>("[data-preset-count]")].map((count) => [
@@ -127,18 +136,121 @@ function drawnCounts(container: HTMLElement): Record<string, string> {
   );
 }
 
-/** A client as the page's tests take one: no read tried again, and none read again by its age. */
 function newClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
 
+function AddressedViewRow(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const issue = useQuery(issueQuery(KEY)).data;
+  if (route === undefined || issue === undefined) return null;
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+    </ProvidersSlot>
+  );
+}
+
+test("view counts follow changed words and cached blocks after switching presets", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const user = userEvent.setup();
+  const client = newClient();
+  const reads = answerReads();
+  reads.blocks.mockImplementation(blocksWithStep);
+  reads.names.mockResolvedValue({
+    targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
+  });
+  client.setQueryData(issueQuery(KEY).queryKey, issueDetails());
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <AddressedViewRow />
+          <Link to={`${presetPath(KEY, "spec")}?q=lanterns`}>Lanterns</Link>
+          <Link to={`${presetPath(KEY, "spec")}?q=unmatched`}>Unmatched</Link>
+          <Link to={presetPath(KEY, "spec")}>Clear words</Link>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+      })
+    );
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.spec }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.spec })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+
+    await user.click(view.getByRole("link", { name: "Lanterns" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        decisions: "0",
+        plan: "1",
+        spec: "0",
+        verification: "0",
+      })
+    );
+    await user.click(view.getByRole("link", { name: "Unmatched" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        decisions: "0",
+        plan: "0",
+        spec: "0",
+        verification: "0",
+      })
+    );
+    await user.click(view.getByRole("link", { name: "Clear words" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+      })
+    );
+    act(() => {
+      client.setQueryData(artifactBlocksQuery("artifact-spec").queryKey, [
+        requirementBlock("r1"),
+        requirementBlock("r2"),
+        requirementBlock("r3"),
+        { ...requirementBlock("t1"), type: "plan_task" },
+      ]);
+    });
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+        spec: "3",
+      })
+    );
+
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.plan }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await user.keyboard("tp");
+    expect(view.getByRole("button", { name: PRESET_NAMES.conversation })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
 test("the view row draws no count, unit word or flag while a read of the tree is out, and the real counts once every read has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The asks' read, held out until the case answers it.
   const asks = Promise.withResolvers<never[]>();
   reads.asks.mockReturnValue(asks.promise as never);
   const view = renderViewRow(client);
@@ -175,6 +287,75 @@ test("the view row draws no count, unit word or flag while a read of the tree is
   }
 });
 
+test("the Threads control carries its count in R1's words while a read of the tree is out, and none at 0 or while its read is out", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const reads = answerReads();
+  const asks = Promise.withResolvers<never[]>();
+  reads.asks.mockReturnValue(asks.promise as never);
+  reads.replies.mockResolvedValue(
+    unreadReplies([personThread("a"), personThread("b"), DAEMON_THREAD, personThread("c")])
+  );
+  try {
+    const counted = renderViewRow(newClient());
+    try {
+      await waitFor(() => expect(reads.asks, "the asks' read did not go out").toHaveBeenCalled());
+      await waitFor(() =>
+        expect(
+          drawnCounts(counted.container),
+          "the Threads control drew no count of 3 with the asks' read out"
+        ).toEqual({ threads: "3" })
+      );
+      expect(
+        counted.getByRole("button", { name: PRESET_NAMES.threads }),
+        "the Threads control is not described by its count in R1's words"
+      ).toHaveAccessibleDescription(`3 ${FILTER_SIGNAL_WORDS.new_replies}`);
+      await act(async () => asks.resolve([]));
+      await waitFor(() =>
+        expect(
+          drawnCounts(counted.container),
+          "the row did not draw the Threads count beside the others once every read had answered"
+        ).toEqual({ ...ANSWERED_COUNTS, threads: "3" })
+      );
+    } finally {
+      counted.unmount();
+    }
+    const uncounted = [
+      { answer: unreadReplies([DAEMON_THREAD]), count: 0, status: "success" },
+      { answer: undefined, count: undefined, status: "pending" },
+    ] as const;
+    for (const { answer, count, status } of uncounted) {
+      const client = newClient();
+      if (answer === undefined) {
+        reads.replies.mockReturnValue(Promise.withResolvers<never>().promise);
+      } else {
+        client.setQueryData(dashboardRepliesQuery(KEY).queryKey, answer);
+      }
+      const view = renderViewRow(client);
+      try {
+        await waitFor(() =>
+          expect(
+            drawnCounts(view.container),
+            `the row did not draw the other counts, and only them, with the Threads count ${count}`
+          ).toEqual(ANSWERED_COUNTS)
+        );
+        expect(
+          client.getQueryState(dashboardRepliesQuery(KEY).queryKey)?.status,
+          `the replies read is not ${status} with the Threads count ${count}`
+        ).toBe(status);
+        expect(
+          view.getByRole("toolbar").textContent,
+          `the Threads control drew its words with the count ${count}`
+        ).not.toContain(FILTER_SIGNAL_WORDS.new_replies);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
 test("the view row draws no count while a read of the tree stands failed", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
@@ -204,13 +385,10 @@ test("the view row draws no count while a read of the tree stands failed", async
   }
 });
 
-// Conversation counts the threads the reader began, so until the reader's login has answered it
-// counts none of them: every read of the tree holding its answer is not enough on its own.
 test("the view row draws no count while the reader's login is out, and the real counts once it has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The reader's login, held out until the case answers it.
   const who = Promise.withResolvers<never>();
   reads.who.mockReturnValue(who.promise as never);
   const view = renderViewRow(client);
@@ -241,22 +419,15 @@ test("the view row draws no count while the reader's login is out, and the real 
   }
 });
 
-// Under a words filter a plan task's or a callout's words come from the names read alone, so
-// until that read answered Plan matched none of the issue's steps and drew 0 as its count, which a
-// names read that failed left for good. Under one the row draws no count, unit word or flag until
-// the names are held, and the real counts once they are.
 test("under a words filter the view row draws no count while the names read is out, and the real counts once it has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The spec holds a step too.
   reads.blocks.mockImplementation(blocksWithStep);
-  // The names read, held out until the case answers it with the step's words.
   const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
-    // The names are read once every other read of the tree has answered.
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
@@ -283,18 +454,12 @@ test("under a words filter the view row draws no count while the names read is o
   }
 });
 
-// The names read is read under the set of addresses the tree holds, so a read that brings a node
-// whose words cite a new address reads the names again, of a new set. The names in hand stand
-// while that read is out, as the last answer the names read gave, so under a words filter the
-// row keeps drawing its counts meanwhile, the new node counted among them.
 test("under a words filter the view row keeps drawing its counts while the names read of a new set of addresses is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
   const cited = "dispatch://CORE-7";
-  // The names read of the first set answers with the step's words; the one of a set that holds
-  // the address a new comment cites is held out for the rest of the case.
   const held = Promise.withResolvers<never>();
   reads.names.mockImplementation((refs: readonly string[]) =>
     refs.includes(cited)
@@ -309,27 +474,24 @@ test("under a words filter the view row keeps drawing its counts while the names
       expect(
         drawnCounts(view.container),
         "the row did not draw its counts once the names read of the first set had answered"
-      ).toEqual({ conversation: "0", decisions: "0", plan: "1", spec: "0", verification: "0" })
+      ).toEqual({ decisions: "0", plan: "1", spec: "0", verification: "0" })
     );
 
-    // The comments are read again, and answer a new thread too, by the reader, whose words hold
-    // the filter's word and cite an issue no other node names.
-    reads.comments.mockResolvedValue([
-      ...TWO_THREADS,
-      { ...readComment("head-c", 5), body: `Hang the lanterns as ${cited} asks.` },
-    ] as never);
-    await act(async () => client.invalidateQueries({ queryKey: ["comments", KEY] }));
+    reads.decisions.mockResolvedValue(
+      decisionsRead([decision("d1", { text: `Hang the lanterns as ${cited} asks.` })])
+    );
+    await act(async () => client.invalidateQueries({ queryKey: ["decisions", KEY] }));
     await waitFor(() =>
       expect(
         reads.names.mock.calls.some(([refs]) => refs.includes(cited)),
-        "the names were never read for the set that holds the new comment's address"
+        "the names were never read for the set that holds the new decision's address"
       ).toBe(true)
     );
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(
       drawnCounts(view.container),
       "the row did not draw its counts with the names read of the new set out"
-    ).toEqual({ conversation: "1", decisions: "0", plan: "1", spec: "0", verification: "0" });
+    ).toEqual({ decisions: "1", plan: "1", spec: "0", verification: "0" });
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -337,18 +499,12 @@ test("under a words filter the view row keeps drawing its counts while the names
   }
 });
 
-// The one more names read names only what a block's words cite, and gives no node its words, so
-// a step's words are held once the first names read has answered. A step whose words matched
-// `?q=` and cited an address nothing else names left the row drawing no count until the one more
-// read, of that address, answered, and none for good while it stood failed.
 test("under a words filter the view row draws Plan's count while the one more names read stands failed", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
   const cited = "dispatch://CORE-7";
-  // The first names read names the step, whose words cite an issue nothing else names; the one
-  // more read, of that issue alone, fails.
   reads.names.mockImplementation(async (refs: readonly string[]) => {
     if (!refs.includes(STEP)) throw new Error("the one more names read failed");
     return {
@@ -383,18 +539,13 @@ test("under a words filter the view row draws Plan's count while the one more na
   }
 });
 
-// The names read is always made: the root's words write the issue's own key, which is an address
-// it names. So under a words filter an issue with no block, comment or other node draws no count
-// while that read is out, and its counts once it has answered.
 test("under a words filter the view row of an issue that holds no node draws no count until the names read of its own key has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // No document holds a block and nobody has commented: the tree is the issue alone.
   reads.blocks.mockResolvedValue([] as never);
   reads.comments.mockResolvedValue([] as never);
   const own = buildDispatchReference({ key: KEY, kind: "issue" });
-  // The names read, held out until the case answers it with the issue's own name.
   const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
@@ -415,7 +566,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
       expect(
         drawnCounts(view.container),
         "the row did not draw its counts once the names read of the issue's own key had answered"
-      ).toEqual({ conversation: "0", decisions: "0", plan: "0", spec: "0", verification: "0" })
+      ).toEqual({ decisions: "0", plan: "0", spec: "0", verification: "0" })
     );
   } finally {
     view.unmount();
@@ -424,13 +575,10 @@ test("under a words filter the view row of an issue that holds no node draws no 
   }
 });
 
-// With no filter on a count reads no words, so nothing waits on the names: the row draws the real
-// counts while the names read is still out.
 test("with no filter the view row draws the real counts while the names read is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The names read, held out for the whole case.
   reads.names.mockReturnValue(Promise.withResolvers<never>().promise);
   const view = renderViewRow(client);
   try {

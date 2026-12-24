@@ -6,13 +6,8 @@ import (
 	"time"
 )
 
-// TestAnEdgeListenerIsKnownByItsAccountsKindToo: an edge listener's entry names a Kubernetes
-// service account or a Google one, and only a token of that kind is that edge listener. A Google
-// identity token whose email names the Kubernetes edge listener's subject, and a cluster token
-// whose subject names the Google edge listener's address, are each 403 NOT_AN_EDGE_LISTENER, and
-// neither reaches Dispatch; each edge listener's own token is answered its list, so the refusal is
-// the kind's and not the caller's.
 func TestAnEdgeListenerIsKnownByItsAccountsKindToo(t *testing.T) {
+	t.Parallel()
 	ts, dispatch, googleToken := googleEdgeServer(t, "edge-listener/edge-a/PRIV="+edgeAccount+" edge-listener/edge-g/OTHER=google:"+edgeGoogleAccount)
 	for _, row := range []struct {
 		name, bearer, project string

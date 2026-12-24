@@ -5,47 +5,23 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The second road to one host, which TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce
-// does not reach: the role forward of the event's own route. There the comment's only mention is
-// of the route's own target, so suppressesCurrentRoute leaves the route out and the forward is
-// never made; here the issue is routed to another role, whose holder is the very session the
-// mention of the first one is about to be pinned to. Nothing suppresses that route, so the batch
-// resolves it, forwards the comment to that holder's agent subject
-// (resolveRoleHolders, roleForward.forward), and the host is shown the comment twice: once under
-// the event's key with contracts.RoleForwardDedupePrefix in front, a key it never claimed, and
-// once as the mention lands under agent.<session>.<comment>:role:<role>:steer.
-//
-// The forward has a wait of its own for exactly this (roleCopyWaitsForAMention), and it had the
-// same blind spot: it asked the state of the holder's own attempts
-// (mentionDeliveries.sessions), and an attempt the sender has not pinned a session on yet counts
-// under no session at all (model.MentionSessionSQL), so the holder it is on its way to reads
-// mentionFailed and the forward goes. What names that holder is the attempt's own role, resolved
-// as the route's is (unpinnedRoleMentions, resolveUnpinnedRoleMentions), and both roads ask one
-// question of it (mentionHolds.live, destinations.leftToMention).
-//
-// So the forward waits, for that attempt's own lease and no longer, and once the sender has
-// settled the attempt and pinned its session the copy goes under that mention's own key, which
-// the host drops (roleFallbackKey).
 func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-the-holder-of-the-mentioned-role"
 	const mentioned = "mentioned-with-no-session-pinned-yet"
 	const holder = "ses_holds_the_routed_role_and_the_mentioned_one"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	// One session holds both roles: the issue's route, which reaches it by a forward, and the
-	// role the comment mentions, which reaches it by that mention's own send.
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
@@ -61,19 +37,15 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// No suppression: the route is another role than the mention's target, so the
-			// route's copy stands and the batch forwards it to the role's holder.
 		},
 	})
-	// The attempt as the creating transaction leaves it: claimed, live, and naming no session,
-	// because only the sender's own resolution learns which session holds the role.
 	seedDelivery(t, rig.database, commentID, target, "", "pending")
 
-	before := time.Now()
+	before := databaseNow(t, rig.database)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
-	after := time.Now()
+	after := databaseNow(t, rig.database)
 
-	if forwards := recv.received(); len(forwards) > 0 {
+	if forwards := recv.receivedNow(t, rig.client); len(forwards) > 0 {
 		t.Fatalf("the batch forwarded %s %d copies of the comment, the first under %q, while the mention of %s was live and pinned to no session yet, want none: that mention is on its way to the same host, so this copy shows it the comment twice",
 			holder, len(forwards), forwards[0].DedupeKey, target)
 	}
@@ -93,9 +65,6 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 		t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan, the wait a blocked event takes", due, mentionPendingDelay)
 	}
 
-	// The sender's own resolution lands: it pins the session on the row and settles the attempt
-	// sent, as one does within the lease (coalesce(session_id, $6) in
-	// internal/dispatch/api/comment_delivery.go).
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1 and target = $3
 	`, commentID, holder, target); err != nil {
@@ -121,29 +90,12 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	}
 }
 
-// The hold is the role's holder and nobody else: a session the comment reaches for a reason of
-// its own, whom no mention of it names, is sent its copy in the pass that holds the holder's
-// back. An unpinned attempt whose role this read resolves says nothing about that session - the
-// role it names resolves to one session, which is the one session its send can reach - so
-// holding every copy of the comment would delay an author, a follower or a claimant the mention
-// will never deliver anything to.
-//
-// A role this read can name no holder for is the other arm, and holds back only the copies bound
-// for the sessions the owner's own work names - its route and its claimant - every other copy
-// going in the pass that reads it under the event's own key
-// (resolveUnpinnedRoleMentions, destinations.addWorkingSession,
-// TestR17UnrelatedAuthorCopyFirstPass).
-//
-// Here both sessions are on one comment: the issue's claimant holds the role the comment
-// mentions, with the mention's attempt live and pinned to no session yet, and the thread root's
-// author is a session nothing of the comment names. One scan leaves the claimant's copy to the
-// mention and sends the author's.
 func TestAnUnpinnedRoleMentionHoldsBackNoOtherSessionsCopy(t *testing.T) {
 	t.Parallel()
 	const mentioned = "mentioned-while-another-session-is-owed-its-copy"
 	const holder = "ses_claims_the_issue_and_holds_the_mentioned_role"
 	const author = "ses_wrote_the_thread_root"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 
 	rig := newRoleRig(t)
@@ -174,8 +126,7 @@ func TestAnUnpinnedRoleMentionHoldsBackNoOtherSessionsCopy(t *testing.T) {
 		t.Fatalf("the comment reached %v, want %s among them: no mention of this comment names the thread root's author, and the hold an unpinned mention puts on the role's holder delays no other session's copy",
 			reached, authorSubject)
 	}
-	waitFor(t, "the author's copy", func() bool { return len(wrote.received()) > 0 })
-	copies := wrote.received()
+	copies := wrote.receivedNow(t, rig.client)
 	if len(copies) != 1 || copies[0].DedupeKey != fmt.Sprintf("dispatch-%d", comment.ID) {
 		t.Fatalf("%s was sent %+v, want the author copy of event %d alone, under the event's own key",
 			author, copies, comment.ID)
@@ -184,7 +135,7 @@ func TestAnUnpinnedRoleMentionHoldsBackNoOtherSessionsCopy(t *testing.T) {
 		t.Fatalf("the comment reached %v, want %s not among them: that session holds the role the comment mentions, and its mention is on its way to the same host",
 			reached, contracts.LegacyAgentSubject(holder))
 	}
-	if got := claimant.received(); len(got) != 0 {
+	if got := claimant.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("%s was sent %+v while its own mention of %s was live and unpinned, want nothing", holder, got, target)
 	}
 }

@@ -8,35 +8,56 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
+var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+const deployFingerprintMax = 128
+
+func validDeployGeneration(generation int64) bool { return generation >= 1 }
+
+func validDeployFingerprint(fingerprint string) bool {
+	length := utf8.RuneCountInString(fingerprint)
+	return length >= 1 && length <= deployFingerprintMax
+}
+
 type deployInput struct {
-	Repo       string     `json:"repo" required:"true"`
-	Program    string     `json:"program" required:"true"`
-	Commit     string     `json:"commit" required:"true"`
-	DeployedAt *time.Time `json:"deployed_at"`
-	URL        string     `json:"url"`
+	Repo              string     `json:"repo" required:"true"`
+	Program           string     `json:"program" required:"true"`
+	Commit            string     `json:"commit" required:"true"`
+	DeployedAt        *time.Time `json:"deployed_at"`
+	URL               string     `json:"url"`
+	Generation        *int64     `json:"generation"`
+	ImageDigest       *string    `json:"image_digest"`
+	ConfigFingerprint *string    `json:"config_fingerprint"`
 }
 type deployResponse struct {
-	Deploy model.Deploy `json:"deploy"`
+	Deploy displaymodel.Deploy `json:"deploy"`
 }
 type deploysResponse struct {
-	Repo    string         `json:"repo"`
-	Deploys []model.Deploy `json:"deploys"`
+	Repo    string                `json:"repo"`
+	Deploys []displaymodel.Deploy `json:"deploys"`
 }
 
 type deploysQuery struct {
 	Repo string `query:"repo" required:"true"`
 }
 
-// deployWriterOf records the credential's resolved identity, without accepting a body-selected
-// writer or imposing a second caller list after the deployment-wide write scope.
+type deploysV2Query struct {
+	pageQuery
+	Repo string `query:"repo"`
+}
+
 func deployWriterOf(actor model.Actor) model.Actor {
 	if actor.Kind == "session" && actor.ID == "" && actor.Owner != nil && actor.Credential != nil {
 		credential := actor.Credential
@@ -47,105 +68,161 @@ func deployWriterOf(actor model.Actor) model.Actor {
 	return actor.Recorded()
 }
 
-func (s *server) deployRepository(value string) (string, error) {
+func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
-		return "", errorf(http.StatusBadRequest, "DEPLOY_INPUT", "repo must be owner/repo")
+		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
 	}
-	return s.deps.Renames.Canonical(strings.ToLower(owner + "/" + repo)), nil
+	return strings.ToLower(owner + "/" + repo), nil
 }
 
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	// The caller is resolved before the body is read, so a request with no credential is refused
-	// whatever it sends.
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	var input deployInput
 	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, "DEPLOY_INPUT", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.DeployInput, err.Error())
 		return
 	}
-	repo, err := s.deployRepository(input.Repo)
+	deploy, created, err := s.recordDeploy(r, actor, input)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !deployProgram.MatchString(input.Program) || !resultCommitSHA.MatchString(input.Commit) {
-		writeError(w, "DEPLOY_INPUT", http.StatusBadRequest, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
+	WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
+}
+
+func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	now := time.Now().UTC()
+	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, deployStatus(created), deploy)
+}
+
+func deployStatus(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
+}
+
+func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
+	ctx := r.Context()
+	repo, err := deployRepository(input.Repo)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	}
+	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
+	}
+	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	warnOfALoneCR(r, "url", input.URL)
+	if input.ConfigFingerprint != nil {
+		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
+	}
+	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+	}
+	now := s.clock().Now().UTC()
 	deployedAt := now
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()
 	}
 	if deployedAt.After(now.Add(5 * time.Minute)) {
-		writeError(w, "DEPLOY_INPUT", http.StatusBadRequest, "deployed_at must not be more than five minutes in the future")
-		return
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
-	held, readErr := delivery.RepositoryHoldsCommit(r.Context(), s.deps.GitHub, repo, input.Commit)
+	pool, err := s.readyPool()
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	record := displaymodel.Deploy{
+		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
+		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
+		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
+	}
+	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if repeated {
+		return stored, false, nil
+	}
+	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
-		writeError(w, "DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest, "the repository holds no such commit")
-		return
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		writeError(w, "DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "database unavailable")
-		return
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
+	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
-	deploy, created, err := delivery.RecordDeploy(r.Context(), s.deps.Store.Pool, s.deps.Events, model.Deploy{
-		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
-		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
-	})
-	if err != nil {
-		var late *delivery.DeployNotNewest
-		if errors.As(err, &late) {
-			writeError(w, "DEPLOY_NOT_NEWEST", http.StatusConflict, late.Error())
-		} else {
-			s.writeHandlerError(w, err)
-		}
-		return
-	}
-	status := http.StatusOK
 	if created {
-		status = http.StatusCreated
+		partialWriteRecipients(ctx)
 	}
-	WriteJSON(w, status, deployResponse{Deploy: deploy})
+	return deploy, created, err
 }
 
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	repo, err := s.deployRepository(r.URL.Query().Get("repo"))
+	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		writeError(w, "DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "database unavailable")
-		return
-	}
-	deploys, err := delivery.CurrentDeploys(r.Context(), s.deps.Store.Pool, repo)
-	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
 }
 
+func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	query := v2Query[deploysV2Query](r)
+	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, pageOf(deploys, query.pageQuery))
+}
+
+func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
+	repo, err := deployRepository(value)
+	if err != nil {
+		return "", nil, err
+	}
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+	}
+	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
+	return repo, deploys, err
+}
+
 type currentDeploysAnswer struct {
-	deploys []model.Deploy
+	deploys []displaymodel.Deploy
 	err     error
 }
 
-func programOf(check model.CheckBlock, deploys []model.Deploy) (string, string) {
+func programOf(check displaymodel.CheckBlock, deploys []displaymodel.Deploy) (string, string) {
 	if check.Program != "" {
 		return check.Program, ""
 	}
@@ -159,9 +236,13 @@ func programOf(check model.CheckBlock, deploys []model.Deploy) (string, string) 
 	}
 }
 
-func (c *comparisonReader) withLiveDeploy(ctx context.Context, check model.CheckBlock, compared comparison) comparison {
-	if (check.Subject != "production" && check.Subject != "graph") ||
-		(check.When != checkWhenAfterMerge && check.When != checkWhenDefaultBranch) {
+func readsTheLiveDeploy(check displaymodel.CheckBlock) bool {
+	return (check.Subject == "production" || check.Subject == "graph") &&
+		(check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch)
+}
+
+func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison) comparison {
+	if !readsTheLiveDeploy(check) {
 		return compared
 	}
 	compared.live = true
@@ -169,6 +250,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check model.Check
 	if !answered || repo == nil {
 		compared.deployReason = "read_failed"
 		return compared
+	}
+	var commitRepo *string
+	if scope := ciRepoScope(check); scope != "" {
+		repo, commitRepo = &scope, &scope
 	}
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}
@@ -188,8 +273,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check model.Check
 	}
 	for _, deploy := range answer.deploys {
 		if deploy.Program == compared.program {
-			compared.deploy = &model.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, model.CheckResult{CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey})
+			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
+			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
+				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
+			})
 			return compared
 		}
 	}
@@ -197,9 +284,7 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check model.Check
 	return compared
 }
 
-// markNotCounted bounds a live reading to one build and one observation interval. A named
-// historical read never sets comparison.live and therefore never reads today's deploy.
-func markNotCounted(check *model.CheckBlock, compared comparison) {
+func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {
 	if !compared.live || compared.deploy == nil {
 		return
 	}

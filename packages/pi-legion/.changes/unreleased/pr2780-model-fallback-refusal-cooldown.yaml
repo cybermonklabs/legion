@@ -21,6 +21,5 @@ body: |-
   did not match, is armed from that model change's own timestamp, so it comes back as well, and a
   session change — a switch, a branch, a tree navigation — reads the state of the branch the pane
   is left on.
-  A deployment sets `retry.fallbackRevertPolicy: never` beside its chains, which keeps the host from
-  returning the session to a model it suppressed itself before the plugin's wait is over;
-  `scripts/e2e/refusal-fallback-omp.sh` measures the whole window on real panes.
+  A deployment sets its `retry.fallbackChains` and no `retry.fallbackRevertPolicy`: the Oh My Pi
+  build Legion pins has no such setting.

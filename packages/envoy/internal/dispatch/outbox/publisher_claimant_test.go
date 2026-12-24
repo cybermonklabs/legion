@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// claimIssue gives issueKey's claim to holder, as a claim write leaves the row.
 func claimIssue(t *testing.T, database *store.Store, issueKey string, holder model.Actor) {
 	t.Helper()
 	holderJSON, err := json.Marshal(holder)
@@ -29,14 +27,10 @@ func claimIssue(t *testing.T, database *store.Store, issueKey string, holder mod
 	}
 }
 
-// mentionOf is a comment's mention of a session that resolved to it.
 func mentionOf(sessionID string) []model.Mention {
 	return []model.Mention{{Target: "session:" + sessionID, Delivery: "steer", SessionID: new(sessionID)}}
 }
 
-// TestClaimantRouteReachesTheSessionHoldingTheIssue publishes each event as the scan would - its
-// Notify decided by the broker's own rule when it was written, its payload decoded from JSON - and
-// reads every topic it reached, in order.
 func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -76,22 +70,14 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name  string
-		route *string
-		// claim is the issue's claim holder, nil for an unclaimed issue.
-		claim *model.Actor
-		// arrange seeds what the event is about and returns it with the slug of its document
-		// owner, empty for an issue's event.
-		arrange func(t *testing.T, database *store.Store) (model.Event, string)
-		// forceNotify marks the event notifying whatever the broker's rule says, for an
-		// agent's event that notifies as child.* events do.
+		name        string
+		route       *string
+		claim       *model.Actor
+		arrange     func(t *testing.T, database *store.Store) (model.Event, string)
 		forceNotify bool
-		// deliveries is the outcome of the comment's mention of each session
-		// (seedMentionDelivery).
-		deliveries map[string]string
-		want       []string
-		// wantErr is what publish returns; nil when every destination was decided.
-		wantErr error
+		deliveries  map[string]string
+		want        []string
+		wantErr     error
 	}{
 		{
 			name:  "a person's answer to an ask another session opened reaches the asker and the claimant",
@@ -165,8 +151,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return messageEvent("message.deleted", alice, model.Message{Target: new("session:session-other")}), ""
 			},
-			// Only a new targeted message is quiet (events.Quiet): a session that was sent the
-			// text must learn that it is withdrawn.
 			want: []string{issueTopic + "message.deleted", claimantTopic},
 		},
 		{
@@ -507,7 +491,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and publisher, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", tc.route)
@@ -516,7 +499,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			}
 			event, slug := tc.arrange(t, database)
 			event.ID = 100
-			event.CreatedAt = time.Now()
+			event.CreatedAt = fixtureTime
 			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
 			raw, err := json.Marshal(event.Payload)
 			if err != nil {
@@ -529,7 +512,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
 			}
-			// The claimant as the scan reads it: a session's claim, never a person's.
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {
 				holder = tc.claim.ID
@@ -549,13 +531,11 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	}
 }
 
-// TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt: the claimant's topic is one of the
-// event's recorded destinations, so an attempt that fails at a later destination is retried
-// without publishing to the claimant a second time.
 func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	t.Parallel()
 	const (
 		issueTopic    = "notifications.dispatch.issue.T-1.ask.answered"
+		projectTopic  = "notifications.dispatch.issue.TT.T-1.ask.answered"
 		claimantTopic = "notifications.agent.session-claimant"
 		askerTopic    = "notifications.agent.session-asker"
 	)
@@ -568,27 +548,26 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
 	})
-	// The asker's follower route comes after the claimant's, so failing it ends the first attempt
-	// with the claimant already reached.
 	publisher := &recordingPublisher{failTopic: askerTopic}
-	stop := run(t, database, publisher, broker)
+	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off after reaching the claimant", func() bool {
 		destinations, attempts := publishedDestinations(t, database, event.ID)
 		return attempts > 0 && slices.Contains(destinations, claimantTopic)
 	})
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic}) {
-		t.Fatalf("published_destinations after the first attempt = %#v, want the issue topic and the claimant", destinations)
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic}) {
+		t.Fatalf("published_destinations after the first attempt = %#v, want the issue subjects and the claimant", destinations)
 	}
 	publisher.setFailTopic("")
+	retryNow(event.ID)
 	waitFor(t, "the retry published the event", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, askerTopic}; !reflect.DeepEqual(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, projectTopic, askerTopic}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("topics across both attempts = %#v, want each once: %#v", got, want)
 	}
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic, askerTopic}) {
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic, askerTopic}) {
 		t.Fatalf("published_destinations after the retry = %#v", destinations)
 	}
 }

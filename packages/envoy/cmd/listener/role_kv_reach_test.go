@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// registryRoleKV and setRegistryRoleKV reach into store.Registry's unexported roleKV field so a
-// test can stall or wrap the role bucket the same way internal/store/kv_test.go does from inside
-// package store. Each holds the mutex that guards the field (store.Registry's kvMu), which every
-// reader of it takes, so a swap made while a goroutine of the listener reads the handle (a claim's
-// handover, a relay's check) is ordered with that read rather than racing it.
 func registryRoleKV(t *testing.T, registry *store.Registry) natsgo.KeyValue {
 	t.Helper()
 	mu := registryRoleKVMutex(registry)
@@ -28,26 +23,26 @@ func registryRoleKV(t *testing.T, registry *store.Registry) natsgo.KeyValue {
 
 func setRegistryRoleKV(t *testing.T, registry *store.Registry, kv natsgo.KeyValue) {
 	t.Helper()
+	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams())
+	})
+}
+
+func swapRegistryRoleHandle(t *testing.T, registry *store.Registry, swap func(bus.KeyValue) bus.KeyValue) {
+	t.Helper()
 	mu := registryRoleKVMutex(registry)
 	mu.Lock()
 	defer mu.Unlock()
 	field := reflect.ValueOf(registry).Elem().FieldByName("roleKV")
 	current := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
-	// The replacement keeps the bucket's jetstream handle, which every scan of it goes through.
-	base := current.Interface().(bus.KeyValue)
-	current.Set(reflect.ValueOf(bus.NewKeyValue(kv, base.WatchHandle(), base.Streams())))
+	current.Set(reflect.ValueOf(swap(current.Interface().(bus.KeyValue))))
 }
 
-// registryRoleKVMutex is the mutex store.Registry guards its roleKV field with (kvMu).
 func registryRoleKVMutex(registry *store.Registry) *sync.RWMutex {
 	field := reflect.ValueOf(registry).Elem().FieldByName("kvMu")
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr()))
 }
 
-// bucketThatFails is a bucket no read of which answers, a direct get (Get) or a read from the
-// stream's leader (NewestFromLeader, bus.LeaderReads): err is what each read answers with, and
-// before runs first, which is where a test ends the context of the handover making that read, or
-// counts the read (failRoleClaimReads).
 type bucketThatFails struct {
 	natsgo.KeyValue
 	before func()

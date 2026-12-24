@@ -1,12 +1,11 @@
-// Package projection joins durable workflow facts into the daemon state response.
 package projection
 
 import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,72 +17,48 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Inputs are the facts one projection is built from: the transaction it reads through, the
-// store it reads with, and the project's own live and durable values as the caller holds them
-// at that moment.
-//
-// They are one value rather than a run of positional arguments because a reader of a call site
-// sees which fact each one is, and a fact added to the projection moves no call that does not
-// hold it.
 type Inputs struct {
-	// Tx is the repeatable-read transaction the caller owns, so the record reads and the claims
-	// share one snapshot. The projection does not commit it.
-	Tx pgx.Tx
-	// Store is what every record read goes through.
-	Store record.Store
-	// Project is the Dispatch project whose pending status writes, held lifecycle rows and open
-	// intake give-ups the state lists.
-	Project string
-	// Steps are the design-gate steps the deployment gates (config.Gates.Steps). Each root's
-	// view answers the steps its tree is gated on, which these steps and the root's gate rows
-	// make (record.TreeSteps); the empty list gates none.
-	Steps []record.DesignStep
-	// Experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
-	// whose order each issue's `assignments` ride in (assignmentViews); the empty list declares
-	// none, and every answer a record still holds then rides in the experiments' names.
-	Experiments []config.Experiment
-	// Claims are the supervision claims of this moment, which the claim views are built from.
-	Claims []supervise.Claim
-	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
-	// in because that judgement reads the gated steps and the released wakes over the store and
-	// this package may not read internal/workflow: it is what says an issue's work has stopped
-	// on its worker rather than on its place in a queue (whyStates), and the caller reads it in
-	// the same transaction, so the state is still one snapshot. Nil is nothing stranded.
-	Stranded []supervise.Claim
-	// Reports is each claim's latest capability report, by claim (LEGION-663): a claim with one
-	// shows it whatever its incarnation — the view carries the reporting process's, for a reader
-	// to compare with the locator's — and a claim with none shows no capabilities. Nil is no
-	// reports.
-	Reports map[claim.Token]capabilities.Report
-	// Wakes is every wake the daemon's pacing still holds, both lanes as one list
-	// (api.WakesWaitingOf): the state names them under `wakesWaiting`, and each claim view names
-	// the one its own claim waits for, so the two come from one list and cannot disagree. Nil is
-	// a daemon holding none, which is every moment outside a wave.
-	Wakes []api.WakeWaiting
-	// Now is the instant the held rows are read at (record.Store.HeldRows) and their waits are
-	// measured from.
-	Now time.Time
+	Tx           pgx.Tx
+	Store        record.Store
+	Project      string
+	Issue        string
+	Cap          int
+	Steps        []record.DesignStep
+	Experiments  []config.Experiment
+	Claims       []supervise.Claim
+	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
+	Stranded     []supervise.Claim
+	Reports      map[claim.Token]capabilities.Report
+	Wakes        []api.WakeWaiting
+	Now          time.Time
+	SlotRule     record.SlotRule
+	HolderClaims []record.HolderClaim
 }
 
-// Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
-// role whose phase entry and given entry each issue's view carries is the role that works its
-// current phase (phase.RoleFor), and the two handshake times beside them are that role's claim's,
-// but for a tree's own root, whose times are its architect's claim's in every phase
-// (supervise.Claim.Handshake).
+type ObservedInputs struct {
+	Tx      pgx.Tx
+	Store   record.Store
+	Project string
+	Cap     int
+	Steps   []record.DesignStep
+	Claims  []supervise.Claim
+	Now     time.Time
+}
+
 func Project(ctx context.Context, in Inputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
 	}
+	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
-	// linger deadline, and re-admission clears it.
 	lingering := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
@@ -92,31 +67,30 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			lingering[issue.Key] = true
 		}
 	}
-	// Every experiment answer the record holds for this project's issues, by issue key, in one
-	// statement (record.Store.Assignments). The database is shared by every project's daemon, so
-	// the read is joined to the issue records of project rather than taking the table whole,
-	// exactly as the issue read above is filtered to it; it is not listed by the keys in hand,
-	// since that list would select the same rows at the cost of a parameter the size of the
-	// table. A row says which unit it covers: a `tree` row is its tree root's and every issue of
-	// the tree is shown it, an `issue` row is the issue's own. So an issue's answers are its
-	// root's tree rows and its own issue rows, which assignmentViews joins.
 	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-	// The task of each issue that has plan rows at its generation, in one statement for the whole
-	// state (record.Store.PlanTasksOf), joined to the issue records of project as the answers
-	// above are. Such an issue counts its returns on its task (record.ReturnCounts), so its
-	// implementer's view shows the task's counts; an issue with no plan rows shows its
-	// implementer's phases row, where the counts lived before plans. A plan this release takes
-	// holds one task (plan.Supported).
 	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-	taskCounts := make(map[string]record.ReturnCounts, len(planTasks))
-	for _, task := range planTasks {
-		taskCounts[task.Issue] = task.Counts
+	tasksOf := make(map[string][]record.PlanTask)
+	for start := 0; start < len(planTasks); {
+		key := planTasks[start].Issue
+		end := start + 1
+		for end < len(planTasks) && planTasks[end].Issue == key {
+			end++
+		}
+		tasksOf[key] = planTasks[start:end]
+		start = end
+	}
+	var acts map[string]map[string]record.RunningStep
+	if len(planTasks) != 0 {
+		acts, err = in.Store.TaskActsOf(ctx, in.Tx, in.Project)
+		if err != nil {
+			return api.State{}, err
+		}
 	}
 	place := declaredPlaces(in.Experiments)
 	slots, err := in.Store.Slots(ctx, in.Tx)
@@ -131,58 +105,85 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	waitingForPod, err := in.Store.StartsWaitingForPodSince(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
 	giveUps, err := in.Store.OpenIntakeGiveUps(ctx, in.Tx, in.Project, stateNewestGiveUps)
 	if err != nil {
 		return api.State{}, err
 	}
-	// The open production checks, by issue: the check is read once for the whole state, since a
-	// closed check shows nothing and the open ones are few.
 	openChecks, err := in.Store.OpenProductionChecks(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
 	}
-	checks := make(map[string]record.ProductionCheck, len(openChecks))
+	checks := make(map[string][]api.CheckView, len(openChecks))
 	for _, check := range openChecks {
-		checks[check.Issue] = check
+		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	// Every issue's pull request, by issue key, in one statement for the whole state rather than a
-	// read an issue (record.Store.PullRequestsOf). It loads none of what each pull request
-	// remembers of its settled heads: the state shows none of it, a read of one pull request would
-	// load up to 32 rows of it for every issue, and the state writes no record back.
-	pullRequests, err := in.Store.PullRequestsOf(ctx, in.Tx, keys)
+	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-
-	// The wake each claim's own view names, read from the one list the state names under
-	// `wakesWaiting`, so a claim view and that list report the same wake (api.ClaimWakes).
-	claimWakes := api.ClaimWakes(in.Wakes)
-	// The entry each claim was last queued a task of, by the issue and role the claim holds
-	// (supervise.Claim.GivenEntry), and beside it the claim's handshake of the last entry it was
-	// queued a task of (supervise.Claim.Handshake): the numbers and the two times an issue's view
-	// shows beside the entry its phases row names. They are keyed by issue and role rather than by
-	// claim token because the token on the phases row can be empty, for a role no claim was ever
-	// created for, or stale, from a claim an earlier run retired, where the claim of this issue and
-	// this role is the one the admission pass weighs (admit's resumeSlottedWorkers). One claim
-	// stands per issue and role (claim.NewToken), so one entry holds both readings of it.
-	entries := make(map[issueRole]roleEntry, len(in.Claims))
-	for _, current := range in.Claims {
-		entries[issueRole{issue: current.Issue, role: current.Role}] = roleEntry{given: current.GivenEntry, handshake: current.Handshake}
+	shownKeys := keys
+	if in.Issue != "" {
+		shownKeys = nil
+		if _, recorded := knownIssues[in.Issue]; recorded {
+			shownKeys = []string{in.Issue}
+		}
+	}
+	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, shownKeys)
+	if err != nil {
+		return api.State{}, err
+	}
+	runs, err := in.Store.OpenRuns(ctx, in.Tx, shownKeys)
+	if err != nil {
+		return api.State{}, err
+	}
+	runsByIssue := byIssue(runs)
+	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	if err != nil {
+		return api.State{}, err
+	}
+	entriesByIssue := byIssue(entryRuns)
+	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
+	if err != nil {
+		return api.State{}, err
+	}
+	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
+	refusedBranches := make(map[string]record.BranchRefusal, len(refusals))
+	for _, refusal := range refusals {
+		refusedBranches[refusal.Issue] = refusal
 	}
 
-	claimViews := make(map[claim.Token]api.ClaimView, len(in.Claims))
-	for _, current := range in.Claims {
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	if err != nil {
+		return api.State{}, err
+	}
+	claims := in.Claims
+	if in.ClaimsOf != nil {
+		if claims, err = in.ClaimsOf(issues, judged.Live); err != nil {
+			return api.State{}, err
+		}
+	}
+	claimWakes := api.ClaimWakes(in.Wakes)
+	claimsByToken := make(map[claim.Token]supervise.Claim, len(claims))
+	for _, current := range claims {
+		claimsByToken[current.Token] = current
+	}
+	projectToken, _ := claim.ProjectToken(in.Project)
+
+	claimViews := make(map[claim.Token]api.ClaimView, len(claims))
+	for _, current := range claims {
 		if current.Locator != nil {
 			if err := current.Locator.Validate(); err != nil {
 				return api.State{}, fmt.Errorf("project claim %s: %w", current.Token, err)
 			}
 		}
-		// Every field of the claim record is served or withheld by a decision, and the view that
-		// serves it is built in one place (api.ClaimViewOf, api.ClaimRecordFields).
 		view := api.ClaimViewOf(current)
-		// Where the claim's update round stands. It is a reading over several of the claim's
-		// update columns rather than one column's own value, which is why it is taken here and
-		// not in the view's build (api.UpdateStateOf).
 		view.UpdateState = api.UpdateStateOf(current)
 		if wake, waits := claimWakes[current.Token]; waits {
 			view.Wake = &wake
@@ -193,176 +194,168 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		claimViews[current.Token] = view
 	}
 
-	slotViews := make(map[string]api.SlotView, len(slots))
-	active := make([]string, 0, len(slots))
-	for _, slot := range slots {
-		if _, known := knownIssues[slot.Issue]; !known {
+	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
+
+	issueCount := len(issues) + len(unrecorded)
+	if in.Issue != "" {
+		issueCount = 1
+	}
+	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
+	for _, issue := range issues {
+		if !showIssue(issue.Key) {
 			continue
 		}
-		slotViews[slot.Issue] = api.SlotView{Index: slot.Index, AdmittedAt: slot.AdmittedAt}
-		active = append(active, slot.Issue)
-	}
-
-	// The wakes the pacing holds, as the state names them beside the claim views that name
-	// their own: one list, set here, so the two readings come from one place.
-	projected := api.State{Issues: make(map[string]api.Issue, len(issues)), WakesWaiting: in.Wakes}
-	for _, issue := range issues {
-		// The issue's own Dispatch priority, null on the wire for none (api.Issue.Priority).
+		entry := listed[issue.Key]
 		priority := api.PriorityView(issue.Priority)
 		view := api.Issue{
 			Key:           issue.Key,
 			Generation:    issue.Generation,
-			Phase:         issue.Phase,
 			Status:        issue.Status,
-			Tree:          issue.Tree,
 			Repo:          issue.Repo,
 			DefaultBranch: issue.DefaultBranch,
-			// When this root's linger runs out, nil for every issue that is not a lingering
-			// root: it is what a reader of a held issue served no reason reads the suppression
-			// of that reason by (api.Issue.LingerUntil).
-			LingerUntil: issue.LingerUntil,
-			// The parent chain a labelled root is held under, empty for every other record: the
-			// hold on it is the ancestry hold, and nothing else on this wire names the chain.
-			Ancestry: issue.Ancestry,
-			Priority: &priority,
-			Workers:  map[claim.Role]api.PhaseView{},
+			LingerUntil:   issue.LingerUntil,
+			Ancestry:      issue.Ancestry,
+			Priority:      &priority,
+			Workers:       map[claim.Role]api.PhaseView{},
 		}
-		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
-		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the
-		// issue's own or none (api.Issue.PriorityFrom): an issue Dispatch resolved no priority
-		// for has no issue it comes from.
+		for _, start := range waitingForPod[issue.Key] {
+			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})
+		}
 		if issue.Resolved.Known {
 			resolved := api.PriorityView(issue.Resolved.Priority)
 			view.ResolvedPriority, view.PriorityFrom = &resolved, issue.Resolved.From
 		}
-		// Every experiment answer the issue runs under, a done issue's included: it is what its
-		// roles ran with, and nothing redraws it. The three memory fields are the answer of the
-		// experiment named `memory` spelled out for the readers that knew it before any
-		// experiment was declared (contract 49).
+		if corrected := issue.RepoCorrection; corrected != nil {
+			at := corrected.At
+			view.RepoBefore, view.RepoCorrectedAt = corrected.Before, &at
+		}
+		if change := issue.RepoChange; change != nil {
+			view.RepoChangePending, view.RepoChangeReason = change.Pending, change.Reason
+		}
+		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
+		entry.putListed(&view, claimViews)
+		tasks := tasksOf[issue.Key]
+		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
+			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
+				worker := view.Workers[claim.RoleImplementer]
+				worker.Pass, worker.BackwardMoves = planned.Counts.Pass, planned.Counts.BackwardMoves
+				view.Workers[claim.RoleImplementer] = worker
+			}
+		}
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
-		// An escalation waits on the controller only while its tree runs. A held issue of a tree
-		// that lingers or closed keeps the reason on its record, and shows it again once the tree is
-		// re-admitted, which leaves the issue held.
-		//
-		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
-		// the deliberate difference: the reason is a decision to act on and a lingering tree has
-		// none, while the phase is a fact of the record, so every issue the body shows at
-		// `phase: held` names the phase that stopped.
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
 			if !lingering[issue.Tree] {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}
-		if slot, ok := slotViews[issue.Key]; ok {
-			view.Slot = &slot
-		}
-		if issue.AwaitingPerson() {
-			view.WaitingOn = waitingOn(*issue.Awaiting)
-		}
-
-		phases, err := in.Store.Phases(ctx, in.Tx, issue.Key)
+		closeWait, err := closeWaitView(issue)
 		if err != nil {
 			return api.State{}, err
 		}
-		// The reviewer's own row, the single row of its role (the phases table is keyed by issue
-		// and role): the round's decision is read from it, and so is what the round waits on from
-		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
-		var reviewer record.PhaseRow
-		for _, item := range phases {
-			if item.Role == claim.RoleReviewer {
-				reviewer = item
-			}
-			claimView, live := claimViews[item.Claim]
-			if !live {
+		view.CloseWait = closeWait
+		if refusal, refused := refusedBranches[issue.Key]; refused {
+			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,
+				At: refusal.RefusedAt}
+		}
+
+		rows := phases[issue.Key]
+		issueRuns := runsByIssue[issue.Key]
+		for _, run := range issueRuns {
+			if run.Wait == nil || run.Wait.EndedAt != nil {
 				continue
 			}
-			// The architect is the issue's architect and no worker of its `workers` map, so no
-			// phase view is built for it. Its row is read all the same: the entry below is
-			// read off `phases` by the role that works the issue's phase (phase.RoleFor), which
-			// is the architect for a root at admitted.
-			if item.Role == claim.RoleArchitect {
-				view.Architect = &claimView
-				continue
+			cause, err := record.WaitEndCause(ctx, in.Store, in.Tx, issue, run)
+			if err != nil {
+				return api.State{}, err
 			}
-			// The worker's view exists only while its claim is live, so its counts of the moves
-			// back ride with the claim exactly as `rounds` does: a role whose process has gone
-			// shows neither, and the record keeps both for the role's next claim. The counts are
-			// the implementer's row's, or its issue's task's where the issue has plan rows.
-			counts := record.ReturnCounts{Pass: item.Pass, Rounds: item.Rounds, BackwardMoves: item.BackwardMoves}
-			if planned, ok := taskCounts[issue.Key]; ok && item.Role == claim.RoleImplementer {
-				counts = planned
+			if cause == "" {
+				view.Waits = append(view.Waits, api.WaitViewOf(run))
 			}
-			worker := api.PhaseView{
-				Claim:         claimView,
-				HandoffCommit: item.HandoffCommit,
-				Pass:          counts.Pass,
-				Rounds:        counts.Rounds,
-				BackwardMoves: counts.BackwardMoves,
-			}
-			if item.HandoffRecord != "" {
-				worker.HandoffRecord = &api.HandoffRecordView{ID: item.HandoffRecord, Version: item.HandoffVersion}
-			}
-			view.Workers[item.Role] = worker
 		}
-		// The entry the role of this issue's current phase stands on and the entry that role was
-		// given: what a reader tells a role holding the work its row names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). A root carries them as
-		// a child does, since phase.RoleFor answers the architect for admitted and accepting and a
-		// phase role for each phase after; a phase no role works carries neither, where no row
-		// would be read and a difference written for one would never close. No row of a role the
-		// issue has moved past is read either, since that role keeps its entry and is sent nothing.
-		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
-		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
-		// the same role's claim against, so the state shows what the admission pass weighs.
-		role := phase.RoleFor(issue.Phase)
-		if role != "" {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(phases, role).Entry, entries[issueRole{issue: issue.Key, role: role}].given
+		role := issue.RunWorkerAt(issueRuns, "", issue.Phase)
+		stepRun, stepOpen := issue.RunAt(issueRuns, "", issue.Phase)
+		workerEntry := func(role claim.Role) claimEntry {
+			if stepOpen && stepRun.Role == role {
+				if token, ours := stepRun.ClaimOf(projectToken); ours {
+					return entryOf(claimsByToken[token], role)
+				}
+			}
+			token, err := claim.NewToken(projectToken, issue.Key, role)
+			if err != nil {
+				return claimEntry{}
+			}
+			held, found := claimsByToken[token]
+			if !found {
+				return claimEntry{}
+			}
+			return entryOf(held, role)
 		}
-		// Beside them the two times of a handshake: when a task of an entry was first queued to a
-		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
-		// EntryConfirmedAt), read from the claim's own record of it (supervise.Claim.Handshake),
-		// which outlasts the turn that confirmed the task. A tree's own root carries its
-		// architect's whatever phase it stands in: in awaiting_person, where no role works, and in
-		// each phase a phase role works, where the two numbers are that role's and the times are
-		// still the architect's. Any other issue carries the handshake of the role of its current
-		// phase, and none in a phase no role works. Either is shown for the issue's current
-		// generation alone (handshakeTimes), so a re-admitted root carries neither until its new
-		// architect entry is queued.
+		if role == claim.RoleArchitect {
+			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(rows).Entry, workerEntry(role).given
+		} else if role != "" && stepOpen {
+			view.PhaseEntry, view.GivenEntry = stepRun.Entry.Entry, workerEntry(role).given
+		} else if role != "" {
+			view.GivenEntry = workerEntry(role).given
+		}
+		if len(tasks) == 0 || !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Phase == issue.Phase }) {
+			view.PhaseEntryRole = role
+		}
 		handshakeRole := role
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			handshakeRole = claim.RoleArchitect
 		}
 		if handshakeRole != "" {
-			view.EntryQueuedAt, view.EntryConfirmedAt =
-				handshakeTimes(entries[issueRole{issue: issue.Key, role: handshakeRole}].handshake, issue.Generation)
+			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		var pr *record.PullRequest
-		if recorded, found := pullRequests[issue.Key]; found {
-			pr = &recorded
+		prs := pullRequests[issue.Key]
+		merge, set := prs.Merge, prs.Set
+		pr := issuePullRequest(set, merge)
+		own := merge
+		if own == nil {
+			own = pr
 		}
-		if pr != nil {
-			reviewDecision := ""
-			if reviewer.Decision != nil {
-				reviewDecision = reviewer.Decision.State
-			}
-			view.PullRequest = &api.PullRequestView{
-				Repo:           pr.Repo,
-				Number:         pr.Number,
-				Head:           pr.HeadSHA,
-				State:          string(pr.State),
-				MergeState:     string(pr.MergeState),
-				ReviewDecision: reviewDecision,
+		var reviewer record.PhaseRow
+		switch {
+		case len(tasks) == 0:
+			reviewer = record.TaskRowNow(rows, entriesByIssue[issue.Key], issue.Key, plan.DefaultTask, claim.RoleReviewer)
+		case own != nil:
+			reviewer = reviewerOfTask(rows, entriesByIssue[issue.Key], issue.Key, own.Task)
+		}
+		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
+		view.PullRequests = setPullRequestViews(set, reviewer, merge)
+		if len(tasks) == 0 {
+			waitPR := roundPullRequest(set, merge)
+			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
+		} else {
+			var merging string
+			var merges, mergingRead bool
+			view.Tasks = make([]api.TaskView, len(tasks))
+			for i := range tasks {
+				task := &tasks[i]
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
+				if task.State == record.TaskRunning {
+					shown := &view.Tasks[i]
+					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
+				}
+				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+					if !mergingRead {
+						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+						mergingRead = true
+					}
+				}
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
+					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
+				}
+				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
+					view.MergeWait = view.Tasks[i].MergeWait
+				}
 			}
 		}
-		view.MergeWait = mergeWaitView(issue, reviewer, pr)
 
-		gates, err := in.Store.GatesOf(ctx, in.Tx, issue.Key)
-		if err != nil {
-			return api.State{}, err
-		}
+		gates := gatesOf[issue.Key]
 		gate := record.SpecGate(gates)
 		if gate != nil {
 			view.DesignGate = &api.GateView{
@@ -371,234 +364,145 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				ApprovedVersion: gate.ApprovedVersion,
 			}
 		}
-		// The tree's gate as this root stands in it, one entry for each step the tree is gated on
-		// (record.TreeSteps): each step the deployment gates, and criteria where the root's
-		// architect registered its Verification document beside a deployment that gates spec and
-		// not criteria, since that row holds the tree as the spec's does. Only a root holds gate
-		// rows — a child's work is held at its root's steps — so a child answers no entry at all
-		// rather than one unregistered step for each the deployment gates. The entries are the
-		// tree's steps and not the rows: a row of a step the deployment no longer gates is kept in
-		// the record, where a deployment that gates it again reads its true state, and is in no
-		// entry here, since it holds nothing (classify.DesignGatesOpen).
 		if issue.Key == issue.Tree {
 			view.GatedSteps = api.GatedStepViewsOf(record.TreeSteps(in.Steps, gates), gates)
 		}
-		if check, ok := checks[issue.Key]; ok {
-			view.Check = checkView(check)
+		if open := checks[issue.Key]; len(open) > 0 {
+			view.ProductionChecks = open
+			view.Check = &open[len(open)-1]
 		}
 		projected.Issues[issue.Key] = view
 	}
 
-	for _, current := range in.Claims {
-		// The daemon's own controller (`controller: daemon`) holds a claim on no issue: the state
-		// shows it as the project's controller (controllerLocator), never as an issue's worker,
-		// since an issue keyed "" refuses the whole document at every client, which reads an
-		// issue's `key` as a non-empty string.
-		if claim.IsController(current.Role, current.Issue, current.Tree) {
+	for _, key := range unrecorded {
+		if !showIssue(key) {
 			continue
 		}
-		claimView := claimViews[current.Token]
-		view, known := projected.Issues[current.Issue]
-		if !known {
-			// A claim on an issue the workflow does not record — an operator's spawn, which is
-			// what Stage 2 makes and what the merge-queue holder is — is listed for the claim's
-			// sake, and says so: an empty phase is no value of the phase enum and an empty status
-			// is refused too, so the whole document would be refused over a row that is a
-			// legitimate state.
-			view = api.Issue{
-				Key:     current.Issue,
-				Phase:   api.Unrecorded,
-				Status:  string(api.Unrecorded),
-				Workers: map[claim.Role]api.PhaseView{},
-			}
+		entry := listed[key]
+		view := api.Issue{
+			Key:     key,
+			Status:  string(api.Unrecorded),
+			Workers: map[claim.Role]api.PhaseView{},
 		}
-		if current.Role == claim.RoleArchitect {
-			if view.Architect == nil {
-				view.Architect = &claimView
-			}
-		} else if _, known := view.Workers[current.Role]; !known {
-			view.Workers[current.Role] = api.PhaseView{Claim: claimView}
-		}
-		projected.Issues[current.Issue] = view
+		entry.putListed(&view, claimViews)
+		projected.Issues[key] = view
 	}
 
-	// Everything admission is judged from is judged over this project's own records. The state
-	// lists every project's issues, for the sake of a claim on an issue of another, while the
-	// cap, the waiting line and the tick read the project's own live records alone
-	// (record.Store.LiveIssues, admit's pass): another project's queued root, and its root a
-	// person has answered, would otherwise stand in this project's `admission.waiting`, and
-	// whatever either waits on in its `blocked`, as work this daemon neither runs nor admits.
-	// They reach one read at all because the issues table is one table shared by every daemon of
-	// the database (the issue slots migration, "shared by every daemon of the database").
 	own := make([]record.Issue, 0, len(issues))
 	for _, issue := range issues {
 		if issue.Project == in.Project {
 			own = append(own, issue)
 		}
 	}
-	facts, err := record.ReadLineFacts(ctx, in.Tx, in.Store, in.Project, own, in.Steps)
-	if err != nil {
-		return api.State{}, err
-	}
-	// What Legion is waiting for, judged from the mirror of what Dispatch says the issues it
-	// judges wait on, read in this transaction's snapshot like every other fact here, through the
-	// one judgement admission itself promotes from (blockers.JudgeLine): the rows of every issue
-	// a blocker can hold, the children-first wait, the line those two leave, and the rows of the
-	// issues the line names. The deciders' own judgement (blockers.Blocked) then names exactly
-	// the roots admission skips, the issues it holds back, the parents whose children go first
-	// and the parents waiting in awaiting_children on their open children (blockers.ChildRows).
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, in.Tx, in.Store, in.Project, own, slots, facts, nil, in.Now)
-	if err != nil {
-		return api.State{}, err
-	}
-	projected.Admission.Active = active
-	// The holders the cap does not count (R10 of dispatch://INFRA-3199): the project's own holders
-	// that admission treats as P0 (record.Issue.StartsNow), counted by the one count admission's
-	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
-	// admitted under.
-	projected.Admission.P0Holders = new(record.HoldersOf(own, slots).P0)
-	// The roots of the live trees, which no slot says any more: a slot counts one issue the
-	// daemon has started, and a tree is live before the daemon has started anything of it — a
-	// root waiting in the line for its tree to be opened holds no row, and neither does a child
-	// of it. The pass's own facts already name every lifecycle, so this costs no further read. A
-	// lifecycle is keyed by the project token (record.ReadLifecycles) and this pass reads them
-	// all under this daemon's, so another project's root would be judged against a lifecycle
-	// that is not its own.
-	trees := record.LiveRoots(own, facts)
-	projected.Admission.Trees = slices.Sorted(maps.Keys(trees))
-	projected.Admission.Waiting = make([]string, len(line))
-	// Each issue the line names carries its own place in it (contract 58), counted from 1 at the
-	// front, beside the length of the list it stands in. Nothing is filtered out: a member a
-	// Dispatch link blocks stands in the line and takes its place like every other member, and
-	// what holds it is `admission.blocked` beside this. Every issue of the line has a view here
-	// already, so the place is set where the key is listed: the line is built from `own`, the
-	// issues of this project among the issues the loop above gave a view to, each of them.
-	//
-	// Beside the place, each member carries the line's own fields for a program to read
-	// (api.WaitingLineView): the priority that placed it, the part it waits in within that
-	// priority's band and why, its place within that band and part and the length of that band's
-	// part, whether it holds a slot, and what placed it — all of them read from the entry the
-	// line holds beside the issue (record.LineEntry), which the loop below walks, so that the
-	// fields a member carries and the key listed beside them come from one entry. The parts are
-	// counted once over the whole line before the loop, per band, because this pass holds every
-	// entry of it: a member's `partLength` is the count of the entries carrying its priority and
-	// its part and nothing else, and the count of the other part of its band is what the sentence
-	// below names.
+	projected.Admission = api.AdmissionOf(judged.Block)
+	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
 	type bandPart struct {
-		priority record.Priority
-		part     record.LinePart
+		band string
+		part record.LinePart
 	}
 	parts := make(map[bandPart]int)
 	for _, entry := range line {
-		parts[bandPart{entry.Priority, entry.Part}]++
+		if entry.Band != "" {
+			parts[bandPart{entry.Band, entry.Part}]++
+		}
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
-		projected.Admission.Waiting[i] = key
+		view, shown := projected.Issues[key]
+		if !shown {
+			continue
+		}
 		holds := entry.Holds
-		placed := api.PriorityView(entry.Priority)
-		standsIn := bandPart{entry.Priority, entry.Part}
-		view := projected.Issues[key]
+		standsIn := bandPart{entry.Band, entry.Part}
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
-			PartPlace: entry.PartPlace, PartLength: parts[standsIn],
+			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
-			RootRank:  entry.RootRank,
-			Priority:  &placed,
+			WaitingOn: entry.WaitingOn,
 		}
-		// The two ranks and the root's key are what placed a member of the starting part, and
-		// that part alone carries them: a member of the returned part was placed by the moment
-		// its work came back and answers neither. The entry carries its tree root's rank, the
-		// one fact it is placed by that its own record does not hold; the other two are read
-		// off that record, which is the entry's own issue (record.LineEntry.RootRank).
+		if entry.Band != "" {
+			view.WaitingLine.PartLength = parts[standsIn]
+			if judged.Block.Rank.Setting == record.PriorityFirst {
+				placed := api.PriorityView(entry.Priority)
+				view.WaitingLine.Priority = &placed
+			}
+		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
+			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
 		}
-		// The moment the work came back is on a member of the returned part alone, and even
-		// there the record may not know it — a gate approved by a registration that read no
-		// event carries no moment (record.TreeGate.OpenedAt) — so the wire carries `since`
-		// where the entry has one and nothing where it has none.
 		if !entry.Since.IsZero() {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		// The sentence a person reads (waitingLineReason), rendered from the entry itself, the
-		// length of the part of its band it stands in and the length of that band's other part,
-		// which is what a member of the starting part waits behind. The render reads those and
-		// nothing else, so the words have one source and a test of them needs no database.
-		other := bandPart{entry.Priority, record.PartReturned}
-		if entry.Part == record.PartReturned {
-			other.part = record.PartStarting
+		returned := bandPart{entry.Band, record.PartReturned}
+		switch {
+		case facts.RankFallback:
+			view.WaitingLine.Reason = fallbackLineReason(entry)
+		case entry.Band == "" && facts.RankRanked > 0:
+			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		default:
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
-		view.WaitingLine.Reason = waitingLineReason(entry, parts[standsIn], parts[other])
+		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}
-	projected.Admission.Blocked = blockers.Blocked(rows, own, line, facts)
-	// What the daemon runs nothing of and queues nowhere, beside the two lists above: every
-	// record of this project the daemon holds in the workflow (record.InWorkflow) that stands in
-	// neither the active set nor the line, with the one word for why (record.HeldList). The rows
-	// the pass itself left behind are its fourth answer, and the ladder answers for a candidate
-	// no drop site saw, over the same facts and the same line these lists are built from, so one
-	// issue reads one word here and in the controller's tick.
-	projected.Admission.Held = record.HeldList(own, slots, line, dropped, facts)
-	// Why each issue that is not working now is not working, one rendered answer on its own view.
-	// It is decided here, after the line and `blocked` are both in hand, because three of the four
-	// states are read off them, and from the two judgements this pass still holds apart — the
-	// links and the children-first waits — which the published list has merged by now.
-	//
-	// It reads the held list above for the sentence of most issues it answers, and it is not
-	// that list: the list says where every issue the daemon holds in the workflow stands and why
-	// nothing of it runs, and this answers why an issue is not working now. The two part at an
-	// issue whose work runs in accepting, retro or merging, which the list names and this answers for not at
-	// all; where they part and why is written once, with the arm that parts them
-	// (atWorkInSlotlessPhase).
-	//
-	// The running roots are the term that says an issue in accepting, retro or merging is at work: it holds no
-	// slot since dispatch://INFRA-2560, so no list of the three places it and the answer turns
-	// on whether its tree runs at all (whyStates, atWorkInSlotlessPhase). They are read from the
-	// records and the facts this pass already holds, so the reading costs no query, and they
-	// are the same roots record.LiveRoots is read from above — live is wider than running,
-	// and a parked root's tree is neither.
+	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
+		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+	})
+	projected.Admission.Slots = &reading
+	for key, holder := range holders {
+		view, shown := projected.Issues[key]
+		if !shown || view.Slot == nil {
+			continue
+		}
+		slot := *view.Slot
+		slot.State, slot.Since = string(holder.State), holder.Since
+		view.Slot = &slot
+		projected.Issues[key] = view
+	}
+	ownByKey := make(map[string]record.Issue, len(own))
+	for _, issue := range own {
+		ownByKey[issue.Key] = issue
+	}
+	for _, issue := range own {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
+		view.Rank = issue.Rank
+		if root, recorded := ownByKey[issue.Tree]; recorded {
+			view.RootRank = root.Rank
+		}
+		projected.Issues[issue.Key] = view
+	}
 	running := record.RunningRoots(own, facts)
 	whyStates(&projected, own, running, in.Stranded, rows, facts)
-	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
-	// from the same running roots, so the state serves the daemon's own rule (record.TreeRuns)
-	// rather than leaving a reader to rebuild it from the fields beside it, which decide it in no
-	// case alone: a root a re-admission left waiting in the line runs nothing whatever its
-	// architect's claim reads, and a root a person answered runs while it waits there for its
-	// resume (dispatch://INFRA-3320, R4). Another project's root carries none, since this pass
-	// reads the lifecycles of this daemon's project alone.
 	for _, issue := range own {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
 		_, runs := running[issue.Key]
-		view := projected.Issues[issue.Key]
 		view.TreeRuns = &runs
 		projected.Issues[issue.Key] = view
 	}
-	// Every issue of a live tree carries that tree's quiet time (contract 111): `treeMovedAt`,
-	// the newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long
-	// it has been still at the instant the rest of this state is measured at. The pair is the
-	// tree's, so every issue of one tree carries the same two values — a child in accepting,
-	// retro or merging, which holds no slot, and a done child recorded under the tree among
-	// them, since what has stopped is the tree and not the issue a reader happens to hold. A
-	// tree that is no longer live is measured for nobody: its root is in no `admission.trees`
-	// entry, there is nothing of the deployment's left to wait on, and each of its issues carries
-	// neither key.
-	//
-	// The measure is read once for the whole state (quietTrees), from the records and the claims
-	// this pass already holds, and a live root is always one of its trees whatever its own
-	// status says (record.QuietTrees), so the lookup below cannot miss.
-	quiet := quietTrees(own, in.Claims, in.Now)
+	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
 		if _, live := trees[issue.Tree]; !live {
 			continue
 		}
 		measure := quiet[issue.Tree]
 		movedAt, hours := measure.MovedAt, measure.Quiet.Hours()
-		view := projected.Issues[issue.Key]
 		view.TreeMovedAt, view.QuietHours = &movedAt, &hours
 		projected.Issues[issue.Key] = view
 	}
@@ -629,25 +533,207 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	return projected, nil
 }
 
-// stateNewestGiveUps is how many open give-ups the state lists (api.IntakeGiveUpsView.Newest).
-// The state is read by every agent's read_state and by `legion state`, and a burst of give-ups
-// runs to thousands (2,293 terminated in a day on one daemon, 2026-11-18): fifty records of a few
-// hundred bytes each keep the key to tens of kilobytes of a body that measured 4 MB, and the
-// per-consumer counts and newest sequences say the rest, which a bulk replay or discard takes by
-// consumer and sequence without the list naming each record.
+func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
+	issues, err := in.Store.Issues(ctx, in.Tx)
+	if err != nil {
+		return api.State{}, err
+	}
+	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+	}
+	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	if err != nil {
+		return api.State{}, err
+	}
+	entriesByIssue := byIssue(entryRuns)
+	slots, err := in.Store.Slots(ctx, in.Tx)
+	if err != nil {
+		return api.State{}, err
+	}
+	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	if err != nil {
+		return api.State{}, err
+	}
+	observeProject, _ := claim.ProjectToken(in.Project)
+	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject, nil, nil)
+	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
+	for _, current := range in.Claims {
+		views[current.Token] = api.ClaimViewOf(current)
+	}
+	observed := api.State{Admission: api.AdmissionOf(judged.Block), Issues: make(map[string]api.Issue, len(listed))}
+	for key, entry := range listed {
+		view := api.Issue{Key: key}
+		entry.putListed(&view, views)
+		observed.Issues[key] = view
+	}
+	return observed, nil
+}
+
+type listedIssue struct {
+	observed  record.IssueObservation
+	boardRank string
+	slot      *record.Slot
+	architect *supervise.Claim
+	workers   map[claim.Role]shownWorker
+	claims    map[claim.Token]api.IssueClaimView
+}
+
+type shownWorker struct {
+	claim *supervise.Claim
+	row   *record.PhaseRow
+	task  record.TaskID
+	ran   bool
+}
+
+func byIssue(runs []record.Run) map[string][]record.Run {
+	grouped := make(map[string][]record.Run)
+	for _, run := range runs {
+		key := run.Ref.Issue()
+		grouped[key] = append(grouped[key], run)
+	}
+	return grouped
+}
+
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
+	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
+	for i := range claims {
+		byToken[claims[i].Token] = &claims[i]
+	}
+	listed := make(map[string]listedIssue, len(issues))
+	for _, issue := range issues {
+		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
+		rows := phases[issue.Key]
+		runs := entryRuns[issue.Key]
+		for _, role := range record.IssueRoles(rows) {
+			var now record.PhaseRow
+			var chose record.Run
+			var ran bool
+			if role == claim.RoleArchitect {
+				now = record.ArchitectRow(rows)
+			} else {
+				now, chose, ran = record.RoleRowNowRun(rows, runs, issue.Key, role)
+			}
+			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
+				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
+			})
+			if at < 0 {
+				continue
+			}
+			row := &rows[at]
+			token := row.Claim
+			if role != claim.RoleArchitect {
+				run := chose
+				if !ran {
+					run, _ = record.RoleEntryRun(runs, issue.Key, role)
+				}
+				worker, ofProject := run.ClaimOf(projectToken)
+				if !ofProject {
+					own, err := claim.NewToken(projectToken, issue.Key, role)
+					if err != nil {
+						continue
+					}
+					worker = own
+				}
+				token = worker
+			}
+			shown, live := byToken[token]
+			if !live {
+				continue
+			}
+			if role == claim.RoleArchitect {
+				entry.architect = shown
+				continue
+			}
+			entry.showWorker(role, shownWorker{claim: shown, row: row, task: chose.Ref.Task(), ran: ran})
+		}
+		listed[issue.Key] = entry
+	}
+	for i := range slots {
+		entry, known := listed[slots[i].Issue]
+		if !known {
+			continue
+		}
+		entry.slot = &slots[i]
+		listed[slots[i].Issue] = entry
+	}
+	var unrecorded []string
+	for i := range claims {
+		current := &claims[i]
+		if claim.IsController(current.Role, current.Issue, current.Tree) {
+			continue
+		}
+		entry, known := listed[current.Issue]
+		if !known {
+			unrecorded = append(unrecorded, current.Issue)
+			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
+		}
+		if fullClaimViews != nil && showIssue(current.Issue) {
+			if entry.claims == nil {
+				entry.claims = make(map[claim.Token]api.IssueClaimView)
+			}
+			entry.claims[current.Token] = api.IssueClaimView{Role: current.Role, Claim: fullClaimViews[current.Token]}
+		}
+		if current.Role == claim.RoleArchitect {
+			if entry.architect == nil {
+				entry.architect = current
+			}
+		} else if _, shown := entry.workers[current.Role]; !shown {
+			entry.showWorker(current.Role, shownWorker{claim: current})
+		}
+		listed[current.Issue] = entry
+	}
+	return listed, unrecorded
+}
+
+func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
+	if l.workers == nil {
+		l.workers = make(map[claim.Role]shownWorker, 1)
+	}
+	l.workers[role] = worker
+}
+
+func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimView) {
+	view.Phase, view.WaitingOn, view.StepRole = l.observed.Phase, l.observed.WaitingOn, l.observed.StepRole
+	view.Generation = l.observed.Generation
+	if l.observed.Tree != nil {
+		view.Tree = *l.observed.Tree
+	}
+	if l.slot != nil {
+		view.Slot = &api.SlotView{Index: l.slot.Index, AdmittedAt: l.slot.AdmittedAt}
+	}
+	l.putClaims(view, views)
+}
+
+func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
+	view.Claims = l.claims
+	if l.architect != nil {
+		architect := views[l.architect.Token]
+		view.Architect = &architect
+	}
+	if len(l.workers) > 0 && view.Workers == nil {
+		view.Workers = make(map[claim.Role]api.PhaseView, len(l.workers))
+	}
+	for role, worker := range l.workers {
+		shown := api.PhaseView{Claim: views[worker.claim.Token]}
+		if row := worker.row; row != nil {
+			shown.HandoffCommit, shown.Pass, shown.BackwardMoves = row.HandoffCommit, row.Pass, row.BackwardMoves
+			if row.HandoffRecord != "" {
+				shown.HandoffRecord = &api.HandoffRecordView{ID: row.HandoffRecord, Version: row.HandoffVersion}
+			}
+		}
+		view.Workers[role] = shown
+	}
+}
+
 const stateNewestGiveUps = 50
 
-// stateGiveUpErrorRunes is how much of each listed give-up's last error the state carries, cut on
-// a rune boundary: enough for the error's first sentence and its cause, which tell one failure
-// from another. The record keeps the error up to storetext.FarSideErrorRunes and the give-up's log
-// line the whole of it, so the state, which reaches every agent's context, carries no more than a
-// reader needs to choose between a replay and a discard.
 const stateGiveUpErrorRunes = 300
 
-// intakeGiveUpsView is open as the state shows it: each consumer's count and newest sequence, and
-// each listed record with its subject as the store keeps text (storetext.Text), since the record
-// keeps the publisher's bytes and the state is JSON text a reader takes in, its error cut to
-// stateGiveUpErrorRunes, and a null event id for a message that did not decode.
 func intakeGiveUpsView(open record.IntakeGiveUps) api.IntakeGiveUpsView {
 	view := api.IntakeGiveUpsView{
 		Consumers: make([]api.IntakeGiveUpCountView, len(open.Consumers)),
@@ -670,7 +756,6 @@ func intakeGiveUpsView(open record.IntakeGiveUps) api.IntakeGiveUpsView {
 	return view
 }
 
-// firstRunes is text's first n runes, cut on a rune boundary, or text whole when it is shorter.
 func firstRunes(text string, n int) string {
 	for offset := range text {
 		if n == 0 {
@@ -681,17 +766,6 @@ func firstRunes(text string, n int) string {
 	return text
 }
 
-// assignmentViews is every experiment answer that applies to the issue key, whose tree's root is
-// tree, in the order the project's file declares the experiments: its tree's tree-unit rows,
-// which every issue of the tree runs under, and its own issue-unit rows. An issue no answer
-// applies to gets nil, which leaves the key off the wire.
-//
-// place is one experiment's place in that declared order, and the length of it for an
-// experiment the file no longer names (declaredPlaces): such a row stays in the record and
-// rides after every declared one, among its like in the experiments' names, which is the order
-// the record keys its rows by. The order is put on here rather than on the whole body at the
-// route, because here the rows are built once and sorted once; the record cannot put it on at
-// all, since the file's order is the project's rather than the store's.
 func assignmentViews(assignments map[string][]record.Assignment, key, tree string, place func(string) int) []api.AssignmentView {
 	rows := assignments[key]
 	if key != tree {
@@ -712,7 +786,8 @@ func assignmentViews(assignments map[string][]record.Assignment, key, tree strin
 	}
 	views := make([]api.AssignmentView, len(rows))
 	for i, row := range rows {
-		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode, DrawnAt: row.DrawnAt, Plan: row.Plan}
+		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode,
+			DrawnAt: row.DrawnAt, Plan: row.Plan, OwnerPlanSelected: row.OwnerPlanSelected}
 	}
 	slices.SortStableFunc(views, func(a, b api.AssignmentView) int {
 		return cmp.Or(cmp.Compare(place(a.Experiment), place(b.Experiment)), cmp.Compare(a.Experiment, b.Experiment))
@@ -720,11 +795,6 @@ func assignmentViews(assignments map[string][]record.Assignment, key, tree strin
 	return views
 }
 
-// declaredPlaces is the place each experiment of declared holds in the order the project's file
-// declares them (config.Project.ExperimentsDeclared: the `memory` block's experiment first, then
-// the `experiments` key's own in the file's order), and the length of that list for every other
-// name, so an experiment the file no longer names sorts after every declared one whatever the
-// counts are.
 func declaredPlaces(declared []config.Experiment) func(string) int {
 	places := make(map[string]int, len(declared))
 	for i, experiment := range declared {
@@ -738,35 +808,11 @@ func declaredPlaces(declared []config.Experiment) func(string) int {
 	}
 }
 
-// memoryOf is the three memory fields of an issue's view, read off the answer of the experiment
-// named `memory` among the issue's own (contract 49). They answer exactly what the four
-// issues.memory_* columns answered before this release, so the measurement job that reads them
-// needs no change, and the two classes the old columns told apart are told apart here by the
-// instant:
-//
-//   - a row that records a draw (DrawnAt is set) fills all three, whatever arm it drew: the arm
-//     `memory` is the group `memory`, and every other arm — the control `none` and the empty arm
-//     an experiment at mode off draws, which the memory draw before this release wrote as the
-//     word `none` — is the group `none`, with the row's own mode and instant beside it. A
-//     deployment at mode off has answered `none` for every tree it opened, and goes on doing so;
-//   - a row with no instant fills none of the three. That row is a hand-over settling a unit at
-//     no arm for an experiment the tree it left held no row for, which is the one shape the old
-//     column left empty (an empty memory_group with memory_drawn_at null, which the projection
-//     before this release skipped): a tree that answered nothing must go on answering nothing,
-//     or every reader counting exposed trees counts it anew.
-//
-// An issue no `memory` answer applies to carries none of the three either, which is what a tree
-// first opened before the experiment existed carries. The assignment itself is untouched by
-// this: `assignments` carries the settled row with its empty arm, which is how a reader tells a
-// unit settled at no arm from a unit never drawn.
 func memoryOf(views []api.AssignmentView) (string, string, *time.Time) {
 	for _, view := range views {
 		if view.Experiment != config.MemoryExperimentName || view.DrawnAt == nil {
 			continue
 		}
-		// Every arm but the one named `memory` is the group `none` on the wire, the empty arm
-		// a mode-off draw and a hand-over leave included: the wire enum has those two words
-		// alone (packages/contracts/src/legion-api.ts, legionIssue).
 		group := config.MemoryVariantNone
 		if view.Variant == config.MemoryVariantMemory {
 			group = view.Variant
@@ -776,57 +822,23 @@ func memoryOf(views []api.AssignmentView) (string, string, *time.Time) {
 	return "", "", nil
 }
 
-// quietTrees is the state's measure of its trees: how long each tree the state's own records
-// name has been still and whether any claim of it is at work (record.QuietTrees). It makes no
-// query of its own. own is the project's records, the same list the waiting line and the live
-// roots are judged from; claims are the claims Project was handed, read in its one snapshot
-// with those records, which carry each agent's state and step times already
-// (record.TreeClaimsOf), so the state never reads the claims a second time; now is the instant
-// the rest of the state is measured at.
-//
-// Where it is called from: Project, just past the live roots the measure answers for, which
-// writes each live tree's measure onto every issue of that tree (`treeMovedAt`, `quietHours`).
-// It stays a function of its own rather than a line of Project because its three arguments are
-// the three facts the measure may read and no others: a later reader of the same question takes
-// it from here and cannot quietly read a fourth. The admission pass measures the same thing
-// with the same statement, over the claims its own read gives it (admit's quietTrees), so the
-// two read one statement of the measure and neither keeps a rule of its own.
-//
-// One statement is what they share, and not one answer: the records each is handed differ.
-// This one is given `own`, every record of the project the state holds, a done one included,
-// while the pass is given record.Store.LiveIssues, which leaves out a done record holding no
-// slot. A root is a member of its tree whatever its own status says (record.TreeMember), so a
-// tree whose root is done is measured here from that root and is no tree of the pass's at all,
-// and the two can read one tree from different members. Nothing rests on their agreeing: the
-// state reports what it measures, and the pass tells the controller only of the trees it runs
-// (record.RunningRoots), which are trees whose records the live read holds.
 func quietTrees(own []record.Issue, claims []supervise.Claim, now time.Time) map[string]record.TreeQuiet {
 	return record.QuietTrees(own, record.TreeClaimsOf(claims), now)
 }
 
-// issueRole is one issue and one of its roles, the pair a claim is held under (supervise.Claim's
-// Issue and Role): the key of the lookup that answers what each role was last given.
-type issueRole struct {
-	issue string
-	role  claim.Role
-}
-
-// roleEntry is what the claim of one issue and role says of its entry: the entry it was last
-// queued a task of (supervise.Claim.GivenEntry), and its handshake of the last entry it was
-// queued a task of (supervise.Claim.Handshake), the zero handshake where it was queued none.
-type roleEntry struct {
+type claimEntry struct {
 	given     int64
 	handshake supervise.EntryHandshake
 }
 
-// handshakeTimes is the two times of the handshake h as the view of an issue at generation
-// carries them (api.Issue.EntryQueuedAt and EntryConfirmedAt). Both are nil where h names no
-// entry, a claim that has been queued no task carrying one since the handshake was recorded,
-// which a root of the release before this one is, and where h is of another run than the
-// issue's, which a re-admitted root is until its new architect entry is queued: the handshake of
-// an earlier run is no part of this one. The confirmed time alone is nil where no turn has
-// confirmed a task of the entry, the architect that took nothing, which the view leaves absent
-// rather than writing an instant that never happened.
+func entryOf(c supervise.Claim, role claim.Role) claimEntry {
+	entry := claimEntry{given: c.GivenEntryOf(role)}
+	if supervise.OwnRole(c.Role, role) {
+		entry.handshake = c.Handshake
+	}
+	return entry
+}
+
 func handshakeTimes(h supervise.EntryHandshake, generation uint64) (*time.Time, *time.Time) {
 	if h.Entry == 0 || h.Generation != generation {
 		return nil, nil
@@ -843,17 +855,12 @@ func handshakeTimes(h supervise.EntryHandshake, generation uint64) (*time.Time, 
 	return queued, confirmed
 }
 
-// checkView is an open production check as the state shows it (api.CheckView): the role the check
-// records as the one that works it, the last wake once a look has woken, and the next wake —
-// whichever names the next look, the time the checking agent named for itself on a pending report
-// or the retry of a look nobody reported (record.ProductionCheck.WakeAt), and the check's bound,
-// the moment its last look starts, where neither stands.
-func checkView(check record.ProductionCheck) *api.CheckView {
+func checkView(check record.ProductionCheck) api.CheckView {
 	next := check.BoundAt
 	if check.WakeAt != nil {
 		next = *check.WakeAt
 	}
-	view := &api.CheckView{
+	view := api.CheckView{
 		Repo: check.Repo, PullRequest: check.Number, MergeCommit: check.MergeSHA, OpenedAt: check.OpenedAt,
 		Role: string(check.Role), Looks: check.Looks, LookOpen: check.LookOpen, NextWakeAt: next, Last: check.Last,
 	}
@@ -863,31 +870,8 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 	return view
 }
 
-// mergeWaitView is what an issue's review round waits on from GitHub (api.MergeWaitView), and nil
-// for a round that waits on nothing there. The rule is classify.RoundWaitsOnMergeState, the one
-// the engine reads to decide whether this round waits on a read of GitHub (workflow's
-// reviewRound), so the view carries the object for exactly the rounds the daemon is reading for.
-// The daemon also reads the merge state where no round waits - a head moved, or a base pushed
-// under an issue past implementing (classify.MergeStateReadOwed) - to find a conflict with the
-// base, and those reads put no wait on the view. The rule holds only for an open pull request, so
-// a record of a closed or merged one carries no wait here, and not for a head the record holds in
-// a confirmed conflict with its base, whose approval ends the round whatever the state. It never
-// holds for a nil one, so the reads below always have a pull request.
-//
-// It reads the record alone: the head the round waits on, the state the record holds for it, when
-// that state was last read and when GitHub last moved the pull request, the fence's runs stamped
-// with that head, and the marks the reviewer's decision carries once the architect and the
-// reviewer have been told of a stuck round. It counts the head's own runs through the one
-// predicate the daemon's readers share (classify.HeadRuns, which classify.ChecksConcludedOnHead
-// answers from too), so a run stored before the fence carried its head counts for no head and the
-// number here can never drift from the test the engine makes. The fence holds only runs a CI
-// settlement brought, so a zero is a head whose CI is still running as much as one GitHub
-// reported no check run on. The two times are absent when they are zero: a read time the record
-// does not hold (record.PullRequest.StateReadAt says when that is) and a lifecycle observation
-// that carried no clock are each a fact of their own, which a zero instant on the wire would read
-// as a moment in 1 CE.
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue, reviewer, pr) {
+	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
 		return nil
 	}
 	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
@@ -904,24 +888,216 @@ func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.Pull
 	return view
 }
 
-// waitingOn is the view of what a root in awaiting_person waits on: the gate shape when the wait
-// names a spec version, otherwise the question; the answer only once a person gave one. The act
-// that answered travels as the record's own word for it (record.Answer), `declined` for a person
-// who closed an ask of the root rather than answer it among them, so a value the record gains is
-// served as it stands and the contract number is what holds a plugin to the list it parses
-// (api.DaemonAPIVersion).
-func waitingOn(w record.Awaiting) *api.WaitingOnView {
-	view := &api.WaitingOnView{Kind: "ask", Ask: w.Ask}
-	if w.GateVersion != 0 {
-		view = &api.WaitingOnView{Kind: "gate", GateVersion: w.GateVersion, ArtifactID: w.Artifact}
+func countedTask(key string, generation uint64, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
+	id := worker.row.StepTask
+	if id == "" {
+		if !worker.ran || worker.task.Issue() != key || worker.task.Generation() != generation {
+			return nil
+		}
+		id = worker.task.String()
 	}
-	if !w.Since.At.IsZero() {
-		since := w.Since.At
-		view.Since = &since
+	for i := range tasks {
+		if tasks[i].Task == id {
+			return &tasks[i]
+		}
 	}
-	if w.AnsweredAt != nil {
-		answeredAt := *w.AnsweredAt
-		view.AnsweredAt, view.AnsweredBy = &answeredAt, w.AnsweredBy
+	return nil
+}
+
+func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task string) record.PhaseRow {
+	var latest record.Run
+	for _, run := range runs {
+		if run.Ref.Issue() == issue && run.Ref.Task().String() == task && run.Role == claim.RoleReviewer &&
+			run.Entry.Entry > latest.Entry.Entry {
+			latest = run
+		}
+	}
+	if latest.Ref.Kind() == "" {
+		return record.PhaseRow{}
+	}
+	row, _ := record.StepRowOf(rows, latest.Role, latest.Ref.Task().String(), latest.Ref.Place().Place)
+	return row
+}
+
+func stepClaim(project, key string, act record.RunningStep, open []record.Run) claim.Token {
+	if run, found := record.RunOfStep(open, key, act); found {
+		if token, ours := run.ClaimOf(project); ours {
+			return token
+		}
+	}
+	var token claim.Token
+	var err error
+	if act.RunsAsAgent != "" {
+		token, err = claim.AgentToken(project, key, act.RunsAsAgent)
+	} else {
+		token, err = claim.NewToken(project, key, act.Role)
+	}
+	if err != nil {
+		return ""
+	}
+	return token
+}
+
+func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []record.Run, claims map[claim.Token]supervise.Claim,
+	project string,
+) (entry, given int64, role claim.Role) {
+	at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Task == task })
+	if issue.Hold != nil || at < 0 || issue.Running[at].Held {
+		return 0, 0, ""
+	}
+	step := issue.Running[at]
+	role = step.Role
+	run, running := record.RunOfStep(open, issue.Key, step)
+	if running && run.Role != "" {
+		role = run.Role
+	}
+	if role == "" {
+		return 0, 0, ""
+	}
+	switch {
+	case role == claim.RoleArchitect:
+		entry = record.ArchitectRow(rows).Entry
+	case running:
+		entry = run.Entry.Entry
+	}
+	if held, found := claims[stepClaim(project, issue.Key, step, open)]; found {
+		given = entryOf(held, role).given
+	}
+	return entry, given, role
+}
+
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
+	if act.Phase == "" && joinedReview {
+		latest := int64(-1)
+		for _, run := range runs {
+			if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
+				run.Ref.Place() == task.Place.StepPlace(task.Task) && run.Ref.Starts() > latest {
+				if at, ok := run.Phase(); ok {
+					act.Phase, latest = at, run.Ref.Starts()
+				}
+			}
+		}
+	}
+	view := api.TaskView{
+		ID: task.Task, State: string(task.State), Needs: task.Needs,
+		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
+		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
+	}
+	if view.Needs == nil {
+		view.Needs = []string{}
+	}
+	if task.Place.Started() || task.Branch != "" {
+		view.Branch = task.BranchOf(issue.Key)
+	}
+	if task.Place.Started() {
+		view.Phase = string(act.Phase)
+		if task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft {
+			view.Phase = string(phase.Done)
+		}
+	}
+	switch task.State {
+	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
+		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
+	}
+	if task.State == record.TaskHeld {
+		view.HoldReason = string(task.HoldReason)
+	}
+	if task.State == record.TaskRunning {
+		view.Wait = string(task.StepWait)
+		if task.StepWait == record.StepWaitAgent && act.Agent != "" {
+			view.WaitsFor = &api.AgentStepView{Agent: string(act.Agent)}
+			if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Agent == act.Agent }); at >= 0 {
+				running := issue.Running[at]
+				view.WaitsFor.Task, view.WaitsFor.Position = running.Task, running.Place.Position
+			}
+		}
+	}
+	if task.State == record.TaskPassed && task.StepWait == record.StepWaitVerifying {
+		view.Wait = string(task.StepWait)
+	}
+	if pr != nil {
+		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
+		view.PullRequest = pullRequestView(pr, reviewer)
+		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
+			round := record.Issue{Phase: act.Phase}
+			if joinedReview {
+				round.JoinedReviewTasks = []string{task.Task}
+			}
+			view.MergeWait = mergeWaitView(round, reviewer, pr)
+		}
 	}
 	return view
+}
+
+func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.PullRequestView {
+	if pr == nil {
+		return nil
+	}
+	view := &api.PullRequestView{
+		Repo:       pr.Repo,
+		Number:     pr.Number,
+		Head:       pr.HeadSHA,
+		State:      string(pr.State),
+		MergeState: string(pr.MergeState),
+	}
+	if reviewer.Decision != nil {
+		view.ReviewDecision = reviewer.Decision.State
+	}
+	return view
+}
+
+func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		pr := &set[at]
+		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
+			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
+			continue
+		}
+		if newest == nil || pr.ChangedAfter(newest) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
+	switch {
+	case pr == nil, merge == nil && !pr.Linked,
+		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+		return reviewer
+	case pr.Linked:
+		reviewer.Decision = pr.ReviewDecision
+		return reviewer
+	}
+	return record.PhaseRow{}
+}
+
+func setPullRequestViews(set []record.PullRequest, reviewer record.PhaseRow, merge *record.PullRequest) []api.SetPullRequestView {
+	if len(set) == 0 {
+		return nil
+	}
+	views := make([]api.SetPullRequestView, len(set))
+	for at := range set {
+		pr := &set[at]
+		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerOn(reviewer, pr, merge)), Task: pr.Task, Linked: pr.Linked}
+	}
+	return views
 }

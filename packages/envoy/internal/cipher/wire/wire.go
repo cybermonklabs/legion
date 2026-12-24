@@ -1,33 +1,18 @@
-// Package wire is the broker's response shapes: the JSON bodies the routes Dispatch relays
-// answer with, each declared once here and exported so that Dispatch's OpenAPI emitter can name
-// the shapes its relay routes answer. Dispatch relays them with relayBrokerResponse
-// (packages/envoy/internal/dispatch/api/credential_requests.go), which writes the broker's bytes
-// unparsed, so the shape a generated client is given has to be named from the broker's own
-// declaration rather than read off the relay. It also holds how long the broker works on one
-// request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure.
-//
-// It is a leaf: data and its doc comments, importing nothing of the broker's API package and
-// nothing holding a store, an OAuth client or a database.
 package wire
 
 import "time"
 
-// RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
-// request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
-// no write a handler makes under that context begins after it.
 const RequestDeadline = 45 * time.Second
 
-// RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
-// that honours its context to finish what it already began and write its answer: cmd/cipherd's
-// http.Server WriteTimeout is the two together (writeTimeout). WriteTimeout bounds the writing of
-// that answer, not the broker's database: a COMMIT the handler sent before RequestDeadline is over
-// when that database completes it, which no deadline here ends, and a cancel does not undo a commit
-// the database already received. A caller may count on the broker's database completing such a
-// commit within this margin, and so on a write the broker began for a request being over within
-// RequestDeadline + RequestWriteMargin of the handler's start, whether or not that caller is still
-// waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
+
+const HeaderApproverBrowser = "Dispatch-Approver-Browser"
+
+const ReleaseDeadline = 25 * time.Second
+
+const RelayedDeadline = 4 * time.Second
+
+const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
@@ -59,6 +44,14 @@ type PendingEntry struct {
 	// The record's deadline: a secret request's own expiry, the moment its decision compares
 	// with, and a machine login's. A broker from before records had a state sends none.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	// The Dispatch scopes a Dispatch sign-in asks for, none or more: the actions of its launcher
+	// credential detail, which the broker stores with the record when the sign-in opens, so a row
+	// says it is a sign-in in every state, an expired one included. Null for a machine login and
+	// for a secret request. A broker from before Dispatch sign-ins sends none.
+	DispatchScopes *[]string `json:"dispatch_scopes"`
+	// The reason the record's request object signed, verbatim: what the session or tool that asks
+	// says it is for. "" when it signed none. A broker from before this field sends none.
+	Reason string `json:"reason"`
 }
 
 // PendingResponse is GET /v1/pending's answer.
@@ -84,8 +77,10 @@ type DismissResponse struct {
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a grant on a session the login
-// operates, automatic or approved by anyone, or a grant the login approved on anyone's session.
+// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a live grant, on any session,
+// whose recorded approver is the login or a group that lists the login, or a live grant of a
+// session that acts for the login now, automatic or approved. The list holds no other grant. It is
+// not the set of grants the login may revoke by id: the revoke route decides that by its own rule.
 type ApproverGrantResp struct {
 	// The grant's id, which the revoke route takes.
 	GrantID string `json:"grant_id"`
@@ -99,11 +94,13 @@ type ApproverGrantResp struct {
 	Enrollment RecordEnrollmentResp `json:"enrollment"`
 	// The secrets it covers.
 	Names []string `json:"names"`
-	// The person who approved it; null for an automatic grant. It is who the grant belongs to,
-	// which is what the revoke rule reads (requests.Machine.RevokeByApprover's mayRevoke), and
-	// for a grant the model judge approved it is the record's own approver — the owner, or
-	// "anyone" for a shared secret — in whose stead the judge decided. Who decided it is
-	// DecidedBy, which for such a grant is the judge and not this person.
+	// The grant's recorded approver: a person's login, a group as "group:<address>", or "anyone";
+	// null for an automatic grant. For a grant the model judge approved it is the record's own
+	// approver — the owner, a group, or "anyone" for a shared secret — in whose stead the judge
+	// decided. The revoke rule reads it (requests.Machine.RevokeByApprover's mayRevoke), and so does
+	// the grant list, which lists a grant to the person or group members it names but never through
+	// "anyone". Who decided it is DecidedBy, which for a judged grant is the judge and not this
+	// approver.
 	Approver *string `json:"approver"`
 	// Who decided the request this grant rests on (requests.decided_by): the approving person's
 	// own login, or "judge:<model id>" where the model judge approved it. Null for an automatic
@@ -118,7 +115,8 @@ type ApproverGrantResp struct {
 
 // ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
-	// The live grants of the named person's sessions, and those the person approved, newest first.
+	// The named person's live grants, newest first: each one whose recorded approver is the person
+	// or a group that lists them, and each one of a session that acts for them now.
 	Grants []ApproverGrantResp `json:"grants"`
 }
 
@@ -136,11 +134,13 @@ type LauncherCredentialResp struct {
 	Service *string `json:"service"`
 	// What a token login proved: its ServiceAccount
 	// (system:serviceaccount:<namespace>:<name>), or a machine as the token exchange names it
-	// (exchange.MachineSubject); null for every login a person approved.
+	// (google.MachineSubject); null for every login a person approved.
 	Subject *string `json:"subject"`
 	// For a person's pod login, the person it acts for. A person's pod login is the token login
-	// of a Kubernetes ServiceAccount that BROKER_POD_OPERATORS maps to a person, and this is that
-	// person as the setting maps the account now. Only that person lists and revokes the login.
+	// of a pod that acts for a person: one whose Kubernetes ServiceAccount BROKER_POD_OPERATORS
+	// maps to a person, and this is that person as the setting maps the account now; or one of a
+	// role namespace of BROKER_PERSON_ROSTER_GROUPS, and this is the person its owner label named
+	// at its login. Only that person lists and revokes the login.
 	// Null for every other login, a service's and a person's own machine's among them.
 	Person *string `json:"person"`
 	// The login of the person who approved the login (anyone signed in may have approved a service's
@@ -156,6 +156,15 @@ type LauncherCredentialResp struct {
 	// True once expires_at has passed: the login enrolls nothing more, but sessions it enrolled
 	// still run (each renews with its own key), and revoking it ends them.
 	Expired bool `json:"expired"`
+	// The Dispatch scopes a Dispatch sign-in's person approved, none or more: a device login
+	// approved for Dispatch alone, which enrolls no session and reads no secret
+	// (oauthwire.ScopeDispatch). Written once when its credential is minted and never changed.
+	// Null for every other login.
+	DispatchScopes *[]string `json:"dispatch_scopes"`
+	// The reason the login's request object signed, so a person tells several logins of one host
+	// apart; "" when it signed none, and for every token login, which signs no request object. A
+	// broker from before this field sends none.
+	Reason string `json:"reason"`
 }
 
 // LauncherCredentialsResponse is GET /v1/launcher-credentials's and GET /v1/operator/machines's
@@ -183,6 +192,8 @@ type PersonSignInResp struct {
 	CreatedAt time.Time `json:"created_at"`
 	// When that box last traded a token under this sign-in.
 	LastUsedAt time.Time `json:"last_used_at"`
+	// Whether the person confirmed Dispatch's approve scope for this sign-in.
+	Approve bool `json:"approve"`
 }
 
 // PersonSignInsResponse is GET /v1/person-signins's answer.
@@ -254,7 +265,6 @@ type PersonSubjectRevokedResponse struct {
 	ApprovalSessions int `json:"approval_sessions"`
 }
 
-// The states PersonSubjectRevokedResponse.State answers.
 const (
 	PersonSubjectRevoked    = "revoked"
 	PersonSubjectSuperseded = "superseded"
@@ -287,7 +297,7 @@ type RecordEnrollmentResp struct {
 	// host:pid:start time, a container's id), or a pod's UID.
 	RuntimeID string `json:"runtime_id"`
 	// The person the session runs for. On a record it is as the enrollment row held it when the
-	// request was made: for a pod, the person that a person's pod login (enroll.PersonPodLogin)
+	// request was made: for a pod, the person that a person's pod login (enroll.Service.PersonPodLogin)
 	// carried when it enrolled the pod, and empty for any other pod. On a grant list (GET
 	// /v1/grants and GET /v1/operator/grants) it is the person the enrollment acts for now, as the
 	// broker decides it (requests' operatorOf): empty for a person's pod that BROKER_POD_OPERATORS
@@ -308,11 +318,14 @@ type RecordDecisionResp struct {
 	CredentialID *string `json:"credential_id"`
 }
 
+const KindPersonSignInApprove = "person_signin_approve"
+
 // RecordResponse is a credential-request record as POST /v1/machine-logins/lookup answers it.
 type RecordResponse struct {
-	// The record's id: the SHA-256 of its text.
+	// The record's id: the SHA-256 of its text, or a random id for a box-approve request.
 	RecordID string `json:"record_id"`
-	// "agent_secret" (a secret request) or "launcher_credential" (a machine login).
+	// "agent_secret" (a secret request), "launcher_credential" (a machine login or Dispatch
+	// sign-in), or "person_signin_approve" (a box-approve request).
 	Kind string `json:"kind"`
 	// "pending", or how it ended: "approved", "denied", "expired", "cancelled" or "revoked".
 	State string `json:"state"`
@@ -320,20 +333,32 @@ type RecordResponse struct {
 	// for a shared human-tier secret, and may deny a service's machine login (which only a broker
 	// before token logins opened, and which nobody approves any more), whatever person it names.
 	Approver string `json:"approver"`
-	// The session asking; null for a machine login.
+	// The Google account of the machine for a box-approve request; null for every other kind.
+	MachineAccount *string `json:"machine_account"`
+	// The box key's RFC 7638 thumbprint for a box-approve request; null for every other kind.
+	Thumbprint *string `json:"thumbprint"`
+	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
 	// was never set (LEGION-587).
 	Session RecordSessionResp `json:"session"`
-	// The secrets asked for, or the machine logging in.
+	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`
 	// The service a machine login is for, when it logs a service in rather than a person's
 	// machine; null otherwise.
 	Service *string `json:"service"`
+	// The Dispatch scopes a Dispatch sign-in asked for, none or more, which the person approves
+	// some or all of (oauthwire.ScopeDispatch): always the scopes asked, in every state, also once
+	// it is decided, expired or its device code is gone, since the broker stores them with the
+	// record. The scopes its person approved are its machine login's
+	// (LauncherCredentialResp.DispatchScopes). Null for a machine login, a secret request, and a
+	// box-approve request.
+	DispatchScopes *[]string `json:"dispatch_scopes"`
 	// The reason the session gave, verbatim.
 	Reason string `json:"reason"`
 	// How many seconds the grant or credential lasts once approved; null for a grant that lasts
-	// until its session ends. A machine login's credential always names one.
+	// until its session ends or when the decision creates no credential, as for a box-approve
+	// request. A machine login's credential always names one.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// The version of the secret policy it was decided under (the SHA-256 of every agent secret's
 	// name, owner, tier and ARN); for a machine login, the version current when it was asked.
@@ -343,7 +368,8 @@ type RecordResponse struct {
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
 	// How it was decided; null while nobody has decided it: while it is pending, and while it is
-	// expired before the expiry sweep records its expiry.
+	// expired before the expiry sweep records its expiry. A box-approve request has a decision
+	// only if it was approved or denied, never for expiry or revocation.
 	Decided *RecordDecisionResp `json:"decided"`
 }
 
@@ -370,3 +396,46 @@ type MachineLookupRequest struct {
 	// The XXXX-XXXX confirmation code the machine shows, as the approver typed it.
 	Code string `json:"code" required:"true"`
 }
+
+// AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
+// caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
+// operations its comment names and is refused beside any other. The broker decides the App, signs
+// its JSON Web Token and builds the request GitHub is sent, so the body names none of them: a
+// field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
+// among them, is refused.
+type AppOperationRequest struct {
+	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
+	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	Operation string `json:"operation" required:"true"`
+	// The page of installations to read, from 1 (listInstallations).
+	Page int `json:"page,omitempty"`
+	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	PerPage int `json:"per_page,omitempty"`
+	// The installation's id, from 1 (getInstallation).
+	InstallationID int64 `json:"installation_id,omitempty"`
+	// The login of the repository's owner (getRepositoryInstallation).
+	Owner string `json:"owner,omitempty"`
+	// The repository's name (getRepositoryInstallation).
+	Repo string `json:"repo,omitempty"`
+	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
+	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
+	Cursor string `json:"cursor,omitempty"`
+	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
+	DeliveryID int64 `json:"delivery_id,omitempty"`
+}
+
+const (
+	AppOperationGetApp                    = "getApp"
+	AppOperationListInstallations         = "listInstallations"
+	AppOperationGetInstallation           = "getInstallation"
+	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
+	AppOperationListHookDeliveries        = "listHookDeliveries"
+	AppOperationGetHookDelivery           = "getHookDelivery"
+	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
+)
+
+const HeaderUpstream = "Cipher-Upstream"
+
+const UpstreamGitHub = "github"
+
+const AppOperationAnswerLimit = 4 << 20

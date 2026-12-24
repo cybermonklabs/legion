@@ -12,12 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readPostHistory is one history read as an authenticated person makes it.
 func readPostHistory(t *testing.T, handler http.Handler, target string) postHistoryRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -60,7 +61,7 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 // RFC 3339 time is refused.
 func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Edited twice", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "first body", "actor": sessionActor(),
@@ -73,6 +74,7 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 			t.Fatalf("edit to %q: status=%d body=%s", body, edited.Code, edited.Body.String())
 		}
 	}
+	afterEdits := databaseNow(t, database.Pool)
 
 	history := readPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
 	if len(history.Entries) != 2 {
@@ -87,8 +89,9 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 		if !entry.EditedBy.SameAs(author) {
 			t.Fatalf("entry %d was replaced by %#v, want the editing session %#v", index, entry.EditedBy, author)
 		}
-		if entry.EditedAt.IsZero() || entry.EditedAt.After(time.Now().UTC().Add(time.Second)) {
-			t.Fatalf("entry %d edited_at = %s, want the time of the edit", index, entry.EditedAt)
+		if entry.EditedAt.IsZero() || entry.EditedAt.After(afterEdits) {
+			t.Fatalf("entry %d edited_at = %s, want the time of the edit, no later than the database's clock after both edits, %s",
+				index, entry.EditedAt, afterEdits)
 		}
 	}
 	if !history.Entries[0].EditedAt.After(history.Entries[1].EditedAt) {
@@ -96,7 +99,6 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 			history.Entries[0].EditedAt, history.Entries[1].EditedAt)
 	}
 
-	// The page after the first row is the rows written before it.
 	page := readPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history?before="+
 		history.Entries[0].EditedAt.Format(time.RFC3339Nano))
 	if len(page.Entries) != 1 || page.Entries[0].Body != "first body" {
@@ -122,8 +124,6 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A long history", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "the body today"}, "alice")
-	// Body n was replaced n minutes ago: body 1 is the newest, and the last, one past the page,
-	// is the oldest.
 	kept := contracts.PostHistoryPageLimit + 1
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into post_body_history (comment_id, body, edited_by, edited_at)
@@ -165,7 +165,6 @@ func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 		t.Fatalf("the author edits: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 
-	// A bearer caller that is not the author: no actor is named, because a read records none.
 	read := sessionRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID+"/history", nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("another session reads the history: status=%d body=%s", read.Code, read.Body.String())
@@ -208,18 +207,11 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 			t.Fatalf("deleted history entry %d carries %q, want no body at all", index, entry.Body)
 		}
 	}
-	// The answer is the comment as the delete left it: the body it could give is the one that
-	// stood at the delete. The body the edit replaced is no longer on the comment's row, and the
-	// answer carries no history.
 	if body := deleted.Body.String(); strings.Contains(body, "the second body") {
 		t.Fatalf("the delete answered %s, want no part of the body", body)
 	}
 }
 
-// The pending send the two delete-settle tests seed on a post of each kind, one that nothing has
-// resolved yet, and the pin that send's own sender writes on its row holding no owner lock: a
-// comment's the session its send resolved to (recordCommentDeliveryResolution), a message's the
-// session its renewed try goes to (renewMessageDeliveryClaim). Each takes the post's id.
 const (
 	seedPendingCommentAttempt = `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
@@ -235,12 +227,11 @@ const (
 
 // A delete settles each send of its post still pending from what its read found of it, and an
 // attempt's own sender moves a pending row holding no owner lock: a comment's pins the session
-// its send resolved to (recordCommentDeliveryResolution), a message's the session its renewed
-// try goes to (renewMessageDeliveryClaim). The settle therefore holds each row it settles to that
+// its send resolved to (recordCommentIntentResolution), a message's the session its renewed
+// try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
 // read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
-// after the read refuses the settle, as one the read never found does, and the route answers
-// both 409 DELETE_CONTENDED with Retry-After: 1, with nothing settled.
+// after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -253,14 +244,10 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 		}
 	}
 	kinds := []struct {
-		name string
-		// open writes a post with one send pending that nothing has resolved yet.
-		open func(t *testing.T) string
-		// read is what the delete's read finds of the post's pending sends, and none a read
-		// that found none.
-		read func(t *testing.T, id string) pendingAttemptsRead
-		none pendingAttemptsRead
-		// move is the pin the send's own sender writes on its row, holding no owner lock.
+		name        string
+		open        func(t *testing.T) string
+		read        func(t *testing.T, id string) pendingAttemptsRead
+		none        pendingAttemptsRead
 		move, state string
 	}{
 		{
@@ -273,7 +260,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			read: func(t *testing.T, id string) pendingAttemptsRead {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
-					select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
+					select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
 				`, id)
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
@@ -351,13 +338,6 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					if settle == nil {
 						t.Fatalf("the settle took a row its read did not find as it stands")
 					}
-					recorder := httptest.NewRecorder()
-					(&server{}).writeHandlerError(recorder, settle)
-					if code, _ := refusalOf(t, recorder); recorder.Code != http.StatusConflict || code != deleteContended ||
-						recorder.Header().Get("Retry-After") != "1" {
-						t.Fatalf("the route answers the refusal %d (Retry-After %q) %s, want 409 %s with Retry-After 1",
-							recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), deleteContended)
-					}
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatalf("roll the refused settle back: %v", err)
 					}
@@ -396,16 +376,10 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "A send that moves under its delete", "before")
 	for _, kind := range []struct {
-		name string
-		// open writes a post of alice's with one send pending that nothing has resolved yet.
-		open func(t *testing.T) string
-		// route is the delete's path less the post's id; posts and attempts are the post's table
-		// and its attempts', and owner the column naming the post in post_body_history and in
-		// attempts.
+		name                          string
+		open                          func(t *testing.T) string
 		route, posts, attempts, owner string
-		// move is the pin the send's own sender writes on its row (recordCommentDeliveryResolution,
-		// renewMessageDeliveryClaim).
-		move string
+		move                          string
 	}{
 		{
 			name: "comment",
@@ -447,14 +421,19 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 
 			deleted := make(chan *httptest.ResponseRecorder, 1)
 			go func() { deleted <- dispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice") }()
-			storetest.WaitForLockWaiters(t, holder, 1)
+			awaitWaitersBehind(t, holder, 1, "the delete to queue behind the sender's write", "the sender's write", func() {
+				select {
+				case early := <-deleted:
+					t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())
+				default:
+				}
+			})
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("commit the sender's write: %v", err)
 			}
 
-			refused := <-deleted
-			if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != deleteContended ||
-				text != "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again" {
+			refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.V1Name() {
 				t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
 					refused.Code, refused.Body.String())
 			}

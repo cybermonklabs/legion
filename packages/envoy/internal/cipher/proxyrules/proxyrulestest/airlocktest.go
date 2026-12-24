@@ -1,17 +1,3 @@
-// Package proxyrulestest is the airlock's stand-ins: the HTTPS services a call behind the airlock
-// reaches, the two minter endpoints the broker mints a type's value at, the Microsoft token
-// endpoint the azure kind exchanges at, and the AWS service that checks the signature the aws
-// kind signs a call again with. Each of them records every request it was sent, which is what a
-// row and a check script both read a result back from.
-//
-// It is an ordinary package rather than a _test.go file because cmd/dev-proxy-stands serves
-// these same stand-ins to the broker's local stack, as internal/cipher/store/storetest is an
-// ordinary package so every broker package can import it: one implementation of each stand-in
-// answers the Go tests and the check scripts, so a check that passes against a stand-in is a
-// check against the stand-in the tests pin.
-//
-// Nothing here takes a *testing.T: a constructor answers an error, since the command that serves
-// these stand-ins is no test and must report what it could not start rather than ending a test.
 package proxyrulestest
 
 import (
@@ -63,9 +49,6 @@ type Request struct {
 // endpoint of a host that also serves an API - leaves the rest alone.
 type Answer func(w http.ResponseWriter, r *http.Request, seen Request) bool
 
-// Authority is a certificate authority of a run's own: the key and certificate every stand-in
-// service's certificate is signed by, and the two PEM files a script points
-// BROKER_AIRLOCK_CA_KEY_FILE and BROKER_AIRLOCK_CA_CERT_FILE at.
 type Authority struct {
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
@@ -114,14 +97,10 @@ func NewAuthority(name string) (*Authority, error) {
 	}, nil
 }
 
-// Certificate is the authority's own certificate, the one a caller trusts it by.
 func (a *Authority) Certificate() *x509.Certificate { return a.cert }
 
-// CertificatePEM is that certificate as the PEM bytes a file holds.
 func (a *Authority) CertificatePEM() []byte { return a.certPEM }
 
-// Pool is a trust store holding this authority and nothing else, which is what a client of a
-// stand-in service verifies with.
 func (a *Authority) Pool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	pool.AddCert(a.cert)
@@ -165,8 +144,6 @@ func (a *Authority) Leaf(hosts []string) (*tls.Certificate, []byte, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	// An address goes in the IP SAN and a name in the DNS SAN: a verifier reads an address out
-	// of the one and a name out of the other, and never out of the other one.
 	for _, host := range hosts {
 		if ip := net.ParseIP(host); ip != nil {
 			template.IPAddresses = append(template.IPAddresses, ip)
@@ -182,8 +159,6 @@ func (a *Authority) Leaf(hosts []string) (*tls.Certificate, []byte, error) {
 	return certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
-// ServiceOptions is what a Service is built from. Everything left zero has the default its field
-// names.
 type ServiceOptions struct {
 	// Addr is the address the service binds, and "" is 127.0.0.1:0, a port the operating
 	// system picks. A stand-in is never bound wider than loopback: it holds a test key and
@@ -227,7 +202,6 @@ type Service struct {
 	answer Answer
 }
 
-// NewService starts one. The caller closes it.
 func NewService(o ServiceOptions) (*Service, error) {
 	s := &Service{authority: o.Authority, body: o.Body}
 	if s.body == "" {
@@ -262,9 +236,7 @@ func NewService(o ServiceOptions) (*Service, error) {
 		s.listener = tls.NewListener(listener, &tls.Config{
 			Certificates: []tls.Certificate{*certificate},
 			MinVersion:   tls.VersionTLS12,
-			// So a command may reach a stand-in over HTTP/2 as it reaches the service it
-			// stands in for, which is what the proxy's own upstream transport negotiates.
-			NextProtos: []string{"h2", "http/1.1"},
+			NextProtos:   []string{"h2", "http/1.1"},
 		})
 	}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 30 * time.Second}
@@ -272,7 +244,6 @@ func NewService(o ServiceOptions) (*Service, error) {
 	return s, nil
 }
 
-// serve records one request and answers it.
 func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -293,10 +264,8 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, s.body)
 }
 
-// Addr is the address the service is listening on, with the port the operating system gave it.
 func (s *Service) Addr() string { return s.listener.Addr().String() }
 
-// URL is that address as the URL a caller reaches it at.
 func (s *Service) URL() string {
 	if s.leafPEM == nil {
 		return "http://" + s.Addr()
@@ -304,11 +273,8 @@ func (s *Service) URL() string {
 	return "https://" + s.Addr()
 }
 
-// Authority is the authority that signed the service's certificate, nil for a plain one.
 func (s *Service) Authority() *Authority { return s.authority }
 
-// CertificatePEM is the service's own certificate, the file cmd/dev-proxy-stands writes beside
-// the authority's. It is nil for a plain service, which has none.
 func (s *Service) CertificatePEM() []byte { return s.leafPEM }
 
 // Requests is every request the service has been sent, in order, as a copy of its own: a caller
@@ -319,17 +285,12 @@ func (s *Service) Requests() []Request {
 	return append([]Request(nil), s.seen...)
 }
 
-// AnswerWith is what the service answers from here on, in place of its own body. A stand-in
-// installs its own Answer here, and a row whose point is what the service received - the
-// signature it verifies, the token it is given, the upgrade it answers - writes that answer
-// here.
 func (s *Service) AnswerWith(answer Answer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answer = answer
 }
 
-// Close stops the service.
 func (s *Service) Close() {
 	_ = s.server.Close()
 }

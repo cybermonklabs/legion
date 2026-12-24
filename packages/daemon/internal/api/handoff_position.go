@@ -3,43 +3,113 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
-// snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
-// task the issue runs (record.StoredPlan.Task; "" for an issue with no plan rows at its
-// generation, which walks today's line), its pass — that task's count of returns to an earlier
-// step, which an issue with no plan rows keeps on its implementer's row
-// (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
-// last — the handoff record the implementer last named for a file-backed phase
-// (record.PhaseRow.LastHandoff), the phase entry the completing role's current phase is on
-// (record.PhaseRow.Entry, 0 on a row no start has stamped) and whether the start that raised it
-// moved the issue back (record.PhaseRow.EntryMovedBack), its pull request record, nil while none
-// is recorded, and its production check, nil while none was ever opened.
 type completionPosition struct {
-	issue          *record.Issue
-	treeGeneration uint64
-	lingers        bool
-	task           string
-	pass           int
-	entry          int64
-	entryMovedBack bool
-	lastHandoff    string
-	pullRequest    *record.PullRequest
-	check          *record.ProductionCheck
+	issue           *record.Issue
+	phase           phase.Phase
+	ownPhase        phase.Phase
+	hold            *record.Hold
+	completion      phase.Phase
+	ran             bool
+	run             record.Run
+	taskID          record.TaskID
+	taskState       record.TaskState
+	treeGeneration  uint64
+	lingers         bool
+	task            string
+	noStep          bool
+	branch          string
+	base            string
+	workerRole      claim.Role
+	pass            int
+	at              record.TaskPlace
+	steps           []record.PlanStep
+	merges          bool
+	rows            []record.PhaseRow
+	pullRequest     *record.PullRequest
+	runs            []record.Run
+	entries         []record.Run
+	check           *record.ProductionCheck
+	newestOpenCheck *record.ProductionCheck
+	stepClaim       claim.Token
+	retro           *record.RunRetro
+	plan            *record.StoredPlan
+	refused         []workflowcore.RefusedStart
 }
 
-// handoffPosition reads key's position (completionPosition) for the completing role, whose phases
-// row names the entry it was last raised to; an issue the workflow does not record is a position
-// with no issue and no error. The pull request is its row alone (record.Store.PullRequestRow): the
-// route reads its head and its state and writes nothing of it.
-func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role) (completionPosition, error) {
+func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
+	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
+}
+
+func (p completionPosition) standsAt() phase.Phase {
+	return record.StandsAtOf(p.phase, p.hold)
+}
+
+func (p completionPosition) stepRole(role claim.Role) claim.Role {
+	if p.workerRole != "" {
+		return p.workerRole
+	}
+	return role
+}
+
+func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
+	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
+}
+
+func (p completionPosition) stands(role claim.Role, entry int64) bool {
+	place, ok := p.runPlace(role)
+	at := place.TaskPlace()
+	var superseding int64
+	for _, r := range p.refused {
+		if ok && r.Task == p.task && r.Place == at && r.Role == role {
+			superseding = max(superseding, r.Entry)
+		}
+	}
+	if p.task == "" || !p.ran || p.completion != p.phase || p.at.Kind != record.PlaceStep {
+		return !coreworkflow.Superseded(superseding, entry)
+	}
+	runs := ok && slices.ContainsFunc(p.issue.Running, func(step record.RunningStep) bool {
+		return step.Task == p.task && step.Role == role && step.At == at
+	})
+	run := p.run.Ref.Place()
+	task := coreworkflow.Task{ID: p.task, At: int64(p.at.Position)}
+	return coreworkflow.StepStands(coreworkflow.ReportPlace{Task: task, Place: int64(place.Place), RunsStep: runs,
+		Own: p.run.Role == role, RunTask: run.Task, RunPlace: int64(run.Place)}, superseding, entry)
+}
+
+func (p completionPosition) roleEntry(role claim.Role) record.Run {
+	if role == claim.RoleArchitect {
+		architect := record.ArchitectRow(p.rows)
+		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
+	}
+	place, placed := p.runPlace(role)
+	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
+}
+
+func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
+	return record.EntryWorker(project, p.issue.Key, p.issue.Generation, role, p.roleEntry(role), func() (record.PlanStep, bool) {
+		if place, placed := p.runPlace(role); placed {
+			return record.StepOfPlace(p.steps, place.TaskPlace())
+		}
+		return record.PlanStep{}, false
+	})
+}
+
+func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
+	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -55,36 +125,169 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
 			}
 		}
-		rows, err := s.records.Phases(ctx, tx, key)
+		var served *supervise.Claim
+		if claimSnapshot != nil && checkOpenedAt == nil {
+			if *claimSnapshot, err = store.ClaimTx(ctx, tx, completing); err != nil {
+				return err
+			}
+			served = claimSnapshot
+		}
+		pos, err := s.completionStanding(ctx, tx, issue, completing, served)
 		if err != nil {
 			return err
 		}
-		completing := record.PhaseRowOf(rows, role)
-		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
-		if err != nil {
+		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
+		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}
-		var task string
-		counts := record.ImplementerCounts(rows)
-		if stored != nil {
-			running, err := stored.Task()
+		if pos.plan != nil && !pos.noStep {
+			base, err := pos.plan.BaseOf(*issue, pos.task)
 			if err != nil {
 				return err
 			}
-			task, counts = running.Task, running.Counts
+			if base != issue.DefaultBranch {
+				pos.base = base
+			}
 		}
-		pr, err := s.records.PullRequestRow(ctx, tx, key)
-		if err != nil {
-			return err
+		if !pos.noStep {
+			switch {
+			case pos.run.Ref.Kind() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfRun(ctx, tx, pos.run.Ref)
+			case pos.taskID.String() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
+			default:
+				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
+			}
+			if err != nil {
+				return err
+			}
+			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
+				pos.pullRequest = nil
+			}
+			if pr := pos.pullRequest; pr != nil {
+				if _, open := record.OpenMergeForward(*pr); open {
+					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
+						return err
+					}
+				}
+			}
 		}
-		check, err := s.records.ProductionCheck(ctx, tx, key)
-		if err != nil {
-			return err
+		if owes && !pos.noStep && pos.task != "" {
+			if pos.refused, err = workflowcore.RefusedStarts(ctx, tx, s.records, *issue); err != nil {
+				return err
+			}
 		}
-		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass,
-			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
-			pullRequest: pr, check: check}
+		if checkOpenedAt != nil {
+			if pos.check, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt); err != nil {
+				return err
+			}
+		}
+		if checkOpenedAt != nil || issue.Phase == phase.Done {
+			if pos.newestOpenCheck, err = s.records.NewestOpenProductionCheck(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		role = pos.stepRole(role)
+		if pos.roleRow(role).StepTask != "" {
+			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
+				return err
+			}
+		}
+		position = pos
 		return nil
 	})
 	return position, err
+}
+
+func selectCompletion(position completionPosition, c *supervise.Claim, token claim.Token) (phase.Phase, uint64) {
+	var of phase.Phase
+	switch {
+	case position.noStep:
+	case position.ran:
+		of = position.completion
+	case c.Role == claim.RoleArchitect:
+		of = position.phase
+	}
+	return of, servedRetroRun(*c, token, position.retro)
+}
+
+func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {
+	key := issue.Key
+	rows, err := s.records.Phases(ctx, tx, key)
+	if err != nil {
+		return completionPosition{}, err
+	}
+	stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return completionPosition{}, err
+	}
+	run, ran, err := s.records.RunOfClaim(ctx, tx, key, issue.Generation, completing)
+	if err != nil {
+		return completionPosition{}, err
+	}
+	pos := standingOfRun(issue, rows, stored, run, ran)
+	ownPhase := pos.phase
+	if served != nil && ran {
+		entryRun, found, err := s.runOfServedEntry(ctx, tx, pos, *served, completing)
+		if err != nil {
+			return completionPosition{}, err
+		}
+		if found {
+			pos = standingOfRun(issue, rows, stored, entryRun, true)
+		}
+	}
+	pos.ownPhase = ownPhase
+	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
+		return completionPosition{}, err
+	}
+	return pos, nil
+}
+
+func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.StoredPlan, run record.Run, ran bool) completionPosition {
+	pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, branch: claim.IssueBranch(issue.Key), rows: rows, run: run,
+		workerRole: run.Role, plan: stored}
+	counts := record.ImplementerCounts(rows)
+	if stored != nil {
+		if task, ok := completingTask(stored, run, ran); !ok {
+			pos.noStep = true
+		} else {
+			merging, merges := stored.MergingTask()
+			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(issue.Key), task.Counts
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+		}
+	}
+	pos.pass = counts.Pass
+	if !pos.noStep {
+		pos.completion, pos.ran = run.Phase()
+	}
+	return pos
+}
+
+func (s *server) runOfServedEntry(ctx context.Context, tx pgx.Tx, pos completionPosition, c supervise.Claim, token claim.Token) (record.Run, bool, error) {
+	role := pos.stepRole(c.Role)
+	serving, entry, _ := pos.claimServes(c, role, 0)
+	if serving != pos.issue.Generation || entry <= 0 {
+		return record.Run{}, false, nil
+	}
+	run, found, err := s.records.RunOfEntry(ctx, tx, pos.issue.Key, pos.issue.Generation, token, role, entry)
+	if err != nil || !found || run.Ref.Place() == pos.run.Ref.Place() {
+		return record.Run{}, false, err
+	}
+	return run, true, nil
+}
+
+func (p completionPosition) runStep() int {
+	if run := p.run.Ref.Place(); run.Task == p.task && run.Kind == record.PlaceStep {
+		return run.Place
+	}
+	return 0
+}
+
+func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
+	id := run.Ref.Task().String()
+	if !ran {
+		id, _ = stored.MergingTask()
+	}
+	return stored.TaskOf(id)
 }

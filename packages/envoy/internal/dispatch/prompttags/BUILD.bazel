@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prompttags",
+    srcs = ["prompttags.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/prompttags",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "prompttags_test",
+    srcs = ["prompttags_test.go"],
+    embed = [":prompttags"],
+)

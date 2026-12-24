@@ -2,21 +2,36 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// applyFreshness applies one delivery_freshness payload to g, the settings row's freshness columns
-// as migration 0100's trigger writes them, reading nothing.
-func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
-	var row struct {
-		LastEventAt     *time.Time `json:"last_event_at"`
-		LastReconcileAt *time.Time `json:"last_reconcile_at"`
-		LastError       *string    `json:"last_error"`
+type deliveryFreshnessRow struct {
+	LastEventAt     *time.Time `json:"last_event_at"`
+	LastReconcileAt *time.Time `json:"last_reconcile_at"`
+	LastError       *string    `json:"last_error"`
+}
+
+const deliveryFreshnessErrorLength = 1000
+
+func freshnessError(lastError *string) *string {
+	if lastError == nil {
+		return nil
 	}
+	cut := text.HeadRunes(*lastError, deliveryFreshnessErrorLength)
+	if cut == *lastError {
+		return lastError
+	}
+	return &cut
+}
+
+func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
+	var row deliveryFreshnessRow
 	if err := json.Unmarshal([]byte(payload), &row); err != nil {
 		slog.Warn("dispatch: delivery live hub could not read a freshness notification", "error", err)
 		return
@@ -24,13 +39,42 @@ func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.hearFreshnessLocked(g, row, now)
+}
+
+func (h *deliveryHub) readFreshness(g *hubGeneration) {
+	h.mu.Lock()
+	heard := g.heard
+	h.mu.Unlock()
+	settings, err := delivery.GetSettings(g.readContext(), h.server.deps.Store.Pool)
+	if errors.Is(err, delivery.ErrNoSettings) {
+		return
+	}
+	if err != nil {
+		if g.ctx.Err() == nil {
+			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
+			time.AfterFunc(time.Second, func() { signal(g.wakeFreshness) })
+		}
+		return
+	}
+	now := h.clock.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if g.heard != heard {
+		return
+	}
+	h.hearFreshnessLocked(g, deliveryFreshnessRow{
+		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
+	}, now)
+}
+
+func (h *deliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
 	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
+	g.heard++
 	h.judgeLocked(g, now)
-	// The threshold moved with the reconcile time: the worker re-arms its timer.
 	signal(g.wakeWork)
 }
 
-// verdictLocked is g's freshness verdict as of now.
 func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	stale := []string{}
 	if last := g.fresh.lastReconcileAt; last != nil && now.Sub(*last) > deliveryStaleAfter {
@@ -39,9 +83,6 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
-// judgeLocked sends every open page a freshness frame when g's verdict changed since the last one,
-// and nothing otherwise; nothing at all before the first recompute set it. A subscription is sent
-// the last one after its first answer (answerLocked).
 func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	if !g.known {
 		return
@@ -58,7 +99,6 @@ func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	}
 }
 
-// freshnessFrameLocked is the freshness frame naming verdict, with the times as last heard.
 func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict) DeliveryLiveFreshness {
 	return DeliveryLiveFreshness{
 		Type: "freshness",

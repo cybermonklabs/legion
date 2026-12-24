@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// The nodes of TestStatementState beside TestCheckState's. T is checkStateTop, with its own check of
-// the code CT, and L1 is checkStateLeaf under it, with its check C1, checkStateCheck. L2 is a second
-// statement under T, with its check C2. P is a top statement that supports T, with its check CP: T
-// has a check of its own, since a statement that other statements support has one (R5). Some rows
-// give T a query of production as its only own check, and add Q, a top statement whose only check
-// reads production.
 var (
 	statementLeafTwo = Statement{ID: "a-late-session-gets-its-messages", Kind: KindBehavior, Parent: checkStateTop.ID,
 		Text: "A session that connects after a write gets the message of that write."}
@@ -48,7 +42,6 @@ var (
 		Claim:          "Each delivery of the last hour took less than one second.",
 		ProcedureText:  "The query reads the time of each delivery of the last hour.\nIt returns each delivery that took one second or more.",
 		FailingExample: "A copy of the delivery records with one delivery that took two seconds."}
-	// S supports L1, and S2 supports S: supporters under T, for R1.
 	statementLeafSupporter = Statement{ID: "the-log-keeps-each-stored-message", Kind: KindBehavior, Serves: []string{checkStateLeaf.ID},
 		Text: "The log keeps each stored message until the listener starts again."}
 	statementLeafSupporterCheck = Check{ID: "the-log-returns-each-stored-message", Serves: statementLeafSupporter.ID,
@@ -67,16 +60,10 @@ var (
 		FailingExample: "A disk that loses its last write when the listener starts."}
 )
 
-// The state of each statement at one subject (R10), and the end of a wait on a statement (R29).
-// The base is TestCheckState's at c1, subject the head c1 of branch b, with CT, L2, P and their
-// checks added: each check passed at c1 and failed on a fault that author-b planted in the test of
-// author-a, so every statement is met. Each row changes the base and names the whole state of each
-// statement it is about, and WaitEnds of each statement in waits.
 func TestStatementState(t *testing.T) {
 	t.Parallel()
 	T, L1, L2, P, Q := checkStateTop.ID, checkStateLeaf.ID, statementLeafTwo.ID, statementSupporter.ID, statementFast.ID
 	C1, C2, CP, CT := checkStateCheck.ID, statementLeafTwoCheck.ID, statementSupporterCheck.ID, statementTopCheck.ID
-	// held is the state of a statement whose files hold its approved version 1, which is current.
 	held := func(id, state, reason, detail, own string) StatementState {
 		return StatementState{ID: id, State: state, Reason: reason, Detail: detail, Own: own, HeldVersion: 1}
 	}
@@ -84,8 +71,6 @@ func TestStatementState(t *testing.T) {
 	missing := func(id string) StatementState {
 		return StatementState{ID: id, State: "not_built", Reason: "not_built", Detail: id, Own: "not_built"}
 	}
-	// mainWithL1False is row v-work 8's change: T's own check CT passes at c1, C1 fails, and the
-	// subject is the head c1 of main.
 	mainWithL1False := func(s *checkCase) {
 		s.runOutcome(C1, OutcomeFail)
 		s.Subject.Branch = "main"
@@ -165,9 +150,6 @@ func TestStatementState(t *testing.T) {
 			s.remove(CT)
 			s.Subject.Branch = "main"
 		}, want: []StatementState{met(T)}, waits: map[string]bool{T: true, "a-statement-the-spec-never-held": false}},
-		// R29 with R10: "Only the checks that read the subject count." At the head of main, an own
-		// check of production decides nothing, so it holds no wait: the wait reads the own checks that
-		// read main, and here there is none.
 		{name: "R29: T's only own check reads production; subject the head of main, where the wait ends", change: func(s *checkCase) {
 			s.remove(CT)
 			s.addNodes(statementTopProduction)
@@ -190,11 +172,6 @@ func TestStatementState(t *testing.T) {
 			want: []StatementState{held(P, "unknown", "check_unknown", CP, "unknown"), held(T, "unknown", "supporter_unknown", P, "met")}},
 		{name: "P is not built", change: func(s *checkCase) { s.drop(P, CP) },
 			want: []StatementState{missing(P), held(T, "unknown", "supporter_not_built", P, "met")}},
-		// R1: "A statement is true when the statements under it, the statements that support it, and
-		// its own checks are true." v-state: "a failing check of a statement that supports this one
-		// (not met)", and a failing result reads not met for "its statement and each statement above
-		// it". So T follows the state of L1, which follows the state of its supporter S, at each
-		// level. S supports L1 and S2 supports S.
 		{name: "R1: S's check is false, so L1, which S supports, is not met, and so is T above it", change: func(s *checkCase) {
 			s.addCheck(statementLeafSupporterCheck, statementLeafSupporter)
 			s.runOutcome(statementLeafSupporterCheck.ID, OutcomeFail)
@@ -220,9 +197,6 @@ func TestStatementState(t *testing.T) {
 			held(L1, "unknown", "supporter_unknown", statementLeafSupporter.ID, "met"),
 			held(T, "unknown", "supporter_unknown", statementLeafSupporter.ID, "met"), met(L2),
 		}},
-		// R10: "Not built: the files at that commit do not hold the approved text of the statement, or
-		// of a statement under it." A supporter is neither, so a supporter that is not built makes L1
-		// unknown, as it makes T unknown in the row above, and T above L1 unknown too.
 		{name: "R1 with R10: S is not built, so L1 is unknown through S, and so is T above it", change: func(s *checkCase) {
 			s.addCheck(statementLeafSupporterCheck, statementLeafSupporter)
 			s.drop(statementLeafSupporter.ID, statementLeafSupporterCheck.ID)
@@ -231,12 +205,6 @@ func TestStatementState(t *testing.T) {
 			held(L1, "unknown", "supporter_not_built", statementLeafSupporter.ID, "met"),
 			held(T, "unknown", "supporter_not_built", statementLeafSupporter.ID, "met"),
 		}},
-		// The entry refuses a loop of parent and support relations in the approved spec (R5), so each
-		// loop below is in the files alone: one statement of it holds there a text that the approved
-		// spec does not, and reads not built. Validate refuses the loop, and the loop refuses each of
-		// its statements in the files. T's approved text serves Q, and Q's text in the files serves T:
-		// T is refused, and its own check is false, so T reads not met, since a refusal never hides a
-		// failure.
 		{name: "a loop of supporters in the files: Q is not built, and T, refused, reads not met by its own check", change: func(s *checkCase) {
 			s.addNodes(statementFast, statementFastCheck)
 			top := checkStateTop
@@ -247,8 +215,6 @@ func TestStatementState(t *testing.T) {
 			s.swap(fast)
 			s.runOutcome(CT, OutcomeFail)
 		}, want: []StatementState{missing(Q), held(T, "not_met", "check_false", CT, "not_met")}},
-		// Each statement of a loop that the tree rules refuse is refused, whichever id the loop rule
-		// names first, so a wait on each holds (R29), and no answer depends on the order of the ids.
 		{name: "a loop of T and L1 under it in the files (T serves L1, which the approved spec puts at the top): Validate names L1, and T reads refused; subject the head of main", change: func(s *checkCase) {
 			top := checkStateTop
 			top.Serves = []string{L1}
@@ -267,11 +233,6 @@ func TestStatementState(t *testing.T) {
 			s.Subject.Branch = "main"
 		}, want: []StatementState{missing(T), held(P, "unknown", "refused", "loop", "unknown")},
 			waits: map[string]bool{T: false, P: false}},
-		// R6: "Each leaf statement has one or more checks." R7: "silence is not a pass." A leaf that
-		// the approved spec gives no check reads unknown when the files hold its text, and so does
-		// each statement above it that it would otherwise leave met. Its own state for a wait is
-		// unknown too (R10: "Met means that its checks pass"), and the pilot calls the derivation
-		// with no reader that would refuse the files first.
 		{name: "R6: L2, a leaf with no check, reads unknown, and so does T above it", change: func(s *checkCase) { s.remove(C2) },
 			want: []StatementState{held(L2, "unknown", "no_check", L2, "unknown"), held(T, "unknown", "no_check", L2, "met"), met(L1)}},
 		{name: "R6: P, a supporter with no check, reads unknown, and T reads its supporter unknown", change: func(s *checkCase) { s.remove(CP) },
@@ -289,12 +250,6 @@ func TestStatementState(t *testing.T) {
 			s.remove(C2)
 			s.drop(L2)
 		}, want: []StatementState{missing(L2), held(T, "not_built", "not_built", L2, "met")}},
-		// R5: "A statement that other statements support still has checks of its own." Validate
-		// pairs this rule with R6's (supported-without-check beside leaf-without-check), and so does
-		// the derivation: T, which P supports, with statements under it and no own check, reads
-		// unknown, no_check, as a leaf with no check does, and so does each statement above it; its
-		// own state is unknown, so a wait on it holds. The same T with no supporter is a tree that the
-		// rules take, and a wait on it ends (the row of T with no own check and no supporter above).
 		{name: "R5: T, which P supports, has statements under it and no own check; subject the head of main, where a wait on T holds", change: func(s *checkCase) {
 			s.remove(CT)
 			s.Subject.Branch = "main"
@@ -307,12 +262,6 @@ func TestStatementState(t *testing.T) {
 			s.addNodes(statementFast, statementFastCheck)
 			s.remove(CT)
 		}, want: []StatementState{held(Q, "unknown", "no_check", T, "met"), held(T, "unknown", "no_check", T, "unknown"), met(L1)}},
-		// The derivation gives no clean state for a tree that the rules refuse. A statement that
-		// Validate refuses reads unknown, refused, with the rule as the detail, and each statement
-		// above it reads unknown, statement_refused, with the detail that names it; its own state is
-		// unknown, so a wait on it holds. A problem that names no check and no statement refuses each
-		// check and statement of the tree: a file is no relation of The Spec, so the split of the tree
-		// into files changes no state.
 		{name: "L1, whose text has no letter and no digit, reads refused, and T above it reads unknown; subject the head of main", change: func(s *checkCase) {
 			bare := checkStateLeaf
 			bare.Text = "-"
@@ -321,17 +270,17 @@ func TestStatementState(t *testing.T) {
 		}, want: []StatementState{held(L1, "unknown", "refused", "no-text", "unknown"), held(T, "unknown", "statement_refused", L1, "met"), met(L2), met(P)},
 			waits: map[string]bool{L1: false, T: true}},
 		{name: "a problem of a term in the file of the statements refuses each of them", change: func(s *checkCase) {
-			s.files["spec.md"] = append(s.files["spec.md"], Term{ID: "message", Name: "message", Definition: "-"})
+			s.files["spec.yaml"] = append(s.files["spec.yaml"], Term{ID: "message", Name: "message", Definition: "-"})
 		}, want: []StatementState{held(T, "unknown", "refused", "bad-term", "unknown"), held(L1, "unknown", "refused", "bad-term", "unknown"),
 			held(L2, "unknown", "refused", "bad-term", "unknown"), held(P, "unknown", "refused", "bad-term", "unknown")}},
 		{name: "a problem of a component in a file of its own refuses each statement of the tree", change: func(s *checkCase) {
-			s.files["components.md"] = []specNode{Component{ID: "listener", Name: "the listener", Purpose: "-"}}
+			s.files["components.yaml"] = []Node{Component{ID: "listener", Name: "the listener", Purpose: "-"}}
 		}, want: []StatementState{held(T, "unknown", "refused", "bad-component", "unknown"), held(L1, "unknown", "refused", "bad-component", "unknown"),
 			held(L2, "unknown", "refused", "bad-component", "unknown"), held(P, "unknown", "refused", "bad-component", "unknown")}},
 		{name: "a problem of a term refuses P and its check in a file of their own too", change: func(s *checkCase) {
 			s.drop(P, CP)
-			s.files["p.md"] = []specNode{statementSupporter, statementSupporterCheck}
-			s.files["spec.md"] = append(s.files["spec.md"], Term{ID: "message", Name: "message", Definition: "-"})
+			s.files["p.yaml"] = []Node{statementSupporter, statementSupporterCheck}
+			s.files["spec.yaml"] = append(s.files["spec.yaml"], Term{ID: "message", Name: "message", Definition: "-"})
 		}, want: []StatementState{held(T, "unknown", "refused", "bad-term", "unknown"), held(P, "unknown", "refused", "bad-term", "unknown")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -357,18 +306,13 @@ func TestStatementState(t *testing.T) {
 	}
 }
 
-// R6: "Each leaf statement has one or more checks." R5: "A statement that other statements support
-// still has checks of its own." The rules of the tree and the derivation ask for a check of one set
-// of statements: Validate refuses a statement with leaf-without-check or supported-without-check
-// exactly when Derive reads it unknown, no_check, with itself as the detail. Each row is the base of
-// TestStatementState with checks taken out.
 func TestTheTreeAndTheDerivationAskForACheckOfOneSetOfStatements(t *testing.T) {
 	t.Parallel()
 	T, L1, L2, P := checkStateTop.ID, checkStateLeaf.ID, statementLeafTwo.ID, statementSupporter.ID
 	for _, row := range []struct {
 		name   string
 		change func(s *checkCase)
-		want   []string // the statements of which the two ask a check, sorted
+		want   []string
 	}{
 		{"the base", func(*checkCase) {}, nil},
 		{"leaves with no check", func(s *checkCase) { s.remove(checkStateCheck.ID, statementLeafTwoCheck.ID) }, []string{L2, L1}},
@@ -408,12 +352,6 @@ func TestTheTreeAndTheDerivationAskForACheckOfOneSetOfStatements(t *testing.T) {
 	}
 }
 
-// The derivation gives no clean state for a tree that the rules refuse. For each problem that
-// Validate finds in the files, Derive reads no check that the problem names as true, and no
-// statement that it names, or that is above a check or a statement that it names, as met; a
-// problem that names no check and no statement does so for each check and statement of the tree,
-// whatever file holds it. The rule is read from the problems, so a rule that
-// Validate gains is under the test too. Each row is the base of TestStatementState with one fault.
 func TestNoTreeThatTheRulesRefuseReadsTrueOrMet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -439,17 +377,16 @@ func TestNoTreeThatTheRulesRefuseReadsTrueOrMet(t *testing.T) {
 		{"a leaf with no check", func(s *checkCase) { s.remove(statementLeafTwoCheck.ID) }},
 		{"a supported statement with no check of its own", func(s *checkCase) { s.remove(statementTopCheck.ID) }},
 		{"a term with no definition in the file of the statements", func(s *checkCase) {
-			s.files["spec.md"] = append(s.files["spec.md"], Term{ID: "message", Name: "message", Definition: "-"})
+			s.files["spec.yaml"] = append(s.files["spec.yaml"], Term{ID: "message", Name: "message", Definition: "-"})
 		}},
 		{"a term with no definition in another file than a statement and its check", func(s *checkCase) {
 			s.drop(statementSupporter.ID, statementSupporterCheck.ID)
-			s.files["p.md"] = []specNode{statementSupporter, statementSupporterCheck}
-			s.files["spec.md"] = append(s.files["spec.md"], Term{ID: "message", Name: "message", Definition: "-"})
+			s.files["p.yaml"] = []Node{statementSupporter, statementSupporterCheck}
+			s.files["spec.yaml"] = append(s.files["spec.yaml"], Term{ID: "message", Name: "message", Definition: "-"})
 		}},
 		{"a component with no purpose in a file of its own", func(s *checkCase) {
-			s.files["components.md"] = []specNode{Component{ID: "listener", Name: "the listener", Purpose: "-"}}
+			s.files["components.yaml"] = []Node{Component{ID: "listener", Name: "the listener", Purpose: "-"}}
 		}},
-		// The entry refuses a loop of the approved spec (R5), so each loop is in the files alone.
 		{"a loop of a statement and the statement under it in the files", func(s *checkCase) {
 			loop := checkStateTop
 			loop.Serves = []string{checkStateLeaf.ID}
@@ -466,9 +403,9 @@ func TestNoTreeThatTheRulesRefuseReadsTrueOrMet(t *testing.T) {
 			s := newStatementCase(t)
 			row.change(s)
 			files := s.parse()
-			problems := Validate(files, Options{})
+			problems := append(schemaProblems(files), Validate(files, Options{})...)
 			if len(problems) == 0 {
-				t.Fatal("Validate finds no problem, so the row tests nothing")
+				t.Fatal("the schema and Validate find no problem, so the row tests nothing")
 			}
 			state := derive(t, s.input())
 			for _, p := range problems {
@@ -495,10 +432,6 @@ func TestNoTreeThatTheRulesRefuseReadsTrueOrMet(t *testing.T) {
 	}
 }
 
-// namedBy is each check and statement of files that the problem p names: the node it names, and,
-// for a check, the statement it serves; for a loop, each statement of the cycle that its detail
-// writes ("loop: a -[parent]-> b -[serves]-> a"); for a problem that names no check and no
-// statement, each check and statement of files, whatever file holds it.
 func namedBy(files Tree, p Problem) []string {
 	var named []string
 	switch c, held := files.CheckByID(p.Node); {
@@ -524,7 +457,6 @@ func namedBy(files Tree, p Problem) []string {
 	return named
 }
 
-// withParents is ids and each statement of files above one of them.
 func withParents(files Tree, ids []string) []string {
 	named := slices.Clone(ids)
 	for i := 0; i < len(named); i++ {
@@ -535,9 +467,6 @@ func withParents(files Tree, ids []string) []string {
 	return named
 }
 
-// Derive gives the subject, the state of each check that deriveChecks judges, and the state of each
-// current approved statement in preorder: top statements by id, then the statements under each
-// one by id, depth first.
 func TestDeriveListsEachStatementInPreorder(t *testing.T) {
 	t.Parallel()
 	s := newStatementCase(t)
@@ -556,7 +485,6 @@ func TestDeriveListsEachStatementInPreorder(t *testing.T) {
 	}
 }
 
-// statementIDs is the id of each statement state, in order.
 func statementIDs(s State) []string {
 	var ids []string
 	for _, st := range s.Statements {
@@ -565,8 +493,6 @@ func statementIDs(s State) []string {
 	return ids
 }
 
-// newStatementCase is the base of TestStatementState: TestCheckState's base with CT, L2, P and
-// their checks, each with a pass at c1 and a caught failing example, and the tie of C.
 func newStatementCase(t *testing.T) *checkCase {
 	t.Helper()
 	s := newCheckCase(t)
@@ -579,18 +505,15 @@ func newStatementCase(t *testing.T) *checkCase {
 	return s
 }
 
-// addNodes approves each node with the base's nodes and writes it at the end of spec.md.
-func (s *checkCase) addNodes(nodes ...specNode) {
+func (s *checkCase) addNodes(nodes ...Node) {
 	s.t.Helper()
 	for _, n := range nodes {
 		s.approve(checkStateApproved, n)
-		s.files["spec.md"] = append(slices.Clone(s.files["spec.md"]), n)
+		s.files["spec.yaml"] = append(slices.Clone(s.files["spec.yaml"]), n)
 	}
 }
 
-// addCheck adds the program check c, after the nodes before it, with the tie of C, a pass of its
-// job at c1 and a failing example planted on c1 on which its test failed.
-func (s *checkCase) addCheck(c Check, before ...specNode) {
+func (s *checkCase) addCheck(c Check, before ...Node) {
 	s.t.Helper()
 	s.addNodes(append(before, c)...)
 	s.tieLikeC(c.ID)
@@ -601,7 +524,6 @@ func (s *checkCase) addCheck(c Check, before ...specNode) {
 	s.Results = append(s.Results, run, plantedOn(fault, "c1"))
 }
 
-// runOutcome sets the outcome of each run of the check id.
 func (s *checkCase) runOutcome(id string, outcome Outcome) {
 	for i := range s.Results {
 		if s.Results[i].Check == id && s.Results[i].Kind == ResultRun {
@@ -610,15 +532,12 @@ func (s *checkCase) runOutcome(id string, outcome Outcome) {
 	}
 }
 
-// drop takes the nodes with the ids out of the files; the approved spec keeps them.
 func (s *checkCase) drop(ids ...string) {
 	for name, nodes := range s.files {
-		s.files[name] = slices.DeleteFunc(slices.Clone(nodes), func(n specNode) bool { return slices.Contains(ids, specNodeID(n)) })
+		s.files[name] = slices.DeleteFunc(slices.Clone(nodes), func(n Node) bool { return slices.Contains(ids, n.NodeID()) })
 	}
 }
 
-// remove takes the nodes with the ids out of the files and out of the approved spec. A result of a
-// check that it takes out keeps the digest of the text that ran, as a stored result does.
 func (s *checkCase) remove(ids ...string) {
 	s.t.Helper()
 	s.drop(ids...)
@@ -636,15 +555,12 @@ func (s *checkCase) remove(ids ...string) {
 	}
 }
 
-// partlyChecked marks the statement id as partly checked in the approved spec.
 func (s *checkCase) partlyChecked(id string) {
 	node := s.Approved.Nodes[id]
 	node.PartlyChecked = true
 	s.Approved.Nodes[id] = node
 }
 
-// productionPassed is a pass of the production check c under deploy and a failing example on
-// which it failed.
 func productionPassed(c Check, deploy string) []Result {
 	fault := Result{Check: c.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, At: checkStateRun.Add(5 * time.Minute)}
 	return []Result{productionRun(c, deploy, OutcomePass, checkStateRun), fault}

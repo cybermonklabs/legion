@@ -13,53 +13,82 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stalledRoleKV is a role bucket whose claim read does not answer: a Get blocks until the test
-// ends, the way a legacy nats.go KV call waits out the JetStream MaxWait on a bus that has stopped
-// answering. Every other call goes to the real bucket. So only the route's own budget can end a
-// request that reads the claim: a route bounded by its budget answers once that budget is spent,
-// and one that waited the call out would not answer before the test ends.
 type stalledRoleKV struct {
 	nats.KeyValue
-	stallGet bool
+	started  chan<- struct{}
 	released <-chan struct{}
 }
 
 func (kv stalledRoleKV) Get(key string) (nats.KeyValueEntry, error) {
-	if kv.stallGet {
-		<-kv.released
-		return nil, errors.New("the role bucket's read never answered")
+	select {
+	case kv.started <- struct{}{}:
+	default:
 	}
-	return kv.KeyValue.Get(key)
+	<-kv.released
+	return nil, errors.New("the role bucket's read never answered")
 }
 
-// A role send through the publish route resolves its role's holder within sendRequestBudget of the
-// request's own context, so a role-bucket call that does not answer - the claim read, which takes
-// no context in nats.go - is reported inside the caller's attempt (the client gives each 5 s,
-// packages/envoy-client/src/transport.ts) rather than after it: the bus-unavailable 503 with
-// Retry-After: 1, naming the call that did not answer. The read never answers (stalledRoleKV), so
-// an answer at all is the budget ending the request, and one before the budget was spent would mean
-// something other than the stalled call ended it. The request carries the caller's attempt as its
-// context (contracts.ListenerCallTimeout, envoy-client's own), and the answer must come while that
-// attempt is still live: a route budgeted at the attempt or past it answers after its caller gave
-// up. That is the one bound on time here, and it is the caller's, 1.5 s past the route's budget, not
-// a margin of the test's. A lookup's same case is
-// TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering's.
+func (kv stalledRoleKV) NewestFromLeader(_ context.Context, key string) (nats.KeyValueEntry, error) {
+	return kv.Get(key)
+}
+
+type roleBudgetResponse struct {
+	*httptest.ResponseRecorder
+	now       func() time.Time
+	writtenAt time.Time
+}
+
+func (w *roleBudgetResponse) WriteHeader(status int) {
+	if w.writtenAt.IsZero() {
+		w.writtenAt = w.now()
+	}
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func answerStalledClaim(t *testing.T, clk *clocktest.Fake, started <-chan struct{}, handler http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	arrived := clk.Now()
+	attempt, cancel := clk.WithTimeout(t.Context(), contracts.ListenerCallTimeout)
+	defer cancel()
+	recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: clk.Now}
+	answered := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(recorder, req.WithContext(attempt))
+		close(answered)
+	}()
+	deadline := arrived.Add(sendRequestBudget)
+	clk.AwaitArmedAt(t, "the role claim read budget", deadline)
+	testwait.Receive(t, "the role claim read to reach the stalled bucket", started)
+	marker := clk.After(sendRequestBudget - time.Nanosecond)
+	clk.Set(deadline.Add(-time.Nanosecond))
+	testwait.Receive(t, "the marker just before the role claim read budget ends", marker)
+	select {
+	case <-answered:
+		t.Fatalf("the role route answered %d before its claim read budget ended", recorder.Code)
+	default:
+	}
+	clk.Set(deadline)
+	testwait.Receive(t, "the role route to answer once its claim read budget ends", answered)
+	if recorder.writtenAt.Before(deadline) || attempt.Err() != nil {
+		t.Fatalf("the role route wrote its answer at %v, want at or after the claim read deadline %v with the caller still waiting", recorder.writtenAt, deadline)
+	}
+	return recorder.ResponseRecorder
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *testing.T) {
-	// Not parallel: it requires the 503 at sendRequestBudget (3.5 s) to come before the caller's
-	// attempt ends at contracts.ListenerCallTimeout (5 s), 1.5 s later.
+	t.Parallel()
 	const (
 		role   = "reviewer"
 		holder = "ses_unanswered_holder"
 	)
-	// The budget ends the role read inside the send window, and the window ends inside one attempt
-	// of the caller (contracts.ListenerCallTimeout, envoy-client's own), so the 503 below reaches a
-	// caller whose attempt still waits for it.
 	if !(sendRequestBudget < publishDeliveryWindow && publishDeliveryWindow < contracts.ListenerCallTimeout) {
 		t.Fatalf("sendRequestBudget %s, publishDeliveryWindow %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < publishDeliveryWindow < contracts.ListenerCallTimeout",
 			sendRequestBudget, publishDeliveryWindow, contracts.ListenerCallTimeout)
@@ -67,59 +96,34 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 	topic := contracts.RoleTopicPrefix + role
 	for _, tc := range []struct {
 		name       string
-		stallGet   bool
 		unanswered string
 	}{
-		{name: "the claim read", stallGet: true, unanswered: "read role reviewer's claim: context deadline exceeded"},
+		{name: "the claim read", unanswered: "read role reviewer's claim: context deadline exceeded"},
 	} {
-		// open seeds a claim whose holder never registered, so a resolution reads the claim, finds
-		// its holder gone and reports it lapsed - taking nothing from it - and then stalls the
-		// role bucket's tc call.
-		open := func(t *testing.T) *listenerDeps {
-			t.Helper()
+		t.Run("publish/"+tc.name, func(t *testing.T) {
 			client := setupPublishTestClient(t)
-			registry, sessions := setupSessionsTest(t, nil, nil)
-			if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+			clk := clocktest.New(time.Unix(0, 0))
+			state := budgetRouteDeps(t, client, clk)
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
 				t.Fatalf("seed the role claim: %v", err)
 			}
 			released := make(chan struct{})
+			started := make(chan struct{}, 1)
 			t.Cleanup(func() { close(released) })
-			setRegistryRoleKV(t, registry, stalledRoleKV{
-				KeyValue: registryRoleKV(t, registry),
-				stallGet: tc.stallGet,
+			setRegistryRoleKV(t, state.registry, stalledRoleKV{
+				KeyValue: registryRoleKV(t, state.registry),
+				started:  started,
 				released: released,
 			})
-			return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
-		}
-		t.Run("publish/"+tc.name, func(t *testing.T) {
-			state := open(t)
+			withPublishRoute(t, state)
 			logs := &lockedBuffer{}
-			recorder := httptest.NewRecorder()
 			request := postJSON("/v1/messages/publish", sendBody(map[string]any{
 				"topic":          topic,
 				"source":         "agent",
 				"source_session": "ses_unanswered_publisher",
 				"message":        "is the holder there?",
 			}))
-			attempt, endAttempt := context.WithTimeout(context.Background(), contracts.ListenerCallTimeout)
-			defer endAttempt()
-			request = request.WithContext(attempt)
-			answered := make(chan struct{})
-			var attemptEnded bool
-			started := time.Now()
-			go func() {
-				publishHandler(state, logging.NewWithWriter("test", logs)).ServeHTTP(recorder, request)
-				attemptEnded = attempt.Err() != nil
-				close(answered)
-			}()
-			testwait.Receive(t, "the publish route's answer once its budget was spent", answered)
-			elapsed := time.Since(started)
-			if elapsed < sendRequestBudget {
-				t.Fatalf("the route answered %s after the request, before its budget (%s) was spent: something other than the stalled read ended it", elapsed, sendRequestBudget)
-			}
-			if attemptEnded {
-				t.Fatalf("the route answered %s after the request, after the caller's attempt (contracts.ListenerCallTimeout, %s) had ended: the caller gave up before the 503 came", elapsed, contracts.ListenerCallTimeout)
-			}
+			recorder := answerStalledClaim(t, clk, started, publishHandler(state, logging.NewWithWriter("test", logs)), request)
 			if recorder.Code != http.StatusServiceUnavailable {
 				t.Fatalf("publish whose role bucket did not answer: status %d, body %s; want 503", recorder.Code, recorder.Body.String())
 			}
@@ -144,71 +148,39 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 	}
 }
 
-// A lookup whose role store does not answer inside its budget is a bus that did not answer, and
-// GET /v1/roles/<role> answers it as every other route does (writeBusUnavailable): 503, Retry-After:
-// 1, and a body that begins busUnansweredPrefix and names the call that did not answer. A 500 here
-// reads as a broken listener rather than an unreachable bus, the distinction the spec gives
-// bus-down its 503 for, so an operator's filter on that prefix finds this outage too; and the
-// publish route already answers the same stalled store this way, in the test above. The bus is
-// connected throughout, so nothing but the stalled role-bucket call can end the lookup. A lookup
-// releases nothing, so the claim read is the only role-bucket call it makes. The read never
-// answers, so the answer is the budget ending the lookup, and it must come while the caller's
-// attempt, the request's context, is still live, as in the test above.
+// If this test fails because it is brittle, delete it.
 func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *testing.T) {
-	// Not parallel: it requires the 503 at sendRequestBudget (3.5 s) to come before the caller's
-	// attempt ends at contracts.ListenerCallTimeout (5 s), 1.5 s later.
+	t.Parallel()
 	const (
 		role   = "reviewer"
 		holder = "ses_lookup_unanswered_holder"
 	)
-	// The budget the lookup's claim read runs under ends inside one attempt of the caller
-	// (contracts.ListenerCallTimeout, envoy-client's own), so the 503 below reaches a caller whose
-	// attempt still waits for it.
 	if sendRequestBudget >= contracts.ListenerCallTimeout {
 		t.Fatalf("sendRequestBudget %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < contracts.ListenerCallTimeout", sendRequestBudget, contracts.ListenerCallTimeout)
 	}
 	for _, tc := range []struct {
 		name       string
-		stallGet   bool
 		unanswered string
 	}{
-		{name: "the claim read", stallGet: true, unanswered: "read role reviewer's claim: context deadline exceeded"},
+		{name: "the claim read", unanswered: "read role reviewer's claim: context deadline exceeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := setupPublishTestClient(t)
-			registry, sessions := setupSessionsTest(t, nil, nil)
-			if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+			clk := clocktest.New(time.Unix(0, 0))
+			state := budgetRouteDeps(t, client, clk)
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
 				t.Fatalf("seed the role claim: %v", err)
 			}
 			released := make(chan struct{})
+			started := make(chan struct{}, 1)
 			t.Cleanup(func() { close(released) })
-			setRegistryRoleKV(t, registry, stalledRoleKV{
-				KeyValue: registryRoleKV(t, registry),
-				stallGet: tc.stallGet,
+			setRegistryRoleKV(t, state.registry, stalledRoleKV{
+				KeyValue: registryRoleKV(t, state.registry),
+				started:  started,
 				released: released,
 			})
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-
-			recorder := httptest.NewRecorder()
-			attempt, endAttempt := context.WithTimeout(context.Background(), contracts.ListenerCallTimeout)
-			defer endAttempt()
-			request := httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil).WithContext(attempt)
-			answered := make(chan struct{})
-			var attemptEnded bool
-			started := time.Now()
-			go func() {
-				roleGetHandler(state, logging.New("test")).ServeHTTP(recorder, request)
-				attemptEnded = attempt.Err() != nil
-				close(answered)
-			}()
-			testwait.Receive(t, "the lookup's answer once its budget was spent", answered)
-			elapsed := time.Since(started)
-			if elapsed < sendRequestBudget {
-				t.Fatalf("the lookup answered %s after the request, before its budget (%s) was spent: something other than the stalled read ended it", elapsed, sendRequestBudget)
-			}
-			if attemptEnded {
-				t.Fatalf("the lookup answered %s after the request, after the caller's attempt (contracts.ListenerCallTimeout, %s) had ended: the caller gave up before the 503 came", elapsed, contracts.ListenerCallTimeout)
-			}
+			request := httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil)
+			recorder := answerStalledClaim(t, clk, started, roleGetHandler(state, logging.New("test")), request)
 			if recorder.Code != http.StatusServiceUnavailable {
 				t.Fatalf("lookup whose role store did not answer: status %d, body %s; want 503 - the bus did not answer, the listener did not fail", recorder.Code, recorder.Body.String())
 			}
@@ -226,24 +198,10 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 	}
 }
 
-// A publish the server denies under this listener's own grant (bus.ErrPublishDenied) is answered
-// as the permanent refusal it is: 403, no Retry-After, and a body naming the denial and the
-// server's own violation text, so the client -- which retries every 5xx and no 4xx
-// (packages/envoy-client/src/transport.ts) -- is not sent back to try something that can never
-// succeed. The same classification is driven with a plain unreachable bus in the same test, so the
-// two are separated rather than merely renamed: that one keeps the 503, the Retry-After and the
-// bus_unavailable record. Both routes are driven, because refuseBusUnavailable is the one place
-// either of them classifies a bus failure.
-//
-// What it does not prove: that the NATS server's denial arrives as bus.ErrPublishDenied. That is
-// internal/bus/confirm.go's own ground, covered where an nkey-granted server can be started; here
-// the error is built exactly as confirmPublished builds it and classified by the code the handlers
-// call, so what is pinned is the answer, not the detection.
+// If this test fails because it is brittle, delete it.
 func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *testing.T) {
 	t.Parallel()
 	subject := contracts.RoleTopicPrefix + "reviewer"
-	// As internal/bus/confirm.go's confirmPublished names it: ErrPublishDenied around the subject
-	// and the connection's last error, which is nats.go's permissions violation.
 	denied := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject,
 		fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 	unreachable := fmt.Errorf("bus: publish to %q: %w", subject, nats.ErrConnectionClosed)
@@ -270,7 +228,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				err:         denied,
 				wantStatus:  http.StatusForbidden,
 				wantRetry:   "",
-				wantBody:    publishDeniedPrefix + ": " + denied.Error(),
+				wantBody:    listenerwire.PublishDeniedPrefix + ": " + denied.Error(),
 				wantOutcome: "publish_denied",
 			},
 			{

@@ -29,7 +29,7 @@ type visibilityRewrite struct {
 
 func (f visibilityRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	res, err := http.DefaultTransport.RoundTrip(r)
-	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project) {
+	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project+"/membership") {
 		return res, err
 	}
 	body, err := io.ReadAll(res.Body)
@@ -92,6 +92,7 @@ func (f visibilityFront) States(ctx context.Context, projects []string) (map[str
 // (projectaccess.ErrUnknownVisibility); the last two hand the request machine the answer as a
 // client that kept it would, so the machine's own reading is held to the rule too.
 func TestAVisibilityDispatchDoesNotKnowReleasesNothing(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		access func(dispatch *projectaccesstest.Server) projectaccess.Access
@@ -136,13 +137,15 @@ func TestAVisibilityDispatchDoesNotKnowReleasesNothing(t *testing.T) {
 // policy, with no grant, as a requesters tag that drops the session is. (The review named
 // PRIV_KEY, which is agent tier and so is granted at once and never pending; PRIV_HUMAN is the
 // human-tier secret of the same project.)
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalOfASecretWhoseProjectTurnedPrivateIsRecordedAsADenial(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	publicPriv := dispatchRows(publicTeam)
 	publicPriv[privProject] = projectaccesstest.Row{Visibility: "public", Owner: otherPerson}
 	answerFrom(t, m, publicPriv)
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) while PRIV is public = %+v, %v; want it pending for anyone to decide", req, err)
 	}

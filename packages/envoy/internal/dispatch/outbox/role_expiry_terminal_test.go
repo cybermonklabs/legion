@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// A window of events about a document whose reference is long - a document slug may run to
-// thousands of characters - makes one message the issue message writer's own body check takes:
-// its lists are bounded by their length, not only by how many events they name. With the length
-// bound taken away, 50 such events are one list over the block bound.
 func TestAWindowOfLongDocumentReferencesMakesOneMessageTheBodyCheckTakes(t *testing.T) {
-	window := undeliveredWindow{issueKey: "T-1", role: "long-documents", openedAt: time.Now()}
+	window := undeliveredWindow{issueKey: "T-1", role: "long-documents", openedAt: fixtureTime}
 	slug := strings.Repeat("a", 2600)
 	for event := range 120 {
 		window.notes = append(window.notes, undeliveredNote{
@@ -40,13 +36,9 @@ func TestAWindowOfLongDocumentReferencesMakesOneMessageTheBodyCheckTakes(t *test
 	}
 }
 
-// A document kept from before the creation bound on names can have a reference longer than one
-// block takes. Its event's item names the document by its id and the reference's length instead,
-// so the window's message is still one the body check takes. With the reference cap turned off,
-// the one item is a block over the bound.
 func TestADocumentWithAnOversizedReferenceIsNamedByItsID(t *testing.T) {
 	document := uuid.NewString()
-	window := undeliveredWindow{issueKey: "T-1", role: "legacy-document", openedAt: time.Now(), notes: []undeliveredNote{{
+	window := undeliveredWindow{issueKey: "T-1", role: "legacy-document", openedAt: fixtureTime, notes: []undeliveredNote{{
 		eventID: 300000, eventType: "artifact.version", keeps: maxRoleKeeps, reason: model.RoleUndeliveredExpired,
 		itemRef: "dispatch://T-1/artifact/" + strings.Repeat("a", 40000), documentID: document,
 	}}}
@@ -59,11 +51,6 @@ func TestADocumentWithAnOversizedReferenceIsNamedByItsID(t *testing.T) {
 	}
 }
 
-// A note that joins a window after the window's message was posted - which a writer the hold has
-// left could make before the hold serialized it - is posted in a message of its own, naming it,
-// rather than marked posted under the message that does not name it. With the window's events
-// taken out of its message id, the second post answers the first message and the note is marked
-// posted unseen.
 func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -98,19 +85,16 @@ func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	}
 }
 
-// owedExpiry writes an expiry of eventID's copy for role kept for the attempt'th time and stored
-// at sequence, still owed a keep, due at next (nil: due now), as the intake records one.
-func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Time) {
+func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, next_attempt_at)
-		values ($1, $2, $3, $4, $5, now() - interval '2 hours', now() - interval '1 hour', $6)
+		values ($1, $2, $3, $4, $5, now() - interval '2 hours', now() - interval '1 hour', now() + $6::interval)
 	`, eventID, role, attempt, int64(sequence), fmt.Sprintf("dispatch-%d", eventID), next); err != nil {
 		t.Fatalf("write an owed expiry of event %d: %v", eventID, err)
 	}
 }
 
-// undeliveredCount is how many role.undelivered records name eventID.
 func undeliveredCount(t *testing.T, database *store.Store, eventID int64) int {
 	t.Helper()
 	var count int
@@ -122,13 +106,6 @@ func undeliveredCount(t *testing.T, database *store.Store, eventID int64) int {
 	return count
 }
 
-// An event whose copies all cannot be kept again - the stream no longer holds any copy its owed
-// keeps name - ends as an event recorded undelivered at the bound does: one role.undelivered
-// record, however many such copies one pass finds, and none of its rows left owed. An event one of
-// whose copies cannot be kept again while another is still owed a keep is not ended: that row is
-// settled carried and the other stays owed. Each half has its own guard: with the carried outcome
-// taken away, event one ends and gets a record; with endRoleDelivery's settle of the pair's owed
-// rows and its ended check taken away, each copy of event both appends a record of its own.
 func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -143,11 +120,10 @@ func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	if len(lane) != 2 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's two", role, len(lane))
 	}
-	later := time.Now().Add(time.Hour)
 	owedExpiry(t, rig.database, both.ID, role, 1, 999991, nil)
 	owedExpiry(t, rig.database, both.ID, role, 2, 999992, nil)
 	owedExpiry(t, rig.database, one.ID, role, 1, 999993, nil)
-	owedExpiry(t, rig.database, one.ID, role, 2, lane[1].Sequence, &later)
+	owedExpiry(t, rig.database, one.ID, role, 2, lane[1].Sequence, new(time.Hour))
 
 	outbox.passKeptExpiries(ctx, unfenced{})
 
@@ -171,11 +147,6 @@ func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	}
 }
 
-// A copy that cannot be kept again does not end an event a sibling copy delivers in the same pass:
-// with a session holding the role, the sibling is forwarded to it, and with none, the sibling is
-// kept again. In both, the row is settled carried and no role.undelivered record is appended. With
-// the carried outcome taken away, the row ends the event after its sibling reached the holder, or
-// while its new copy still has its hour.
 func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		t.Run(fmt.Sprintf("held %v", held), func(t *testing.T) {

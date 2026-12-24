@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// namings is everything the architect of tree is told of what a person decided while nobody in
-// that tree could hear it: the task of each architect start queued for it
-// (workflow.Engine.ParkedDecisionTask) and what each of its catch-ups says was decided
-// (record.CatchUp.Decided). Those are the only two texts that name a kept decision to an
-// architect, so a decision named in none of them reaches that architect never.
 func namings(t *testing.T, pool *pgxpool.Pool, tree string) []string {
 	t.Helper()
 	var told []string
@@ -41,7 +36,6 @@ func namings(t *testing.T, pool *pgxpool.Pool, tree string) []string {
 	return told
 }
 
-// timesNamed is how many of the texts name ref.
 func timesNamed(told []string, ref string) int {
 	named := 0
 	for _, text := range told {
@@ -52,19 +46,12 @@ func timesNamed(told []string, ref string) int {
 	return named
 }
 
-// A child a linger hands to Legion without its run — one still at phase.Admitted that a person's
-// issue holds there, which is the one admitted child a close hands over (workflow's
-// unfinishedHandOvers) — takes the decisions a person made on it while the old root lingered with
-// nobody in its tree to hear them: it is a tree of its own from here on, and its own architect is
-// the one that owes the person an answer. Left under the old root, they wait under a root nobody
-// runs again and that architect is never told.
 func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-300"
 	seedLingeringHandovers(t, pool, old, child)
-	// The child never started a phase and waits on an issue Dispatch has not finished, which is
-	// why its tree's close hands it over at all: it carries no run (record.Issue.CarriesRun).
 	held := issue(t, pool, child)
 	held.Phase = phase.Admitted
 	putIssue(t, pool, held)
@@ -73,14 +60,12 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	childAsk := "dispatch://LEGION-209/ask/ask-1"
 	keepParkedDecision(t, pool, old, child, childAsk)
 
-	// The linger's end hands the child over, which admission re-admits as a root of its own.
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Blockers: []string{blocker},
 		Rank: "B", HandedOver: handed, DaemonActor: true}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
 	}
-	// What held it is finished, so the child takes a slot and its architect starts.
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "done", Title: blocker}, admission.engine)
 
@@ -96,11 +81,8 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	}
 }
 
-// A person who sets a parked child of a closed tree back to todo makes it an orphan root of its
-// own, carrying no run (its phase is done). The decisions a person made on it while that tree was
-// nobody's to hear are owed to the architect of the root it becomes: its start names them. Left
-// under the closed root, they stand where nothing names them again.
 func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child = "LEGION-208", "LEGION-209"
@@ -132,14 +114,8 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	}
 }
 
-// A root that waits for its slot keeps a person's decision for the start its admission will queue
-// (record.RelayParkedDecision, RelayKept). When a person makes that root a child of a live tree
-// instead, admission adopts it into that tree (adoptQueuedRoots) and it takes no start of its own
-// ever again: the decision is owed to the architect of the tree it joined. That architect already
-// runs and no ready follows the adoption, so the adoption itself writes it a catch-up naming the
-// decision; a later ready of that architect drops that catch-up and names the decision again in
-// its own, once. Left under the adopted root, it would be named to nobody.
 func TestAnAdoptionIntoATreeWhoseArchitectRunsWritesItACatchUp(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const tree, queued = "LEGION-168", "LEGION-214"
@@ -167,8 +143,6 @@ func TestAnAdoptionIntoATreeWhoseArchitectRunsWritesItACatchUp(t *testing.T) {
 	}
 }
 
-// keptOwner reads the kept row of ref: the issue it stands under, and the tree of the issue of the
-// outbox row that claims it ("" when nothing claims it, "gone" when the row no longer stands).
 func keptOwner(t *testing.T, pool *pgxpool.Pool, ref string) (issue, claimTree string) {
 	t.Helper()
 	err := pool.QueryRow(context.Background(), `select kept.issue, coalesce(claimed.tree, '')
@@ -185,12 +159,8 @@ func keptOwner(t *testing.T, pool *pgxpool.Pool, ref string) (issue, claimTree s
 	return issue, claimTree
 }
 
-// A linger's end hands a child and the grandchild below it to Legion, each with a fence of its
-// own, and admission re-admits them in whichever order their Dispatch events arrive. Whatever that
-// order, the decisions a person made on the grandchild are the grandchild's architect's to be
-// told, and the child's architect is told none of them: the grandchild is a tree of its own too,
-// and what was decided on it went with it, not with the parent that left beside it.
 func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing.T) {
+	t.Parallel()
 	const old, child, grand = "LEGION-208", "LEGION-209", "LEGION-210"
 	childAsk, grandAsk := "dispatch://LEGION-209/ask/ask-1", "dispatch://LEGION-210/ask/ask-2"
 	for _, tc := range []struct {

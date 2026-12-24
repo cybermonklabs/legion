@@ -1,0 +1,92 @@
+package refs
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+func writeStoredVersion(t *testing.T, tx pgx.Tx, artifact string, number int, markdown string) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := tx.QueryRow(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		values ($1::uuid, $2, $3, '[{"kind":"user","id":"alice"}]', clock_timestamp())
+		returning created_at
+	`, artifact, number, markdown).Scan(&at); err != nil {
+		t.Fatalf("write version %d: %v", number, err)
+	}
+	return at
+}
+
+func blockChanges(t *testing.T, tx pgx.Tx, artifact string) map[string]blockChange {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), `
+		select block_id, changed_version, changed_at from document_blocks where artifact_id = $1::uuid
+	`, artifact)
+	if err != nil {
+		t.Fatalf("read the block rows: %v", err)
+	}
+	defer rows.Close()
+	changes := map[string]blockChange{}
+	for rows.Next() {
+		var id string
+		var change blockChange
+		if err := rows.Scan(&id, &change.version, &change.at); err != nil {
+			t.Fatalf("read a block row: %v", err)
+		}
+		changes[id] = change
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the block rows: %v", err)
+	}
+	return changes
+}
+
+func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "One."}, {"b2", "paragraph", "Two."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatalf("index version 1: %v", err)
+	}
+	second, _ := documentOf([]part{{"b1", "paragraph", "One, rewritten."}, {"b2", "paragraph", "Two."}})
+	secondAt := writeStoredVersion(t, tx, artifact, 2, second)
+	third, thirdBlocks := documentOf([]part{{"b1", "paragraph", "One, rewritten."}, {"b2", "paragraph", "Two, rewritten."}})
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, third)
+	if !secondAt.Before(thirdAt) {
+		t.Fatalf("version 2 was written at %s and version 3 at %s, want two times of the database's clock in order", secondAt, thirdAt)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 3, thirdAt, third, thirdBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 3 in one pass over versions 2 and 3: won %t, %v", won, err)
+	}
+
+	changes := blockChanges(t, tx, artifact)
+	if got := changes["b1"]; got.version != 2 || !got.at.Equal(secondAt) {
+		t.Errorf("b1, which version 2 rewrote and version 3 left alone, changed at version %d, %s, want version 2, %s",
+			got.version, got.at, secondAt)
+	}
+	if got := changes["b2"]; got.version != 3 || !got.at.Equal(thirdAt) {
+		t.Errorf("b2, which version 3 rewrote, changed at version %d, %s, want version 3, %s", got.version, got.at, thirdAt)
+	}
+	var recorded int
+	var text string
+	if err := tx.QueryRow(ctx, `
+		select version, text from document_block_texts
+		where artifact_id = $1::uuid and block_id = 'b1' and version <= 3
+		order by version desc limit 1
+	`, artifact).Scan(&recorded, &text); err != nil {
+		t.Fatalf("read b1's text at version 3: %v", err)
+	}
+	if recorded != 2 || text != "One, rewritten." {
+		t.Errorf("b1's text at version 3 is the row of version %d holding %q, want version 2's, %q", recorded, text, "One, rewritten.")
+	}
+}

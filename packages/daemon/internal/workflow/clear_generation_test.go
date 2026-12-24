@@ -1,0 +1,296 @@
+package workflow
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func clearedIssue(key string) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+		Project: "LEGION", Title: "Clear", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U"}
+}
+
+func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
+	})
+}
+
+func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseRow {
+	t.Helper()
+	var rows []record.PhaseRow
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		rows, err = record.NewStore().Phases(t.Context(), tx, issue)
+		return err
+	})
+	return rows
+}
+
+func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := clearedIssue("LEGION-285")
+	seedAt(t, pool, issue, issue.Phase)
+	pr := record.PullRequest{
+		Issue: issue.Key, Repo: "acme/widgets", Number: 1359, Branch: "legion/LEGION-285",
+		HeadSHA: "red-tests", HeadUpdatedAt: time.Date(2026, 9, 25, 21, 0, 0, 0, time.UTC),
+		CheckedHead: "red-tests", Failing: []string{"test"}, CheckRuns: []record.AttemptRun{},
+		Statuses:     []record.CommitStatus{{Context: "ci", State: record.CommitStatusFailure, CreatedAt: time.Date(2026, 9, 25, 20, 59, 0, 0, time.UTC), Head: "red-tests"}},
+		Run:          &record.HeadRun{Anchor: record.Judgement{HeadSHA: "fix"}, Steps: []record.RunStep{{Head: "red-tests"}}},
+		State:        record.PullRequestOpen,
+		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
+		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
+			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
+		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
+			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
+		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
+	}
+	seedPR(t, pool, pr)
+	told := time.Date(2026, 9, 25, 21, 2, 0, 0, time.UTC)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.ReplacePullRequestLinks(t.Context(), tx, issue.Key, []record.PullRequestLink{{Repo: "acme/gadgets", Number: 7}}); err != nil {
+			return err
+		}
+		if err := records.SetPullRequestLinkTold(t.Context(), tx, "acme/gadgets", 7, &told); err != nil {
+			return err
+		}
+		return records.MarkPullRequestLinkClearedRead(t.Context(), tx, "acme/gadgets", 7)
+	})
+	clearIssueGeneration(t, pool, issue)
+	var got *record.PullRequest
+	var links []record.PullRequestLink
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		if got, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, issue.Key, claim.IssueBranch(issue.Key)); err != nil {
+			return err
+		}
+		links, err = record.NewStore().PullRequestLinksOf(t.Context(), tx, issue.Key)
+		return err
+	})
+	if got == nil {
+		t.Fatal("the open pull request is gone, want it kept")
+	}
+	if got.ReviewDecision != nil {
+		t.Fatalf("after ClearGeneration: the review decision = %+v, want none: it was the old run's", *got.ReviewDecision)
+	}
+	if len(links) != 1 || links[0].Repo != "acme/gadgets" || links[0].Number != 7 || links[0].ToldAt != nil || links[0].ClearedRead {
+		t.Fatalf("after ClearGeneration: the links = %+v, want the one link kept with its told mark and its clear's read cleared", links)
+	}
+	if got.CheckedHead != "" || len(got.Failing) != 0 || len(got.Statuses) != 0 || got.Run != nil {
+		t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
+			got.CheckedHead, got.Failing, got.Statuses, got.Run)
+	}
+	if got.MergeForward != nil {
+		t.Fatalf("after ClearGeneration: the ask to merge forward = %+v, want none: it was the old run's", *got.MergeForward)
+	}
+	if got.ForwardRead != nil {
+		t.Fatalf("after ClearGeneration: the forward read = %+v, want none: it was the old run's", got.ForwardRead)
+	}
+	if !reflect.DeepEqual(got.ConflictRead, pr.ConflictRead) {
+		t.Fatalf("after ClearGeneration: the first conflicting read = %+v, want %+v kept", got.ConflictRead, pr.ConflictRead)
+	}
+}
+
+func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := clearedIssue("LEGION-286")
+	seedAt(t, pool, issue, issue.Phase)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
+		HandoffCommit: "handoff-4", Pass: 4, Verdict: "pass"})
+	clearIssueGeneration(t, pool, issue)
+	phases := issuePhases(t, pool, issue.Key)
+	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].HandoffCommit != "" {
+		t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4 and no handoff", phases)
+	}
+}
+
+func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := clearedIssue("LEGION-286")
+	seedAt(t, pool, issue, issue.Phase)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2,
+		HandoffReport: `{"verdict":"pass"}`, HandoffSession: "ses-tester", Verdict: "pass"})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1,
+		HandoffReport: `{"head":"head"}`, HandoffSession: "ses-implementer", BackwardMoves: map[string]int{"testing-implementing": 1}})
+	clearIssueGeneration(t, pool, issue)
+	rows := issuePhases(t, pool, issue.Key)
+	if len(rows) != 2 {
+		t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
+	}
+	for _, row := range rows {
+		if row.Completed() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "" {
+			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record, version, report or session", row.Role, row)
+		}
+		if len(row.BackwardMoves) != 0 {
+			t.Fatalf("the %s row after ClearGeneration counts %#v moves back, want none", row.Role, row.BackwardMoves)
+		}
+	}
+}
+
+func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := clearedIssue("LEGION-287")
+	raised := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
+	const retried = "Continue the change. Issue: LEGION-287. Phase: implementing. Reason: the runner is back."
+	seedAt(t, pool, issue, issue.Phase)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer"})
+	seedEntry(t, pool, issue.Key, claim.RoleImplementer,
+		record.RunEntry{Entry: 3, Task: "Continue the change. Issue: LEGION-287. Phase: implementing.", Given: retried}, raised)
+	if run := entryOf(t, pool, issue.Key, claim.RoleImplementer); run.Entry.Entry != 3 {
+		t.Fatalf("the implementer's entry before ClearGeneration stands on the run %+v, want entry 3 as it was seeded", run)
+	} else if given, ok := run.GivenFor(issue.Generation); !ok || given != retried {
+		t.Fatalf("the implementer's run before ClearGeneration = %+v, want it carrying the retry's task %q for entry 3 in generation %d as it was put",
+			run, retried, issue.Generation)
+	}
+	clearIssueGeneration(t, pool, issue)
+	if rows := issuePhases(t, pool, issue.Key); len(rows) != 1 {
+		t.Fatalf("phases after ClearGeneration = %#v, want the one row kept", rows)
+	}
+	run := entryOf(t, pool, issue.Key, claim.RoleImplementer)
+	if run.Entry.Task != "" {
+		t.Fatalf("the implementer's run still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
+			run.Entry.Task)
+	}
+	if given, ok := run.GivenFor(issue.Generation); ok || run.Entry.Given != "" {
+		t.Fatalf("the implementer's run still names the retry's task %q (%q for generation %d) of the generation that ended, want none",
+			run.Entry.Given, given, issue.Generation)
+	}
+	if run.Entry.Entry != 3 || !run.StartedAt.Equal(raised) {
+		t.Fatalf("the implementer's run after ClearGeneration = entry %d raised at %s, want the entry 3 raised at %s it stood on",
+			run.Entry.Entry, run.StartedAt, raised)
+	}
+}
+
+func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
+	t.Parallel()
+	raised := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	const resumed = "A person answered your ask ask-1; read it. Continue."
+	for _, tc := range []struct {
+		name  string
+		key   string
+		clear func(tx pgx.Tx, issue record.Issue) error
+	}{
+		{name: "a re-admission of the issue", key: "LEGION-291", clear: func(tx pgx.Tx, issue record.Issue) error {
+			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
+		}},
+		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
+			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			issue := clearedIssue(tc.key)
+			seedAt(t, pool, issue, issue.Phase)
+			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
+				EntryTask: resumed, EntryAwaiting: &record.Awaiting{Ask: "ask-1", AnsweredBy: record.AnsweredByAsk}, EntryRaisedAt: raised})
+			seedRecord(t, pool, func(tx pgx.Tx) error { return tc.clear(tx, issue) })
+			got := record.ArchitectRow(issuePhases(t, pool, issue.Key))
+			if got.EntryTask != "" || got.EntryAwaiting != nil {
+				t.Fatalf("the architect's row after %s = task %q, wait %+v; want no task and no wait: both were the generation's that ended",
+					tc.name, got.EntryTask, got.EntryAwaiting)
+			}
+			if got.Entry != 3 || !got.EntryRaisedAt.Equal(raised) {
+				t.Fatalf("the architect's row after %s = entry %d raised at %s, want the entry 3 raised at %s it stood on",
+					tc.name, got.Entry, got.EntryRaisedAt, raised)
+			}
+		})
+	}
+}
+
+func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
+	t.Parallel()
+	approvedAt := time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC)
+	approved := record.EventMark{Seq: 10, At: approvedAt}
+	superseded := record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Decision: record.DecisionDesignChangesRequested,
+		Actor: "user:alice", At: approvedAt.Add(-time.Hour), Seq: 8}
+	stands := record.ParkedDecision{Issue: "LEGION-2", Ref: "dispatch://LEGION-2/spec", Decision: record.DecisionDesignChangesRequested,
+		Actor: "user:bob", At: approvedAt.Add(time.Hour), Seq: 12}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	records := record.NewStore()
+	keptAfter := func(t *testing.T, path func(ctx context.Context, tx pgx.Tx, tree string) error) []string {
+		t.Helper()
+		pool := migratedPool(t)
+		root := seedAdmittedTree(t, pool, 1)
+		version := 2
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			for _, d := range []record.ParkedDecision{superseded, stands} {
+				if err := records.PutGate(t.Context(), tx, record.DesignGate{Issue: d.Issue, Step: record.DesignStepSpec, ArtifactID: "artifact-" + d.Issue,
+					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
+					return err
+				}
+				if err := records.AddParkedDecision(t.Context(), tx, d); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return path(ctx, tx, root.Tree) })
+		var refs []string
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			kept, err := records.ParkedDecisions(t.Context(), tx, root.Tree)
+			for _, d := range kept {
+				refs = append(refs, d.Ref)
+			}
+			return err
+		})
+		slices.Sort(refs)
+		return refs
+	}
+
+	start := keptAfter(t, func(ctx context.Context, tx pgx.Tx, tree string) error {
+		root, err := records.Issue(ctx, tx, tree)
+		if err != nil {
+			return err
+		}
+		_, _, err = engine.ParkedDecisionTask(ctx, tx, *root)
+		return err
+	})
+	if want := []string{stands.Ref}; !slices.Equal(start, want) {
+		t.Fatalf("the tree keeps %v after the start's read, want %v: the root's changes request came before its gate's approval, "+
+			"and the child's after its own", start, want)
+	}
+	for _, tc := range []struct {
+		name  string
+		clear func(ctx context.Context, tx pgx.Tx, tree string) error
+	}{
+		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
+			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
+		}},
+		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
+			for _, key := range []string{superseded.Issue, stands.Issue} {
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if err := engine.ClearGeneration(ctx, tx, *issue, engine.now()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := keptAfter(t, tc.clear); !slices.Equal(got, start) {
+				t.Fatalf("the tree keeps %v after %s and %v after the start's read of the same decisions, want the same: "+
+					"both run the one forget (ForgetSuperseded)", got, tc.name, start)
+			}
+		})
+	}
+}

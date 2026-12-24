@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  AskGate is removed from the `dispatch` command. It no longer reads a session's AskGate record,
+  needs or consumes a reviewed marker, writes a ledger line for an unreviewed write, or prints an
+  AskGate warning, note or refusal: a write AskGate gated now posts as every other write does.
+  `pruneSessions` no longer keeps a session directory for its AskGate record and no longer sweeps
+  AskGate's marker stores. The `./askgate-marker` and `./askgate-new-asks` exports,
+  `askgateSetting`, `CheckoutEnvoyConfig.askgateError`, `ResultEntry.askgate`,
+  `DISPATCH_DRY_RUN_LOCAL` and `fakeRecordClient` of `./test/fake-dispatch` are removed. An
+  `askgate` section in `envoy.json`, the session's or a checkout's, is now ignored with no notice.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

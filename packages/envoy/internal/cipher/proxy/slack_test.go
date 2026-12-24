@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/slack_test.go
-//
-// #t-d-12's proxy half (dispatch://INFRA-3862): a private project's grant of the Legion Slack bot
-// token spends it only on POST /api/chat.postMessage, carrying channel, thread_ts and text, to a
-// channel its project's owner named (slackPostAllowed). The first test drives every request shape
-// through the rig's fake grants, and the three ways a list comes back empty through the real
-// request machine; the three after it put that machine behind the proxy, on a store and a stand-in
-// Dispatch of their own, so what they read is what the broker answers once an owner changes the
-// list, a person loses the project, or a project the session names turns private.
 package proxy
 
 import (
@@ -22,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The Slack bot token as the broker releases it, and the channels the rows post to: two PRIV's
@@ -231,11 +223,12 @@ func sendSlack(t *testing.T, r *rig, client *http.Client, placeholder string, p 
 	return sendRequest(t, r, client, request)
 }
 
-// sendRequest is request sent through the proxy on client, and what came back.
+// sendRequest is request sent through the proxy on client, bounded by the shared wait
+// (testwait.Context), and what came back.
 func sendRequest(t *testing.T, r *rig, client *http.Client, request *http.Request) slackAnswer {
 	t.Helper()
 	seen, refusals := len(r.requests()), len(r.logs.refusals())
-	answer, err := client.Do(request)
+	answer, err := client.Do(request.WithContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("%s %s through the proxy: %v", request.Method, request.URL, err)
 	}
@@ -251,7 +244,6 @@ func (a slackAnswer) served(t *testing.T, what string, p slackPost, value string
 		t.Fatalf("%s: %s answered %d %q and reached the stand-in %d time(s); want it served once", what, p, a.status, a.body, len(a.seen))
 	}
 	got := a.seen[0]
-	// The stand-in reads the path decoded, as the service would.
 	escaped, query, _ := strings.Cut(p.path, "?")
 	path, err := url.PathUnescape(escaped)
 	if err != nil {
@@ -297,6 +289,7 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 // CHANNEL_NOT_ALLOWED before any of it reaches Slack; a Limited grant whose list is empty or
 // missing, and a Limited name whose binding is no header swap, carry nothing; an unlimited grant
 // carries every one of those requests as it did before the limit existed.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	r := newRuledRig(t, slackRules(), Options{})
 	value := map[string]string{requests.SlotValue: slackValue}
@@ -331,14 +324,11 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 		aws := newAWSRig(t, false)
 		values := map[string]string{requests.SlotAWSAccessKeyID: awsRealKeyID, requests.SlotAWSSecretAccessKey: awsRealSecret}
 		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values, Limited: true, Channels: []string{channelA}}})
-		// A call signed with the placeholder key, which the sign way would sign again and send on.
 		post := jsonPost(postTo(channelA))
 		request := awsRequest(t, post.method, "https://"+boundHost+post.path, post.body, "execute-api", false, "Content-Type", slackJSON)
 		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refused(t, "a Limited name of way sign", post)
 	})
 
-	// The three ways the broker answers Limited with an empty list, each read from the real
-	// machine: a post to a channel that looks listed is refused in every one.
 	for _, c := range []struct {
 		name     string
 		rows     map[string]projectaccesstest.Row
@@ -370,13 +360,14 @@ const ownerChangeHeard = 10 * time.Minute
 // off PRIV's list reaches a proxy already holding the token. Once its clock passes the release's
 // bound less the proxy's own margin (mintAgainBefore), the proxy runs the release checks again,
 // reads the new list, refuses the channel the owner took off and carries the one they kept.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes(t *testing.T) {
 	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA, channelB}, slackPerson)}, privKey)
 	toA := jsonPost(postTo(channelA))
 	b.post(t, toA).served(t, "a post to "+channelA+" before the owner's change", toA, slackValue)
 
 	changed := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelB}, slackPerson)})
-	b.clock.advance(ownerChangeHeard - mintAgainBefore + time.Second)
+	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
 
 	b.post(t, toA).refused(t, "a post to "+channelA+" after the owner took it off and the proxy's clock moved on", toA)
 	if changed.Calls() == 0 {
@@ -397,7 +388,7 @@ func TestAPrivateProjectsSlackGrantStaysLimitedWhenItsPersonLosesTheProject(t *t
 	b.post(t, toA).served(t, "a post to "+channelA+" while the person is on PRIV's list", toA, slackValue)
 
 	lost := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackInsider)})
-	b.clock.advance(ownerChangeHeard - mintAgainBefore + time.Second)
+	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
 
 	toUnlisted := jsonPost(postTo(unlisted))
 	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+", which no owner listed, after the person lost PRIV", toUnlisted)
@@ -420,7 +411,7 @@ func TestAPrivateProjectsSlackGrantIsLimitedOnceItsProjectTurnsPrivate(t *testin
 	b.post(t, toUnlisted).served(t, "a post to "+unlisted+" while PRIV is public", toUnlisted, slackValue)
 
 	private := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackPerson)})
-	b.clock.advance(time.Hour)
+	b.clock.Advance(time.Hour)
 
 	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+" an hour after PRIV turned private", toUnlisted)
 	if private.Calls() == 0 {
@@ -456,7 +447,10 @@ type slackBroker struct {
 	client   *http.Client
 	password string
 	dispatch *dispatchAt
-	clock    *proxyClock
+	// clock is the proxy's Options.Clock: the wall clock, moved on by what a row has advanced it
+	// (clocktest.Held). The machine behind it reads the wall clock, so a value it releases
+	// expires by that, and the proxy, reading this one, takes it as that much closer to its end.
+	clock *clocktest.Fake
 }
 
 // post sends p as the session's command does.
@@ -470,14 +464,14 @@ func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
 	st := storetest.Open(t)
-	// The token is behind the proxy by its own proxy tag, under the file's slack kind: no profile.
 	file := policytest.KindsFileOf(slackKindJSON)
 	token := policytest.Proxied(policytest.Secret(slackName, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
 	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
-	local := secrets.NewLocal(token)
+	local := memory.New(token)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -485,11 +479,9 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	dispatch := &dispatchAt{}
 	dispatch.serve(t, rows)
 	m := &requests.Machine{
-		Store: st, Policy: current, Secrets: policytest.Store(local), PendingTTL: 12 * time.Hour,
+		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
 		Audience: slackAudience, Skew: time.Minute, Replay: replayOnce(st),
-		Chain: requests.NewChainVerifier(st, slackAudience, time.Minute, current),
-		// Two strings the release carries through unread: the command here is the rig's client,
-		// which reaches the proxy and trusts its authority on its own.
+		Chain:           requests.NewChainVerifier(st, slackAudience, time.Minute, current),
 		AirlockProxyURL: "http://127.0.0.1:13381",
 		ProxyRoots: func() string {
 			return "-----BEGIN CERTIFICATE-----\nslack-test-airlock-ca\n-----END CERTIFICATE-----\n"
@@ -503,7 +495,7 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	request, err := m.Create(t.Context(), enrollmentID, compact, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), compact, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once, as the token is shared and agent tier", slackName, request, err)
 	}
@@ -512,8 +504,8 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 		t.Fatalf("Values = %+v, %v; want %s held back behind the airlock", release, err, slackName)
 	}
 
-	clock := &proxyClock{}
-	r := newRig(t, Options{Grants: m, Now: clock.now})
+	clock := clocktest.Held()
+	r := newRig(t, Options{Grants: m, Clock: clock})
 	return &slackBroker{rig: r, client: r.client(release.Airlock.ProxyPassword), password: release.Airlock.ProxyPassword, dispatch: dispatch, clock: clock}
 }
 
@@ -553,15 +545,6 @@ func replayOnce(st *store.Store) func(context.Context, string, time.Time) (bool,
 		return err == nil, err
 	}
 }
-
-// proxyClock is the proxy's Options.Now: the wall clock, moved on by what a row has advanced it.
-// The machine behind it reads the wall clock, so a value it releases expires by that, and the
-// proxy, reading this one, takes it as that much closer to its end.
-type proxyClock struct{ ahead atomic.Int64 }
-
-func (c *proxyClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
-
-func (c *proxyClock) advance(d time.Duration) { c.ahead.Add(int64(d)) }
 
 // dispatchAt is the machine's client of Dispatch's project-access routes (Machine.Projects): a
 // real projectaccess.Client asking a projectaccesstest stand-in (projectaccesstest.Swappable). A

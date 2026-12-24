@@ -24,16 +24,13 @@ import (
 // LogJudged's transaction holds, then the read runs on it. The row must still be written, once,
 // with applied "unknown", and never false.
 func TestAJudgedRowIsWrittenWhenTheLandedReadLosesItsConnection(t *testing.T) {
+	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
 	lost := errors.New("unexpected EOF: the COMMIT's answer was lost")
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 	ended := false
 	m.testLandedRead = func(backend uint32) error {
-		// LogJudged's transaction has begun, so its backend is idle in a transaction; this
-		// connection of the pool ends it, as a failover ends every backend. It ends that backend
-		// alone: every test of every package shares one database, and ending every backend idle in
-		// a transaction there cut other tests' transactions.
 		return m.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, int64(backend)).Scan(&ended)
 	}
 	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": lost.Error()})

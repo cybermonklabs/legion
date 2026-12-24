@@ -1,18 +1,15 @@
 package delivery
 
-// Two envoy-dispatch processes over one Postgres and one NATS, as a rolling release runs them: each
-// intake here is a process of its own, with its own NATS connection, its own database pool and its
-// own GitHub, and the tests hold which of them handles each message when the one delivering stops,
-// dies, or is cut off and comes back.
-
 import (
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +25,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -35,17 +34,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errCutOff is every statement of a process the test has cut off from Postgres.
 var errCutOff = errors.New("the process is cut off from the database")
 
-// cuttableLeases is one process's lease pool, whose every statement fails once the test cuts it, as
-// a process the network cut off from Postgres or the kernel killed sends nothing: the hold it
-// renews on this pool then lapses.
 type cuttableLeases struct {
-	pool *pgxpool.Pool
-	cut  atomic.Bool
+	pool         DurableLeases
+	cut          atomic.Bool
+	afterRenewal atomic.Pointer[func()]
 }
 
 func (l *cuttableLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
@@ -59,7 +56,13 @@ func (l *cuttableLeases) Exec(ctx context.Context, sql string, arguments ...any)
 	if l.cut.Load() {
 		return pgconn.CommandTag{}, errCutOff
 	}
-	return l.pool.Exec(ctx, sql, arguments...)
+	tag, err := l.pool.Exec(ctx, sql, arguments...)
+	if l.afterRenewal.Load() != nil && err == nil && tag.RowsAffected() > 0 && strings.HasPrefix(sql, holdRenewal) {
+		if then := l.afterRenewal.Swap(nil); then != nil {
+			(*then)()
+		}
+	}
+	return tag, err
 }
 
 func (l *cuttableLeases) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -69,30 +72,46 @@ func (l *cuttableLeases) QueryRow(ctx context.Context, sql string, args ...any) 
 	return l.pool.QueryRow(ctx, sql, args...)
 }
 
-// cutOffRow is the row a cut-off process reads.
+func (l *cuttableLeases) afterNextRenewal(then func()) { l.afterRenewal.Store(&then) }
+
+const holdRenewal = "update duty_holds set expires_at = now() + "
+
+const holdTake = "insert into duty_holds "
+
+const holdRowDay = 24 * time.Hour
+
+type dayLongHoldRows struct{ DurableLeases }
+
+func (l dayLongHoldRows) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	ttl := -1
+	switch {
+	case strings.HasPrefix(sql, holdTake):
+		ttl = 3
+	case strings.HasPrefix(sql, holdRenewal):
+		ttl = 2
+	}
+	if ttl >= 0 {
+		arguments = append([]any(nil), arguments...)
+		arguments[ttl] = holdRowDay.Seconds()
+	}
+	return l.DurableLeases.Exec(ctx, sql, arguments...)
+}
+
 type cutOffRow struct{}
 
 func (cutOffRow) Scan(...any) error { return errCutOff }
 
-// natsCut is a TCP relay to the test's NATS server that one process's NATS connection goes
-// through. Cut closes every connection through it and closes each new one at once, as a network
-// partition leaves the process: its client reconnects and fails until Restore. The relay keeps its
-// port for the whole test, so the client's reconnects reach it again once restored. latency holds
-// back each read from the client by that long before the server is handed it, in order, as a slow
-// link to the server does, and SlowTo changes it while the test runs.
 type natsCut struct {
 	listener net.Listener
 	target   string
-	latency  atomic.Int64
+	latency  time.Duration
 
 	mu    sync.Mutex
 	cut   bool
 	conns []net.Conn
+	gate  chan struct{}
 }
 
-// startNATSCut relays to natsURL's server, holding back what the client sends by latency, until
-// the test ends, and returns the relay and the URL a client connects to it by, with natsURL's
-// credentials.
 func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut, string) {
 	t.Helper()
 	parsed, err := url.Parse(natsURL)
@@ -103,8 +122,7 @@ func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut
 	if err != nil {
 		t.Fatalf("listen for the NATS relay: %v", err)
 	}
-	relay := &natsCut{listener: listener, target: parsed.Host}
-	relay.SlowTo(latency)
+	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		relay.Cut()
@@ -113,11 +131,6 @@ func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut
 	parsed.Host = listener.Addr().String()
 	return relay, parsed.String()
 }
-
-// SlowTo holds back by latency everything the client sends through the relay from here on. A
-// connection's handshake has the server's authorization timeout to reach it, so a test that
-// wants a link slower than that slows it once its client is connected.
-func (r *natsCut) SlowTo(latency time.Duration) { r.latency.Store(int64(latency)) }
 
 func (r *natsCut) serve() {
 	for {
@@ -144,15 +157,19 @@ func (r *natsCut) serve() {
 	}
 }
 
-// toServer copies what the client sends to the server, each read held back by the latency the
-// relay holds as it is read (SlowTo).
 func (r *natsCut) toServer(server, client net.Conn) {
 	buffer := make([]byte, 32*1024)
 	for {
 		n, err := client.Read(buffer)
 		if n > 0 {
-			if latency := time.Duration(r.latency.Load()); latency > 0 {
-				time.Sleep(latency)
+			r.mu.Lock()
+			gate := r.gate
+			r.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
+			if r.latency > 0 {
+				testwait.Pause(r.latency)
 			}
 			if _, err := server.Write(buffer[:n]); err != nil {
 				return
@@ -164,7 +181,23 @@ func (r *natsCut) toServer(server, client net.Conn) {
 	}
 }
 
-// Cut closes every connection through the relay and every new one until Restore.
+func (r *natsCut) Hold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gate == nil {
+		r.gate = make(chan struct{})
+	}
+}
+
+func (r *natsCut) Release() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gate != nil {
+		close(r.gate)
+		r.gate = nil
+	}
+}
+
 func (r *natsCut) Cut() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -173,53 +206,44 @@ func (r *natsCut) Cut() {
 		_ = conn.Close()
 	}
 	r.conns = nil
+	if r.gate != nil {
+		close(r.gate)
+		r.gate = nil
+	}
 }
 
-// Restore relays new connections again.
 func (r *natsCut) Restore() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cut = false
 }
 
-// intakeProcess is one envoy-dispatch process's delivery intake: its NATS client, its lease pool,
-// and the GitHub it fetches each merged pull request from, which counts the fetches by number.
 type intakeProcess struct {
-	client *bus.Client
-	intake *Intake
-	leases *cuttableLeases
-	stop   func()
-	// release lets every fetch its GitHub holds answer.
-	release func()
+	client   *bus.Client
+	intake   *Intake
+	leases   *cuttableLeases
+	stop     func()
+	release  func()
+	fetching atomic.Pointer[func(number int)]
 
 	mu      sync.Mutex
 	fetched map[int]int
 }
 
-// fetches is how many times this process fetched pull request number.
 func (p *intakeProcess) fetches(number int) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.fetched[number]
 }
 
-// keyedRunnerStopped reports whether this process's intake has stopped the keyed runner of the
-// delivery it is subscribed with.
 func (p *intakeProcess) keyedRunnerStopped() bool { return keyedRunnerStopped(p.intake) }
 
-// subscribedDelivery is the subscription intake delivers with, and nil before its first one. A
-// stop leaves it there: the callback of a stopped subscription is still the one NATS hands the
-// messages the client had buffered while it drains.
 func subscribedDelivery(intake *Intake) *intakeDelivery {
 	intake.mu.Lock()
 	defer intake.mu.Unlock()
 	return intake.delivering
 }
 
-// keyedRunnerStopped reports whether intake has stopped the keyed runner of the delivery it is
-// subscribed with. That is the point of its stop at which the messages queued behind a handler
-// still running have been handed back and the runner takes no further one: a handler that
-// returns after it starts nothing else.
 func keyedRunnerStopped(intake *Intake) bool {
 	delivering := subscribedDelivery(intake)
 	if delivering == nil {
@@ -227,16 +251,16 @@ func keyedRunnerStopped(intake *Intake) bool {
 	}
 	delivering.keys.mu.Lock()
 	defer delivering.keys.mu.Unlock()
-	return delivering.keys.stopped
+	return delivering.keys.drains.Stopped()
 }
 
-// heldListReleased reports whether this process's intake has released the held list of the
-// delivery it is subscribed with.
+func keyedRunnerIdle(intake *Intake) bool {
+	delivering := subscribedDelivery(intake)
+	return delivering != nil && keysIdle(delivering)
+}
+
 func (p *intakeProcess) heldListReleased() bool { return heldListReleased(p.intake) }
 
-// heldListReleased reports whether the stop of intake's delivery has handed back the messages it
-// held -- those that were waiting behind their keys -- and so hands back at once, rather than
-// holding, every message its callback is handed from then on (intakeDelivery.giveBack).
 func heldListReleased(intake *Intake) bool {
 	delivering := subscribedDelivery(intake)
 	if delivering == nil {
@@ -247,16 +271,11 @@ func heldListReleased(intake *Intake) bool {
 	return delivering.released
 }
 
-// holdLapsed reports whether the hold the delivery this process's intake is subscribed with
-// delivers under has passed its loss deadline, the point from which every hand-back of that
-// delivery is withheld rather than published (intakeDelivery.handBack).
 func (p *intakeProcess) holdLapsed() bool {
 	delivering := subscribedDelivery(p.intake)
 	return delivering != nil && !delivering.holdCovers()
 }
 
-// holdDeadline is that loss deadline, and the zero time while this process's intake is
-// subscribed with no delivery or its delivery under no hold.
 func (p *intakeProcess) holdDeadline() time.Time {
 	delivering := subscribedDelivery(p.intake)
 	if delivering == nil || delivering.hold == nil {
@@ -265,20 +284,33 @@ func (p *intakeProcess) holdDeadline() time.Time {
 	return delivering.hold.Deadline()
 }
 
-// startIntakeProcess runs a delivery intake as a process of its own on pool's database (a pool of
-// its own, storetest.SecondProcess) and natsURL's server, until the test ends or its stop is
-// called. Its GitHub answers every pull request 404 after counting it, which the intake logs and
-// acknowledges, and holds the fetch of each number block reports true until the fetch's own
-// deadline or the test's end. options are added to its NATS client's own.
 func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, options ...bus.ConnectOption) *intakeProcess {
 	t.Helper()
+	return startIntakeProcessWith(t, pool, natsURL, block, nil, options...)
+}
+
+func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), options ...bus.ConnectOption) *intakeProcess {
+	t.Helper()
+	return startIntakeProcessOn(t, pool, natsURL, block, before, false, options...)
+}
+
+func startIntakeProcessWithDayLongRows(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), options ...bus.ConnectOption) *intakeProcess {
+	t.Helper()
+	return startIntakeProcessOn(t, pool, natsURL, block, before, true, options...)
+}
+
+func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), dayLong bool, options ...bus.ConnectOption) *intakeProcess {
+	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
-	leasePool := storetest.Leases(t, second.Pool)
+	var leasePool DurableLeases = deliveryTestLeases(t, second.Pool)
+	if dayLong {
+		leasePool = dayLongHoldRows{leasePool}
+	}
 	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	process := &intakeProcess{client: client, leases: &cuttableLeases{pool: leasePool}, fetched: map[int]int{}}
 
 	held := make(chan struct{})
@@ -290,6 +322,9 @@ func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block fu
 		}
 		process.mu.Lock()
 		process.fetched[number]++
+		if fetching := process.fetching.Load(); fetching != nil {
+			(*fetching)(number)
+		}
 		process.mu.Unlock()
 		if block != nil && block(number) {
 			select {
@@ -299,31 +334,244 @@ func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block fu
 		}
 		w.WriteHeader(http.StatusNotFound)
 	})
-	github := fake.newTestClient()
-	// Registered after the fake's server, so it runs first: the server's Close waits for the
-	// handler it holds.
+	github := fake.newHoldingClient()
 	process.release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(process.release)
 
-	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), unrenamed())
+	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
 	process.intake = intake
-	runCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		intake.Run(runCtx)
-	}()
-	process.stop = sync.OnceFunc(func() {
-		cancel()
-		<-done
-	})
-	t.Cleanup(process.stop)
+	if before != nil {
+		before(intake)
+	}
+	process.stop = runIntake(t, intake)
 	return process
 }
 
-// publishMergedPullRequest publishes the merge of acme/widgets pull request number by a population
-// author, which the intake fetches from GitHub, and answers the stream sequence the stream stored
-// it at.
+type holdTries struct {
+	clock   *clocktest.Fake
+	events  testwait.Stream[holdTryEvent]
+	reports atomic.Uint64
+}
+
+type holdTryEvent struct {
+	number      uint64
+	delivering  bool
+	retryWait   time.Duration
+	retryFrom   time.Time
+	armedBefore []time.Time
+}
+
+func newHoldTries() *holdTries { return &holdTries{clock: fakeIntakeClock()} }
+
+func (h *holdTries) on(intake *Intake) {
+	intake.holdClock = h.clock
+	report := func(event holdTryEvent) {
+		event.number = h.reports.Add(1)
+		h.events.Add(event)
+	}
+	onOwnTries(intake, func() { report(holdTryEvent{delivering: intakeDelivers(intake)}) })
+	own, before := &intake.heldDurable, intake.tuning.retrying.Load()
+	retrying := func(d *heldDurable, wait time.Duration) {
+		if before != nil {
+			(*before)(d, wait)
+		}
+		if d == own {
+			report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
+		}
+	}
+	intake.tuning.retrying.Store(&retrying)
+}
+
+func onOwnTries(intake *Intake, tried func()) {
+	own, before := &intake.heldDurable, intake.tuning.attempted.Load()
+	hook := func(d *heldDurable) {
+		if before != nil {
+			(*before)(d)
+		}
+		if d == own {
+			tried()
+		}
+	}
+	intake.tuning.attempted.Store(&hook)
+}
+
+func firstTryEnded(intake *Intake) <-chan struct{} {
+	ended := make(chan struct{})
+	onOwnTries(intake, sync.OnceFunc(func() { close(ended) }))
+	return ended
+}
+
+func (h *holdTries) ended(t *testing.T, what string) bool {
+	t.Helper()
+	ended := testwait.Next(t, what, &h.events, func(event holdTryEvent) bool {
+		if event.retryWait == 0 {
+			return true
+		}
+		h.passRetry(t, what+": the take-over step's retry", event)
+		return false
+	})
+	return ended.delivering
+}
+
+func (h *holdTries) passRetry(t *testing.T, what string, event holdTryEvent) {
+	t.Helper()
+	earliest := event.retryFrom.Add(event.retryWait)
+	latest := h.clock.Now().Add(event.retryWait)
+	testwait.Until(t, what, func() ([]time.Time, bool) {
+		if h.reports.Load() != event.number {
+			return h.clock.Armed(), true
+		}
+		return h.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			before := event.armedBefore
+			for _, at := range armed {
+				if at.Before(earliest) {
+					continue
+				}
+				if at.After(latest) {
+					break
+				}
+				for len(before) != 0 && before[0].Before(at) {
+					before = before[1:]
+				}
+				if len(before) == 0 || !before[0].Equal(at) {
+					return now.Add(event.retryWait), true
+				}
+				before = before[1:]
+			}
+			return time.Time{}, false
+		})
+	})
+}
+
+func (h *holdTries) first(t *testing.T, what string) bool {
+	t.Helper()
+	return h.ended(t, what)
+}
+
+func (h *holdTries) next(t *testing.T, what string) bool {
+	t.Helper()
+	h.clock.Advance(durableBindInterval)
+	return h.ended(t, what)
+}
+
+func (h *holdTries) untilDelivering(t *testing.T, what string) {
+	t.Helper()
+	tries := 0
+	testwait.Until(t, what, func() (string, bool) {
+		tries++
+		delivers := h.next(t, fmt.Sprintf("%s: try %d", what, tries))
+		return fmt.Sprintf("%d tries left the intake standing by", tries), delivers
+	})
+}
+
+func (h *holdTries) standBy(t *testing.T, what string, n int) {
+	t.Helper()
+	if h.first(t, what+": the try at its start") {
+		t.Fatalf("%s: the intake took the durable over at its try as it started", what)
+	}
+	for try := 1; try <= n; try++ {
+		if h.next(t, fmt.Sprintf("%s: try %d after its start", what, try)) {
+			t.Fatalf("%s: the intake took the durable over at its try %d after its start", what, try)
+		}
+	}
+}
+
+func intakeDelivers(intake *Intake) bool {
+	delivering := subscribedDelivery(intake)
+	return delivering != nil && !delivering.stopping.Load()
+}
+
+func moveTicks(t *testing.T, c *clocktest.Fake, every time.Duration, done func() bool, failure func() string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		if done() {
+			return true
+		}
+		c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			next := now.Add(every)
+			return next, slices.ContainsFunc(armed, next.Equal)
+		})
+		return false
+	}, failure)
+}
+
+func fakeCallClock(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	tuning := tuningFor(t)
+	c := fakeIntakeClock()
+	tuning.callClock = c
+	tuning.callWait.Store(int64(bus.ConnLockWait))
+	return c
+}
+
+func passNextWait(c *clocktest.Fake, callWait time.Duration) {
+	if callWait == math.MaxInt64 {
+		return
+	}
+	c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 || armed[0].After(now.Add(callWait)) {
+			return time.Time{}, false
+		}
+		return armed[0], true
+	})
+}
+
+func passCallWait(t *testing.T, c *clocktest.Fake, callWait time.Duration, what string) {
+	t.Helper()
+	at := c.Now().Add(callWait)
+	c.AwaitArmedAt(t, what+" to arm its wait for NATS on the clock of the intake's calls (callNATS)", at)
+	c.Set(at)
+}
+
+func loseHold(t *testing.T, holdClock *clocktest.Fake, intake *Intake) time.Time {
+	t.Helper()
+	delivering := subscribedDelivery(intake)
+	if delivering == nil || delivering.hold == nil {
+		t.Fatal("control: the holder delivers under no hold")
+	}
+	deadline := delivering.hold.Deadline()
+	holdClock.AwaitArmedAt(t, "the holder's loss deadline, armed as its hold was taken or last renewed", deadline)
+	holdClock.Set(deadline)
+	if !closedChannel(delivering.hold.Lost()) {
+		t.Fatalf("control: the holder's hold was not lost with its clock at the loss deadline %s", deadline)
+	}
+	return deadline
+}
+
+func passLossMargin(t *testing.T, holdClock *clocktest.Fake, intake *Intake, deadline time.Time) {
+	t.Helper()
+	waitFor(t, func() bool { return keyedRunnerStopped(intake) }, func() string {
+		return "the holder never began to stop delivering at its lost hold"
+	})
+	end := deadline.Add(intakeHoldMargin)
+	holdClock.AwaitArmedAt(t, "the budget the lost hold's stop gives the handlers still running (stopDeliveringWithin)", end)
+	holdClock.Set(end)
+}
+
+func lapseHoldRow(t *testing.T, pool *store.Pool, holder uuid.UUID) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() where name = $1 and holder = $2`,
+		intakeHoldName(bus.DispatchDeliveryDurable), holder)
+	if err != nil {
+		t.Fatalf("lapse the holder's hold row on the database's clock: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("control: the delivery durable's hold row does not name the holder %s, so the row has no hold of its to lapse", holder)
+	}
+}
+
+func keepHoldRowLive(t *testing.T, pool *store.Pool, holder uuid.UUID) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() + interval '1 day' where name = $1 and holder = $2`,
+		intakeHoldName(bus.DispatchDeliveryDurable), holder)
+	if err != nil {
+		t.Fatalf("keep the holder's hold row live on the database's clock as its renewals would: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("control: the delivery durable's hold row does not name the holder %s, so the row has no hold of its to keep live", holder)
+	}
+}
+
 func publishMergedPullRequest(t *testing.T, publisher *bus.Client, number int) uint64 {
 	t.Helper()
 	return publishPullRequestEnvelope(t, publisher, "acme", "widgets", number, map[string]string{
@@ -332,7 +580,6 @@ func publishMergedPullRequest(t *testing.T, publisher *bus.Client, number int) u
 	})
 }
 
-// consumerState is the delivery durable's state, one line, for a failure message.
 func consumerState(publisher *bus.Client) string {
 	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -342,11 +589,9 @@ func consumerState(publisher *bus.Client) string {
 		info.PushBound, info.Config.DeliverSubject, info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending, info.NumPending, info.NumRedelivered)
 }
 
-// awaitAckPending waits for the delivery durable to have want messages outstanding with its
-// subscriber: delivered to it, and not yet acknowledged.
 func awaitAckPending(t *testing.T, publisher *bus.Client, want int) {
 	t.Helper()
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == want
 	}, func() string {
@@ -354,29 +599,51 @@ func awaitAckPending(t *testing.T, publisher *bus.Client, want int) {
 	})
 }
 
-// awaitEverythingAcknowledged waits for the delivery durable to have nothing left to hand anybody:
-// no message outstanding with its subscriber, none waiting to be delivered, and its ack floor
-// level with what it has delivered (consumer sequences, which a take-over's recreate starts afresh
-// from, rather than stream sequences). Past that point no redelivery is still on its way, so what
-// each process has handled no longer changes.
 func awaitEverythingAcknowledged(t *testing.T, publisher *bus.Client) {
 	t.Helper()
-	waitFor(t, 20*time.Second, func() bool {
+	last := streamLastSeq(t, publisher)
+	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
+		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 	}, func() string {
-		return "the durable still has messages to hand out or to be acknowledged: " + consumerState(publisher)
+		return fmt.Sprintf("the durable has not acknowledged through stream sequence %d, or still has messages to hand out or to be acknowledged: %s", last, consumerState(publisher))
 	})
 }
 
-// A holder stopped gracefully, as a rolling release stops the old process, hands the messages it
-// had been delivered and not yet handled back at once, and lets the standby take over at once: the
-// standby handles every one of them within seconds, not after the ack wait. The messages it holds
-// are the ones waiting behind their key (intakeKey): one pull request's messages run one after
-// another, so four more of the one its handler is holding wait behind it.
+func awaitAckFloor(t *testing.T, client *bus.Client, seq uint64, what string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= seq
+	}, func() string {
+		return fmt.Sprintf("the old durable has not applied %s at stream sequence %d: %s", what, seq, consumerState(client))
+	})
+}
+
+func stopHolderPastItsHandler(t *testing.T, holder *intakeProcess, publisher *bus.Client, first uint64) {
+	t.Helper()
+	holderStopped := make(chan struct{})
+	go func() {
+		defer close(holderStopped)
+		holder.stop()
+	}()
+	waitFor(t, holder.keyedRunnerStopped, func() string {
+		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
+	})
+	holder.release()
+	testwait.Receive(t, "the holder's stop to return once its handler finished", holderStopped)
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && !info.PushBound && info.AckFloor.Stream >= first
+	}, func() string {
+		return fmt.Sprintf("the stopped holder's durable did not become unbound with an ack floor at or past stream sequence %d: %s",
+			first, consumerState(publisher))
+	})
+}
+
 func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
-	shrinkIntakeFlowControl(t)
-	// One message in the holder's handler and four behind it on its key.
+	t.Parallel()
+	ackWaitPastTheRun(t)
 	tuningFor(t).maxAckPending = 5
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -385,12 +652,19 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 
 	const inFlight = 100
 	const queued = 4
-	holder := startIntakeProcess(t, pool, natsURL, func(number int) bool { return number == inFlight })
+	var holderTried <-chan struct{}
+	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == inFlight }, func(intake *Intake) {
+		intake.clock = fakeIntakeClock()
+		holderTried = firstTryEnded(intake)
+	})
 	awaitBoundDurable(t, publisher)
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
+	tries := newHoldTries()
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby, while the holder held the durable", 0)
 
-	publishMergedPullRequest(t, publisher, inFlight)
-	waitFor(t, 20*time.Second, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
+	first := publishMergedPullRequest(t, publisher, inFlight)
+	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
 	for range queued {
@@ -398,32 +672,19 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	}
 	awaitAckPending(t, publisher, 1+queued)
 
-	stopped := time.Now()
-	go holder.stop()
-	// The stop hands the four queued messages back as it stops the keyed runner, and only then
-	// waits for the handler holding the fifth. Released before that, the handler would return
-	// while the runner still ran, and the runner would hand it the next queued message of the
-	// same key rather than leaving it to the standby. The wait for the handler cannot return
-	// while that fetch is held, so waiting for the runner here cannot deadlock.
-	waitFor(t, 20*time.Second, holder.keyedRunnerStopped, func() string {
-		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
-	})
-	// The message in the holder's handler finishes as the stop waits for it.
-	holder.release()
-
-	waitFor(t, 10*time.Second, func() bool { return standby.fetches(inFlight) == queued }, func() string {
-		return fmt.Sprintf("the standby has not handled the stopped holder's %d queued messages of pull request %d within 10s: standby %d, holder %d; %s",
+	stopped := testwait.Now()
+	stopHolderPastItsHandler(t, holder, publisher, first)
+	if !tries.next(t, "the standby's first try after the holder's stop released its hold") {
+		t.Fatalf("the standby's first try after the holder's stop released its hold did not take the durable over: %s", consumerState(publisher))
+	}
+	waitFor(t, func() bool { return standby.fetches(inFlight) == queued }, func() string {
+		return fmt.Sprintf("the standby has not handled the stopped holder's %d queued messages of pull request %d: standby %d, holder %d; %s",
 			queued, inFlight, standby.fetches(inFlight), holder.fetches(inFlight), consumerState(publisher))
 	})
-	t.Logf("the standby handled the queued messages %s after the holder's stop", time.Since(stopped))
+	t.Logf("the standby handled the queued messages %s after the holder's stop", testwait.Now().Sub(stopped))
 	if got := holder.fetches(inFlight); got != 1 {
 		t.Errorf("the stopping holder fetched pull request %d %d times; want the one its handler held, the rest handed back", inFlight, got)
 	}
-	// Nothing is left with the durable: no message outstanding with a subscriber, none waiting to
-	// be delivered, and its ack floor level with what it has delivered. Only then are the counts
-	// final. A message a process handed back rather than acknowledged -- the one the holder's
-	// handler held among them -- has by then been redelivered and handled, so it is in the count
-	// below rather than still on its way while the counts are read.
 	awaitEverythingAcknowledged(t, publisher)
 	if got := standby.fetches(inFlight); got != queued {
 		t.Errorf("with nothing left with the durable, the standby fetched pull request %d %d times; want the %d queued messages and no more: standby %d, holder %d; %s",
@@ -435,84 +696,34 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	}
 }
 
-// holderLinkLatency is how long the relay the stopped-holder row puts that holder's NATS
-// connection through holds back everything the connection sends to the server, its stop's
-// unsubscribe first of all (natsCut.SlowTo). It is the width of that row's window: until the
-// unsubscribe lands the server goes on delivering to the subscription the stop drains, and the
-// client ends that subscription when the flush nats.go's checkDrained opens the drain with is
-// answered, which is one crossing of the same link (and sooner than the ten seconds that flush
-// would otherwise wait). What the server sends the connection is not held back at all, so a
-// message pushed there reaches the client as soon as it is published. The relay is slowed only
-// once the holder's client is connected: the server gives a connection's handshake its
-// authorization timeout to arrive, which is far shorter than this.
-const holderLinkLatency = 8 * time.Second
-
-// stopBeforeLapse is how long before its hold's loss deadline that row stops the holder's
-// process: long enough for the stop to be under way and its drain open when the deadline
-// passes, and far enough inside holderLinkLatency that the window is still open then. The
-// holder's run loop must not reach the lost hold first, since that stops delivering under a
-// budget of intakeHoldMargin (2 s) instead, and a stop that short gives its subscription up
-// before the deadline the row is waiting for.
-const stopBeforeLapse = 2 * time.Second
-
-// withheldHandBack is the line intakeDelivery.handBack logs for a message it leaves with the
-// durable rather than handing back, because the hold no longer covers the delivery.
 const withheldHandBack = "dispatch delivery: the hold no longer covers this delivery, so the message is left with the durable for the next holder's take-over"
 
-// A holder whose stop runs on past its hold's loss deadline publishes no hand-back at all, and
-// the standby that takes the durable over handles each of its messages once.
-//
-// Every hand-back is a publish at the message's reply subject, which names the durable and not
-// the consumer the message was fetched on. A take-over deletes the durable and creates it again
-// under the same name at its ack floor (heldDurable.takeOver), so a hand-back published after
-// the lapse lands on the new holder's consumer, moves that message's pending entry and has the
-// new holder delivered it a second time. Three hand-backs of a stop can take that path: the
-// messages it held, which are the ones that were waiting behind their key, the message of the
-// handler it gave up (Intake.deliver), and every message its callback is handed once it has
-// released that held list (intakeDelivery.giveBack). All three are withheld once the hold has
-// lapsed (intakeDelivery.handBack), and nothing is lost: no message was acknowledged, so the
-// take-over's recreate at the ack floor hands every one of them to the new holder.
-//
-// This row drives the first two, the ones a stop that gives a handler up makes. The third
-// belongs to a stop that still has budget left, and so to a row of its own
-// (TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby): the moment a stop
-// gives its handlers up it unsubscribes the subscription it was draining, in the same breath as
-// it releases the held list (intakeDelivery.stop), so nothing the server sends afterwards is
-// handed to the callback here, whatever the link between them does.
-//
-// The row drives the sequence a frozen holder makes of that, which the multiprocess suite drives
-// with a real SIGSTOP (TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed): the holder's
-// handler is held inside its GitHub fetch, its lease pool is cut so no renewal of its hold
-// lands, and its stop -- which cannot publish anything until that handler returns -- therefore
-// runs its hand-backs after the loss deadline, since the handler is given up only when the
-// stop's own budget (intakeHoldMargin) ends, a margin past that deadline.
-//
-// What it measures is the answers published to the durable, read off the ack subject itself
-// rather than from the consumer's counts, as the head-write row does
-// (TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelopeOnce): a
-// hand-back is a publish, and whether the server still has a consumer to act on it depends on
-// how far the take-over has got. None of them may be a hand-back, and the standby's own
-// acknowledgements are there to be read beside them, so a recorder that saw nothing at all
-// cannot pass the row by silence.
 func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessageOnce(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
+	ackWaitPastTheRun(t)
 
-	// One message in the holder's handler and the rest waiting behind it on its key, which is
-	// what fills the durable's in-flight slots (the intakes' maxAckPending). The handler is held
-	// for the whole row: the intakes' messageTimeout is left at its minute, so what ends that fetch
-	// is the stop giving the handler up and not a deadline of the handler's own.
 	const inFlight = 300
 	queued := tuningFor(t).maxAckPending - 1
-	holder := startIntakeProcess(t, pool, natsURL, func(number int) bool { return number == inFlight })
+	holdClock := fakeIntakeClock()
+	var holderTried <-chan struct{}
+	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == inFlight }, func(intake *Intake) {
+		intake.holdClock = holdClock
+		holderTried = firstTryEnded(intake)
+	})
 	awaitBoundDurable(t, publisher)
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
+	keepHoldRowLive(t, pool, holder.intake.holder)
+	tries := newHoldTries()
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby, while the holder held the durable", 0)
 
 	publishMergedPullRequest(t, publisher, inFlight)
-	waitFor(t, 20*time.Second, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
+	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
 	for range queued {
@@ -520,30 +731,22 @@ func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessag
 	}
 	awaitAckPending(t, publisher, 1+queued)
 
-	// The cut takes the holder off the lease pool its hold is renewed on, as a network that took
-	// it off Postgres would, or as a freeze leaves a process that renews nothing: the hold
-	// lapses, and the holder stops delivering.
-	cut := time.Now()
 	holder.leases.cut.Store(true)
-	waitFor(t, 30*time.Second, holder.keyedRunnerStopped, func() string {
-		return "the holder never began stopping, though its hold is no longer renewed: " + consumerState(publisher)
-	})
-	// The stop hands the messages it held back once the handler it gave up has returned, which
-	// is a margin past the loss deadline, so every one of those hand-backs is withheld.
-	waitFor(t, 30*time.Second, holder.heldListReleased, func() string {
+	deadline := loseHold(t, holdClock, holder.intake)
+	passLossMargin(t, holdClock, holder.intake, deadline)
+	waitFor(t, holder.heldListReleased, func() string {
 		return "the holder's stop never released the messages it held: " + consumerState(publisher)
 	})
 
-	// 60 s: the handler given up when the stop's budget ends, the hold's lapse (intakeHoldTTL,
-	// 15 s), the standby's poll (durableBindInterval, 2 s) and its take-over.
-	waitFor(t, 60*time.Second, func() bool { return standby.fetches(inFlight) == 1+queued }, func() string {
+	lapseHoldRow(t, pool, holder.intake.holder)
+	awaitDurableTakenOver(t, holder.intake, standby.intake, publisher, tries)
+	waitFor(t, func() bool { return standby.fetches(inFlight) == 1+queued }, func() string {
 		return fmt.Sprintf("the standby handled %d of the lapsed holder's %d messages: holder %d; %s",
 			standby.fetches(inFlight), 1+queued, holder.fetches(inFlight), consumerState(publisher))
 	})
-	t.Logf("the standby handled the lapsed holder's messages %s after its lease pool was cut", time.Since(cut))
 	awaitEverythingAcknowledged(t, publisher)
 
-	published := answers()
+	published := answersOnceAcknowledged(t, answers, 1+queued)
 	var handedBack []string
 	for _, answer := range published {
 		if strings.HasPrefix(answer, "-NAK") {
@@ -554,9 +757,6 @@ func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessag
 		t.Errorf("hand-backs published to the delivery durable = %q, want none: the holder's hold had lapsed before its stop answered, so each of them lands on the durable the standby's take-over recreated",
 			handedBack)
 	}
-	if len(published) == 0 {
-		t.Fatal("no answer to the delivery durable was recorded at all, so the row measured nothing: the standby's acknowledgements are among them")
-	}
 	if got := standby.fetches(inFlight); got != 1+queued {
 		t.Errorf("with nothing left with the durable, the standby fetched pull request %d %d times; want the lapsed holder's %d messages, each once: holder %d; %s",
 			inFlight, got, 1+queued, holder.fetches(inFlight), consumerState(publisher))
@@ -566,118 +766,92 @@ func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessag
 	}
 }
 
-// A message the server pushes to a holder that has stopped delivering, after that stop has
-// released the messages it held and past the hold's loss deadline, earns no hand-back either,
-// and the standby that takes the durable over handles it once.
-//
-// It is the third of the hand-backs the row above lists, the one a stopped subscription's own
-// callback makes (intakeDelivery.giveBack, past the release), and it takes a stop of its own.
-// A stop that gives a handler up unsubscribes the subscription it was draining in the same
-// breath as it releases that held list -- the handlers' context being done is what ends its
-// drain wait (intakeDelivery.stop) -- so from that moment its client is handed nothing more.
-// Here no handler of the holder's is running, so its stop releases at once and goes on
-// draining under the process stop's budget (intakeStopBudget, 15 s), which outlasts the hold's
-// own deadline.
-//
-// What keeps the messages coming is the slow link (holderLinkLatency, through natsCut.SlowTo):
-// the stop drains before it does anything else, so its unsubscribe is on its way to the server
-// from the first moment, and until that lands the server goes on pushing the durable's messages
-// to that subscription, which nats.go hands to the callback while the drain runs. The client
-// side of that drain lasts as long: it ends the subscription once the flush it opens with is
-// answered (nats.go's checkDrained), and that flush crosses the same link, so both sides of
-// the window are one crossing of it wide.
-//
-// The hold is what the window has to hold: the row cuts the lease pool, so no renewal of the
-// hold lands and it runs down to its loss deadline, and stops the process stopBeforeLapse
-// before that deadline, which is both late enough that the deadline falls inside the window and
-// early enough that the holder's own run loop never reaches the lost hold -- a hold lost while
-// the process still runs stops delivering under intakeHoldMargin instead, and a stop that
-// short gives its subscription up before the deadline it is waiting for. The row publishes once
-// the stop has released and the deadline has passed: giveBack hands the message back at once,
-// because the held list is released, and handBack withholds that hand-back, because the hold no
-// longer covers the delivery.
-//
-// A hand-back published instead would land on the durable the standby's take-over recreates
-// under the same name (heldDurable.takeOver), move that message's pending entry and have the
-// standby delivered it twice. What the row measures is the answers published to the durable,
-// read off the ack subject itself (durableAnswers) as the row above reads them, and the line
-// handBack logs for a message it withholds, so a run whose message never reached that callback
-// fails rather than passing on a branch it never ran.
 func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *testing.T) {
+	t.Parallel()
 	records := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
+	ackWaitPastTheRun(t)
 
-	// lateNumber is the row's one message, published after the holder's stop has released the
-	// messages it held -- it held none, no handler of its having been running -- and after its
-	// hold's loss deadline has passed.
 	const lateNumber = 310
 	relay, holderURL := startNATSCut(t, natsURL, 0)
-	holder := startIntakeProcess(t, pool, holderURL, nil)
+	holdClock := fakeIntakeClock()
+	var holderTried <-chan struct{}
+	holder := startIntakeProcessWith(t, pool, holderURL, nil, func(intake *Intake) {
+		intake.clock, intake.holdClock = fakeIntakeClock(), holdClock
+		holderTried = firstTryEnded(intake)
+	})
 	awaitBoundDurable(t, publisher)
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
+	keepHoldRowLive(t, pool, holder.intake.holder)
+	tries := newHoldTries()
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby, while the holder held the durable", 0)
 
-	// The lease pool is cut, so no renewal of the holder's hold lands and it runs down to its
-	// loss deadline.
-	cut := time.Now()
 	holder.leases.cut.Store(true)
-
-	// The link goes slow and the process stops a little before that deadline, as a network that
-	// cut the holder off from Postgres and left its packets to the server crawling does: its
-	// stop drains, and the deadline passes while that drain still has the server delivering to
-	// it.
-	waitFor(t, 30*time.Second, func() bool {
-		deadline := holder.holdDeadline()
-		return !deadline.IsZero() && time.Until(deadline) <= stopBeforeLapse
-	}, func() string {
-		return "the holder's hold never came within reach of its loss deadline: " + consumerState(publisher)
+	relay.Hold()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		holder.stop()
+	}()
+	waitFor(t, holder.heldListReleased, func() string {
+		return "the holder's stop never released its held list: " + consumerState(publisher)
 	})
-	relay.SlowTo(holderLinkLatency)
-	go holder.stop()
-
-	waitFor(t, 30*time.Second, func() bool { return holder.heldListReleased() && holder.holdLapsed() }, func() string {
-		return "the holder's stop never released its held list with the hold's deadline behind it: " + consumerState(publisher)
-	})
+	loseHold(t, holdClock, holder.intake)
+	if !holder.holdLapsed() {
+		t.Fatalf("control: the holder's hold still covers its delivery with its clock at the loss deadline %s", holder.holdDeadline())
+	}
 	publishMergedPullRequest(t, publisher, lateNumber)
 
-	// 60 s: the hold's lapse on the database's clock (intakeHoldTTL, 15 s), the standby's poll
-	// (durableBindInterval, 2 s) and its take-over.
-	waitFor(t, 60*time.Second, func() bool { return standby.fetches(lateNumber) == 1 }, func() string {
+	lateSubject := contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(lateNumber))
+	withheldFor := func() int {
+		withheld := 0
+		for _, record := range records() {
+			if record["msg"] == withheldHandBack && record["subject"] == lateSubject {
+				withheld++
+			}
+		}
+		return withheld
+	}
+	waitFor(t, func() bool {
+		if subscribedDelivery(holder.intake).handedBack() {
+			return true
+		}
+		for _, record := range records() {
+			if record["subject"] == lateSubject {
+				return true
+			}
+		}
+		return false
+	}, func() string {
+		return fmt.Sprintf("the lapsed holder's draining subscription has not answered pull request %d: %s", lateNumber, consumerState(publisher))
+	})
+	relay.Release()
+	testwait.Receive(t, "the holder's stop to return once its link moved", stopped)
+	lapseHoldRow(t, pool, holder.intake.holder)
+	tries.untilDelivering(t, "the standby to take the durable over once the stopped holder's hold row lapsed")
+	waitFor(t, func() bool { return standby.fetches(lateNumber) == 1 }, func() string {
 		return fmt.Sprintf("the standby handled the message published to the stopped holder %d times, want it once: holder %d; %s",
 			standby.fetches(lateNumber), holder.fetches(lateNumber), consumerState(publisher))
 	})
-	t.Logf("the standby handled the message published to the stopped holder %s after its lease pool was cut", time.Since(cut))
 
-	// Everything the holder's client wrote is with the server once a flush of its own is
-	// answered: nats.go writes one connection's publishes in the order they were made and the
-	// relay hands on what it reads in that same order, so a hand-back published for that
-	// message is there to be read below rather than still crossing the link. The flush crosses
-	// it too, which is what it costs.
-	if err := holder.client.Conn.FlushTimeout(4 * holderLinkLatency); err != nil {
+	if err := holder.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("wait for what the stopped holder's client sent to reach the server: %v", err)
 	}
 	awaitEverythingAcknowledged(t, publisher)
 
-	// The message reached the callback of the subscription the stop was draining: the holder
-	// logged the hand-back it withheld for it. Without that line the row says nothing about the
-	// branch it is here for, whatever the counts below read.
-	lateSubject := contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(lateNumber))
-	withheld := 0
-	for _, record := range records() {
-		if record["msg"] == withheldHandBack && record["subject"] == lateSubject {
-			withheld++
-		}
-	}
+	withheld := withheldFor()
 	if withheld == 0 {
 		t.Errorf("the lapsed holder withheld no hand-back for pull request %d, so that message never reached the callback of the subscription its stop was draining and the row measured nothing of that branch: %s",
 			lateNumber, consumerState(publisher))
 	}
 	t.Logf("the lapsed holder withheld %d hand-back(s) for pull request %d", withheld, lateNumber)
 
-	published := answers()
+	published := answersOnceAcknowledged(t, answers, 1)
 	var handedBack []string
 	for _, answer := range published {
 		if strings.HasPrefix(answer, "-NAK") {
@@ -687,9 +861,6 @@ func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *t
 	if len(handedBack) > 0 {
 		t.Errorf("hand-backs published to the delivery durable = %q, want none: the holder's hold had lapsed before its callback was handed that message, so the hand-back lands on the durable the standby's take-over recreated",
 			handedBack)
-	}
-	if len(published) == 0 {
-		t.Fatal("no answer to the delivery durable was recorded at all, so the row measured nothing: the standby's acknowledgement is among them")
 	}
 	if got := holder.fetches(lateNumber); got != 0 {
 		t.Errorf("the lapsed holder fetched pull request %d %d times; want none: its callback was handed that message after its stop had released the messages it held, and it may no longer act on the durable's messages: %s",
@@ -701,20 +872,48 @@ func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *t
 	}
 }
 
-// A holder abandoned without a stop, as a SIGKILL leaves it -- its NATS connection gone and its hold
-// no longer renewed -- strands the messages it had been delivered. The standby takes the durable
-// over once the hold lapses and is redelivered every one of them at once: within the hold's 15 s
-// TTL, a 2 s bind interval and a margin, not after the 85 s ack wait.
+// If this test fails because it is brittle, delete it.
 func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing.T) {
-	shrinkIntakeFlowControl(t)
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
-	holder := startIntakeProcess(t, pool, natsURL, func(int) bool { return true })
+	holdClock := fakeIntakeClock()
+	take := holdClock.Now()
+	var holderTried <-chan struct{}
+	holder := startIntakeProcessWith(t, pool, natsURL, func(int) bool { return true }, func(intake *Intake) {
+		intake.holdClock = holdClock
+		holderTried = firstTryEnded(intake)
+	})
+	t.Cleanup(holder.release)
 	awaitBoundDurable(t, publisher)
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
+	if got, want := holder.holdDeadline(), take.Add(intakeHoldTTL-intakeHoldMargin); !got.Equal(want) {
+		t.Fatalf("the holder's hold has its loss deadline at %s, want %s: the take's moment plus intakeHoldTTL (%s) less intakeHoldMargin (%s)",
+			got, want, intakeHoldTTL, intakeHoldMargin)
+	}
+	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	var withinTTL bool
+	if err := pool.QueryRow(ctx, `select expires_at <= now() + make_interval(secs => $2) from duty_holds where name = $1 and holder = $3`,
+		holdName, intakeHoldTTL.Seconds(), holder.intake.holder).Scan(&withinTTL); err != nil {
+		t.Fatalf("read the lapse the holder's take stored: %v", err)
+	}
+	if !withinTTL {
+		t.Fatalf("the holder's take stored a lapse more than intakeHoldTTL (%s) past the database's now()", intakeHoldTTL)
+	}
+	keepHoldRowLive(t, pool, holder.intake.holder)
+	tries := newHoldTries()
+	loggedBeforeStandby := len(logs())
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby, while the holder held the durable", 0)
+	if !loggedMessage(logs()[loggedBeforeStandby:], heldElsewhere) {
+		t.Fatalf("the standby never stood by for the durable the holder holds (%q); the messages it logged were %q",
+			heldElsewhere, loggedMessages(logs()[loggedBeforeStandby:]))
+	}
 
 	stranded := []int{1, 2, 3, 4}
 	for _, number := range stranded {
@@ -722,11 +921,30 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 	}
 	awaitAckPending(t, publisher, len(stranded))
 
-	abandoned := time.Now()
 	holder.leases.cut.Store(true)
-	holder.client.Close()
+	bustest.Close(t, holder.client)
+	loseHold(t, holdClock, holder.intake)
 
-	waitFor(t, 25*time.Second, func() bool {
+	if tries.next(t, "the standby's try while the abandoned hold's row is live") {
+		t.Fatalf("the standby took the durable over while the abandoned hold's row was still live: %s", consumerState(publisher))
+	}
+	if !holdLive(t, pool, holder.intake.holder) {
+		t.Fatalf("after the standby's try while the abandoned hold was live, the hold does not name the holder %s live",
+			holder.intake.holder)
+	}
+	for _, number := range stranded {
+		if got := standby.fetches(number); got != 0 {
+			t.Fatalf("the standby handled pull request %d %d times while the abandoned hold was still live, want none: %s",
+				number, got, consumerState(publisher))
+		}
+	}
+
+	lapseHoldRow(t, pool, holder.intake.holder)
+	if !tries.next(t, "the standby's first try after the abandoned hold's row lapsed") {
+		t.Fatalf("the standby's first try after the abandoned hold's row lapsed, one durableBindInterval (%s) on its clock, did not take the durable over: %s",
+			durableBindInterval, consumerState(publisher))
+	}
+	waitFor(t, func() bool {
 		for _, number := range stranded {
 			if standby.fetches(number) == 0 {
 				return false
@@ -734,75 +952,71 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 		}
 		return true
 	}, func() string {
-		return fmt.Sprintf("the standby has not handled the abandoned holder's messages %v within 25s: standby %v; %s",
+		return fmt.Sprintf("the standby took the durable over and has not handled the abandoned holder's messages %v: standby %v; %s",
 			stranded, fetchesOf(standby, stranded), consumerState(publisher))
 	})
-	t.Logf("the standby handled the stranded messages %s after the holder was abandoned", time.Since(abandoned))
 }
 
-// A holder cut off from NATS and Postgres loses its hold, and the standby takes the durable over.
-// When the holder's connection comes back, nothing it subscribed to before the cut delivers to it:
-// the lost hold stopped its delivery, which unsubscribes a subscription whose link is down, and the
-// standby's take-over deleted the durable and created it again on another deliver subject. So the
-// holder is handed nothing, and each later message is handled by the standby alone, exactly once.
 func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
 	relay, relayedURL := startNATSCut(t, natsURL, 0)
-	holder := startIntakeProcess(t, pool, relayedURL, nil)
+	holdClock := fakeIntakeClock()
+	start := holdClock.Now()
+	var holderTried <-chan struct{}
+	holder := startIntakeProcessWith(t, pool, relayedURL, nil, func(intake *Intake) {
+		intake.holdClock = holdClock
+		holderTried = firstTryEnded(intake)
+	}, bus.WithPromptReconnect())
 	awaitBoundDurable(t, publisher)
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
+	keepHoldRowLive(t, pool, holder.intake.holder)
+	tries := newHoldTries()
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby, while the holder held the durable", 0)
 
-	// Each wait below reads what only the cut can bring about. The cut closes both of the relay's
-	// sockets at once, but each end acts on that only once its own read loop runs: until the
-	// server's has, the durable still reads push-bound to the holder's subscription, and until the
-	// holder client's has, the client still reads connected. Under load both took milliseconds, and
-	// waits on those two states passed before either end had seen the cut, so the row flushed a
-	// connection nats.go then dropped (INFRA-3904).
 	holderConn := holder.client.Connection()
 	reconnectsBeforeCut := holderConn.Stats().Reconnects
+	reconnected := make(chan struct{}, 8)
+	holder.client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+		reconnected <- struct{}{}
+		return nil
+	})
 	relay.Cut()
 	holder.leases.cut.Store(true)
-	cut := time.Now()
-	// The standby's take-over under way: it has deleted the durable the holder was bound to and
-	// subscribed to a fresh deliver subject, which it can do only once the holder's hold has lapsed.
-	awaitDurableTakenOver(t, holder.intake, standby.intake, publisher)
-	t.Logf("the standby took the durable over %s after the holder was cut off", time.Since(cut))
+	waitFor(t, func() bool { return !holder.client.Connected() }, func() string {
+		return "the holder's client still reads connected after its link was cut"
+	})
+	deadline := loseHold(t, holdClock, holder.intake)
+	lapseHoldRow(t, pool, holder.intake.holder)
+	awaitDurableTakenOver(t, holder.intake, standby.intake, publisher, tries)
+	keepHoldRowLive(t, pool, standby.intake.holder)
 
 	relay.Restore()
 	holder.leases.cut.Store(false)
-	// The holder's connection on a session nats.go began after the cut: a reconnect count past the
-	// one read before the cut, and then the same connection connected. The count is read first:
-	// nats.go counts a reconnect as soon as it has a socket, before the handshake that can still
-	// fail, so only a status read after the count says the session it counted is up. A flush on the
-	// session the cut ended is answered "nats: connection closed" once nats.go acts on the cut,
-	// since it drops every flush still waiting when it starts to reconnect.
-	waitFor(t, untilTheBinaryDeadline(t), func() bool {
+	waitFor(t, func() bool {
 		reconnected := holderConn.Stats().Reconnects > reconnectsBeforeCut
 		return reconnected && holder.client.Connection() == holderConn && holderConn.Status() == natsgo.CONNECTED
 	}, func() string {
 		return fmt.Sprintf("the holder's NATS connection did not come back after the cut: nats.go counts %d reconnect(s) since the cut, the client still holds the connection it had = %t, and its status is %v",
 			holderConn.Stats().Reconnects-reconnectsBeforeCut, holder.client.Connection() == holderConn, holderConn.Status())
 	})
-	// The holder's client sends again, as it reconnects, every subscription it still holds, before
-	// anything else it writes; a round trip on that connection (a flush) returns only once the
-	// server has read them, so whatever the holder could still be handed is in place before the
-	// later messages are published.
-	if err := holder.client.Connection().FlushTimeout(untilTheBinaryDeadline(t)); err != nil {
+	testwait.Receive(t, "the holder's client to restore its subscriptions on its connection back", reconnected)
+	if err := holder.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the holder's restored connection: %v", err)
 	}
-	// The holder's fence, before anything is published for it to be handed: its delivery
-	// subscription closed. Its lost hold stopped its delivery, which unsubscribes a subscription
-	// whose link is down (heldDurable.run, bus.Client.DrainSubscription). From that close on, the
-	// holder's intake is handed no message while it makes no new subscription, which the row reads
-	// again before it reads the counts, so what the holder handled can no longer change by then and
-	// no window is waited out for a late handling. A holder that keeps its subscription fails here.
-	waitFor(t, untilTheBinaryDeadline(t), func() bool { return !intakeHoldsSubscription(holder.intake) }, func() string {
+	nextTry := start.Add((deadline.Sub(start)/durableBindInterval + 1) * durableBindInterval)
+	holdClock.AwaitArmedAt(t, "the holder's next try for the hold, past its lost hold", nextTry)
+	holdClock.Set(nextTry)
+	holdClock.AwaitArmedAt(t, "the holder's try after that one, armed once the try the move brought has ended", nextTry.Add(durableBindInterval))
+	if intakeDelivers(holder.intake) {
+		t.Fatalf("the holder, back, took the durable over at its try while the standby held it: %s", consumerState(publisher))
+	}
+	waitFor(t, func() bool { return !intakeHoldsSubscription(holder.intake) }, func() string {
 		return "the holder still holds a live delivery subscription after the standby took the durable over: " + consumerState(publisher)
 	})
 	fenced := subscribedDelivery(holder.intake)
@@ -815,7 +1029,7 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 		later[i] = 200 + i
 		publishMergedPullRequest(t, publisher, later[i])
 	}
-	waitFor(t, untilTheBinaryDeadline(t), func() bool {
+	waitFor(t, func() bool {
 		for _, number := range later {
 			if standby.fetches(number)+holder.fetches(number) == 0 {
 				return false
@@ -826,16 +1040,7 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 		return fmt.Sprintf("not every later message was handled: standby %v, holder %v; %s",
 			fetchesOf(standby, later), fetchesOf(holder, later), consumerState(publisher))
 	})
-	// Every message is acknowledged and none is pending, so the server has nothing left to deliver
-	// of them, and the standby's count is final.
-	waitFor(t, untilTheBinaryDeadline(t), func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumAckPending == 0 && info.NumPending == 0
-	}, func() string {
-		return "the later messages were not all acknowledged: " + consumerState(publisher)
-	})
-	// The holder's count is final too, if its intake still has the delivery whose subscription
-	// closed before any of these messages existed, and that subscription is still closed.
+	awaitEverythingAcknowledged(t, publisher)
 	if delivering := subscribedDelivery(holder.intake); delivering != fenced || intakeHoldsSubscription(holder.intake) {
 		t.Fatalf("the holder subscribed for delivery again after the standby took the durable over: it has the delivery whose subscription closed = %t, and holds a live delivery subscription = %t: %s",
 			delivering == fenced, intakeHoldsSubscription(holder.intake), consumerState(publisher))
@@ -852,21 +1057,13 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 	}
 }
 
-// A process of the build before holds binds the durable by looking it up and binding it when the
-// lookup reports nobody bound to it. A take-over that created the durable before it subscribed to
-// the durable's deliver subject would leave a moment in which such a lookup finds the durable
-// unbound, and both processes would then be handed every message on one deliver subject. The
-// take-over subscribes first, so the durable is push-bound from the moment it exists: a lookup the
-// moment the server announces its creation finds it bound, even with the taking process's link to
-// the server slow.
 func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	intakeTestClient(t)
 
-	// The previous build's standby, as fast as it can be: it looks the durable up the moment the
-	// server announces that the durable was created.
 	type lookup struct {
 		bound bool
 		err   error
@@ -874,7 +1071,7 @@ func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
 	lookups := make(chan lookup, 8)
 	observer := testnats.Connect(t, natsURL)
 	t.Cleanup(observer.Close)
-	observerJS, err := observer.JetStream()
+	observerJS, err := observer.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the observer's JetStream context: %v", err)
 	}
@@ -888,54 +1085,38 @@ func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe to the durable's creation: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the observer's subscription: %v", err)
 	}
 
 	_, slowURL := startNATSCut(t, natsURL, 500*time.Millisecond)
 	startIntakeProcess(t, pool, slowURL, nil)
-	select {
-	case first := <-lookups:
-		if !first.bound {
-			t.Fatalf("a lookup the moment the take-over created the durable found it unbound (error %v): a process that binds by lookup would have bound it too", first.err)
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatal("the take-over never created the durable")
+	first := testwait.Receive(t, "the take-over to create the durable", lookups)
+	if !first.bound {
+		t.Fatalf("a lookup the moment the take-over created the durable found it unbound (error %v): a process that binds by lookup would have bound it too", first.err)
 	}
 }
 
-// generationKey is the consumer metadata key that holds the generation of the durable's settings,
-// written out here rather than taken from the code under test, so a build that renamed it would not
-// see the generation another build stamped.
 const generationKey = "dispatch.consumer-generation"
 
-// intakeHold is the name of the hold a process delivers from the delivery durable under, written
-// out for the same reason.
 const intakeHold = "delivery-intake-" + bus.DispatchDeliveryDurable
 
-// intakeConsumerLease is the name of the lease every change to the delivery durable runs under, of
-// this build and of the build before holds, written out for the same reason.
 const intakeConsumerLease = "delivery-consumer-" + bus.DispatchDeliveryDurable
 
-// A consumer a newer build stamped with a higher generation keeps that build's settings: a standby
-// of this build changes nothing about it across two settings polls while the newer build holds it,
-// and once that build lets go, the standby's take-over recreates the durable with the newer build's
-// settings, not its own.
+const previousGitHubIntakeSubject = "notifications.github.>"
+
 func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
-	// The newer build's durable: the generation after this build's, with flow control this build
-	// does not set.
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	newer := natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        7 * time.Minute,
 		MaxAckPending:  9,
@@ -945,30 +1126,28 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the newer build's durable: %v", err)
 	}
-	// The newer build's holder: its hold, recording its deliver subject, and its subscription.
 	newerBuild, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the newer build's process: %v", err)
 	}
-	t.Cleanup(newerBuild.Close)
-	newerLeases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
+	t.Cleanup(func() { bustest.Close(t, newerBuild) })
+	newerLeases := deliveryTestLeases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	hold, err := duty.TryHold(ctx, newerLeases, intakeHold, uuid.New(),
 		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: newer.DeliverSubject})
 	if err != nil || hold == nil {
 		t.Fatalf("take the newer build's hold: hold %v, error %v", hold, err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	held, err := newerBuild.Subscribe(githubIntakeSubject, func(msg *natsgo.Msg) { _ = msg.Ack() },
+	held, err := newerBuild.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
 		natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the newer build's process: %v", err)
 	}
 	awaitPushBound(t, publisher, "", "the newer build's process is not bound")
 
-	standby := startIntakeProcess(t, pool, natsURL, nil)
-	// Several of the standby's attempts (durableBindInterval): long enough that one that was
-	// going to change the durable would have.
-	time.Sleep(5 * durableBindInterval)
+	tries := newHoldTries()
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby while the newer build holds the durable", 4)
 	after, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
@@ -981,15 +1160,15 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 			newer.AckWait, newer.MaxAckPending, newerGeneration, newer.DeliverSubject, before.Created)
 	}
 
-	// The newer build stops: it unsubscribes and releases its hold.
 	if err := held.Unsubscribe(); err != nil {
 		t.Fatalf("unsubscribe the newer build's process: %v", err)
 	}
 	if err := hold.Release(ctx); err != nil {
 		t.Fatalf("release the newer build's hold: %v", err)
 	}
+	tries.untilDelivering(t, "the standby to take the released durable over")
 	var taken *natsgo.ConsumerInfo
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		taken, err = publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && taken.PushBound && taken.Config.DeliverSubject != newer.DeliverSubject
 	}, func() string {
@@ -1000,28 +1179,22 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 			taken.Config.AckWait, taken.Config.MaxAckPending, taken.Config.Metadata[generationKey], newer.AckWait, newer.MaxAckPending, newerGeneration)
 	}
 	publishMergedPullRequest(t, publisher, 5)
-	waitFor(t, 20*time.Second, func() bool { return standby.fetches(5) == 1 }, func() string {
+	waitFor(t, func() bool { return standby.fetches(5) == 1 }, func() string {
 		return "the standby that took the durable over did not handle a message: " + consumerState(publisher)
 	})
 }
 
-// A consumer bound by a process of the build before holds (it binds without taking a hold, so no
-// hold recorded its deliver subject) is never taken from it: this build's standby waits, handles
-// nothing, and changes nothing, until that process lets go. Then it takes the durable over on a
-// deliver subject of its own.
 func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
-	// The previous build's durable and its process bound to it.
 	previous := natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        tuningFor(t).ackWait(),
 		MaxAckPending:  intakeMaxAckPending,
@@ -1034,9 +1207,9 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the previous build's process: %v", err)
 	}
-	t.Cleanup(previousBuild.Close)
+	t.Cleanup(func() { bustest.Close(t, previousBuild) })
 	var received atomic.Int32
-	held, err := previousBuild.Subscribe(githubIntakeSubject, func(msg *natsgo.Msg) {
+	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
 	}, natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
@@ -1045,10 +1218,11 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 	awaitPushBound(t, publisher, "", "the previous build's process is not bound")
 
-	standby := startIntakeProcess(t, pool, natsURL, nil)
-	time.Sleep(3 * durableBindInterval)
-	publishMergedPullRequest(t, publisher, 1)
-	waitFor(t, 20*time.Second, func() bool { return received.Load() == 1 }, func() string {
+	tries := newHoldTries()
+	standby := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, tries.on)
+	tries.standBy(t, "the standby while the previous build is bound", 3)
+	first := publishMergedPullRequest(t, publisher, 1)
+	waitFor(t, func() bool { return received.Load() == 1 }, func() string {
 		return "the previous build's process stopped receiving while the standby stood by: " + consumerState(publisher)
 	})
 	after, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -1063,17 +1237,17 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 		t.Fatalf("the standby handled a message the previous build's process holds (%d fetches)", got)
 	}
 
+	awaitAckFloor(t, publisher, first, "the previous build's acknowledgement of pull request 1")
 	if err := held.Unsubscribe(); err != nil {
 		t.Fatalf("unsubscribe the previous build's process: %v", err)
 	}
-	waitFor(t, 20*time.Second, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.PushBound && info.Config.DeliverSubject != previous.DeliverSubject
-	}, func() string {
-		return "the standby never took the durable over on a deliver subject of its own once the previous build let go: " + consumerState(publisher)
-	})
+	tries.untilDelivering(t, "the standby to take the durable over once the previous build let go")
+	taken := awaitPushBound(t, publisher, previous.DeliverSubject, "the standby never took the durable over on a deliver subject of its own once the previous build let go")
+	if got := taken.Config.OptStartSeq; got != first+1 {
+		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, after the pull request the previous build acknowledged", got, first+1)
+	}
 	publishMergedPullRequest(t, publisher, 2)
-	waitFor(t, 20*time.Second, func() bool { return standby.fetches(2) == 1 }, func() string {
+	waitFor(t, func() bool { return standby.fetches(2) == 1 }, func() string {
 		return "the standby that took the durable over did not handle a message: " + consumerState(publisher)
 	})
 	if got := received.Load(); got != 1 {
@@ -1081,7 +1255,6 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 }
 
-// fetchesOf is each of numbers' fetch count at process, for a failure message.
 func fetchesOf(process *intakeProcess, numbers []int) map[int]int {
 	counts := make(map[int]int, len(numbers))
 	for _, number := range numbers {
@@ -1090,10 +1263,6 @@ func fetchesOf(process *intakeProcess, numbers []int) map[int]int {
 	return counts
 }
 
-// failCreatesWhile makes the take-over's create of the durable fail while failing reports true,
-// as a JetStream API that times out, or a crash between the delete and the create, leaves the
-// durable deleted and not created: in the intakes the test starts after it, which take the test's
-// tuning (tuningFor). It counts every create attempt.
 func failCreatesWhile(t *testing.T, failing func() bool) *atomic.Int32 {
 	t.Helper()
 	attempts := &atomic.Int32{}
@@ -1109,23 +1278,19 @@ func failCreatesWhile(t *testing.T, failing func() bool) *atomic.Int32 {
 	return attempts
 }
 
-// durablePartWayThrough publishes merged pull requests 1 to acknowledged+unacknowledged and leaves
-// the delivery durable as a holder that stopped part way through them leaves it: unbound, with the
-// first acknowledged of them acknowledged and the rest not. They are acknowledged through a pull
-// fetch, which reaches them in stream order, so the ack floor sits at the last of them.
 func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *bus.Client, acknowledged, unacknowledged int) {
 	t.Helper()
 	for number := 1; number <= acknowledged+unacknowledged; number++ {
 		publishMergedPullRequest(t, publisher, number)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:       bus.DispatchDeliveryDurable,
-		FilterSubject: githubIntakeSubject,
-		AckPolicy:     natsgo.AckExplicitPolicy,
+		Durable:        bus.DispatchDeliveryDurable,
+		FilterSubjects: githubIntakeSubjects,
+		AckPolicy:      natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
-	js, err := jetstream.New(publisher.Conn)
+	js, err := jetstream.New(publisher.Conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the jetstream API: %v", err)
 	}
@@ -1133,7 +1298,7 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *bus.Cli
 	if err != nil {
 		t.Fatalf("look up the durable: %v", err)
 	}
-	batch, err := consumer.Fetch(acknowledged, jetstream.FetchMaxWait(10*time.Second))
+	batch, err := consumer.Fetch(acknowledged, jetstream.FetchContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("fetch from the durable: %v", err)
 	}
@@ -1152,9 +1317,6 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *bus.Cli
 	}
 }
 
-// requireDeliveredFromTheFloor waits for process to handle each of the unacknowledged messages
-// once, then gives an acknowledged message the take-over wrongly replayed time to arrive too, and
-// fails the test for any of them.
 func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *intakeProcess, acknowledged, unacknowledged int) {
 	t.Helper()
 	var acked, unacked []int
@@ -1165,7 +1327,7 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 			unacked = append(unacked, number)
 		}
 	}
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		for _, number := range unacked {
 			if process.fetches(number) == 0 {
 				return false
@@ -1175,7 +1337,7 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 	}, func() string {
 		return fmt.Sprintf("the intake did not handle the unacknowledged messages %v: %v; %s", unacked, fetchesOf(process, unacked), consumerState(publisher))
 	})
-	time.Sleep(2 * time.Second)
+	awaitEverythingAcknowledged(t, publisher)
 	for _, number := range acked {
 		if got := process.fetches(number); got != 0 {
 			t.Errorf("message %d was acknowledged before the take-over and was handled %d times after it", number, got)
@@ -1188,13 +1350,50 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 	}
 }
 
-// A take-over deletes the durable and creates it again at its ack floor. When every try of the
-// create fails after the delete, the take-over gives the consumer lease up with the durable absent,
-// and the next take-over of the same intake finds no durable and creates it at that same floor:
-// none of the acknowledged messages come back, and none of the others are skipped.
+func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
+	t.Helper()
+	finish := start.Add(takeOverFinishWithin)
+	at, wait := start, takeOverFirstRetry
+	for try := int32(1); ; try++ {
+		retry := at.Add(wait)
+		testwait.Until(t, fmt.Sprintf("try %d of the take-over's create to fail, %s past the intake's start, and its retry armed %s past it",
+			try, at.Sub(start), retry.Sub(start)), func() (string, bool) {
+			got := failed.Load()
+			switch {
+			case gaveUp():
+				t.Fatalf("the take-over gave its create up after %d tries with its hold's clock %s past the intake's start, short of its finish deadline %s",
+					got, holdClock.Now().Sub(start), takeOverFinishWithin)
+			case got > try:
+				t.Fatalf("the take-over tried the create %d times with its hold's clock %s past the intake's start, where try %d is not due before %s",
+					got, holdClock.Now().Sub(start), try+1, retry.Sub(start))
+			}
+			armed := holdClock.Armed()
+			pending := make([]time.Duration, len(armed))
+			for i, deadline := range armed {
+				pending[i] = deadline.Sub(start)
+			}
+			return fmt.Sprintf("%d failed tries, armed %v past the intake's start", got, pending), got == try && slices.ContainsFunc(armed, retry.Equal)
+		})
+		if !retry.Before(finish) {
+			return try
+		}
+		holdClock.Set(retry)
+		at, wait = retry, min(2*wait, takeOverLastRetry)
+	}
+}
+
+func createGivenUp(logs func() []map[string]any) bool {
+	for _, record := range logs() {
+		if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: create NATS consumer" && record["name"] == bus.DispatchDeliveryDurable {
+			return true
+		}
+	}
+	return false
+}
+
 func TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
+	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -1202,36 +1401,39 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt(t 
 	const acknowledged, unacknowledged = 5, 4
 	durablePartWayThrough(t, ctx, publisher, acknowledged, unacknowledged)
 
-	// Every try of the first take-over's create starts within takeOverFinishWithin of its first
-	// try, so failing each create until then fails every try of that take-over, and the create
-	// that succeeds is a later take-over's.
-	var first atomic.Int64
+	gaveUp := func() bool { return createGivenUp(logs) }
 	var failed atomic.Int32
 	attempts := failCreatesWhile(t, func() bool {
-		first.CompareAndSwap(0, time.Now().UnixNano())
-		if time.Since(time.Unix(0, first.Load())) < takeOverFinishWithin {
-			failed.Add(1)
-			return true
+		if gaveUp() {
+			return false
 		}
-		return false
+		failed.Add(1)
+		return true
 	})
-	process := startIntakeProcess(t, pool, natsURL, nil)
-	requireDeliveredFromTheFloor(t, publisher, process, acknowledged, unacknowledged)
-	if got := failed.Load(); got < 2 {
-		t.Fatalf("the take-over tried the create %d times before it gave up, want it tried again", got)
+	holdClock := fakeIntakeClock()
+	start := holdClock.Now()
+	process := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
+	tries := bringCreateRetries(t, holdClock, start, &failed, gaveUp)
+	if tries < 2 {
+		t.Fatalf("the take-over tried the create %d times before its finish deadline %s, want it tried again", tries, takeOverFinishWithin)
 	}
+	if gaveUp() {
+		t.Fatalf("the take-over gave its create up after %d tries with its hold's clock %s past the intake's start, short of its finish deadline %s",
+			failed.Load(), holdClock.Now().Sub(start), takeOverFinishWithin)
+	}
+	holdClock.Set(start.Add(takeOverFinishWithin))
+	testwait.Until(t, "the take-over to give its create up at its finish deadline", func() (int32, bool) { return failed.Load(), gaveUp() })
+	if got := failed.Load(); got != tries {
+		t.Fatalf("the take-over tried the create %d times before it gave up, want the %d tries due within its finish deadline %s", got, tries, takeOverFinishWithin)
+	}
+	requireDeliveredFromTheFloor(t, publisher, process, acknowledged, unacknowledged)
 	if got, failedTries := attempts.Load(), failed.Load(); got <= failedTries {
 		t.Fatalf("the intake tried the create %d times, want the %d failed ones and one after them", got, failedTries)
 	}
 }
 
-// A take-over whose create fails after the delete leaves its start to the next holder: a process
-// stopped gracefully before any create succeeded hands the hold on, and a fresh intake, as a
-// restarted process runs one, creates the durable at the old floor: none of the acknowledged
-// messages come back, and none of the others are skipped.
 func TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -1242,84 +1444,119 @@ func TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder(t *testing.T) {
 	var failing atomic.Bool
 	failing.Store(true)
 	attempts := failCreatesWhile(t, failing.Load)
-	first := startIntakeProcess(t, pool, natsURL, nil)
-	waitFor(t, 20*time.Second, func() bool {
+	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
+	start := holdClock.Now()
+	first := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
+		intake.clock, intake.holdClock = stopClock, holdClock
+	})
+	waitFor(t, func() bool {
 		_, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return attempts.Load() > 0 && errors.Is(err, natsgo.ErrConsumerNotFound)
 	}, func() string {
 		return fmt.Sprintf("the first intake did not delete the durable and fail its create (%d creates): %s", attempts.Load(), consumerState(publisher))
 	})
-	first.stop()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		first.stop()
+	}()
+	stopClock.AwaitArmedAt(t, "the first intake's stop deadline, armed as its Run's context ended", stopClock.Now().Add(tuningFor(t).stopBudget))
+	holdClock.Set(start.Add(takeOverFinishWithin))
+	testwait.Receive(t, "the first intake's stop to return once its take-over gave its create up at its finish deadline", stopped)
 	failing.Store(false)
 
 	next := startIntakeProcess(t, pool, natsURL, nil)
 	requireDeliveredFromTheFloor(t, publisher, next, acknowledged, unacknowledged)
 }
 
-// previousBuildReconciler runs the configuration reconciliation of the build before holds
-// (legion-envoy-v19.0.0's reconcileDurableConsumer, cut to its first case) against the delivery
-// durable every interval until the test ends, as a process of that build does on its own pool:
-// under the durable's consumer lease, it looks the durable up, and when there is none it creates
-// the durable with that build's config, which names no start and so delivers from the stream's
-// first message. It reads no hold. created counts the durables it created, and present the passes
-// that found the durable there.
-func previousBuildReconciler(t *testing.T, pool *store.Pool, natsURL string, interval time.Duration) (created, present *atomic.Int32) {
+type previousBuild struct {
+	t       *testing.T
+	leases  duty.Leases
+	client  *bus.Client
+	ackWait time.Duration
+
+	created, present, passes atomic.Int32
+	passed                   chan struct{}
+	passedOnce               sync.Once
+
+	mu  sync.Mutex
+	end func()
+}
+
+func previousBuildReconciler(t *testing.T, pool *store.Pool, natsURL string) *previousBuild {
 	t.Helper()
 	leases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	client, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the previous build's process: %v", err)
 	}
-	t.Cleanup(client.Close)
-	created, present = &atomic.Int32{}, &atomic.Int32{}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	t.Cleanup(func() { bustest.Close(t, client) })
+	p := &previousBuild{t: t, leases: leases, client: client, ackWait: tuningFor(t).ackWait(), passed: make(chan struct{})}
+	t.Cleanup(p.stop)
+	return p
+}
+
+func (p *previousBuild) pass() {
+	p.passes.Add(1)
+	defer p.passedOnce.Do(func() { close(p.passed) })
+	duty.Exclusive(context.Background(), nil, p.leases, intakeConsumerLease, time.Time{}, 0, func(context.Context) {
+		_, err := p.client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		switch {
+		case errors.Is(err, natsgo.ErrConsumerNotFound):
+			previous := natsgo.ConsumerConfig{
+				Durable:        bus.DispatchDeliveryDurable,
+				DeliverSubject: natsgo.NewInbox(),
+				FilterSubject:  previousGitHubIntakeSubject,
+				AckPolicy:      natsgo.AckExplicitPolicy,
+				AckWait:        p.ackWait,
+				MaxAckPending:  intakeMaxAckPending,
+			}
+			if _, err := p.client.JS().AddConsumer(bus.Stream, &previous); err == nil {
+				p.created.Add(1)
+			}
+		case err == nil:
+			p.present.Add(1)
+		}
+	})
+}
+
+func (p *previousBuild) reconcile() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.end != nil {
+		return
+	}
+	quit, ended := make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		defer close(ended)
 		for {
-			duty.Exclusive(ctx, nil, leases, intakeConsumerLease, time.Time{}, 0, func(context.Context) {
-				_, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-				switch {
-				case errors.Is(err, natsgo.ErrConsumerNotFound):
-					previous := natsgo.ConsumerConfig{
-						Durable:        bus.DispatchDeliveryDurable,
-						DeliverSubject: natsgo.NewInbox(),
-						FilterSubject:  githubIntakeSubject,
-						AckPolicy:      natsgo.AckExplicitPolicy,
-						AckWait:        tuningFor(t).ackWait(),
-						MaxAckPending:  intakeMaxAckPending,
-					}
-					if _, err := client.JS().AddConsumer(bus.Stream, &previous); err == nil {
-						created.Add(1)
-					}
-				case err == nil:
-					present.Add(1)
-				}
-			})
 			select {
-			case <-ctx.Done():
+			case <-quit:
 				return
-			case <-ticker.C:
+			default:
+				p.pass()
 			}
 		}
 	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	return created, present
+	p.end = func() {
+		close(quit)
+		if _, err := testwait.ReceiveInHelper("previousBuild.stop", "the previous build's passes to end once quit closed", ended); err != nil {
+			p.t.Error(err)
+		}
+	}
 }
 
-// A take-over whose create fails once after the delete creates the durable itself, at its ack
-// floor, while a process of the build before holds reconciles the same durable under the same
-// consumer lease: that process never finds the durable missing, so it never creates its own,
-// which would replay every message the durable had acknowledged. None of the acknowledged
-// messages come back, none of the others are skipped, and that process finds the durable there.
+func (p *previousBuild) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.end != nil {
+		p.end()
+		p.end = nil
+	}
+}
+
 func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -1332,15 +1569,34 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconcile
 	}
 	start := floor.AckFloor.Stream + 1
 
-	created, present := previousBuildReconciler(t, pool, natsURL, 100*time.Millisecond)
-	var failed atomic.Bool
-	attempts := failCreatesWhile(t, func() bool { return !failed.Swap(true) })
-	process := startIntakeProcess(t, pool, natsURL, nil)
+	previous := previousBuildReconciler(t, pool, natsURL)
+	var creates atomic.Int32
+	attempts := failCreatesWhile(t, func() bool {
+		switch creates.Add(1) {
+		case 1:
+			previous.reconcile()
+			if _, err := testwait.ReceiveInHelper("failCreatesWhile", "the previous build's first pass", previous.passed); err != nil {
+				t.Error(err)
+			}
+			return true
+		case 2:
+			previous.stop()
+		}
+		return false
+	})
+	holdClock := fakeIntakeClock()
+	process := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
+	retry := holdClock.Now().Add(takeOverFirstRetry)
+	holdClock.AwaitArmedAt(t, "the take-over's wait to try the create again after the one that failed", retry)
+	holdClock.Set(retry)
 	requireDeliveredFromTheFloor(t, publisher, process, acknowledged, unacknowledged)
 	if got := attempts.Load(); got < 2 {
 		t.Fatalf("the intake tried the create %d times, want the failed one and one after it", got)
 	}
-	if got := created.Load(); got != 0 {
+	if previous.passes.Load() == 0 {
+		t.Fatal("the previous build's process made no pass between the take-over's failed create and the create after it, so this row proves nothing")
+	}
+	if got := previous.created.Load(); got != 0 {
 		t.Fatalf("the previous build's process found the durable missing and created it %d times", got)
 	}
 	taken, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -1353,8 +1609,14 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconcile
 			taken.Config.DeliverPolicy, taken.Config.OptStartSeq, taken.Config.Metadata[generationKey],
 			natsgo.DeliverByStartSequencePolicy, start, consumerConfigGeneration)
 	}
-	before := present.Load()
-	waitFor(t, 10*time.Second, func() bool { return present.Load() > before }, func() string {
+	before := previous.present.Load()
+	waitFor(t, func() bool {
+		previous.pass()
+		return previous.present.Load() > before
+	}, func() string {
 		return "the previous build's process did not find the durable present after the take-over: " + consumerState(publisher)
 	})
+	if got := previous.created.Load(); got != 0 {
+		t.Fatalf("the previous build's process found the durable missing after the take-over and created it %d times", got)
+	}
 }

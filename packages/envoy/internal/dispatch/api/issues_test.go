@@ -1,9 +1,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,16 +11,18 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The issue detail carries the open asks themselves, not a count: agents read them from here
-// because the inbox needs the person scope, which an agent's credential does not hold.
 func TestIssueDetailCarriesOpenAsks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -96,9 +98,6 @@ func TestIssueDetailPreservesHistoricalNullCreator(t *testing.T) {
 	}
 }
 
-// The issue header decides whose turn it is from the newest reply in each open
-// ask's thread, exactly as the inbox does, so the detail carries the same
-// last_reply: null until someone replies, then the newest comment's author.
 func TestIssueDetailOpenAsksCarryLastReply(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -252,7 +251,7 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		issues := decodeBody[[]model.IssueSummary](t, listed)
+		issues := decodeBody[[]displaymodel.IssueSummary](t, listed)
 		if len(issues) != 1 || issues[0].OpenAsks != want {
 			t.Fatalf("listed issues = %#v, want one issue with open_asks=%d", issues, want)
 		}
@@ -264,11 +263,10 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// The close withdrew the ask, which no longer counts.
 	assertOpenAskCount(0)
 	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	openOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&open=true", nil, "alice")
-	if openOnly.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, openOnly)) != 0 {
+	if openOnly.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, openOnly)) != 0 {
 		t.Fatalf("open issue list: status=%d body=%s", openOnly.Code, openOnly.Body.String())
 	}
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
@@ -276,7 +274,6 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	// The reopen restored it.
 	assertOpenAskCount(1)
 	if restored := readBlockAsk(t, handler, ask.ID); restored.State != "open" || restored.Resolution != nil {
 		t.Fatalf("ask after the reopen = %s %#v, want open", restored.State, restored.Resolution)
@@ -323,7 +320,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since boundary: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 || summaries[0].Key != boundary.Key {
 		t.Fatalf("issues at or after boundary = %#v, want only %s", summaries, boundary.Key)
 	}
@@ -333,7 +330,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if nanosecondListed.Code != http.StatusOK {
 		t.Fatalf("list issues with nanosecond timestamp: status=%d body=%s", nanosecondListed.Code, nanosecondListed.Body.String())
 	}
-	nanosecondSummaries := decodeBody[[]model.IssueSummary](t, nanosecondListed)
+	nanosecondSummaries := decodeBody[[]displaymodel.IssueSummary](t, nanosecondListed)
 	if len(nanosecondSummaries) != 1 || nanosecondSummaries[0].Key != after.Key {
 		t.Fatalf("issues after nanosecond timestamp = %#v, want only %s", nanosecondSummaries, after.Key)
 	}
@@ -344,10 +341,6 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	}
 }
 
-// A listing row carries closed_at, the closing time the issue's own read carries, or null while
-// the issue is open. closed_since and closed_before keep the issues closed in [closed_since,
-// closed_before): since is inclusive and before exclusive, an open issue was closed at no time so
-// either bound leaves it out, and both narrow beside the other filters, paged or not.
 func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -457,10 +450,6 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 	}
 }
 
-// A bound finer than the microsecond Postgres stores keeps its meaning: an issue closed and
-// updated at …00.123456 is before …00.123456001, so `closed_since` and `updated_since` at that
-// bound leave it out and `closed_before` at it keeps it. pgx encodes a timestamptz by truncating
-// it to the microsecond, which would move each comparison onto the stored time itself.
 func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -521,7 +510,7 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 
 	updatedByEvent := createIssue("Updated by message")
 	atWatermark := createIssue("At watermark")
-	watermark := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	watermark := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	for key, updatedAt := range map[string]time.Time{
 		updatedByEvent.Key: watermark.Add(-time.Minute),
 		atWatermark.Key:    watermark,
@@ -541,8 +530,8 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since watermark: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
-	byKey := make(map[string]model.IssueSummary, len(summaries))
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
+	byKey := make(map[string]displaymodel.IssueSummary, len(summaries))
 	for _, summary := range summaries {
 		byKey[summary.Key] = summary
 	}
@@ -585,7 +574,7 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, created)
-	future := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	future := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(pastTheRun)
 	if _, err := database.Pool.Exec(context.Background(), "update issues set updated_at = $2 where key = $1", issue.Key, future); err != nil {
 		t.Fatalf("set future updated_at: %v", err)
 	}
@@ -599,7 +588,7 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -608,13 +597,6 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	}
 }
 
-// A PATCH begins its transaction before it takes its locks, so a write that commits on the issue
-// while the PATCH waits - here an event append, which every comment, message and receipt makes -
-// stamps updated_at later than the PATCH's own start. The PATCH's commit never moves it back
-// below that stamp: the web page's issue cache keeps the newest updated_at it saw and drops an
-// older answer, so a regressed value would hide the PATCH, and every read after it, until
-// something stamped past it. The PATCH waits on the project's rank lock, which a message takes
-// no part of, so the message's whole transaction begins and commits inside the wait.
 func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -714,7 +696,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -723,10 +705,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	}
 }
 
-// The issue list query's open-ask count must be covered by the partial
-// asks_open(issue_key) where state = 'open' index rather than a sequential
-// scan of the asks table: a listing call is on Dispatch's hottest path and
-// must not scale with total ask volume across the instance.
+// If this test fails because it is brittle, delete it.
 func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -742,7 +721,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+listingTextsV1.walk.unpaged, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
 		t.Fatalf("explain list query: %v", err)
 	}
 
@@ -760,24 +739,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 }
 
-// GET /issues/{key}/asks?state=open must also stay on the asks_open partial index even
-// after Postgres switches the underlying prepared statement from a per-execution custom
-// plan (built for that call's actual bound values) to a cached generic plan, which it
-// automatically considers starting on a statement's 6th execution. queryOwnerAsks bakes the
-// open case's state predicate into the query text as a literal instead of a bound
-// parameter specifically so that no plan kind can lose the fact that it always matches
-// state = 'open'; a $-parameterized predicate keeps the index for a custom plan (built
-// knowing the actual bound value) but loses it for a generic one, which cannot assume the
-// parameter is always 'open' and so cannot prove the partial index applies at all -
-// forcing a sequential scan of asks.
-//
-// plan_cache_mode = force_generic_plan pins every execution (including the first) to a
-// generic plan instead of relying on Postgres's cost-based custom/generic switch, which
-// this test's otherwise-empty table cannot trigger reliably: with enable_seqscan = off
-// also active, the cost comparison that decides whether to switch sees a near-zero custom
-// plan (using the index) against an artificially inflated generic-plan estimate (assuming
-// the seq scan the buggy query would need), so Postgres keeps the cheap custom plan and
-// never organically reaches the generic plan this test exists to catch.
+// If this test fails because it is brittle, delete it.
 func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -817,7 +779,7 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 		t.Fatalf("explain plans = %#v, want one plan", plans)
 	}
 	if explaintest.SeqScansRelation(t, plans[0].Plan, "asks") {
-		t.Fatalf("open asks generic query plan sequentially scans asks; want an index scan via asks_open:\n%s", planJSON)
+		t.Fatalf("open asks generic query plan sequentially scans asks; want an index scan via asks_issue_key:\n%s", planJSON)
 	}
 }
 
@@ -851,8 +813,8 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list project issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	var listedIssues []model.IssueSummary
-	if listedIssues = decodeBody[[]model.IssueSummary](t, listed); len(listedIssues) != 2 {
+	var listedIssues []displaymodel.IssueSummary
+	if listedIssues = decodeBody[[]displaymodel.IssueSummary](t, listed); len(listedIssues) != 2 {
 		t.Fatalf("project issues = %#v, want two", listedIssues)
 	}
 	foundLabels := false
@@ -873,17 +835,15 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if onlyPinned.Code != http.StatusOK {
 		t.Fatalf("list pinned issues: status=%d body=%s", onlyPinned.Code, onlyPinned.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("alice pinned issues = %#v, want %s", issues, second.Key)
 	}
-	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, other)) != 0 {
+	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, other)) != 0 {
 		t.Fatalf("bob pinned issues: status=%d body=%s", other.Code, other.Body.String())
 	}
-	// `?pinned=true` reads the calling person's pins, so the shared token, which holds no scope,
-	// is turned away.
 	if bearer := agentRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "agent-token"); bearer.Code != http.StatusForbidden ||
-		!strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), codeScopeRequired)
+		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
@@ -920,14 +880,14 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if crossCase.Code != http.StatusOK {
 		t.Fatalf("filter labels case-insensitively: status=%d body=%s", crossCase.Code, crossCase.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching frontend and api = %#v, want only %s", issues, first.Key)
 	}
 	duplicateLabel := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE&label=Frontend&label=frontend&label=api", nil, "alice")
 	if duplicateLabel.Code != http.StatusOK {
 		t.Fatalf("filter duplicate labels case-insensitively: status=%d body=%s", duplicateLabel.Code, duplicateLabel.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching duplicated frontend and api = %#v, want only %s", issues, first.Key)
 	}
 
@@ -941,8 +901,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	updated := decodeBody[model.Issue](t, updatedResponse)
 	expectLabels(updated.Labels, "urgent", "api")
 
-	// An additive patch runs under the issue row lock and merges the labels that are on the row at
-	// that instant, unlike a replacement labels write made from an earlier GET.
 	addedResponse := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]any{
 		"labels_add": []string{" urgent ", "legion"},
 		"actor":      sessionActor(),
@@ -959,9 +917,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ISSUE_CHANGED"`) {
 		t.Fatalf("stale additive label patch = %d %s, want ISSUE_CHANGED", stale.Code, stale.Body.String())
 	}
-	// A caller that needs to know whether Dispatch knows labels_add probes it by its effect. A
-	// Dispatch that predates the member ignores it, as it ignores every member its route does not
-	// declare, and answers the issue without the label; this Dispatch adds it.
 	probe := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+third.Key, map[string]any{
 		"labels_add": []string{"probed"}, "actor": sessionActor(),
 	})
@@ -999,15 +954,11 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if filtered.Code != http.StatusOK {
 		t.Fatalf("filter labels: status=%d body=%s", filtered.Code, filtered.Body.String())
 	}
-	issues := decodeBody[[]model.IssueSummary](t, filtered)
+	issues := decodeBody[[]displaymodel.IssueSummary](t, filtered)
 	if len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("issues matching frontend and docs = %#v, want only %s (not %s)", issues, second.Key, third.Key)
 	}
 
-	// The filter matches a label where strings.EqualFold matches it (labelKey), whatever the
-	// collation of the labels column. ä lists the issue labelled Ä. legion lists the issue
-	// labelled legion, but not the issue labelled only LEGİON (with U+0130), which
-	// strings.ToLower, and lower() in a glibc collation, map to legion.
 	umlaut := create("Umlaut", []string{"\u00c4"})
 	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
 		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
@@ -1019,9 +970,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	}
 }
 
-// Two builds of Dispatch serve one database while a release rolls out, so a body built for the
-// newer build reaches the older one. A member the route does not declare is ignored: the issue is
-// stored exactly as the same body without it stores it.
 func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1042,18 +990,16 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 			t.Fatalf("read %s: status=%d body=%s", created.Key, read.Code, read.Body.String())
 		}
 		stored := decodeBody[model.Issue](t, read)
-		// What differs between any two issues, whatever their bodies said.
 		stored.Key, stored.Number, stored.Rank, stored.PrimaryArtifactID, stored.LastSeq = "", 0, "", "", 0
 		stored.CreatedAt, stored.UpdatedAt = time.Time{}, time.Time{}
 		return stored
 	}
-	// force: the second issue shares the first one's title, which is the point of the comparison.
 	body := func() map[string]any {
 		return map[string]any{"project": "CORE", "title": "Ship the widgets", "labels": []string{"api"}, "priority": 1, "force": true}
 	}
 	plain := create(body())
 	extended := body()
-	extended["due_date"] = "2026-11-01"
+	extended["deadline"] = "2026-11-01"
 	extended["reviewers"] = map[string]any{"required": 2}
 	withExtra := create(extended)
 	if !reflect.DeepEqual(withExtra, plain) {
@@ -1061,22 +1007,19 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 }
 
-// The members a body carries that its route does not declare are logged at debug with the route,
-// so a client that sends one is found. encoding/json matches a member to a field ignoring case, so
-// `Title` is the declared `title`, not an ignored member.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "due_date": "2026-11-01",
+		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "deadline": "2026-11-01",
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body.String())
@@ -1097,8 +1040,8 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 		}
 		found = append(found, record.Members...)
 	}
-	if !reflect.DeepEqual(found, []string{"due_date", "reviewers"}) {
-		t.Fatalf("ignored members logged = %v, want [due_date reviewers]; logs:\n%s", found, logs.String())
+	if !reflect.DeepEqual(found, []string{"deadline", "reviewers"}) {
+		t.Fatalf("ignored members logged = %v, want [deadline reviewers]; logs:\n%s", found, logs.String())
 	}
 }
 
@@ -1132,8 +1075,40 @@ func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 	}
 }
 
-// A URL links exactly one issue; a second issue asking for it gets a 409 naming the
-// owner instead of the unique-index violation surfacing as a 500.
+func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	labels := make([]string, 20)
+	for index := range labels {
+		labels[index] = fmt.Sprintf("label-%02d", index+1)
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "Twenty labels", "labels": labels,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	if len(issue.Labels) != 20 {
+		t.Fatalf("the issue holds %d labels, want 20", len(issue.Labels))
+	}
+	const want = "labels is 1 over the 20-item limit (21/20)"
+	for _, version := range []string{"v1", "v2"} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+issue.Key, map[string]any{
+			"labels_add": []string{"LABEL-01"},
+		}, "alice")
+		if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "LABELS_INPUT" || text != want {
+			t.Errorf("%s: a labels_add of a held label on an issue at twenty labels answered %d %s %q, want 400 LABELS_INPUT %q",
+				version, response.Code, code, text, want)
+		}
+	}
+}
+
 func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1165,7 +1140,6 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
-	// Re-linking the same URL on its owner is idempotent, not a conflict with itself.
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("re-link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
@@ -1186,10 +1160,256 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	}
 }
 
-// A closed issue can give up an external link — a write that adds no URL it does not already
-// have, whether a full clear, a partial removal, or a same-set resend — so a link can move to
-// the issue that replaced it, but still refuses to gain a new one or to touch any other field
-// alongside the removal.
+// the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
+func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Twice"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	repeated := "https://github.com/owner/repo/pull/8"
+	answer := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+		"external_links": []map[string]string{
+			{"url": "https://github.com/owner/repo/pull/7"}, {"url": repeated}, {"url": repeated},
+		},
+		"actor": sessionActor(),
+	})
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("a URL named twice: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+	}
+	want := repeated + " is already linked from " + issue.Key
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL named twice answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+		t.Fatalf("%s external links = %#v, want none after the refused patch", issue.Key, links)
+	}
+}
+
+func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	first := create("First")
+	second := create("Second")
+	raced := "https://github.com/owner/repo/pull/9"
+	ctx := context.Background()
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other issue's link: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
+	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
+		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
+			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+			"actor":          sessionActor(),
+		})
+	}()
+	waitForLockWait(t, database, "%insert into issue_external_links%", answered)
+	if err := other.Commit(ctx); err != nil {
+		t.Fatalf("commit the other issue's link: %v", err)
+	}
+	answer := awaitResponse(t, answered)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+	}
+	want := raced + " is already linked from another issue"
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
+	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
+	}
+}
+
+// are read before the patch's first write (refuseTakenExternalLinks), and the components in its
+func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
+	t.Parallel()
+	handler, _ := newComponentTreeServer(t)
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	holder := create("Holder")
+	patched := create("Patched")
+	held := "https://github.com/owner/repo/pull/11"
+	kept := "https://github.com/owner/repo/pull/12"
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
+	}
+	before := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{
+		"external_links": []map[string]string{{"url": kept}},
+		"components":     map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
+	}, "alice")
+	if before.Code != http.StatusOK {
+		t.Fatalf("give %s its link and component: status=%d body=%s", patched.Key, before.Code, before.Body.String())
+	}
+	original := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+patched.Key, nil, "alice"))
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+		"components":     map[string]any{"mode": "explicit", "ids": []string{"nope"}},
+	}, "alice")
+	want := held + " is already linked from " + holder.Key
+	if code, text := refusalOf(t, answer); answer.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a taken link beside an unknown component answered %d %s %q, want 409 EXTERNAL_LINK_TAKEN %q", answer.Code, code, text, want)
+	}
+	after := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+patched.Key, nil, "alice"))
+	if !reflect.DeepEqual(after.ExternalLinks, original.ExternalLinks) || len(after.ExternalLinks) != 1 || after.ExternalLinks[0].URL != kept {
+		t.Errorf("%s external links = %#v after the refused patch, want the one it held, %s", patched.Key, after.ExternalLinks, kept)
+	}
+	if after.Components.Mode != "explicit" || !slices.Equal(after.Components.IDs, []string{"daemon"}) {
+		t.Errorf("%s components = %+v after the refused patch, want explicit [daemon]", patched.Key, after.Components)
+	}
+	if after.LastSeq != original.LastSeq {
+		t.Errorf("%s last_seq = %d after the refused patch, want %d", patched.Key, after.LastSeq, original.LastSeq)
+	}
+}
+
+// write (refuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
+func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	holder := create("Holder")
+	patched := create("Patched")
+	held := "https://github.com/owner/repo/pull/13"
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
+	}
+	sequence := readTestIssue(t, handler, patched.Key).LastSeq
+	for _, row := range []struct {
+		name       string
+		urls       []string
+		status     int
+		code, text string
+	}{
+		{"the invalid link first", []string{"not a url", held}, http.StatusBadRequest, "INVALID_URL", "external link URL must be an absolute HTTP(S) URL"},
+		{"the held link first", []string{held, "not a url"}, http.StatusConflict, "EXTERNAL_LINK_TAKEN", held + " is already linked from " + holder.Key},
+	} {
+		links := make([]map[string]string, len(row.urls))
+		for index, address := range row.urls {
+			links[index] = map[string]string{"url": address}
+		}
+		answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{"external_links": links}, "alice")
+		if code, text := refusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
+			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
+		}
+		if after := readTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
+		}
+		if links := readTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
+		}
+	}
+}
+
+func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	keys := []string{create("First").Key, create("Second").Key}
+	const rounds, size = 40, 16
+	for round := range rounds {
+		links := make([]map[string]string, size)
+		for index := range links {
+			links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", round*size+index+1)}
+		}
+		reversed := slices.Clone(links)
+		slices.Reverse(reversed)
+		requests := []*http.Request{
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"external_links": links}, "alice"),
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{"external_links": reversed}, "alice"),
+		}
+		answers := make([]*httptest.ResponseRecorder, len(requests))
+		start := make(chan struct{})
+		var patches sync.WaitGroup
+		for index, request := range requests {
+			answers[index] = httptest.NewRecorder()
+			patches.Go(func() {
+				<-start
+				handler.ServeHTTP(answers[index], request)
+			})
+		}
+		close(start)
+		patches.Wait()
+		landed := 0
+		for index, answer := range answers {
+			switch answer.Code {
+			case http.StatusOK:
+				landed++
+			case http.StatusConflict:
+				if code, _ := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" {
+					t.Fatalf("round %d: the patch of %s answered 409 %s, want EXTERNAL_LINK_TAKEN: %s", round, keys[index], code, answer.Body.String())
+				}
+			default:
+				t.Fatalf("round %d: the patch of %s beside one naming the same new links in the opposite order answered %d, want 200 or 409: %s",
+					round, keys[index], answer.Code, answer.Body.String())
+			}
+		}
+		if landed != 1 {
+			t.Fatalf("round %d: %d of the two patches naming the same new links landed, want 1", round, landed)
+		}
+	}
+}
+
 func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1222,23 +1442,18 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("close: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// Adding a new link to a closed issue is still refused, like any other content write, even
-	// when the same request also drops an existing one.
 	newLink := "https://github.com/owner/repo/pull/8"
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": newLink}},
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("add link on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
-	// A removal beside another field is still refused: only a removal alone passes.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{}, "title": "Renamed",
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("clear beside title on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
 
-	// Dropping just one of two links (a partial removal, not a full clear) is allowed too: the
-	// request is still a subset of what the issue already holds.
 	partial := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}},
 	}, "alice")
@@ -1249,7 +1464,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after partial removal = %#v, want only %s", links, pullRequest)
 	}
 
-	// Clearing the one remaining link is a full removal: it is allowed too.
 	cleared := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{},
 	}, "alice")
@@ -1260,7 +1474,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after clear = %#v, want none", links)
 	}
 
-	// Both URLs are now free for the replacement issue to claim.
 	replacement := create("Replacement")
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+replacement.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": secondLink}},
@@ -1269,9 +1482,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	}
 }
 
-// PATCH `parent` is tri-state: a key moves the issue, null clears it. The issue's own
-// issue.updated carries the new parent, the old parent hears child.removed, and the new
-// parent hears child.added.
 func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1402,13 +1612,10 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	}
 	expectRefusal("self parent", patchParent(issueA.Key, issueA.Key), http.StatusBadRequest, "own parent")
 	expectRefusal("unknown parent", patchParent(issueA.Key, "CORE-999"), http.StatusBadRequest, "CORE-999 not found")
-	// A parent of another project is taken, so it is no refusal; the cycle row below still reads
-	// A's chain through it.
 	if moved := patchParent(issueA.Key, foreign.Key); moved.Code != http.StatusOK {
 		t.Fatalf("foreign project: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 	expectRefusal("blank parent", patchParent(issueA.Key, "  "), http.StatusBadRequest, "blank")
-	// A ← B ← C stands; making C the parent of A closes the loop.
 	expectRefusal("cycle", patchParent(issueA.Key, issueC.Key), http.StatusConflict, "would create a cycle")
 
 	closed := create("CORE", "Closed", nil)
@@ -1423,8 +1630,6 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	}
 }
 
-// Creating with a bad parent is a named 400, not the FK's opaque 500, and a parent from
-// another project is taken.
 func TestIssueCreateParentValidation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1459,9 +1664,6 @@ func TestIssueCreateParentValidation(t *testing.T) {
 	}
 }
 
-// Each Children row rolls up its whole subtree: the child itself plus every descendant,
-// done = status 'done', active_at = the subtree's newest updated_at, and the child's own
-// external links ride along.
 func TestIssueChildrenSubtreeRollup(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

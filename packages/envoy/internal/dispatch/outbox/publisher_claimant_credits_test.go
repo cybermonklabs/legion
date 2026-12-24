@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone: a person's comment on an
-// issue a session claims obliges that claimant, and the credits of the document the comment
-// hangs on are no second reason to deliver what the claimant already hears on its own topic
-// (addAuthorRoutes). So the session that wrote the document gets no copy of the person's comment
-// on an issue it does not hold - at its head, in a reply under it, or in that comment's edit.
-//
-// A session that wrote in the comment's own thread is no credit of that kind: the thread names
-// it, so it keeps the copy whatever the issue's claim is, and keeps it where the document it
-// wrote credits it too - the read marks such a session a member of the thread and the member
-// wins (commentRecipientsQuery, threadRecipient.fromThread).
 func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -53,8 +43,6 @@ func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing
 			},
 		},
 		{
-			// The case the marking can get wrong: the same session is a member of the thread and
-			// a credit of its document, and the member wins.
 			name: "a person's reply reaches the session that wrote in the thread, its document's credit notwithstanding",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				plan := seedDocument(t, database, new("T-1"), "plan", second, []model.Actor{second})
@@ -86,19 +74,6 @@ func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing
 	}
 }
 
-// The same rule under a role mention the read can name no holder for. The filter keeps a session
-// whose copy of the comment a mention still decides (mentionDeliveries.decidesCopyFor), and it
-// asks that of mentionHolds.named: the session's own attempts and the attempts this read resolved
-// to it. It does not ask mentionHolds.state, which folds unpinnedRoleMentions.resendingUnnamed
-// into every key rather than into the keys that attempt could be pinned to. A filter that asked
-// state would keep every credit of the document once such an attempt is past the lease the
-// outbox waits a send out for, each with a comment_fallback_copies row of its own that the pass
-// publishing those rows sends: the person's one comment on an issue a session claims would be
-// answered by the claimant and by the session that wrote the document, which is what
-// dispatch://INFRA-1368 is about. This test fails on that mutation.
-//
-// The copies are counted wherever this pass left them - sent now, or held as a row for that
-// later pass - because a copy held is a copy that goes.
 func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -106,16 +81,12 @@ func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *
 	second := model.Actor{Kind: "session", ID: "session-second"}
 	const unheld = "role:nobody-holds-this-role"
 
-	database := storetest.Open(t)
+	database, _ := frozenDatabaseClock(t, storetest.Open(t))
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	claimIssue(t, database, "T-1", claimant)
 	notes := seedDocument(t, database, new("T-1"), "notes", second, []model.Actor{second})
 	head := seedThreadComment(t, database, "T-1", notes, sami, nil)
-	// The attempt of that role's mention as the outbox reads it once its sender's claim has
-	// lapsed: past the lease, and naming no session, since only a sender's own resolution learns
-	// which session holds a role. No session registry answers this batch, so the read can name no
-	// holder for the role either (resolveUnpinnedRoleMentions).
 	seedDelivery(t, database, head, unheld, "", "resumed")
 	created := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: sami,

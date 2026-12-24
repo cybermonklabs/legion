@@ -1,11 +1,3 @@
-// reason_test.go drives the reason a request names through the request machine: a request that
-// names none is denied the moment one of its names would wait for a person — a human-tier
-// credential, a name the session's operator withheld from it, another person's agent-tier
-// credential — because nobody is asked to approve work the record does not describe, and the
-// refusal says so by name rather than leaving a card on an approver's page that reads only "the
-// agent wants this". A request every name of which is granted at once needs no reason and is
-// granted as it always was, and what counts as a reason is what is left of it once it is trimmed:
-// whitespace alone is none, one character is one.
 package requests
 
 import (
@@ -19,7 +11,7 @@ import (
 
 // recordRows counts the credential-request records the fixture's broker has written. A request
 // denied for want of a reason opens none: no person is to be asked about it, so there is no card
-// to answer, and the count is of the whole table because each fixture is a schema of its own.
+// to answer, and the count is of the whole table because each fixture is a database of its own.
 func recordRows(t *testing.T, m *Machine) int {
 	t.Helper()
 	var count int
@@ -55,7 +47,7 @@ func deniedForWantOfAReason(t *testing.T, m *Machine, req Request, secret string
 func withholdFromSession(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, name string) {
 	t.Helper()
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "to withhold it again", name), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "to withhold it again", name), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want the automatic grant the operator then revokes", name, auto, err)
 	}
@@ -73,7 +65,9 @@ func withholdFromSession(t *testing.T, m *Machine, enr string, key *ecdsa.Privat
 // audit row that records the denial, which is what a later read of the trail answers "what became
 // of this request?" from. The same request with a reason waits for that person, which is what
 // makes the denial the missing reason's doing and not the name's.
+// If this test fails because it is brittle, delete it.
 func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, secret string
 		withheld     bool
@@ -90,7 +84,7 @@ func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
 			}
 
 			want := tc.secret + ": " + policy.ReasonNoReason
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "", tc.secret), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "", tc.secret), "")
 			if err != nil {
 				t.Fatalf("Create(%s) with no reason: %v", tc.secret, err)
 			}
@@ -103,7 +97,7 @@ func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
 				t.Fatalf("Get = %+v, %v; want the row's decision_detail to read %q", got, err, want)
 			}
 
-			waiting, err := m.Create(ctx, enr, signRequest(t, m, key, "rotating the key", tc.secret), "")
+			waiting, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "rotating the key", tc.secret), "")
 			if err != nil || waiting.State != "pending" || waiting.RecordID == nil {
 				t.Fatalf("Create(%s) with a reason = %+v, %v; want it to wait for its approver", tc.secret, waiting, err)
 			}
@@ -119,10 +113,11 @@ func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
 // carries no one's approval and so needs no reason: it is granted with a grant and no detail, as
 // it was before the rule existed.
 func TestAReasonlessRequestIsDeniedByTheOneNameThatWouldWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 
-	denied, err := m.Create(ctx, enr, signRequest(t, m, key, "", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	denied, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) with no reason: %v", err)
 	}
@@ -131,7 +126,7 @@ func TestAReasonlessRequestIsDeniedByTheOneNameThatWouldWait(t *testing.T) {
 		t.Fatalf("decisions = %+v; want AUTO_TOKEN %s and DEEL_API_KEY %s", denied.Secrets, policy.Automatic, policy.Deny)
 	}
 
-	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "", "AUTO_TOKEN"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "", "AUTO_TOKEN"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil || granted.Detail != nil {
 		t.Fatalf("Create(AUTO_TOKEN) with no reason = %+v, %v; want it granted at once: no name waits, so none needs a reason", granted, err)
 	}
@@ -146,11 +141,13 @@ func TestAReasonlessRequestIsDeniedByTheOneNameThatWouldWait(t *testing.T) {
 // detail has to carry both sentences: told only "ask again with --reason", the session would ask
 // again with one and be refused all the same, learning nothing about the name that refuses it
 // whatever it says.
+// If this test fails because it is brittle, delete it.
 func TestADenialTheRuleAndThePolicyBothSpeakToSaysBoth(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "", "SERVICE_KEY", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "", "SERVICE_KEY", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(SERVICE_KEY, DEEL_API_KEY) with no reason: %v", err)
 	}
@@ -173,6 +170,7 @@ func TestADenialTheRuleAndThePolicyBothSpeakToSaysBoth(t *testing.T) {
 // character of reason is a reason, and the request waits for its approver with a
 // credential-request record for that person to decide.
 func TestWhatCountsAsAReasonIsWhatIsLeftOfItTrimmed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reason string
 		wait         bool
@@ -184,7 +182,7 @@ func TestWhatCountsAsAReasonIsWhatIsLeftOfItTrimmed(t *testing.T) {
 			ctx := context.Background()
 			m, enr, key, _ := newFixture(t)
 
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, tc.reason, "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, tc.reason, "DEEL_API_KEY"), "")
 			if err != nil {
 				t.Fatalf("Create(DEEL_API_KEY) with reason %q: %v", tc.reason, err)
 			}

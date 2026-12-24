@@ -1,22 +1,10 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153,SC2154 # globals set and read across the sourced files, in operator-token-minters.sh's order
-# operator-token-minters/output.sh: what a run prints and reports. Sourced by
-# operator-token-minters.sh, whose header says what each step checks.
-# --- What a run prints and reports. Each finding and each UNKNOWN is printed once, its fields with
-# tabs and line breaks turned to spaces, the form every report field takes, so a refusal's
-# multi-line text stays one line and one field. The broker's pod fence adds CREDITS and RESIDUALS
-# (broker-fence.sh's credit), which the report lists too. ---
 
 FINDINGS=() UNKNOWNS=() CREDITS=() RESIDUALS=()
 declare -A RECORDED=()
 first_line() { sed -n '1{s/[[:cntrl:]]/ /g;p;}' "$1"; }
-# last_line: a command's refusal where it prints lines before it, as agent-secrets prints the
-# sign-in it uses before the failure.
 last_line() { tail -n 1 "$1" | sed 's/[[:cntrl:]]/ /g'; }
-# finding PRINCIPAL RIGHT ROLE RESOURCE PERMISSIONS GRANTED_AT: one finding, printed as PRINCIPAL and
-# RIGHT, the sentence; the report carries the four parts beside it (the header says each), with
-# PERMISSIONS separated by the unit separator ($US), never a comma: an RBAC label can hold one
-# ("create pods in ns, guarding ns/a, ns/b"). Two findings of one principal and one sentence are one.
 finding() {
   local principal="${1//[$'\t\r\n']/ }" right="${2//[$'\t\r\n']/ }" key
   local role="${3//[$'\t\r\n']/ }" resource="${4//[$'\t\r\n']/ }" permissions="${5//[$'\t\r\n']/ }" granted="${6//[$'\t\r\n']/ }"
@@ -35,9 +23,6 @@ unknown() {
   echo "UNKNOWN $step: $reason"
 }
 pass() { echo "PASS $1: $2"; }
-# write_report: --report, when it is named, from the findings, the credits and their residuals, the
-# UNKNOWNs so far and the run's allowances (allowances_json, in operator-token-minters.sh). A report
-# it cannot write is named by its flag, never its file.
 write_report() {
   [ -n "$REPORT" ] || return 0
   printf '%s\n' ${FINDINGS[@]+"${FINDINGS[@]}"} >"$WORK/findings"
@@ -58,21 +43,46 @@ write_report() {
     allowances: $allowances}' >"$WORK/report.json"
   cp "$WORK/report.json" "$REPORT" 2>/dev/null || { echo "operator-token-minters: --report cannot be written" >&2; return 1; }
 }
-# crash_report STATUS: on_exit's work for a run that stopped before its end.
 crash_report() {
   unknown run "the run stopped before its end (exit $1), so every step after the last it printed is unread"
   write_report
   echo "operator-token-minters: stopped before its end, ${#UNKNOWNS[@]} unknown: exit 2"
 }
-# mark, then unchanged: whether a step recorded no finding and no UNKNOWN since its mark, so it
-# prints PASS only then; credited and allowed, how many credits and residual ALLOWANCEs it recorded
-# since, which its PASS names.
 mark() { MARK_F="${#FINDINGS[@]}" MARK_U="${#UNKNOWNS[@]}" MARK_C="${#CREDITS[@]}" MARK_A="${#RESIDUALS[@]}"; }
 unchanged() { [ "${#FINDINGS[@]}" -eq "$MARK_F" ] && [ "${#UNKNOWNS[@]}" -eq "$MARK_U" ]; }
-credited() { echo "$((${#CREDITS[@]} - MARK_C))"; }
-allowed() { echo "$((${#RESIDUALS[@]} - MARK_A))"; }
 have() { command -v "$1" >/dev/null; }
-# The unit separator joins a record's fields; rec.jq says why. JQ_REC, prepended to a small inline
-# jq program, defines rec there as `include "rec";` does in the .jq files.
+sort_keys() {
+  local -n sort_keys_of="$1"
+  local sort_keys_file="$WORK/sorted-keys.$BASHPID" sort_keys_lines
+  case "${#sort_keys_of[@]}" in
+    0) SORTED_KEYS="" ;;
+    1) SORTED_KEYS="${!sort_keys_of[*]}" ;;
+    *)
+      printf -v SORTED_KEYS '%s\n' "${!sort_keys_of[@]}"
+      sort <<<"${SORTED_KEYS%$'\n'}" >"$sort_keys_file"
+      mapfile -t sort_keys_lines <"$sort_keys_file"
+      printf -v SORTED_KEYS '%s\n' "${sort_keys_lines[@]}"
+      SORTED_KEYS="${SORTED_KEYS%"${SORTED_KEYS##*[!$'\n']}"}"
+      ;;
+  esac
+}
+renders_jq() {
+  local err="$1"
+  shift
+  if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
+}
 US=$'\x1f'
 JQ_REC="$(<"$LIB/rec.jq")"
+tab_read() {
+  local - IFS=$'\t' tab_line="${1%%$'\n'*}" tab_i
+  set -f
+  # shellcheck disable=SC2206 # split at tabs on purpose, globbing off
+  TAB_FIELDS=($tab_line)
+  [ -n "${2:-}" ] && ((${#TAB_FIELDS[@]} > $2)) || return 0
+  for ((tab_i = 1; tab_i < $2; tab_i++)); do
+    tab_line="${tab_line#"${tab_line%%[!$'\t']*}"}"
+    tab_line="${tab_line#"${TAB_FIELDS[tab_i - 1]}"}"
+  done
+  tab_line="${tab_line#"${tab_line%%[!$'\t']*}"}"
+  TAB_FIELDS=("${TAB_FIELDS[@]:0:$2-1}" "${tab_line%"${tab_line##*[!$'\t']}"}")
+}

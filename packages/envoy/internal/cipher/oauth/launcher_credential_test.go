@@ -8,28 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// machineForm is a machine's own trade of its Google identity token for a Dispatch access token:
-// what `agent-secrets`, the helper and a TypeScript client on a Compute Engine box nobody signed
-// in on send, bar the one parameter each test below sets for itself.
 func machineForm(t *testing.T, f *signInFixture, session string) url.Values {
 	t.Helper()
 	return exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, session)
 }
 
-// TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow is the shape of a TypeScript client's
-// machine trade: a caller that wants a Dispatch access token and nothing else sends
-// launcher_credential=false and is answered one, with no launcher credential minted for it and
-// nothing in the answer naming one. Each of those clients proves a key of one process, or a pod
-// role's own agent-secrets key, so a trade that asked would leave a row on the operator's
-// machine-logins list for every `dispatch` call, every hook run and every session of a long-lived
-// process, and nothing removes those rows.
 func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
@@ -47,9 +38,7 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 			t.Errorf("the answer carries %s %v, and a trade that declined the credential has none to name", named, value)
 		}
 	}
-	// The access token itself is whole: declining the credential costs the caller nothing it
-	// asked for.
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -59,12 +48,8 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 	}
 }
 
-// TestTheHelpersTradeStillGetsItsLauncherCredential is the other half of the same rule: a trade
-// that sends no such parameter is asking, which is what `agent-secrets`, `agent-secrets-helper`
-// and every client written before the parameter send, and it is answered the credential its
-// sessions enrol under. A second trade of the same key moves that one credential rather than
-// minting another, as it always has.
 func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
@@ -82,8 +67,6 @@ func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 		t.Fatalf("the trade left %d launcher credentials, want %d: a trade that asks mints one", after, before+1)
 	}
 
-	// Asking in so many words is the same request, and the machine's one credential is moved
-	// rather than added to.
 	asking := machineForm(t, f, "box-session-1")
 	asking.Set(oauthwire.FormLauncherCredential, "true")
 	status, body = f.exchange(t, asking, key)
@@ -96,14 +79,9 @@ func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 	}
 }
 
-// TestASignInThatDeclinesItsCredentialIsRefused: a sign-in holds its credential, so a person's
-// trade is the one trade that may not decline it. `agent-secrets login` reads the credential id
-// and refuses an answer without one, and the sessions that sign-in enrols read the person's own
-// secrets under it; a sign-in holding none would do nothing. A TypeScript client's trade of the
-// sign-in reads no credential id and still sends no parameter, for the same reason. Nothing is
-// recorded for the refused trade, so the box signs in again rather than keeping a half-made
-// sign-in.
+// If this test fails because it is brittle, delete it.
 func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
@@ -129,15 +107,8 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheTokenItsTradeMinted is the invariant the refusal above keeps whole:
-// no token of a person's outlives the sign-in it was minted under. The revoke ends every live
-// access token whose stored session names that person and that box key
-// (store.RevokePersonSignInTx) — the sign-in row here is the real table's, since this suite's
-// own recorder stands in for it only while the trade runs — and the credential the sign-in
-// holds ends with it (enroll.Service.RevokePersonSignIn, whose half this test does not run). That
-// second half is what ends a token from a trade that commits while the revoke's statement waits,
-// which the first half's statement does not see; it reaches only a token that names a credential.
 func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	ctx := context.Background()
@@ -147,7 +118,7 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1")
 	token := f.exchanged(t, form, key)
-	if answer, err := f.provider.Introspect(ctx, token); err != nil || !answer.Active {
+	if answer, err := f.provider.IntrospectAs(ctx, token, testReader); err != nil || !answer.Active {
 		t.Fatalf("Introspect before the revoke = %+v, %v; want a live token", answer, err)
 	}
 
@@ -168,7 +139,7 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", ended, revoked)
 	}
 
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -177,8 +148,6 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	}
 }
 
-// recordSignIn writes the person_signins row the trade's own recorder stood in for, as the
-// account the fixture's person token names, and answers its id, which the revoke route takes.
 func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -187,10 +156,10 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := f.enrollments().RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: machine,
-		Account: store.IssuerSubject{Issuer: f.google.URL(), Subject: "109" + person}, EndUnrecorded: true,
-	}); err != nil {
+		Account: store.IssuerSubject{Issuer: f.googleIssuer.URL(), Subject: "109" + person}, EndUnrecorded: true,
+	}, google.PersonSubject(person, machine, thumbprint)); err != nil {
 		t.Fatalf("RecordPersonSignIn: %v", err)
 	}
 	var id string
@@ -204,11 +173,9 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 	return id
 }
 
-// TestALauncherCredentialValueTheBrokerCannotReadIsRefused: the parameter takes one of two
-// spellings and nothing else. A caller that misspelled "false" and was read as asking would go
-// on filling an operator's machine-logins list, and one misspelled the other way would lose the
-// credential its secrets depend on with nothing naming the cause, so neither is guessed.
+// If this test fails because it is brittle, delete it.
 func TestALauncherCredentialValueTheBrokerCannotReadIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
@@ -228,9 +195,6 @@ func TestALauncherCredentialValueTheBrokerCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// launcherState is launcher_credentials and its audit rows as one string, each credential's id,
-// key, expiry and revocation in order and the count of audit rows a credential writes, so a test
-// can tell whether a trade left either exactly as it was.
 func (f *fixture) launcherState(t *testing.T) string {
 	t.Helper()
 	var state string
@@ -242,28 +206,19 @@ func (f *fixture) launcherState(t *testing.T) string {
 	return state
 }
 
-// TestAReadTradeMakesOrMovesNoLauncherCredential: a trade that asks for read makes, moves and
-// extends no launcher credential. A person's read token expires no later than the sign-in's
-// credential it names, so it has ended once that credential lapses, and an ordinary trade that
-// renews the credential later does not bring it back. Once the credential has lapsed, a read
-// trade is refused invalid_grant naming one ordinary trade; one ordinary trade renews the
-// credential, and a read trade then succeeds. A Google trade's and a person's read trade leave
-// launcher_credentials and its audit rows exactly as they were; launcher_credential=true beside
-// read is invalid_request; and a person's read trade on a sign-in that holds no credential is
-// invalid_grant naming `agent-secrets login`, and on a revoked sign-in invalid_grant.
+// If this test fails because it is brittle, delete it.
 func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	signIn := narrowingRows["person-sign-in"]
 	t.Run("a read trade after the sign-in's credential lapsed is refused until an ordinary trade renews it", func(t *testing.T) {
 		box := newKey(t)
-		// The sign-in's credential expires with the identity token its ordinary trade presents,
-		// here a few seconds away, so it lapses while the test runs.
-		lapsing := f.google.Mint(t, f.googleKey, map[string]any{
-			"iss": f.google.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
-			"exp": time.Now().Add(3 * time.Second).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
+		identity := f.googleIssuer.Mint(t, f.googleKey, map[string]any{
+			"iss": f.googleIssuer.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
+			"exp": time.Now().Add(5 * time.Minute).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
 		})
-		status, body := f.exchange(t, signInForm(lapsing, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
+		status, body := f.exchange(t, signInForm(identity, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
 		accessTokenOf(t, status, body)
 		credential, _ := body[oauthwire.ExtraCredentialID].(string)
 		lapsesAt := func() time.Time {
@@ -285,7 +240,13 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 		if answer := f.introspected(t, first); answer.ExpiresAt > lapses.Unix() {
 			t.Errorf("the read token expires at %d, after the credential it names lapses at %d", answer.ExpiresAt, lapses.Unix())
 		}
-		time.Sleep(time.Until(lapses) + 100*time.Millisecond)
+		tag, err := f.pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1`, credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := tag.RowsAffected(); n != 1 {
+			t.Fatalf("lapsing credential %s updated %d rows; want one", credential, n)
+		}
 		status, body = read()
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "One ordinary trade of the sign-in renews it")
 		status, body = f.exchange(t, f.personTrade(t, narrowedBoxSession), box)

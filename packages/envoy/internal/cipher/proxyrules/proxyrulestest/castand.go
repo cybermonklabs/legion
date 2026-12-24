@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/castand.go
-// The stand-in of Certificate Authority Service, for the one call a broker pod makes of it:
-// projects.locations.caPools.certificates.create, which signs the intermediate the pod's
-// proxy signs its leaves with. It signs with a test root of its own under a policy as a pool's
-// issuance policy is one: at most 7 days, starting 5 minutes before its issue, an authority of
-// path length 0 for servers alone (serverAuth its one extended key usage), the policy's names in
-// place of whatever the request asked for, and every IPv4 and IPv6 address excluded, the
-// constraints critical. BROKER_PROXY_TEST_CA_URL points a broker at it, and cmd/dev-proxy-stands
-// serves it to the local stack as the `ca` stand.
 package proxyrulestest
 
 import (
@@ -36,10 +27,10 @@ import (
 // cuts one.
 const caMaxLifetime = 7 * 24 * time.Hour
 
-// caBackdate is how long before its issue a certificate the stand issues starts, as a pool whose
+// CABackdate is how long before its issue a certificate the stand issues starts, as a pool whose
 // issuance policy sets backdateDuration 300s issues it: the start moves back and the requested
 // lifetime is kept, so the end moves back with it.
-const caBackdate = 5 * time.Minute
+const CABackdate = 5 * time.Minute
 
 // caCertificatesPath is the one route of the service a broker calls:
 // POST /v1/projects/{project}/locations/{location}/caPools/{pool}/certificates.
@@ -49,7 +40,6 @@ var caCertificatesPath = regexp.MustCompile(`^/v1/(projects/[^/]+/locations/[^/]
 // section 4.2.1.10), which a CSR asks for as one of its requested extensions.
 var nameConstraintsOID = []int{2, 5, 29, 30}
 
-// CAOptions is what a CAStand issues under.
 type CAOptions struct {
 	// Names are the policy's permitted names, which every certificate carries as its name
 	// constraints whatever the request asked for, as a pool's baseline values overwrite a
@@ -63,8 +53,6 @@ type CAOptions struct {
 	MaxLifetime time.Duration
 }
 
-// CAStand answers the certificate request, three routes that change what it answers, and
-// nothing else. Install it with Service.AnswerWith(stand.Answer).
 type CAStand struct {
 	root *Authority
 	now  func() time.Time
@@ -205,13 +193,13 @@ func (c *CAStand) answerCertificate(w http.ResponseWriter, seen Request, pool st
 
 // issue signs the CSR's key as an authority of path length 0 for servers alone (serverAuth its
 // one extended key usage), for names and for no IP address (0.0.0.0/0 and ::/0 excluded, as a
-// pool's baseline values are), from caBackdate before the stand's clock for lifetime.
+// pool's baseline values are), from CABackdate before the stand's clock for lifetime.
 func (c *CAStand) issue(csr *x509.CertificateRequest, names []string, lifetime time.Duration) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	if err != nil {
 		return nil, err
 	}
-	start := c.now().Add(-caBackdate)
+	start := c.now().Add(-CABackdate)
 	template := &x509.Certificate{
 		SerialNumber:                serial,
 		Subject:                     csr.Subject,

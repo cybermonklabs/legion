@@ -1,25 +1,24 @@
-/** What the unit rows of an issue's picks share (`issue-field-writes.test.tsx`,
- *  `assignee-repo-picks.test.tsx`): the issue picked and its detail, the page's query client
- *  signed in, what each save Dispatch received carried, and the repository box's suggestions
- *  and picks. */
 import type { QueryKey } from "@tanstack/react-query";
+import { within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { DispatchQueryClient } from "../api/query-client";
 import type { Issue, IssueDetails } from "../api/types";
+import { panelOf } from "./list-picks";
 
-/** CORE-1, the issue every row picks a field of, as Dispatch answers a save of it. */
 export const issue: Issue = {
   advances: [],
   advances_revision: 0,
   assignee: "alice",
   blocked_by: [],
+  needs: [],
   claim: null,
   closed_at: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -29,6 +28,8 @@ export const issue: Issue = {
   plan_artifact_id: "",
   primary_artifact_id: "artifact-1",
   priority: 1,
+  priority_from: null,
+  resolved_priority: null,
   project: "CORE",
   rank: "U",
   repo: null,
@@ -40,7 +41,6 @@ export const issue: Issue = {
   verification_artifact_id: "",
 };
 
-/** CORE-1 as Dispatch answers a read of its detail. */
 export const details: IssueDetails = {
   holder_state: null,
   last_seen: null,
@@ -57,8 +57,6 @@ export const details: IssueDetails = {
   referenced_by_count: 0,
 };
 
-/** The page's query client, signed in as alice, holding what Dispatch last answered under each
- *  of `cached`'s keys. */
 export function signedInHolding(
   ...cached: readonly (readonly [QueryKey, unknown])[]
 ): DispatchQueryClient {
@@ -70,26 +68,45 @@ export function signedInHolding(
   return client;
 }
 
-/** What each save Dispatch received carried. */
 export function bodies(patchIssue: { mock: { calls: unknown[][] } }): unknown[] {
   return patchIssue.mock.calls.map((call) => call[1]);
 }
 
-/** The repositories `box` suggests: its `<datalist>`'s option values, in the box's order. */
-export function repoSuggestions(box: HTMLInputElement): string[] {
-  return Array.from(box.list?.options ?? [], (option) => option.value);
+export function shownBy(element: Element): string {
+  const words = element.cloneNode(true) as Element;
+  for (const hidden of words.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+  return words.textContent ?? "";
 }
 
-/** Empties `box`, types `repo` and presses Enter, which writes it; `""` is an Inherit pick. */
-export async function typeRepo(
+export function repoSuggestions(panel: HTMLElement): string[] {
+  return within(panel)
+    .getAllByRole("option")
+    .map((option) => shownBy(option))
+    .filter((label) => label !== "Inherit");
+}
+
+export async function pickIn(
   user: UserEvent,
-  box: () => HTMLInputElement,
+  trigger: () => HTMLElement,
+  name: string
+): Promise<void> {
+  if (trigger().getAttribute("aria-expanded") !== "true") await user.click(trigger());
+  await user.click(await within(panelOf(trigger())).findByRole("option", { name }));
+}
+
+export async function pickRepo(
+  user: UserEvent,
+  trigger: () => HTMLElement,
   repo: string
 ): Promise<void> {
-  await user.clear(box());
-  if (repo !== "") {
-    await user.click(box());
-    await user.paste(repo);
+  if (trigger().getAttribute("aria-expanded") !== "true") await user.click(trigger());
+  const panel = within(panelOf(trigger()));
+  const row = panel.queryByRole("option", { name: repo === "" ? "Inherit" : repo });
+  if (row !== null) {
+    await user.click(row);
+    return;
   }
-  await user.keyboard("{Enter}");
+  await user.click(panel.getByRole("combobox"));
+  await user.paste(repo);
+  await user.click(panel.getByRole("option", { name: `Use "${repo}"` }));
 }

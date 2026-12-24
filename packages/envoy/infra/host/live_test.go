@@ -2,8 +2,6 @@
 
 package host_test
 
-//ci:builds packages/envoy/infra ./cmd/pulumi-resource-envoy-infra its pulumitest.Plugin call builds the provider with go build (`packages/envoy/infra/internal/pulumitest/pulumitest.go#buildPlugin`)
-
 import (
 	"crypto/rand"
 	"encoding/hex"
@@ -14,45 +12,34 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/heldport"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// The live tests apply Pulumi YAML programs with the pulumi CLI against this machine's Docker. Each
-// listener runs pulumitest.HeldPortImage on the host's network, with a container name of its own,
-// on a loopback port the test holds from before the stack exists until after it is destroyed, and
-// reaches only a loopback NATS from testnats.
-
-// TestMain removes the PULUMI_HOME the live tests share once they have run.
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
 
-// healthWindow is how long a listener has to answer "healthy", and how long a negative control
-// watches one that must not.
-const healthWindow = 60 * time.Second
-
-// dockerProvider is the explicit docker provider each program passes its listener, at the version
-// the first consumer pins, the one the test binary installs (pulumitest.DockerPluginVersion).
 var dockerProvider = map[string]any{
 	"type":    "pulumi:providers:docker",
 	"options": map[string]any{"version": pulumitest.DockerPluginVersion},
 }
 
-// holdListenerPort holds a loopback port the kernel chooses for one listener container and hands
-// its listening socket to every start and restart of the container (pulumitest.HoldPort), so no
-// other program can take the port while the test runs. Call it before pulumitest.NewStack: the
-// cleanups run in reverse, so the stack's destroy removes the container before the port is let go.
 func holdListenerPort(t *testing.T) int {
 	t.Helper()
-	return pulumitest.HoldPort(t).Addr().(*net.TCPAddr).Port
+	return heldport.HoldPort(t).Addr().(*net.TCPAddr).Port
 }
 
-// containerName returns a container name no other run uses.
 func containerName(t *testing.T) string {
 	t.Helper()
 	b := make([]byte, 4)
@@ -61,60 +48,50 @@ func containerName(t *testing.T) string {
 	return "envoy-listener-live-" + hex.EncodeToString(b)
 }
 
-// health returns the status /healthz answers on port, or the error that kept it from answering.
-func health(port int) (string, error) {
-	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
-	if err != nil {
-		return "", err
+func healthLogger(t *testing.T, port int) func(healthResult) {
+	var last string
+	return func(r healthResult) {
+		reading := fmt.Sprintf("listener on port %d: /healthz code %d, status %q, error %q, read error %v", port, r.code, r.status, r.errText, r.err)
+		if reading != last {
+			t.Logf("%s", reading)
+			last = reading
+		}
 	}
-	defer resp.Body.Close()
-	var body struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", err
-	}
-	return body.Status, nil
 }
 
-// requireHealthy waits up to healthWindow for /healthz on port to answer "healthy".
 func requireHealthy(t *testing.T, port int) {
 	t.Helper()
-	deadline := time.Now().Add(healthWindow)
-	var status string
-	var err error
-	for time.Now().Before(deadline) {
-		if status, err = health(port); err == nil && status == "healthy" {
-			return
-		}
-		time.Sleep(time.Second)
-	}
-	t.Fatalf("listener on port %d did not answer \"healthy\" within %s: last status %q, error %v",
-		port, healthWindow, status, err)
+	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("listener on port %d to answer healthy", port), func() bool {
+		r := healthAnswer(url)
+		logReading(r)
+		return r.code == http.StatusOK && r.status == listenerwire.HealthHealthy
+	})
 }
 
-// requireNeverHealthy watches /healthz on port for healthWindow and fails the test if it ever
-// answers "healthy".
-func requireNeverHealthy(t *testing.T, port int) {
+func requireRefused(t *testing.T, port int) {
 	t.Helper()
-	deadline := time.Now().Add(healthWindow)
-	for time.Now().Before(deadline) {
-		if status, err := health(port); err == nil && status == "healthy" {
-			t.Fatalf("listener on port %d answered \"healthy\"", port)
+	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("unseeded listener on port %d to report NATS credential refusal", port), func() bool {
+		r := healthAnswer(url)
+		logReading(r)
+		switch refusalVerdict(r) {
+		case verdictHealthy:
+			t.Fatalf("unseeded listener on port %d answered healthy: status %q, code %d, error %q", port, r.status, r.code, r.errText)
+		case verdictRefused:
+			return true
 		}
-		time.Sleep(time.Second)
-	}
+		return false
+	})
 }
 
-// dockerCLI runs the docker CLI and returns its combined output and error.
 func dockerCLI(args ...string) (string, error) {
 	out, err := exec.Command("docker", args...).CombinedOutput()
 	return string(out), err
 }
 
-// listener is an envoy-infra:host:Listener resource of a program, with the explicit docker
-// provider.
 func listener(properties map[string]any) map[string]any {
 	return map[string]any{
 		"type":       "envoy-infra:host:Listener",
@@ -123,12 +100,11 @@ func listener(properties map[string]any) map[string]any {
 	}
 }
 
-// The listener reaches "healthy" through the explicit docker provider, serves on the same held port
-// again once Docker restarts its container (the wrapper takes the held socket anew), and is gone
-// after destroy.
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -146,8 +122,6 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	s.Up()
 	requireHealthy(t, port)
 
-	// The test holds the port throughout, so a listener that bound it itself would fail: healthy
-	// again on it means the restarted container took the held socket.
 	out, err := dockerCLI("restart", name)
 	require.NoError(t, err, "docker restart %s:\n%s", name, out)
 	requireHealthy(t, port)
@@ -171,17 +145,19 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	require.Contains(t, out, "No such container")
 }
 
-// TestLiveAdoptionPreviewsClean applies the Docker-host program's two root-level resources, then
-// previews the same values as a listener that adopts them.
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
+	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1))
+	require.NoError(t, err, "make %s", bus.Stream)
+	owner.Close()
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
 
 	s := pulumitest.NewStack(t, pulumitest.Plugin(t), "adopt-live")
-	// Program A: the table's inputs, written out as the Docker-host program writes them.
 	s.SetProgram(map[string]any{"resources": map[string]any{
 		"docker": dockerProvider,
 		"envoy-image-live": map[string]any{
@@ -204,6 +180,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 					fmt.Sprintf("PORT=%d", port),
 					"ENVOY_MACHINE_ID=live-test",
 					"NATS_URLS=" + natsURL,
+					"ENVOY_LISTENER_ROLE=host",
 				},
 				"healthcheck": map[string]any{
 					"tests":       []string{"CMD", "curl", "-f", healthURL},
@@ -220,7 +197,6 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	}})
 	s.Up()
 
-	// Program B: the same provider and values, as a listener that adopts both resources.
 	s.SetProgram(map[string]any{"resources": map[string]any{
 		"docker": dockerProvider,
 		"live": listener(map[string]any{
@@ -229,6 +205,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 			"image":         image,
 			"port":          port,
 			"containerName": name,
+			"hostUser":      true,
 			"adopt":         map[string]any{"container": "listener-live", "image": "envoy-image-live"},
 		}),
 	}})
@@ -249,7 +226,6 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 		if op == "same" || urn == component {
 			continue
 		}
-		// The plugin's own default provider exists only in state, so its create is allowed.
 		require.True(t, op == "create" && strings.HasPrefix(urn, s.URN("pulumi:providers:envoy-infra", "default")),
 			"step %s %s: the only steps besides same are the component's create and the plugin's default provider's", op, urn)
 	}
@@ -262,9 +238,11 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 }
 
 func TestLiveSeedReachesNATS(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
+	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 
@@ -279,8 +257,6 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 			"containerName": seeded,
 			"seed":          map[string]any{"fn::secret": seed},
 		}),
-		// The negative control: Docker restarts it while NATS refuses it, so nothing waits on its
-		// health.
 		"unseeded": listener(map[string]any{
 			"machineId":      "live-unseeded",
 			"natsUrls":       []string{natsURL},
@@ -293,21 +269,98 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	s.Up()
 
 	requireHealthy(t, ports[0])
-	requireNeverHealthy(t, ports[1])
-	logs, err := dockerCLI("logs", unseeded)
-	require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
-	require.Contains(t, strings.ToLower(logs), "authorization violation",
-		"the unseeded listener's log shows NATS refusing it:\n%s", logs)
+	requireRefused(t, ports[1])
+	var logged string
+	testwait.Eventually(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() bool {
+		logs, err := dockerCLI("logs", unseeded)
+		require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
+		if gained, _ := strings.CutPrefix(logs, logged); gained != "" {
+			t.Logf("docker logs %s, new since the read before:\n%s", unseeded, gained)
+		}
+		logged = logs
+		return strings.Contains(strings.ToLower(logs), "authorization violation")
+	})
 }
 
-// TestLiveGoConsumersCanUseTheSDK generates the Go SDK from the plugin, as a consumer's
-// `pulumi package add` does, and builds a program that constructs a listener through it.
+const pulumiSDK = "github.com/pulumi/pulumi/sdk/v3"
+
+func goOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	out, err := testgo.Output(cmd)
+	require.NoError(t, err, "go %s in %s", strings.Join(args, " "), dir)
+	return string(out)
+}
+
+func writeConsumerModule(t *testing.T, dir string) string {
+	t.Helper()
+	var mod struct {
+		Go      string
+		Require []struct{ Path, Version string }
+		Replace []struct{ Old struct{ Path string } }
+	}
+	edit := goOutput(t, ".", "mod", "edit", "-json", filepath.Join("..", "go.mod"))
+	require.NoError(t, json.Unmarshal([]byte(edit), &mod), "go mod edit -json ../go.mod:\n%s", edit)
+	replaced := map[string]bool{}
+	for _, r := range mod.Replace {
+		replaced[r.Old.Path] = true
+	}
+	var goMod strings.Builder
+	fmt.Fprintf(&goMod, "module example.com/sdkconsumer\n\ngo %s\n\nrequire (\n", mod.Go)
+	var pinned string
+	for _, r := range mod.Require {
+		if replaced[r.Path] {
+			continue
+		}
+		fmt.Fprintf(&goMod, "\t%s %s\n", r.Path, r.Version)
+		if r.Path == pulumiSDK {
+			pinned = r.Version
+		}
+	}
+	goMod.WriteString(")\n")
+	require.NotEmpty(t, pinned, "../go.mod requires no %s", pulumiSDK)
+	root := filepath.Join("..", "..", "..", "..")
+	work := goOutput(t, ".", "work", "edit", "-json", filepath.Join(root, "go.work"))
+	var workspace struct{ Use []struct{ DiskPath string } }
+	require.NoError(t, json.Unmarshal([]byte(work), &workspace), "go work edit -json %s:\n%s", filepath.Join(root, "go.work"), work)
+	workSum := filepath.Join(root, "go.work.sum")
+	sumFiles := []string{workSum}
+	for _, use := range workspace.Use {
+		sumFiles = append(sumFiles, filepath.Join(root, use.DiskPath, "go.sum"))
+	}
+	var sums []string
+	for _, file := range sumFiles {
+		b, err := os.ReadFile(file)
+		if os.IsNotExist(err) && file != workSum {
+			modPath := filepath.Join(filepath.Dir(file), "go.mod")
+			var member struct{ Require []json.RawMessage }
+			require.NoError(t, json.Unmarshal([]byte(goOutput(t, ".", "mod", "edit", "-json", modPath)), &member))
+			require.Empty(t, member.Require, "%s is missing but %s declares dependencies", file, modPath)
+			continue
+		}
+		require.NoError(t, err)
+		for line := range strings.Lines(string(b)) {
+			if line = strings.TrimSpace(line); line != "" {
+				sums = append(sums, line)
+			}
+		}
+	}
+	slices.Sort(sums)
+	sums = slices.Compact(sums)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod.String()), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), []byte(strings.Join(sums, "\n")+"\n"), 0o600))
+	return pinned
+}
+
+// If this test fails because it is brittle, delete it.
 func TestLiveGoConsumersCanUseTheSDK(t *testing.T) {
+	// Not parallel: it sets GOWORK=off on the test process with t.Setenv for pulumi package add and go build.
 	plugin := pulumitest.Plugin(t)
 	dir := t.TempDir()
+	pinned := writeConsumerModule(t, dir)
 	for file, content := range map[string]string{
 		"Pulumi.yaml": "name: sdk-consumer\nruntime: go\n",
-		"go.mod":      "module example.com/sdkconsumer\n\ngo 1.27.1\n",
 		"main.go": `package main
 
 import (
@@ -333,12 +386,13 @@ func main() {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
 	}
 
-	// package add writes the SDK under sdks/, points go.mod at it and resolves the program's
-	// imports. The program is a module of its own, outside this workspace.
 	t.Setenv("GOWORK", "off")
 	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
+	resolved := strings.TrimSpace(goOutput(t, dir, "list", "-m", "-f", "{{.Version}}", pulumiSDK))
+	require.Equal(t, pinned, resolved, "the SDK consumer resolved %s %s, not this module's %s %s",
+		pulumiSDK, resolved, pulumiSDK, pinned)
 	build := exec.Command("go", "build", "./...")
 	build.Dir = dir
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "go build ./... of the SDK consumer:\n%s", out)
+	_, err := testgo.Output(build)
+	require.NoError(t, err, "go build ./... of the SDK consumer")
 }

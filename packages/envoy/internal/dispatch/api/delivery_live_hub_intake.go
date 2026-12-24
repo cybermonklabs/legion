@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// intake moves g's change-log cursor and applies the relay's events, until g ends.
-//
-// ready closes once the change log's cursor is read. The relay subscription the events arrive on
-// waits for a safe horizon (firstRelayCursor), which an event write of Dispatch's own database
-// holds back for as long as it stays open, and neither the worker's answers nor the change log
-// depend on it, so it is taken on a goroutine of its own (seedEvents) and handed to
-// this one (applyFeed). Until it is, the hub acts on no event; the subscription's head, read
-// before the open P0 issues it arrives with, is what leaves no gap: every event at or below the
-// head was committed and is final before the reads that follow it (those P0 issues, each view's
-// recompute) run, and every event above it arrives on the feed. The listener's connection
-// (onConnected) catches the change log up after its LISTEN for the same reason, and marks every
-// Legion view, which a notification lost before that LISTEN would otherwise leave stale until
-// the next one came, with no bound (dirtyLegionViews).
 func (h *deliveryHub) intake(g *hubGeneration) {
 	var feed relaySubscription
 	var held, open bool
@@ -33,8 +20,9 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			feed.cancel()
 		}
 	}()
+	polls := h.server.pollClock()
 	for attempt := 1; !h.readChangeCursor(g); attempt++ {
-		if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 			return
 		}
 	}
@@ -48,8 +36,6 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case taken := <-g.feeds:
-			// The overflowed or ended subscription is cancelled only once the new one stands, so
-			// the relay's generation runs on between the two.
 			if held {
 				feed.cancel()
 			}
@@ -60,16 +46,15 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case <-g.connected:
 			h.catchUp(g)
 			h.dirtyLegionViews(g)
+			h.readFreshness(g)
 			h.note(deliveryHubNote{what: "connected"})
+		case <-g.wakeFreshness:
+			h.readFreshness(g)
 		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
 		case relayed, more := <-events:
 			if !more {
-				// The feed fell its buffer behind, or the relay's generation ended (a reset of the
-				// event log): events may have gone by unapplied. Subscribe again, then read the
-				// open P0 issues afresh and recompute every view, which reads what the missed
-				// events changed (applyFeed).
 				open = false
 				h.note(deliveryHubNote{what: "feed closed"})
 				h.seedEvents(g)
@@ -80,32 +65,14 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 	}
 }
 
-// hubEventFeed is a relay subscription seedEvents took for the intake, with the open P0 issues as
-// they stood once it had.
 type hubEventFeed struct {
 	feed relaySubscription
 	p0   map[string]struct{}
 }
 
-// seedEvents subscribes g to the relay's feed on a goroutine of its own, run on g's context, and
-// hands it to the intake on g.feeds; until the intake takes it the hub acts on no event. It is
-// the generation's first subscription and the one after a feed closed.
-//
-// The subscribe waits for the relay's first cursor when it starts a generation, which an open
-// event write of this database can hold back, which is why it does not run on the intake's
-// goroutine: the hub's ready, its delivery changes and its views' answers do not wait for the
-// event horizon. The open P0 issues are read after the subscription stands, so they hold every
-// event at or below its head, none of which arrives on the feed.
-//
-// A subscribe or a read that fails is tried again after the listener's redial backoff. The hand
-// over waits for the intake to take the feed (g.feeds has no slot) and gives up when g ends,
-// cancelling the feed, so a feed the intake will never take leaves no goroutine behind for running
-// to wait on, and no subscription the relay would keep its generation running for. The "feed
-// ready" note is made as the hand-over begins.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
-	h.running.Add(1)
-	go func() {
-		defer h.running.Done()
+	h.running.Go(func() {
+		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
@@ -127,105 +94,81 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 				return
 			}
 			slog.Warn("dispatch: delivery live hub could not take the live event stream's feed; retrying", "error", err)
-			if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+			if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 				return
 			}
 		}
-	}()
+	})
 }
 
-// applyFeed takes the feed seedEvents stood up, with the open P0 issues read with it, and marks
-// every view dirty: a view computed before it read the database at a moment the hub cannot place
-// against the feed's head, so it may have missed an event at or below it, which no feed will carry.
 func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 	now := h.clock.Now()
 	h.mu.Lock()
-	g.p0 = taken.p0
-	h.dirtyAllLocked(g, now)
+	g.p0, g.p0Heard = taken.p0, nil
+	h.dirtyAllLocked(g, now, deliveryMarkFeed)
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
 }
 
-// readChangeCursor reads where the delivery change log stands.
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
-	ctx, pool := g.readContext(), h.server.deps.Store.Pool
-	seq, err := delivery.LatestChangeSeq(ctx, pool)
-	var at *time.Time
-	if err == nil && seq > 0 {
-		at, err = delivery.ChangeAt(ctx, pool, seq)
-	}
+	checked := h.clock.Now()
+	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
 		}
 		return false
 	}
+	head.ReadAt = checked
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	g.changeSeq, g.changeAt = seq, timeOrZero(at)
+	g.change = head
 	return true
 }
 
-// catchUp catches the change log up; a read that fails is tried again a second later.
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(time.Second, func() { signal(g.wakeChanges) })
+		time.AfterFunc(eventRelayRetry, func() { signal(g.wakeChanges) })
 	}
 }
 
-// catchUpChanges reads every delivery change after the cursor, marking the views each can touch.
-// Before each read it checks for a reset log: one holding no row as far as the cursor, or one whose
-// row at the cursor was recorded at another time than the hub read (a TRUNCATE ... RESTART IDENTITY
-// refilled past it, e2e/seed.ts:150). A reset moves the cursor to the newest row and marks every
-// view dirty.
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
+	if _, err := delivery.DrainPending(ctx, pool); err != nil {
+		return err
+	}
 	for {
 		h.mu.Lock()
-		seq, at := g.changeSeq, g.changeAt
+		cursor := g.change
 		h.mu.Unlock()
-		latest, err := delivery.LatestChangeSeq(ctx, pool)
+		checked := h.clock.Now()
+		lost, err := delivery.CursorLost(ctx, pool, cursor, checked)
 		if err != nil {
 			return err
 		}
-		reset := latest < seq
-		if !reset && seq > 0 && h.clock.Now().Sub(at) < delivery.ChangeRetention {
-			read, err := delivery.ChangeAt(ctx, pool, seq)
+		if lost {
+			head, err := delivery.ChangesHead(ctx, pool)
 			if err != nil {
 				return err
 			}
-			reset = read == nil || !read.Equal(at)
-		}
-		if reset {
-			var latestAt *time.Time
-			if latest > 0 {
-				if latestAt, err = delivery.ChangeAt(ctx, pool, latest); err != nil {
-					return err
-				}
-			}
+			head.ReadAt = checked
 			now := h.clock.Now()
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			g.changeSeq, g.changeAt = latest, timeOrZero(latestAt)
+			g.change = head
 			g.epoch++
-			h.dirtyAllLocked(g, now)
+			h.dirtyAllLocked(g, now, deliveryMarkCursorLost)
 			return nil
 		}
-		changes, err := delivery.ChangesSince(ctx, pool, seq, deliveryLivePage)
+		changes, err := delivery.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
 		if err != nil {
 			return err
 		}
 		now := h.clock.Now()
 		h.mu.Lock()
-		for _, change := range changes {
-			for _, view := range g.views {
-				if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
-					h.markDirtyLocked(g, view, now, deliveryCauseChange)
-				}
-			}
-			g.changeSeq, g.changeAt = change.Seq, change.At
-		}
+		h.markChangesLocked(g, changes, now)
+		g.change = g.change.Through(changes, deliveryLivePage, checked)
 		h.mu.Unlock()
 		if len(changes) < deliveryLivePage {
 			return nil
@@ -233,9 +176,6 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	}
 }
 
-// receive applies one event of the relay's feed. The relay publishes every committed event once,
-// in id order, so the hub keeps no cursor of the event log: a gap in what it receives is a feed
-// that closed, which intake answers.
 func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -244,20 +184,6 @@ func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
-// applyEventLocked marks the views one event can touch: an issue write or claim the views whose
-// issues or their ancestors hold the issue, and every timeline and measures view when the issue is
-// a P0 before or after it (the measures' unowned P0 list); an architecture import every view; and
-// a session's titled write every view that shows the session under another title than the one it
-// wrote under, while a write carrying no title takes no name away and marks nothing. Those are
-// every writer of a field the Delivery page shows (Task 0 Step 18: route has one writer, PATCH
-// /api/v1/issues/{key}, whose event is issue.updated or issue.closed). The event is the relay's,
-// shared with every other subscriber, and is only read.
-//
-// A mark judges a view by the issues, ancestors and sessions its last answer names (none before
-// its first), while a view whose read is under way (reading, set as that read took its change
-// position) names its own only once the read lands: an event about an issue or a session only
-// that read names marks nothing here. So an issue or session event also records on such a view
-// what it touched, for recompute to check against the answer its read gives (recheckHeardLocked).
 func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
 	var issueKey string
 	if event.IssueKey != nil {
@@ -265,45 +191,41 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		var issue struct {
-			Key      string `json:"key"`
-			Status   string `json:"status"`
-			Priority *int   `json:"priority"`
-		}
-		// An issue event's payload is the JSON the log holds (readEventRows).
+		var issue issueEventP0
 		payload, _ := event.Payload.(json.RawMessage)
 		key := issueKey
 		if err := json.Unmarshal(payload, &issue); err == nil && issue.Key != "" {
 			key = issue.Key
 		}
 		_, before := g.p0[key]
-		after := issue.Priority != nil && *issue.Priority == 0 && issue.Status != "done"
+		after, decided := issue.openP0()
+		if !decided {
+			after = before
+		}
 		if after {
 			g.p0[key] = struct{}{}
 		} else {
 			delete(g.p0, key)
 		}
+		if decided && g.p0Heard != nil {
+			g.p0Heard[key] = after
+		}
 		h.dirtyIssueLocked(g, key, before || after, now)
 	case "issue.claimed", "issue.released":
-		// A claim carries no priority (IssueClaimEventPayload), so p0 answers for it.
 		_, p0 := g.p0[issueKey]
 		h.dirtyIssueLocked(g, issueKey, p0, now)
 	case "architecture.synced":
-		h.dirtyAllLocked(g, now)
+		h.dirtyAllLocked(g, now, deliveryMarkEvent)
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
 		if origin == nil || origin.SessionTitle == "" {
-			// The name delivery.ResolveSessionTitles reads is the newest title the session
-			// stamped, which a write carrying none does not take away. So such a write is no
-			// retitle: it marks no view, and nothing is recorded for the session, which
-			// recheckHeardLocked would replay as one.
 			return
 		}
 		title := origin.SessionTitle
 		for _, view := range g.views {
 			if view.showsSessionRetitled(event.Actor.ID, title) {
-				h.markDirtyLocked(g, view, now, deliveryCauseChange)
+				h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 			}
 			if view.reading {
 				if view.heardSessions == nil {
@@ -315,10 +237,48 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 }
 
+type issueEventP0 struct {
+	Key              string          `json:"key"`
+	Status           string          `json:"status"`
+	Priority         *int            `json:"priority"`
+	ResolvedPriority json.RawMessage `json:"resolved_priority"`
+}
+
+func (issue issueEventP0) openP0() (p0, decided bool) {
+	switch {
+	case issue.Status == "done":
+		return false, true
+	case issue.ResolvedPriority != nil:
+		var resolved *int
+		if err := json.Unmarshal(issue.ResolvedPriority, &resolved); err != nil {
+			return false, false
+		}
+		return isPriorityZero(resolved), true
+	case issue.Priority != nil:
+		return *issue.Priority == 0, true
+	default:
+		return false, false
+	}
+}
+
+func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
+	if g.p0Heard == nil {
+		return
+	}
+	for key, p0 := range g.p0Heard {
+		if p0 {
+			open[key] = struct{}{}
+		} else {
+			delete(open, key)
+		}
+	}
+	g.p0 = open
+}
+
 func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
 	for _, view := range g.views {
 		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 		}
 		if view.reading {
 			if view.heardIssues == nil {
@@ -329,50 +289,54 @@ func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 	}
 }
 
-// recheckHeardLocked marks view dirty when an event heard since its read took its change position
-// touches the answer recompute has just installed, by the rules applyEventLocked marks with, and
-// clears the record.
 func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
 	for key, p0 := range view.heardIssues {
 		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 			break
 		}
 	}
 	for session, title := range view.heardSessions {
 		if view.showsSessionRetitled(session, title) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 			break
 		}
 	}
 	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
 }
 
-// showsIssue is whether a write to the issue key, a P0 before or after it when p0, can move the
-// view's answer: the view's population, or its ancestors, names the issue, or the view shows the
-// unowned P0 list and the issue is a P0. A Legion board names its own issues and shows no P0
-// list, so only the first rule reaches it; a legion_issue view names no issue, so none does.
 func (view *deliveryView) showsIssue(key string, p0 bool) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
 	return named || ancestor || (p0 && view.spec.classes().unownedP0)
 }
 
-// showsSessionRetitled is whether the view shows session under another title than title.
 func (view *deliveryView) showsSessionRetitled(session, title string) bool {
 	shown, ok := view.sessions[session]
 	return ok && shown != title
 }
 
-func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time) {
+func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
-		h.markDirtyLocked(g, view, now, deliveryCauseChange)
+		h.markDirtyLocked(g, view, now, mark)
 	}
 }
 
-// markDirtyLocked marks view for a recompute and wakes g's worker. A subscribe's mark waits for no
-// quiet.
-func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, cause string) {
+func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
+	for _, change := range changes {
+		for _, view := range g.views {
+			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
+				h.markDirtyLocked(g, view, now, change.Kind)
+			}
+		}
+	}
+}
+
+func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
+	cause := deliveryCauseChange
+	if mark == deliveryCauseSubscribe {
+		cause = deliveryCauseSubscribe
+	}
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
 	}
@@ -380,22 +344,29 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 	if cause == deliveryCauseSubscribe {
 		view.immediate, view.cause = true, cause
 	}
+	view.countMark(mark)
 	signal(g.wakeWork)
 }
 
-// touchedBy is whether a delivery change can move the view's answer (plan v4 Task 7 Step 7's
-// table). The view's window is the one its last answer resolved, a preset's end the present; a
-// change whose rows carry no time at all (a pull request never merged, a job of a run not stored)
-// is taken as touching timeline and measures views. Pipeline lead times read only merged pull
-// requests (ListPullRequestsInWindow), so an unmerged pull request cannot move a Pipeline view.
-func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
-	if view.spec.classes().reads != viewReadsDelivery {
-		// The view reads no delivery row at all: what moves a Legion board is a read of the
-		// daemon (legion.StateChannel) or a write of one of its issues (dirtyIssueLocked), and what
-		// moves a legion_issue view is a read of its project's daemon or a write of one of its
-		// runs (workflowstore.RunsChannel).
-		return false
+func (view *deliveryView) countMark(mark string) {
+	if view.marks == nil {
+		view.marks = map[string]int{}
 	}
+	view.marks[mark]++
+}
+
+func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
+	switch change.Kind {
+	case delivery.ChangeKindIssueFacts:
+		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
+	case delivery.ChangeKindIssueFilings:
+		return false
+	default:
+		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
+	}
+}
+
+func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
 	var times []time.Time
 	for _, t := range []*time.Time{change.TOld, change.TNew} {
 		if t != nil {
@@ -406,33 +377,31 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	some := func(in func(time.Time) bool) bool { return slices.ContainsFunc(times, in) }
 	atOrAfterFrom := func(t time.Time) bool { return !t.Before(from) }
 	switch change.Kind {
-	case "session_group", "settings":
+	case delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
 		return true
-	case "pull_request":
+	case delivery.ChangeKindPullRequest:
 		switch view.spec.kind {
-		case deliveryLiveTimeline:
-			// The waiting line reads merges before the window, so every merge before its end can move it.
+		case deliveryLiveTimeline, deliveryLiveMeasures:
 			return len(times) == 0 || some(func(t time.Time) bool { return t.Before(to) })
-		case deliveryLiveMeasures:
-			return len(times) == 0 || some(func(t time.Time) bool { return !t.Before(from) && t.Before(to) })
 		default:
 			return some(atOrAfterFrom)
 		}
-	case "run", "run_job":
+	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
 		switch change.RunKind {
 		case string(delivery.DeliveryRunKindPRChecks):
 			return view.spec.kind == deliveryLivePipeline && (len(times) == 0 || some(atOrAfterFrom))
 		case string(delivery.DeliveryRunKindDeploy):
-			// The waiting line at the window's start reads deploy runs of any age.
-			return view.spec.kind == deliveryLiveTimeline || len(times) == 0 || some(atOrAfterFrom)
+			switch view.spec.kind {
+			case deliveryLiveTimeline, deliveryLiveMeasures:
+				return true
+			default:
+				return len(times) == 0 || some(atOrAfterFrom)
+			}
 		}
 	}
 	return true
 }
 
-// window is the view's window as its last answer resolved it: a custom range as named, a preset
-// from its last start (or its length before now, before its first answer) to the present, and a
-// pipeline view from the first shown day of its pinned at or of its last answer's.
 func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	switch {
 	case view.spec.kind == deliveryLivePipeline:
@@ -453,7 +422,6 @@ func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	}
 }
 
-// days is a preset's length.
 func (spec deliveryLiveSpec) days() time.Duration {
 	return time.Duration(spec.preset) * 24 * time.Hour
 }

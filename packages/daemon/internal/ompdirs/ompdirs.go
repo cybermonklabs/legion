@@ -1,13 +1,3 @@
-// Package ompdirs is where Oh My Pi, started under a given environment, keeps a profile's
-// directories: the data root its plugins, their lock and its agent directory live under
-// (ProfileRoot), and the state root its logs and its browser broker's lock live under (StateRoot),
-// each ported from Oh My Pi's own resolution (src/dirs.ts of cybermonklabs/oh-my-pi, read at
-// v18.18.6-sami.20261118-101239; the Oh My Pi that .omp-pin names keeps the rule, as
-// internal/podsafety's test on that binary holds for the state root) over that environment alone.
-// The daemon's plugin gate reads the installed pi-legion manifest under the data root
-// (internal/daemon), the image's capability check the plugin lock (internal/capabilities), and the
-// pod's shim makes the state root's directory before Oh My Pi starts (internal/podsafety), so each
-// names the directory the pod's or the pane's Oh My Pi actually uses.
 package ompdirs
 
 import (
@@ -21,77 +11,32 @@ import (
 	"strings"
 )
 
-// ConfigRootVariable is the variable that, from the pinned Oh My Pi on, names its config root in
-// place of PI_CONFIG_DIR under the home directory (getConfigRootOverride): every profile, the
-// default agent directory, and the file sessions under it move with it.
 const ConfigRootVariable = "OMP_CONFIG_ROOT"
 
 var (
-	// profileName and windowsReservedProfile are the profile names Oh My Pi accepts and the device
-	// names it refuses among them (PROFILE_NAME_RE and WINDOWS_RESERVED_BASENAME_RE,
-	// @oh-my-pi/pi-utils src/dirs.ts).
 	profileName            = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	windowsReservedProfile = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$`)
 )
 
-// ProfileRoot is the root under which Oh My Pi, started under env in workDir, keeps the profile's
-// data-class directories — its plugins under `plugins/` there; its state-class ones are
-// StateRoot's — and the profile that decided it ("" for the default profile). It ports Oh My Pi's
-// resolution (src/dirs.ts of cybermonklabs/oh-my-pi at v18.18.6-sami.20261118-101239) over env
-// alone:
-//
-//   - the profile is OMP_PROFILE when it is set at all, even empty, else PI_PROFILE; trimmed, an
-//     empty name or "default" is the default profile, and a name Oh My Pi would refuse is refused
-//     here in its words (resolveProfileEnv, normalizeProfileName);
-//   - the config root is OMP_CONFIG_ROOT when, trimmed and with a leading `~` expanded against the
-//     home directory, it is an absolute path, cleaned; a relative, empty or blank one is ignored
-//     (getConfigRootOverride, and resolveAbsoluteDir, which @oh-my-pi/pi-natives'
-//     native/natives-dir.js holds at the pinned tag, its rule unchanged). Else it is PI_CONFIG_DIR,
-//     else `.omp`, under the home directory — HOME, else the account's, as `os.homedir()` answers
-//     (getConfigDirName, getBaseConfigRoot). A named profile's is `profiles/<name>` under it
-//     (getProfileConfigRoot);
-//   - the agent directory is PI_CODING_AGENT_DIR, resolved against workDir as `path.resolve`
-//     resolves it against Oh My Pi's own, under the default profile only, and
-//     only when it is not the agent directory of the profile PI_PROFILE names, which an Oh My Pi
-//     running under that profile hands its children (resolveActiveAgentDirOverride,
-//     resolvePreProfileAgentDir, isProfileDerivedAgentDir: that directory is the profile's under
-//     the config root, OMP_CONFIG_ROOT's where it is set); else it is the config root's own
-//     `agent`. That is the one way the variable reaches the plugins: an agent directory other than
-//     the config root's own turns the XDG data root off (DirResolver's constructor);
-//   - the data root is `$XDG_DATA_HOME/omp` for the default profile, or
-//     `$XDG_DATA_HOME/omp/profiles/<name>` for a named one, when that directory already exists
-//     and the XDG data root is on, else the config root (DirResolver's constructor); that data
-//     root is the profile root answered.
-//
-// env is all it reads. Before it resolves its directories, Oh My Pi fills XDG_DATA_HOME,
-// OMP_CONFIG_ROOT, PI_CONFIG_DIR and PI_CODING_AGENT_DIR from dotenv files it reads itself (~/.env,
-// the config root's .env, the agent directory's .env, its working directory's .env; env.ts, then
-// refreshDirsFromEnv), where parseEnvFile also mirrors OMP_CONFIG_DIR and OMP_CODING_AGENT_DIR onto
-// the PI_ names, and a launch prefix can set any variable; neither reaches env. Where either moves
-// the root, this names another than the one Oh My Pi uses, which is the caller's to notice.
 func ProfileRoot(env map[string]string, workDir string) (root, profile string, err error) {
 	return xdgRoot(env, workDir, "XDG_DATA_HOME")
 }
 
-// StateRoot is the root under which Oh My Pi, started under env in workDir, keeps the profile's
-// state-class directories — `run/daemons`, the browser broker's lock and socket; `logs`;
-// `browser-profiles`; `reports`; `terminal-sessions` (sessions are data-class, under ProfileRoot)
-// — and the profile that decided it. It is ProfileRoot's resolution with XDG_STATE_HOME in
-// XDG_DATA_HOME's place (DirResolver's constructor: the state root is the XDG_STATE_HOME candidate
-// where it exists, else the config root, under the same existence test and the same agent-directory
-// gate), so a state home whose candidate nobody made before Oh My Pi started changes nothing, which
-// is why the pod's shim makes it (podsafety.EnsureStateHome, over StateRootCandidate).
+func SessionsDir(env map[string]string, workDir string) (string, error) {
+	root, profile, err := ProfileRoot(env, workDir)
+	if err != nil {
+		return "", err
+	}
+	if xdg, ok := xdgCandidate(env["XDG_DATA_HOME"], profile); ok && root == xdg {
+		return filepath.Join(root, "sessions"), nil
+	}
+	return filepath.Join(root, "agent", "sessions"), nil
+}
+
 func StateRoot(env map[string]string, workDir string) (root, profile string, err error) {
 	return xdgRoot(env, workDir, "XDG_STATE_HOME")
 }
 
-// StateRootCandidate is the directory StateRoot answers once it exists — `$XDG_STATE_HOME/omp` for
-// the default profile, `$XDG_STATE_HOME/omp/profiles/<name>` for a named one — for a caller that
-// makes it before Oh My Pi starts (podsafety.EnsureStateHome), so the directory it makes and the
-// one StateRoot reads cannot drift. ok is false with XDG_STATE_HOME unset or empty, when Oh My Pi
-// reads no state home, and a profile Oh My Pi would refuse is refused in ProfileRoot's words.
-// Whether Oh My Pi then roots its state there is StateRoot's to answer over the whole environment:
-// an honoured PI_CODING_AGENT_DIR elsewhere turns its XDG lookup off, and is not read here.
 func StateRootCandidate(env map[string]string) (dir string, ok bool, err error) {
 	profile, err := profileOf(env)
 	if err != nil {
@@ -101,9 +46,6 @@ func StateRootCandidate(env map[string]string) (dir string, ok bool, err error) 
 	return dir, ok, nil
 }
 
-// xdgRoot is ProfileRoot's resolution with variable, XDG_DATA_HOME or XDG_STATE_HOME, as the XDG
-// base directory whose candidate (xdgCandidate), where it already exists and the XDG lookup is on,
-// is the root in the config root's place.
 func xdgRoot(env map[string]string, workDir, variable string) (root, profile string, err error) {
 	profile, err = profileOf(env)
 	if err != nil {
@@ -135,9 +77,6 @@ func xdgRoot(env map[string]string, workDir, variable string) (root, profile str
 	return root, profile, nil
 }
 
-// xdgCandidate is the directory Oh My Pi would root the profile under base, an XDG base directory:
-// `omp` for the default profile, `omp/profiles/<name>` for a named one; ok is false with base
-// empty, when Oh My Pi reads no such directory.
 func xdgCandidate(base, profile string) (dir string, ok bool) {
 	if base == "" {
 		return "", false
@@ -149,9 +88,6 @@ func xdgCandidate(base, profile string) (dir string, ok bool) {
 	return dir, true
 }
 
-// profileOf is the profile env names, as Oh My Pi reads it: OMP_PROFILE when it is set at all, even
-// empty, else PI_PROFILE, normalized (NormalizeProfile), with a name Oh My Pi would refuse refused
-// in its words, naming the name as given.
 func profileOf(env map[string]string) (string, error) {
 	requested, set := env["OMP_PROFILE"]
 	if !set {
@@ -165,8 +101,6 @@ func profileOf(env map[string]string) (string, error) {
 	return profile, nil
 }
 
-// NormalizeProfile is a profile name as Oh My Pi reads it (normalizeProfileName): trimmed, with an
-// empty name or "default" the default profile, "", and a name Oh My Pi would refuse not valid.
 func NormalizeProfile(requested string) (string, bool) {
 	profile := strings.TrimSpace(requested)
 	if profile == "default" {
@@ -179,8 +113,6 @@ func NormalizeProfile(requested string) (string, bool) {
 	return profile, true
 }
 
-// configRoot is the profile-independent config root Oh My Pi started under env reads, as
-// ProfileRoot's config-root bullet sets it out (getBaseConfigRoot).
 func configRoot(env map[string]string) (string, error) {
 	override := strings.TrimSpace(env[ConfigRootVariable])
 	if filepath.IsAbs(override) {
@@ -198,8 +130,6 @@ func configRoot(env map[string]string) (string, error) {
 	return filepath.Join(home, cmp.Or(env["PI_CONFIG_DIR"], ".omp")), nil
 }
 
-// ompHome is the home directory Oh My Pi started under env reads its roots under: HOME, else the
-// account's, as `os.homedir()` answers.
 func ompHome(env map[string]string) (string, error) {
 	if home := env["HOME"]; home != "" {
 		return home, nil

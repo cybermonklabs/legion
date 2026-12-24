@@ -1,6 +1,7 @@
-/** An unsafe stored external link, drawn inert. The row reads only what the page makes of one
+/** @stack stub
+ *  An unsafe stored external link, drawn inert. The row reads only what the page makes of one
  *  stored body, so it runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). */
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
@@ -17,14 +18,11 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("an unsafe stored external link is rendered as inert text @pr", async ({ page, scene }) => {
+test("an unsafe stored external link is rendered as inert text", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}`);
-  // The issue's links are a row of the header's Details.
   await openIssueDetails(page);
 
   const unsafeLink = page.getByText(unsafeUrl);
-  // Text no click opens; its title holds the whole address and why it is no link
-  // (dispatch://INFRA-5200, c-review F4).
   await expect(unsafeLink).toHaveAttribute(
     "title",
     `Unsafe external link, not opened: ${unsafeUrl}`

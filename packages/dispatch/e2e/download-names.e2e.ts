@@ -1,3 +1,6 @@
+/** @stack real the server computes each download's Content-Disposition, the name the browser saves,
+ *  and its Cache-Control; the rows write a version and then download again, since an older
+ *  version's name changes only once a newer one is written */
 import { readFile } from "node:fs/promises";
 
 import type { ArtifactUploadResponse } from "../web/src/api/types";
@@ -15,31 +18,16 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
-// Every "Download version N" link goes to the download address,
-// `/api/v1/artifacts/<id>/versions/<n>?download=true`, where the server names the file in
-// `Content-Disposition` (its own name, `-v<n>` before the extension of an older version, and
-// `.md` added to a document's name that ends in neither `.md` nor `.markdown`, whatever their
-// case) and answers `Cache-Control: private, no-cache`. These rows read the name the browser
-// saves each download under (`suggestedFilename`), which is the engine's reading of `filename*`
-// and `filename`, and a name that changes at an address the browser already followed once, which
-// only an engine that asks the server again can save. A picture keeps the version address, which
-// a browser may cache for a year.
-
-/** A file to upload, in the shape Playwright's multipart writes and file inputs take. */
 interface UploadFile {
   buffer: Buffer;
   mimeType: string;
   name: string;
 }
 
-/** A file the server stores as a file and not a picture: `%PDF-` is no picture's signature. */
 function pdf(name: string, text: string): UploadFile {
   return { buffer: Buffer.from(`%PDF-1.4\n% ${text}\n`), mimeType: "application/pdf", name };
 }
 
-/** Uploads `file` as the signed-in page through `path`, an owner's artifacts route, as a multipart
- *  write. `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
- *  cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin). */
 async function upload(
   page: Page,
   path: string,
@@ -53,23 +41,17 @@ async function upload(
   return ((await answer.json()) as ArtifactUploadResponse).artifact;
 }
 
-/** Picks `file` in the Artifacts tab's own upload control and confirms it, as a person does:
- *  choosing a file only stages it until the row's "Upload" is pressed. */
 async function uploadOnTab(page: Page, file: UploadFile): Promise<void> {
   await page.getByLabel("Upload artifact").setInputFiles(file);
   await page.getByRole("button", { exact: true, name: "Upload" }).click();
 }
 
-/** The download `link` starts when it is clicked: the name the browser saves it under, the
- *  address it came from and, once it has finished, the file it wrote. */
 async function saveFrom(page: Page, link: Locator) {
   const saved = page.waitForEvent("download");
   await link.click();
   return saved;
 }
 
-/** The path a link or a picture names for version `number`: the download address with
- *  `download`, the version address a picture is drawn from without it. */
 function versionAddress(id: string, number: number, download = false): string {
   return `/api/v1/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
 }
@@ -80,9 +62,6 @@ async function openArtifactsTab(page: Page, issueKey: string): Promise<void> {
 }
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, then the artifact's page and its
-// whole version list, each link and picture read where it is drawn.
-// @webkit @firefox: the address the engine follows for a download and the one it draws a picture
-// from, which the rows below read the saved names of.
 test("each Download version link names the download address and each picture the version address @webkit @firefox", async ({
   page,
 }) => {
@@ -129,10 +108,6 @@ test("each Download version link names the download address and each picture the
 });
 
 // SLOW(>=2s): two uploads through the tab, each written and listed, and four downloads the
-// browser saves from the tab, the artifact's page and its version list.
-// @webkit @firefox: the name the engine saves from `filename*` and `filename`, and whether it asks
-// the server again for a download address it already followed: version 1's address saves a new
-// name once version 2 exists.
 test("a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox", async ({
   page,
 }) => {
@@ -164,10 +139,6 @@ test("a file saves under its own name, and its older version under its number on
 });
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, an upload through it, and the
-// download the browser saves.
-// @webkit @firefox: the name the engine saves from `filename*` where the name holds spaces and a
-// character outside ASCII, which the ASCII `filename` beside it cannot carry, and WebKit's own
-// rule of writing each space of the name it read as `_`.
 test("a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox", async ({
   page,
   browserName,
@@ -182,15 +153,11 @@ test("a file whose name holds spaces and a character outside ASCII saves under t
     .getByRole("listitem")
     .filter({ has: page.getByRole("link", { exact: true, name }) });
   const saved = await saveFrom(page, row.getByRole("link", { name: "Download version 1" }));
-  // WebKit reads `filename*`, since the `é` stays where the ASCII `filename` has `_`, and then
-  // writes each space as `_` (CI run 43750246861). Chromium and Firefox save the name exactly.
   const expected = browserName === "webkit" ? "Q3_final_résumé.pdf" : name;
   expect(saved.suggestedFilename()).toBe(expected);
 });
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, and a download the browser saves
-// and the row reads back from disk.
-// @webkit @firefox: the name the engine saves a document's Markdown under, and the bytes it writes.
 test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -209,16 +176,11 @@ test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({
 });
 
 // SLOW(>=2s): a cold load of a document's page, whose live editor connects before the version
-// list opens, and a download the browser saves and the row reads back from disk.
-// @webkit @firefox: the name the engine saves an older document version under, `-v1` before its
-// `.md`, and the bytes of that version rather than the latest.
 test("an older version of a document saves with its number and its own Markdown @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Notes download" });
-  // A document that is not the issue's spec: the issue page draws no Versions list on its spec's
-  // route, only on another document's (`ArtifactRoutePanel`).
   const notes = await createIssueArtifact(issue.key, {
     content: "# Review notes\n\nThe ledger keeps three leases.\n",
     name: "notes.md",
@@ -239,14 +201,9 @@ test("an older version of a document saves with its number and its own Markdown 
   );
 
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
-  // The live editor draws the document's text above the list as it connects, which moves the
-  // list down. A press that landed while it did left the list closed in Firefox, so the row
-  // presses once the text is drawn and the editor connected.
   await expect(documentEditor(page)).toContainText("The ledger keeps seven leases.");
   await expect(connectedDot(page)).toHaveText("connected");
   const versions = page.getByRole("region", { exact: true, name: "Versions for notes.md" });
-  // The edit's version 2 is named and the upload's version 1 is not, so the list shows version 1
-  // only once it shows every version.
   await versions.getByRole("button", { name: "Show all versions" }).click();
   await expect(versions.getByRole("button", { name: "Show named versions" })).toBeVisible();
   const saved = await saveFrom(page, versions.getByRole("link", { name: "Download version 1" }));
@@ -257,9 +214,6 @@ test("an older version of a document saves with its number and its own Markdown 
 });
 
 // SLOW(>=2s): two cold page loads, a project's file and a conversation's, and the three
-// downloads the browser saves from them.
-// @webkit @firefox: the name the engine saves a project's file and a conversation's file under,
-// the conversation's older version with its number.
 test("a project's file and a conversation's file save under their own names, an older version with its number @webkit @firefox", async ({
   page,
 }) => {

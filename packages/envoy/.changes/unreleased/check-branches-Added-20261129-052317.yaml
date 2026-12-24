@@ -1,0 +1,40 @@
+kind: Added
+body: |-
+  Dispatch block schema version 18 reads `check.branches`, and version 19 can create it.
+  Version 18 keeps `plan_role`, `check.ci_repo` and `plan_task.issue` uncreatable until version 19
+  because their writers are not on `main`; `decision`, `reading`, the `decision` attributes and
+  `ask.shaped` stay creatable from version 15, and `plan_task`'s `size`, `skills` and `docs` from
+  version 16.
+  Version 18 makes nothing creatable.
+  Store migration `20261211221433_graph_supertags_check_branches` adds the `check.branches`
+  attribute node, moves every block type from 17 to 18 and moves the `creatable_since` of
+  `plan_role`, `check.ci_repo` and `plan_task.issue` from 18 to 19; it runs after
+  `20261211210457_graph_supertags_plan_task_issue`, preserving `ask.waits_on_person: true`
+  in the whole attributes literal and the waiting-type tuple that
+  `20261203111020_graph_supertags_ask_waits_on_person` wrote.
+  It uses the runner's lock and statement timeouts and CI's migration lint.
+  There is no pre-deploy migration census or separate release prerequisite for its admission.
+  An ordinary or CI-derived `before_merge` check that names branches compares only with matching
+  pull request heads, restricted to its `ci_repo` repository when named.
+  A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
+  only in that repository.
+  A `before_merge` check with no `branches` is not yet due while a pull request in another check's
+  combined repository-and-branch scope is open.
+  A check that names `ci_repo` waits only for such a part in that repository.
+  The merge bot's gate requires a check that names a `ci_repo` only at a pull request of that
+  repository, and a check whose `ci_repo` is blank or not a repository at every pull request.
+  On an issue whose checks name branches, it requires a check that names branches only
+  where the pull request's head, in its repository, is one of the check's subjects, and one whose
+  branches match no pull request at every pull request but a part's, where it fails; a check of
+  the whole issue that is not yet due only at a head that is not a part's; a check whose ordinary
+  answer is not known for `read_failed` fails there.
+  Where the block schema lets a document write add or change `branches`, the write is refused
+  with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
+  name or GitHub owner or repository name.
+  A repository name ending in `.git` is invalid regardless of letter case.
+  The Dispatch page shows a check that is not yet due as a state of its own, with its glyph
+  and a "Not yet due" pill, and it shows the branches a check names and why a check
+  compares with no head.
+time: 2026-11-29T05:23:17Z
+custom:
+  Issue: pr6335

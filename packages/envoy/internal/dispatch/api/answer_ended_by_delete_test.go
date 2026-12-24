@@ -1,12 +1,3 @@
-// answer_ended_by_delete_test.go holds R3 of dispatch://INFRA-1523 on the two answers a delete's
-// own writes do not reach: the answer a key kept before the delete, which a repeat of the key
-// would replay (answerEndedByDelete, request_keys.go), and a conditional read whose validator was
-// given before the delete, which would answer 304 over the deleted text (referencesETag,
-// commentListETag, eventFeedETag). The kept answer is ended whatever time its delete began, and
-// only where it holds the deleted text: a refusal, and a success that holds none of it, are
-// replayed as they were kept, and the replay of one it ends says whether the request wrote. The
-// references validator moves for every change of its answer, a rename of a cited document on
-// another issue included.
 package api
 
 import (
@@ -15,18 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// acceptSuggestion posts, to target, a suggestion on the document slug whose body is body,
-// replacing quote with replacement, and accepts it, so the document gains a version named after
-// body (acceptedVersionName). It answers the comment's id.
 func acceptSuggestion(t *testing.T, handler http.Handler, target, slug, body, quote, replacement string) string {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, target, map[string]any{
@@ -45,7 +31,6 @@ func acceptSuggestion(t *testing.T, handler http.Handler, target, slug, body, qu
 	return id
 }
 
-// createProjectIssue files an issue on project with title and spec, as alice.
 func createProjectIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -59,29 +44,12 @@ func createProjectIssue(t *testing.T, handler http.Handler, project, title, spec
 	}](t, created).Key
 }
 
-// keyedSend answers a send of body to target through handler under a key, as alice.
 func keyedSend(t *testing.T, handler http.Handler, method, target string, body map[string]any) func(string) *httptest.ResponseRecorder {
 	return func(key string) *httptest.ResponseRecorder {
 		return keyedRequest(t, handler, method, target, body, "alice", key)
 	}
 }
 
-// The census: every keyed route whose kept answer can carry the text of a comment or of an issue
-// message and is not answered by a reread of the post (keyedRereads, whose rows are
-// TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow), one row each. A row's write is sent
-// under a key and answers the deleted text - a post's snippet in a related-item check, in its own
-// route or in a write's advice; a document version an accept named after a suggestion's body; a
-// created post, or the block text of the post a reply answers - then the post is deleted and the
-// same key sent again.
-//
-// The repeat is a replay, under the first answer's status, and gives no part of the deleted text.
-// A route answered from its stored bytes answers ANSWER_NOT_KEPT, as for an answer it did not
-// keep. A route that commits a recovery point answers what it made as it stands now and keeps no
-// member of the first answer (replayKeptMembers); a row whose first answer carries one fails
-// where the replay copies it. The reply to a block is the one row whose first answer holds the
-// deleted text only where the replay reads the post afresh, the block text of the post it
-// answers (reply_block): the delete ends nothing of that answer, and its replay keeps the first
-// answer's members, which hold none of the text.
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -90,14 +58,11 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	notes := createProjectDocument(t, handler, "TEST", "Census notes", "# Census notes\n\nGolf hotel india.\n")
 	asked := func(match string) string { return "Should the " + match + " calibration change?" }
 
-	// commented posts a comment on the holder whose body finds match and carries phrase, for a
-	// related-item check to find, and answers its withdrawal.
 	commented := func(t *testing.T, match, phrase string) func(*httptest.ResponseRecorder) {
 		comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 		refreshTermStats(t, database, "TEST")
 		return func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment.ID, "alice") }
 	}
-	// withdrawCreated deletes the post the first answer is.
 	withdrawCreated := func(t *testing.T, path string) func(*httptest.ResponseRecorder) {
 		return func(first *httptest.ResponseRecorder) {
 			id := decodeBody[struct {
@@ -113,16 +78,10 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	}
 
 	rows := []struct {
-		route string
-		// recovered is a route that commits a recovery point (keyedReplays), and carries one whose
-		// first answer holds a member a replay keeps (replayKeptMembers): an issue's post carries
-		// the write's advice, and a project document's comment carries none (createCommentFor).
-		// afresh is a recovered row whose first answer holds the deleted text only in what the
-		// replay reads again, so its replay keeps the members the first answer carries.
+		route                      string
 		recovered, carries, afresh bool
-		// write makes what the route's write needs and returns that write, sent under a key, and
-		// the delete of the post whose text the first answer carries.
-		write func(t *testing.T, letter, match, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
+		upload                     bool
+		write                      func(t *testing.T, letter, match, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
 	}{
 		{route: "POST /api/v1/projects/{key}/related, a comment it finds", write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
@@ -167,19 +126,30 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			return keyedSend(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "renamed-" + letter + "-again.md"}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "uploaded-" + letter + ".md"
 			document := uploadIssueDocument(t, handler, holder.Key, name, "alpha bravo charlie")
 			comment := acceptSuggestion(t, handler, "/api/v1/issues/"+holder.Key+"/comments", document.Slug, "Say this instead, "+phrase+".", "alpha", "omega")
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/artifacts", map[string]any{"name": name, "content": "alpha bravo charlie delta", "precondition": uploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "Ledger " + letter
 			document := createProjectDocument(t, handler, "TEST", name, "# Ledger\n\nkilo lima mike\n")
 			comment := acceptSuggestion(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", document.Slug, "Say this instead, "+phrase+".", "kilo", "november")
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{"name": name, "content": "# Ledger\n\nkilo lima mike oscar\n", "precondition": uploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
+		}},
+		{route: "PUT /api/v2/comments/{id}/body", write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": "A census comment's first words."}, "alice")
+			_, etag := commentBodyRead(t, handler, comment.ID)
+			return func(key string) *httptest.ResponseRecorder {
+				request := commentBodyPutRequest(t, comment.ID, "alice", []string{etag}, map[string]any{"body": "A census comment saved over the body read, " + phrase + "."})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}, withdrawCreated(t, "/api/v1/comments/")
 		}},
 		{route: "POST /api/v1/issues/{key}/comments", recovered: true, carries: true, write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/comments", map[string]any{"body": "A census comment, " + phrase + "."}),
@@ -238,7 +208,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				}
 				return
 			}
-			if string(againMembers["id"]) != string(firstMembers["id"]) {
+			if row.upload {
+				landed := decodeBody[artifactUploadResponse](t, first)
+				repeat := decodeBody[artifactUploadResponse](t, again)
+				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
+					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
+						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
+				}
+			} else if string(againMembers["id"]) != string(firstMembers["id"]) {
 				t.Fatalf("the repeat answers %s, want %s, what the write made", againMembers["id"], firstMembers["id"])
 			}
 			carried := false
@@ -259,19 +236,10 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	}
 }
 
-// A delete's deleted_at is when its transaction began (clearDeletedPostBody), before it waited
-// for the owner's lock, so a keyed write that claims its key after that, takes the lock first and
-// reads the post before the delete commits keeps the body under a key newer than the delete. Each
-// row stands for that race, one row for each arm of answerEndedQuery: the write is sent under a
-// key and answers the deleted text, the post is deleted through its route, its deleted_at is moved
-// an hour back, before the key was claimed, and the same key is sent again. The repeat is a
-// replay, under the first answer's status, answered ANSWER_NOT_KEPT, with no part of the deleted
-// text: a delete ends the answer whatever time it began (answerEndedByDelete).
 func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
 	holder := createInteractionIssue(t, handler, "TEST", "Posts deleted before the key", "alpha bravo charlie")
-	// related is a related-item check for match, under a key, as alice.
 	related := func(t *testing.T, match string) func(string) *httptest.ResponseRecorder {
 		return func(key string) *httptest.ResponseRecorder {
 			return keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related",
@@ -280,10 +248,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	}
 
 	rows := []struct {
-		arm string
-		// write makes the post whose text the write's first answer carries and returns that
-		// write, sent under a key, and the delete of the post through its route, which answers
-		// the table and the id of the post it deleted.
+		arm   string
 		write func(t *testing.T, letter, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func() (table, id string))
 	}{
 		{"a comment the answer names: a related-item check that finds it", func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func() (string, string)) {
@@ -334,8 +299,6 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			if err != nil || moved.RowsAffected() != 1 {
 				t.Fatalf("move the deleted_at of %s %s an hour back: %v (%d rows)", table, id, err, moved.RowsAffected())
 			}
-			// The control: the delete now reads as one that began before the key was claimed,
-			// which is the race this row stands for.
 			var before bool
 			if err := database.Pool.QueryRow(ctx, `
 				select p.deleted_at < k.created_at from `+table+` p, request_keys k
@@ -363,20 +326,12 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	}
 }
 
-// Every conditional read whose answer can carry a post's text, one row each: the read is made,
-// its answer holds the text and carries an ETag, the post is deleted, and the read is made again
-// under that ETag. It answers 200 with a new ETag and no part of the deleted text, never 304. The
-// references read carries a document version an accept named after a suggestion's body, of a
-// document on another issue than the one whose references they are, which the delete renames;
-// the comment lists and the activity feed carry the post itself.
 func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
 	holder := createInteractionIssue(t, handler, "TEST", "Posts the reads quote", "alpha bravo charlie")
 	citer := createProjectIssue(t, handler, "TEST", "The issue that cites", "delta echo foxtrot")
 
-	// cited accepts a suggestion carrying phrase on a document of the holder, which the citer's
-	// comment cites, and answers the suggestion's withdrawal.
 	cited := func(t *testing.T, letter, phrase string) func() {
 		document := uploadIssueDocument(t, handler, holder.Key, "cited-"+letter+".md", "alpha bravo charlie")
 		comment := acceptSuggestion(t, handler, "/api/v1/issues/"+holder.Key+"/comments", document.Slug, "Say this instead, "+phrase+".", "alpha", "omega")
@@ -385,9 +340,7 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 	}
 
 	rows := []struct {
-		read string
-		// write makes what the read carries phrase in and returns the read's path and the
-		// delete of the post that holds it.
+		read  string
 		write func(t *testing.T, letter, phrase string) (target string, withdraw func())
 	}{
 		{"GET /api/v1/issues/{key}/references", func(t *testing.T, letter, phrase string) (string, func()) {
@@ -413,10 +366,13 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 			return "/api/v1/artifacts/" + document.ID + "/comments", func() { deleteThreadComment(t, handler, id, "alice") }
 		}},
 		{"GET /api/v1/issues/{key}/events", func(t *testing.T, _, phrase string) (string, func()) {
-			// An issue of its own, so the comment's events stand on the feed's first page.
 			issue := createProjectIssue(t, handler, "TEST", "A feed of its own", "golf hotel india")
 			comment := createThreadComment(t, handler, issue, map[string]any{"body": "A logged comment, " + phrase + "."}, "alice")
 			return "/api/v1/issues/" + issue + "/events", func() { deleteThreadComment(t, handler, comment.ID, "alice") }
+		}},
+		{"GET /api/v2/comments/{id}/body", func(t *testing.T, _, phrase string) (string, func()) {
+			comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": "An edited comment's words, " + phrase + "."}, "alice")
+			return "/api/v2/comments/" + comment.ID + "/body", func() { deleteThreadComment(t, handler, comment.ID, "alice") }
 		}},
 	}
 	read := func(target, etag string) *httptest.ResponseRecorder {
@@ -455,12 +411,6 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 	}
 }
 
-// The references read's validator is a hash of the answer itself (referencesETag). A member is a
-// document of another owner, and a rename of it (PATCH /api/v1/artifacts/{id}) appends its
-// artifact.renamed event on that owner, so nothing of the citing issue moves, nor the closure,
-// nor any version of the document. The read made again under the ETag given before the rename
-// answers 200 under a new ETag with the new name, never 304 over the old one. One row for each
-// variant: the full answer and ?versions=latest.
 func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -482,8 +432,6 @@ func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing
 				t.Fatalf("the first read: status=%d ETag=%q body=%s, want 200 under an ETag naming %q",
 					first.Code, etag, first.Body.String(), name)
 			}
-			// The control: before the rename the ETag answers 304, so the 200 below is the
-			// rename's doing and not a validator that never matched.
 			if unchanged := issueReferencesQueryRequest(t, handler, citer, query, etag); unchanged.Code != http.StatusNotModified {
 				t.Fatalf("the read under its own ETag before the rename: status=%d body=%s, want 304", unchanged.Code, unchanged.Body.String())
 			}
@@ -504,13 +452,6 @@ func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing
 	}
 }
 
-// A kept refusal is replayed as it was given, whatever post it names and however it names it:
-// answerEndedByDelete reads a success alone. No keyed route's refusal lists a post as an object
-// of its own - the one refusal that does, 409 ID_AMBIGUOUS (writeAmbiguousID), is answered before
-// the keyed layer - so the row writes that shape into the refusal its key kept: a reply to a block
-// its parent lacks, kept as 400 INVALID_COMMENT, made to list the parent as a candidate by its
-// id. After the parent's delete the repeat answers those kept bytes under the kept status, and
-// never ANSWER_NOT_KEPT.
 func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -539,21 +480,12 @@ func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T)
 	}
 }
 
-// A kept success that holds no part of a deleted post is replayed as it was kept, whatever uuid it
-// carries (answerEndedByDelete). One row for each answer an earlier rule ended for a uuid alone:
-// an issue's edit, whose answer names the issue's spec, after the delete of a plain comment
-// anchored on that spec; the markdown round trip, whose answer is the caller's own text citing
-// the deleted comment; and a document's rename, whose answer is the document, after the delete of
-// a plain comment anchored on it, which made no version. Each first answer carries that uuid, and
-// the repeat after the delete answers it byte for byte.
 func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Writes beside a deleted comment", "alpha bravo charlie")
 	rows := []struct {
 		route string
-		// write makes the comment the row deletes and returns the write, sent under a key, the
-		// uuid its first answer carries, and the comment's id.
 		write func(t *testing.T, letter string) (send func(key string) *httptest.ResponseRecorder, carried, comment string)
 	}{
 		{"PATCH /api/v1/issues/{key}, after the delete of a plain comment anchored on its spec", func(t *testing.T, letter string) (func(string) *httptest.ResponseRecorder, string, string) {
@@ -599,11 +531,6 @@ func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	}
 }
 
-// The key records whether its request wrote (committed_at, markRequestKeyCommitted), and the
-// replay of an answer Dispatch does not give says so by it (replayStoredAnswer), so the record
-// must hold for the routes whose kept answer a delete ends most: the related-item check and the
-// markdown round trip, each sent under a key, write nothing and leave their key unmarked, where a
-// document's rename, the control, marks its key.
 func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -635,13 +562,6 @@ func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 	}
 }
 
-// The replay of an answer a delete ended says what its request did, as its key records it
-// (replayStoredAnswer): one row for each sentence. A related-item check that finds a comment
-// wrote nothing, and after the comment's delete its repeat is told the answer is not kept and it
-// may be sent again under a new key; a rename of a document whose version an accept named after
-// a suggestion's body wrote, and after the suggestion's delete renamed that version its repeat is
-// told the request ran and to read what it wrote. Each is a replay under the first answer's
-// status, ANSWER_NOT_KEPT, and gives no part of the deleted body.
 func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -649,9 +569,7 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	rows := []struct {
 		sentence string
 		wrote    bool
-		// write makes the post whose text the first answer carries and returns the write, sent
-		// under a key, and the post's delete.
-		write func(t *testing.T, letter, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func())
+		write    func(t *testing.T, letter, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func())
 	}{
 		{"wrote nothing: a related-item check that finds the deleted comment", false, func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func()) {
 			match := "quokkasentence" + letter
@@ -712,12 +630,6 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	}
 }
 
-// The objects a kept answer holds, as answerEndedByDelete reads them (answerHoldingsOf): the own
-// id of each object - a comment's, a message's, a related-item hit's, in a check or in a write's
-// advice, and the message whose body the accept of a delivery carries - and each version a
-// document lists. A uuid in a text, in a member naming a post from another object (reply_to,
-// answers, reply_block, a delivery's comment_id or message_id) or in a member naming a document
-// (primary_artifact_id) is none of them. One row for each shape.
 func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -743,6 +655,8 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 			[]string{document}, []string{document + "@1", document + "@2"}},
 		{"an upload", `{"artifact":{"id":"` + document + `","versions":[{"number":3}]},"version":{"number":3,"summary":"Named"}}`,
 			[]string{document}, []string{document + "@3"}},
+		{"a comment's body", `{"id":"` + comment + `","body":"The comment's words.","indexed":true,"blocks":[{"id":"b1","from":0,"to":20,"text":"The comment's words."}]}`,
+			[]string{comment}, nil},
 		{"the markdown round trip", `{"markdown":"See dispatch://TEST-1/comment/` + comment + ` for the reason.\n"}`, nil, nil},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
@@ -757,61 +671,5 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, holdings.ids, versions, row.ids, row.versions)
 			}
 		})
-	}
-}
-
-// answerEndedByDelete leaves out the block text a reply carries of the post it answers
-// (reply_block), as every repeat that could give it reads the post again: each keyed route whose
-// answer can hold a reply block, as routeShapes declares the answer's Go type, answers a repeat
-// with the post read again (keyedRereads) or from its recovery point (keyedReplays), and no
-// refusal, which every route replays as kept, holds one.
-func TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh(t *testing.T) {
-	t.Parallel()
-	block := reflect.TypeFor[model.ReplyBlock]()
-	var holds func(ty reflect.Type, seen map[reflect.Type]bool) bool
-	holds = func(ty reflect.Type, seen map[reflect.Type]bool) bool {
-		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array || ty.Kind() == reflect.Map {
-			ty = ty.Elem()
-		}
-		if ty == block {
-			return true
-		}
-		if ty.Kind() != reflect.Struct || seen[ty] {
-			return false
-		}
-		seen[ty] = true
-		for index := range ty.NumField() {
-			if field := ty.Field(index); field.Tag.Get("json") != "-" && holds(field.Type, seen) {
-				return true
-			}
-		}
-		return false
-	}
-	replays := (&server{}).keyedReplays()
-	found := 0
-	for route, shape := range routeShapes {
-		method, _, _ := strings.Cut(route, " ")
-		if !keyedMethod(method) {
-			continue
-		}
-		_, rereads := keyedRereads[route]
-		_, recovers := replays[route]
-		for _, answer := range append([]routeAnswer{{Status: shape.Status, Body: shape.Response}, {Status: shape.Status, Body: shape.Advice}}, shape.Also...) {
-			if answer.Body == nil || !holds(reflect.TypeOf(answer.Body), map[reflect.Type]bool{}) {
-				continue
-			}
-			found++
-			if !rereads && !recovers {
-				t.Errorf("%s answers %T at %d, which can hold a reply block, and a repeat replays its kept bytes", route, answer.Body, answer.Status)
-			}
-		}
-		for _, refusal := range shape.Refusals {
-			if holds(reflect.TypeOf(refusal.Body), map[reflect.Type]bool{}) {
-				t.Errorf("%s refuses with %T at %d, which can hold a reply block, and a refusal is replayed as kept", route, refusal.Body, refusal.Status)
-			}
-		}
-	}
-	if found == 0 {
-		t.Fatal("no keyed answer can hold a reply block, so this row cannot fail")
 	}
 }

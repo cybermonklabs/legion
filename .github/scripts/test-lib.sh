@@ -11,7 +11,7 @@
 PASS=0
 FAIL=0
 
-check() { # check DESCRIPTION true|false
+check() {
   local desc="$1" result="$2"
   if [ "$result" = "true" ]; then
     echo "  PASS: $desc"
@@ -22,7 +22,6 @@ check() { # check DESCRIPTION true|false
   fi
 }
 
-# is <actual> <expected>: true/false for check.
 is() { [ "$1" = "$2" ] && echo true || echo false; }
 
 # contains <text> <regex>: true/false for check; greps the whole text.

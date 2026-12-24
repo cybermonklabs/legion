@@ -1,88 +1,161 @@
-import type { IssueDecisions, IssueDetails } from "../../api/types";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { type ChangeComment, decisionChanges, inReviewList } from "./decision-review";
-import type { DocumentBlocks } from "./issue-tree";
+import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
-/**
- * What waits on the reader, as the header's count counts it: each open ask of the issue whose
- * turn is the reader's, each decision in the Decisions filter's review list (R35,
- * `decision-review.ts`), and each open approval request whose turn is the reader's - three
- * things and no other.
- *
- * An ask's turn is the reader's by the one rule every count of the reader's work reads
- * (`waitingOnYou`, `features/inbox/BlockedOnYou.tsx`): it waits on a person (`waitingOnHuman`),
- * and the person the server resolved it to (`waiting_on_person`: whoever it was handed to, else
- * the issue's assignee, else the project's default assignee) is the reader. So a question the
- * reader asked of somebody else does not raise the count, and handing the issue to another
- * assignee moves its questions to that person's count. Nothing waits on a reader whose login has
- * not resolved.
- *
- * A decision is on the review list by its tie to a statement, and `isCoverageStatement` answers
- * which addresses name one: a caller passes `coverageStatements(issue, coverage)`
- * (`tree-drafts.ts`), the rule the tree's review list reads, so the count counts the decisions
- * the tree marks as waiting and no other.
- *
- * A decision the reader asked to change waits on its agent and is not counted
- * (`decisionChanges`): `comments` are the issue's comments, and `documents` the blocks of its
- * documents the page has read (`undefined` where it has read none), which name the decision a
- * Change was written under, as the tree reads them.
- */
-export interface WaitingOnReader {
-  /** The open asks other than an approval request whose turn is the reader's. */
-  readonly asks: number;
-  /** The decisions of the review list that wait for the reader's review. */
-  readonly decisions: number;
-  /** The documents an open approval request whose turn is the reader's covers, by artifact id:
-   *  the header's approval control for each is where the count puts the focus when nothing
-   *  else waits. */
-  readonly approvals: readonly string[];
-  /** All three, which is the number the count draws. */
-  readonly total: number;
+import { abortOnReaderAct } from "../../components/reader-acts";
+import { parseIssuePath } from "../refs/page-routes";
+import { bringOnScreen } from "./identity-block";
+import { issueAddress, presetPath } from "./issue-address";
+
+interface Walk {
+  readonly advance: () => void;
 }
 
-export function waitingOnReader(
-  issue: Pick<IssueDetails, "artifacts" | "open_asks" | "primary_artifact_id">,
-  viewer: string | undefined,
-  decisions: IssueDecisions | undefined,
-  isCoverageStatement: (reference: string) => boolean,
-  comments: readonly ChangeComment[] | undefined,
-  documents: readonly DocumentBlocks[] | undefined
-): WaitingOnReader {
-  const open =
-    viewer === undefined
-      ? []
-      : waitingOnHuman((issue.open_asks ?? []).filter((ask) => ask.state === "open")).filter(
-          (ask) => ask.waiting_on_person === viewer
-        );
-  const approvals = open
-    .filter((ask) => ask.kind === "approval")
-    .map(
-      (ask) =>
-        ask.artifact_id ??
-        issue.artifacts?.find((artifact) => artifact.slug === ask.approval_artifact?.slug)?.id ??
-        issue.primary_artifact_id
-    );
-  const asks = open.length - approvals.length;
-  const changes = decisionChanges(decisions, comments, issue.artifacts, documents);
-  const reviewing =
-    viewer === undefined
-      ? 0
-      : (decisions?.decisions ?? []).filter((decision) =>
-          inReviewList(decision, isCoverageStatement, changes.has(decision.ref))
-        ).length;
-  return { approvals, asks, decisions: reviewing, total: asks + reviewing + approvals.length };
+let walker: Walk | undefined;
+
+let owed: AbortController | undefined;
+
+function owe(): void {
+  owed?.abort();
+  const press = abortOnReaderAct(() => {
+    if (owed === press) owed = undefined;
+  });
+  owed = press;
 }
 
-/** What the count leaves in the address's history entry, which the Decisions filter reads to put
- *  the focus on what waits once it has drawn it: one press, told apart from the next by
- *  `waitingPress`, so each press goes on to the next item that waits. */
-export interface WaitingPress {
-  readonly waitingPress: number;
+function settle(): void {
+  owed?.abort();
+  owed = undefined;
 }
 
-/** The press `state` carries, where the history entry is the count's own. */
-export function waitingPressOf(state: unknown): number | undefined {
-  if (typeof state !== "object" || state === null || !("waitingPress" in state)) return undefined;
-  const press = state.waitingPress;
-  return typeof press === "number" ? press : undefined;
+const ITEM_PREFIX = "dashboard-item-";
+
+interface Stood {
+  readonly key: string;
+  readonly order: readonly string[];
+}
+
+function nextWaiting(
+  keys: readonly string[],
+  stood: Stood | undefined
+): { readonly key: string; readonly wrapped: boolean } | undefined {
+  const first = keys.at(0);
+  if (first === undefined) return undefined;
+  if (stood === undefined) return { key: first, wrapped: false };
+  const at = keys.indexOf(stood.key);
+  if (at !== -1) {
+    const next = keys.at(at + 1);
+    return next === undefined ? { key: first, wrapped: true } : { key: next, wrapped: false };
+  }
+  const after = stood.order
+    .slice(stood.order.indexOf(stood.key) + 1)
+    .find((key) => keys.includes(key));
+  return after === undefined ? { key: first, wrapped: true } : { key: after, wrapped: false };
+}
+
+function itemOf(box: HTMLElement | null, key: string): HTMLElement | null {
+  const wanted = `${ITEM_PREFIX}${key}`;
+  for (const item of box?.querySelectorAll<HTMLElement>(`[data-testid^="${ITEM_PREFIX}"]`) ?? []) {
+    if (item.dataset.testid === wanted) return item;
+  }
+  return null;
+}
+
+export function useWaitingWalk({
+  active,
+  drawn,
+  items,
+  loaded,
+  setDrawn,
+  step,
+}: {
+  active: boolean;
+  drawn: number;
+  items: readonly { readonly id: string; readonly kind: string }[];
+  loaded: boolean;
+  setDrawn: (count: number) => void;
+  step: number;
+}): RefObject<HTMLDivElement | null> {
+  const box = useRef<HTMLDivElement>(null);
+  const keys = useMemo(() => items.map((item) => `${item.kind}-${item.id}`), [items]);
+  const stood = useRef<Stood | undefined>(undefined);
+  const latest = useRef({ drawn, keys, loaded, setDrawn });
+  latest.current = { drawn, keys, loaded, setDrawn };
+  const advance = useCallback(() => {
+    const now = latest.current;
+    if (!now.loaded) {
+      if (owed === undefined) owe();
+      return;
+    }
+    const next = nextWaiting(now.keys, stood.current);
+    if (next === undefined) {
+      settle();
+      return;
+    }
+    const at = now.keys.indexOf(next.key);
+    if (at >= now.drawn) now.setDrawn(Math.ceil((at + 1) / step) * step);
+    else if (next.wrapped && now.drawn > step) now.setDrawn(step);
+    const item = itemOf(box.current, next.key);
+    if (item === null) {
+      if (owed === undefined) owe();
+      return;
+    }
+    item.tabIndex = -1;
+    item.focus({ preventScroll: true });
+    bringOnScreen(item);
+    settle();
+  }, [step]);
+  useEffect(() => {
+    if (!active) return;
+    const mine: Walk = { advance };
+    walker = mine;
+    return () => {
+      if (walker === mine) walker = undefined;
+    };
+  }, [active, advance]);
+  useEffect(() => {
+    const list = box.current;
+    if (!active || list === null) return;
+    const stand = (event: FocusEvent) => {
+      const item =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>(`[data-testid^="${ITEM_PREFIX}"]`)
+          : null;
+      const key = item?.dataset.testid?.slice(ITEM_PREFIX.length);
+      if (key !== undefined) stood.current = { key, order: latest.current.keys };
+    };
+    list.addEventListener("focusin", stand);
+    return () => list.removeEventListener("focusin", stand);
+  }, [active]);
+  useEffect(() => {
+    if (active && loaded && owed !== undefined) advance();
+  });
+  return box;
+}
+
+function useOnDashboard(): boolean {
+  const { hash, pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const address = route === undefined ? undefined : issueAddress(route, search, hash, undefined);
+  return address?.preset === "dashboard" && address.target === undefined;
+}
+
+export function WaitingPressHold(): null {
+  const onDashboard = useOnDashboard();
+  useEffect(() => {
+    if (!onDashboard) settle();
+  }, [onDashboard]);
+  useEffect(() => settle, []);
+  return null;
+}
+
+export function useWaitingPress(issueKey: string): () => void {
+  const navigate = useNavigate();
+  const onDashboard = useOnDashboard();
+  return () => {
+    if (!onDashboard) {
+      owe();
+      navigate(presetPath(issueKey, "dashboard"));
+    } else if (walker === undefined) owe();
+    else walker.advance();
+  };
 }

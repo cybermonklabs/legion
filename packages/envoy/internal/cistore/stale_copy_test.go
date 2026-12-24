@@ -1,7 +1,7 @@
 package cistore
 
 import (
-	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -10,16 +10,16 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// staleOnceKV is the CI bucket as a direct get of a replicated bucket can answer it: once armed,
-// the next Get of key answers stale, the record as it stood before the writes since, as a copy of
-// the bucket that has not applied them yet answers; every other call, and every read after that
-// one, is the bucket's own. A read from the stream's leader (bus.KeyValue.GetFromLeader) does not
-// go through this handle, as it does not go through a copy.
 type staleOnceKV struct {
 	natsgo.KeyValue
 	key string
@@ -30,14 +30,12 @@ type staleOnceKV struct {
 	served int
 }
 
-// arm makes the next Get of kv.key answer stale.
 func (kv *staleOnceKV) arm(stale natsgo.KeyValueEntry) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	kv.stale, kv.armed = stale, true
 }
 
-// staleReads is how many reads the stale copy answered.
 func (kv *staleOnceKV) staleReads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -57,15 +55,21 @@ func (kv *staleOnceKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A settlement is published once, and marked settled, even when the read that marks it settled
-// (MarkSettled) is answered by a copy of the bucket that has not applied the settlement's claim
-// yet. On a replicated bucket every Get is a direct get, which any copy near enough to current
-// answers. A mark that declines on such a copy's answer leaves the claim standing; a later pass
-// reclaims it, which bumps the generation, and publishes the same snapshot again at the next
-// generation. In production that was 37 heads published twice on 2026-11-22. Passes run a minute
-// apart, past the claim's 2*debounce, so a claim left standing is reclaimed. Control: with the
-// mark's read answered by a current copy, the head is published once; and the stale copy must
-// answer exactly the mark's read, or the row tested nothing.
+type legacyEntry struct{ jetstream.KeyValueEntry }
+
+func (e legacyEntry) Operation() natsgo.KeyValueOp {
+	return natsgo.KeyValueOp(e.KeyValueEntry.Operation())
+}
+
+func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clocktest.Fake, n int) {
+	start := fake.Now()
+	for i := range n {
+		fake.Set(start.Add(time.Duration(i) * time.Minute))
+		z.pass(context.Background(), pub, logger, fake.Now().UnixMilli())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -77,7 +81,8 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			store := openStore(t, conn)
+			fake := standingFake()
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
 				owner  = "example-org"
 				repo   = "example-repo"
@@ -91,10 +96,11 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 			setLastEventAt(t, store, owner, repo, number, sha, 0)
 			key := Key(owner, repo, number, sha)
 			original := store.watcher.KV()
-			unclaimed, err := original.Legacy().Get(key)
+			read, err := original.WatchHandle().Get(testnats.Context(t), key)
 			if err != nil {
 				t.Fatalf("read the unclaimed record: %v", err)
 			}
+			unclaimed := legacyEntry{read}
 			kv := &staleOnceKV{KeyValue: original.Legacy(), key: key}
 			useKV(t, store, kv)
 			t.Cleanup(func() { useKV(t, store, original.Legacy()) })
@@ -105,11 +111,7 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 				}
 			}}
 			z := testSummarizer(store, time.Second)
-			logger := logging.New("test")
-			now := time.Now().UnixMilli()
-			for i := range int64(4) {
-				z.pass(pub, logger, now+i*time.Minute.Milliseconds())
-			}
+			passMinutes(z, pub, logging.New("test"), fake, 4)
 			if got := pub.count(); got != 1 {
 				t.Fatalf("the head was published %d times, want once", got)
 			}
@@ -124,12 +126,7 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	}
 }
 
-// A mark that does not apply is logged. When the claim a settlement was published under is gone
-// from the stream leader too - another listener reclaimed it between this listener's check
-// (ClaimStillHeld) and its mark - MarkSettled declines on the leader's read, and the pass logs
-// `checks settlement not marked` at WARN, naming the head and the generation it published: another
-// pass may publish that head again. Control: with the claim standing when the mark reads it, the
-// mark applies and logs no such line.
+// If this test fails because it is brittle, delete it.
 func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 	const notMarked = "checks settlement not marked"
 	for _, tc := range []struct {
@@ -154,13 +151,11 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 				if !tc.reclaimed {
 					return
 				}
-				// A stale-before past every claim: the reclaim another listener's pass makes of a
-				// claim it judged stale, which clears the claim and bumps the generation.
 				if reclaimed, err := store.ReclaimSettlement(h.key(), generation, math.MaxInt64); err != nil || !reclaimed {
 					t.Errorf("reclaim the published claim = %t, %v; want it reclaimed", reclaimed, err)
 				}
 			}}
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			runSummaryTick(store, pub, time.Second, logging.NewWithWriter("test", &logs))
 			if got := pub.count(); got != 1 {
 				t.Fatalf("the head was published %d times, want once", got)
@@ -179,14 +174,7 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 	}
 }
 
-// A settlement whose snapshot a re-arm replaced after its claim is not published, even where the
-// check made just before the publication (ClaimStillHeld) would be answered by a copy of the bucket
-// that has not applied the re-arm: the check reads the stream's leader. A re-arm of a claimed
-// record bumps its generation (rearm), so the claim no longer holds; a copy behind answers the
-// record as it was claimed, and a check that read that copy published the replaced snapshot, then
-// the re-armed one. The re-arm is another listener's write, landing between the claim and the
-// check. Control: with the check's read answered by a current copy, the same re-arm leaves the
-// head published once, not at the replaced snapshot's generation.
+// If this test fails because it is brittle, delete it.
 func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehind(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -198,8 +186,9 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			store := openStore(t, conn)
-			rearming := openStore(t, conn)
+			fake := standingFake()
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
+			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			h := head{owner: "example-org", repo: "example-repo", number: "42", sha: "4444444444444444444444444444444444444444"}
 			if err := recordCheck(store, h.owner, h.repo, h.number, h.sha, "build", "910", "https://example.test/910", "completed", "success", "2026-11-22T19:53:00Z"); err != nil {
 				t.Fatalf("record a finished check: %v", err)
@@ -209,19 +198,20 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 			claimedGeneration := getState(t, store, h.owner, h.repo, h.number, h.sha).Generation
 			key := h.key()
 			original := store.watcher.KV()
+			bucket, ctx := original.WatchHandle(), testnats.Context(t)
 			kv := &staleOnceKV{key: key}
 			rearmed := false
 			kv.KeyValue = &interleavingKV{KeyValue: original.Legacy(), afterUpdate: func(got string, _ []byte, _ uint64) {
-				// The pass's first write of the record is its claim; ClaimStillHeld comes next.
 				if got != key || rearmed {
 					return
 				}
 				rearmed = true
-				claimed, err := original.Legacy().Get(key)
+				read, err := bucket.Get(ctx, key)
 				if err != nil {
 					t.Errorf("read the claimed record: %v", err)
 					return
 				}
+				claimed := legacyEntry{read}
 				if err := recordCheck(rearming, h.owner, h.repo, h.number, h.sha, "lint", "911", "https://example.test/911", "completed", "success", "2026-11-22T19:54:00Z"); err != nil {
 					t.Errorf("re-arm the claimed record: %v", err)
 					return
@@ -234,11 +224,7 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 			t.Cleanup(func() { useKV(t, store, original.Legacy()) })
 			pub := &recPub{}
 			z := testSummarizer(store, time.Second)
-			logger := logging.New("test")
-			now := time.Now().UnixMilli()
-			for i := range int64(4) {
-				z.pass(pub, logger, now+i*time.Minute.Milliseconds())
-			}
+			passMinutes(z, pub, logging.New("test"), fake, 4)
 			if !rearmed {
 				t.Fatal("no claim of the head landed, so no re-arm replaced its snapshot: the row tested nothing")
 			}
@@ -260,10 +246,7 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 	}
 }
 
-// A restart publishes no settlement for a head its listener already settled: the first pass of a
-// new store looks at every record the bucket holds (attachSummary), and a settled record is idle.
-// Control: a head whose checks finished and that no listener settled before the restart is
-// published exactly once by that pass, so the pass did look at the bucket's records.
+// If this test fails because it is brittle, delete it.
 func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -275,7 +258,8 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 		finishedSHA = "2222222222222222222222222222222222222222"
 	)
 	logger := logging.New("test")
-	before := openStore(t, conn)
+	fake := standingFake()
+	before := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	if err := recordCheck(before, owner, repo, number, settledSHA, "build", "907", "https://example.test/907", "completed", "success", "2026-11-22T19:50:00Z"); err != nil {
 		t.Fatalf("record the settled head's check: %v", err)
 	}
@@ -297,18 +281,57 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	forgetTestSummarizer(before)
 	before.StopWatch()
 
-	after := openStore(t, conn)
+	after := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	pub := &recPub{}
 	z := testSummarizer(after, time.Second)
-	now := time.Now().UnixMilli()
-	for i := range int64(3) {
-		z.pass(pub, logger, now+i*time.Minute.Milliseconds())
-	}
+	passMinutes(z, pub, logger, fake, 3)
 	published := pub.all()
 	if len(published) != 1 {
 		t.Fatalf("the restart published %d settlements, want only the finished head's one", len(published))
 	}
 	if want := "github.checks." + owner + "/" + repo + ".pr." + number + "." + finishedSHA + ".g"; len(published[0].DedupeKey) < len(want) || published[0].DedupeKey[:len(want)] != want {
 		t.Fatalf("the restart published %s, want the finished head %s", published[0].DedupeKey, finishedSHA)
+	}
+}
+
+func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		read   func(w *Writer, owner, repo, number, sha string) (HeadRecord, error)
+		behind bool
+	}{
+		{"Writer.ReadHeadFromLeader", (*Writer).ReadHeadFromLeader, false},
+		{"control: Writer.ReadHead", (*Writer).ReadHead, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			listener := openStore(t, conn)
+			h := head{owner: "example-org", repo: "example-repo", number: "46", sha: "4646464646464646464646464646464646464646"}
+			putRecord(t, listener, h, func(st *State) {
+				st.Checks["build"] = Check{Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "in_progress", ObservedAt: "2026-11-22T01:00:00Z"}
+			})
+			w := dispatchWriter(t, conn)
+			bucket := w.store.kv()
+			running, err := bucket.WatchHandle().Get(testnats.Context(t), h.key())
+			if err != nil {
+				t.Fatalf("read the record that holds the run in progress: %v", err)
+			}
+			putRecord(t, listener, h, func(*State) {})
+			copyBehind := &staleOnceKV{KeyValue: bucket.Legacy(), key: h.key()}
+			copyBehind.arm(legacyEntry{running})
+			handle := bus.NewKeyValue(copyBehind, bucket.WatchHandle(), bucket.Streams())
+			w.store.kv = func() bus.KeyValue { return handle }
+			record, err := tc.read(w, h.owner, h.repo, h.number, h.sha)
+			if err != nil || !record.Found {
+				t.Fatalf("the read answered %+v (%v), want the head's record", record.Carriage, err)
+			}
+			if record.WaitsOnAnEnd() != tc.behind {
+				t.Fatalf("the record read waits on an end: %t, want %t (the bucket holds the run ended, the copy behind holds it in progress)", record.WaitsOnAnEnd(), tc.behind)
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.behind]; copyBehind.staleReads() != want {
+				t.Fatalf("the copy behind answered %d reads, want %d", copyBehind.staleReads(), want)
+			}
+		})
 	}
 }

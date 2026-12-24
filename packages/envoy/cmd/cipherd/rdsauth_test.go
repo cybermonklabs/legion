@@ -9,12 +9,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
-// TestRDSAuthTokensSignsAConnectRequestForTheEndpointAndUser pins the minter the broker passes
-// store.Open in IAM mode: an RDS IAM auth token is a SigV4-presigned rds-db connect request for
-// the endpoint and database user, good for 900 seconds, signed with the AWS config's region and
-// credentials; a config with no region is refused at startup rather than minting tokens RDS
-// would refuse at every sign-in.
 func TestRDSAuthTokensSignsAConnectRequestForTheEndpointAndUser(t *testing.T) {
+	t.Parallel()
 	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret"}, nil
 	})

@@ -22,26 +22,38 @@ import (
 // own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
 // holder that changes before the next record is still asked about; a copy that waits on a mention
 // as its key; and nothing for a destination already reached, by an earlier batch or this one, a
-// copy a fallback row owns, or a role route reached with nothing to send. An event whose recipient
-// read failed owes model.OwedAnySession besides; one whose row scanned but whose payload does not
-// decode owes nothing, as does a row that did not scan (TestAnEventTheOutboxCannotReadOwesNothing
-// records both). Whether the record writes the answer is the outcome's owedKnown, so an answer
-// that owes nothing may be nil or empty alike.
+// destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
+// reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
+// reached with nothing to send. An event whose recipient read failed owes model.OwedAnySession
+// besides; one whose row scanned but whose payload does not decode owes nothing, as does a row
+// that did not scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record
+// writes the answer is the outcome's owedKnown, so an answer that owes nothing may be nil or empty
+// alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
 		name    string
 		event   batchEvent
 		reached []string
+		refused []refusedDestination
 		want    []string
 	}{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name: "the legacy subject reached but the project subject still owed",
+			event: batchEvent{
+				delivered:      map[string]struct{}{topic: {}},
+				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+			},
+			want: []string{model.OwedTopicFamily},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",
@@ -72,6 +84,14 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:    []string{},
 		},
 		{
+			// The outbox sends a refused destination nothing again, and planChains lets the owner's
+			// later events go past it, so a copy waits behind it no more than they do.
+			name:    "refused for good by this batch, the topic family among them",
+			event:   batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
+			refused: []refusedDestination{{subject: topic, err: "nats: maximum payload exceeded"}},
+			want:    []string{s1},
+		},
+		{
 			name:  "a copy a fallback row owns",
 			event: batchEvent{destinationsOf: []destination{{subject: s1, heldAsARow: true}}},
 			want:  []string{},
@@ -99,7 +119,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got := owedKeys(&row.event, row.reached)
+			got := owedKeys(&row.event, row.reached, row.refused)
 			if !slices.Equal(got, row.want) {
 				t.Fatalf("owedKeys = %#v, want %#v", got, row.want)
 			}
@@ -136,7 +156,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
@@ -174,7 +193,14 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			// comment, so the rule below reads its role route, not a record older than the comment
 			// (owed_seq behind T-1's last_seq), which would hold every session's copy. Where next
 			// holds the role already, the same scan keys the earlier event's route on next, so the
-			// outbox's own order holds the comment's forward to next behind it.
+			// outbox's own order holds the comment's forward to next behind it. The event's own
+			// back-off is one second on the database's clock (retry.Delay(1)), which a loaded
+			// machine passes before this scan; it would then forward the event to next and owe
+			// nothing (INFRA-7852), so the back-off is moved an hour out first.
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				t.Fatalf("hold the earlier event not due: %v", err)
+			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int
@@ -206,7 +232,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 					comment.ID, next, describeHolder(forNext), earlier.ID, next)
 			}
 			if tc.afterRecord {
-				t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 				return
 			}
 			if got := recv.receivedNow(t, rig.client); len(got) != 0 {
@@ -216,7 +241,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			first := handedNow(t, recv, "the earlier event's retry")
 			t.Logf("%s first took event %s (earlier %d, comment %d)", next, first.SourceEventID, earlier.ID, comment.ID)
-			t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 			if first.SourceEventID != fmt.Sprint(earlier.ID) {
 				t.Fatalf("control: %s first took event %s, want the earlier event %d forwarded on its retry", next, first.SourceEventID, earlier.ID)
 			}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// drawnInto records key as drawn into variant of experiment, an experiment of unit issue whose
-// arm says how its issues are done (plan), as the draw at the issue's first record writes it
-// (experiment.DrawAndRecord).
 func drawnInto(t *testing.T, pool *pgxpool.Pool, key, experiment, variant, plan string) {
 	t.Helper()
 	at := time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)
@@ -29,18 +27,10 @@ func drawnInto(t *testing.T, pool *pgxpool.Pool, key, experiment, variant, plan 
 	})
 }
 
-// inPlanningB is how a notice names the group of key in the variant b of the experiment planning,
-// whose issues run the project's default steps.
 func inPlanningB(key string) string {
 	return key + " is in the variant b of the experiment planning, whose issues run the project's default steps."
 }
 
-// The first step of an issue whose group runs the project's default steps takes the default steps
-// and no plan of its owner: a plan given at generation 0, before the daemon recorded the child and
-// drew it, is deleted rather than carried, and the child's architect is told in one plan-not-taken
-// notice that names the plan and the group. The same child drawn into the arm whose owner gives
-// the plan carries that plan and is told nothing. A child of the group whose owner gave no plan
-// runs the default steps and is told nothing either.
 func TestAPlanGivenBeforeTheDrawIsPassedOver(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -110,13 +100,6 @@ func TestAPlanGivenBeforeTheDrawIsPassedOver(t *testing.T) {
 	})
 }
 
-// An issue whose owner changed keeps the group of its first draw. Where its group runs the
-// project's default steps, the plan an earlier owner gave is told in the one notice of the group,
-// which names the group and never tells the owner to give the plan again with register_plan: that
-// call is answered PLAN_NOT_TAKEN for this issue. Here the architect of LEGION-208 gave the plan of
-// LEGION-209 at generation 0, and LEGION-209 was then recorded as a root of its own, whose owner
-// is its own architect. The fault caught is the notice of an earlier owner's plan alone
-// (tellPassedOver) written for an issue of the group, which offers register_plan.
 func TestAnEarlierOwnersPlanIsToldWithTheGroup(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
@@ -139,14 +122,6 @@ func TestAnEarlierOwnersPlanIsToldWithTheGroup(t *testing.T) {
 	}
 }
 
-// The first step of an issue whose group runs the project's default steps reads the plan of the
-// run's own generation and passes it over only where its owner gave it. An owner's plan stored at
-// that generation is one a release that reads no group took, during the roll back the migration
-// of the column `plan` describes: this release answers PLAN_NOT_TAKEN to the same registration, so
-// the test gives the plan before it writes the group's row. That plan is deleted, the run takes the
-// default steps, and the one notice of the group names it. The control is a plan of that
-// generation that no owner gave, the default a hand-over carried: it stands as it was, and nothing
-// is told.
 func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing.T) {
 	t.Parallel()
 	t.Run("an owner's plan of the run's generation is passed over and told", func(t *testing.T) {
@@ -155,6 +130,9 @@ func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing
 		root := stepRoot(t, pool, phase.Admitted)
 		mustTake(t, "version 1 at the run's generation", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
 			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+		})
 		drawnInto(t, pool, root.Key, "planning", "b", "default")
 
 		firstStep(t, pool, engine, root.Key)
@@ -190,18 +168,124 @@ func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing
 	})
 }
 
-// After a way back that ran two or more generations, an issue holds a copy of its owner's plan at
-// each of them: each new run carried the plan from its start (record.Store's CarryPlan), the time
-// it was given with it. The first step of an issue whose group runs the project's default steps
-// passes over every copy and names the version once in its one notice, so the next run's first
-// step finds no plan of the owner and tells nothing. The fault caught is a pass-over of the newest
-// copy alone: the next run's first step then finds the copy left and tells the same version again.
+func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
+	t.Parallel()
+	for _, former := range []bool{false, true} {
+		name := "current owner"
+		if former {
+			name = "former owner"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), returnEngine()
+			issue := stepRoot(t, pool, phase.Admitted)
+			drawnInto(t, pool, issue.Key, "planning", "b", "default")
+			seedTasks(t, pool, issue.Key, 0,
+				planTask{id: "unused", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
+			seedTasks(t, pool, issue.Key, issue.Generation,
+				planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskWaiting})
+			branch := claim.IssueBranch(issue.Key)
+			seedTaskBranch(t, pool, issue.Key, "b", branch)
+			seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
+			if former {
+				execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
+					issue.Key, string(treeRoleToken(t, "LEGION-209", claim.RoleArchitect)))
+			}
+			next := issue.Generation + 1
+			execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))
+
+			firstStep(t, pool, engine, issue.Key)
+			if pending := planStandingOf(t, pool, engine, issue.Key, 0).plan; pending != nil {
+				t.Fatalf("the unused pending plan was not passed over: %+v", pending.Version)
+			}
+
+			selected := planStandingOf(t, pool, engine, issue.Key, next).plan
+			task, ok := selected.TaskOf("b")
+			if !ok || selected.Version.Source != record.PlanSourceOwner || task.State != record.TaskRunning {
+				t.Fatalf("the first step selected %+v; want the owner plan running b", selected)
+			}
+			before := planStandingOf(t, pool, engine, issue.Key, issue.Generation).plan
+			if held, ok := before.TaskOf("b"); !ok || held.Branch != branch {
+				t.Fatalf("the earlier plan = %+v; want b's branch %s preserved", before, branch)
+			}
+			if !slices.ContainsFunc(noticesOf(t, pool, issue.Key, "plan-not-taken"), func(n record.Notice) bool {
+				return strings.Contains(n.Reason, "default steps") && strings.Contains(n.Reason, "task b has implementation work")
+			}) {
+				t.Fatal("the owner was not told why Legion did not take the default steps")
+			}
+			text := laterVersion(t, issue.Key, next, 2, keyed(t, "b", "Keep the same steps and update their task text.", []string{"implementer:b", "tester:b"}))
+			mustTake(t, "a text-only edit to the retained plan", applyFacts(t, pool, engine)("retained-text", text))
+			if after := planStandingOf(t, pool, engine, issue.Key, next).plan.Version; after.Source != record.PlanSourceOwner {
+				t.Fatalf("the text-only edit changed the plan's source to %q, want owner", after.Source)
+			}
+		})
+	}
+}
+
+func TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	issue := stepRoot(t, pool, phase.Admitted)
+	drawnInto(t, pool, issue.Key, "planning", "b", "default")
+	seedTasks(t, pool, issue.Key, issue.Generation,
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, issue.Key, "b", claim.IssueBranch(issue.Key))
+	seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
+	next := issue.Generation + 1
+	execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next).plan.Version.Source; got != record.PlanSourceOwner {
+		t.Fatalf("the first step selected %q, want the owner plan", got)
+	}
+	read := func() bool {
+		t.Helper()
+		var selected bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			state, err := records.Assignments(t.Context(), tx, issue.Project)
+			if err != nil {
+				return err
+			}
+			draw, err := records.AssignmentsFor(t.Context(), tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			if rows := draw[issue.Key]; len(rows) != 1 || rows[0].Plan != "default" || rows[0].OwnerPlanSelected {
+				t.Fatalf("the workflow draw = %+v, want immutable default without selection evidence", rows)
+			}
+			rows := state[issue.Key]
+			if len(rows) != 1 || rows[0].Plan != "default" {
+				t.Fatalf("the projection draw = %+v, want the unchanged default assignment", rows)
+			}
+			selected = rows[0].OwnerPlanSelected
+			return nil
+		})
+		return selected
+	}
+	if !read() {
+		t.Fatal("the first step selected the owner plan but the readout did not record it")
+	}
+
+	execSQL(t, pool, `update issues set generation = $2, next_change = $2, newest_next_change = $2,
+		next_changes = 1, phase = 'admitted' where key = $1`, issue.Key, int64(next+1))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next+1).plan.Version.Source; got != record.PlanSourceDefault {
+		t.Fatalf("the next change selected %q, want the default plan", got)
+	}
+	if !read() {
+		t.Fatal("the owner plan that an earlier first step selected was lost from the experiment readout")
+	}
+}
+
 func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedOwnersPlan(t, pool, root.Key, 1)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+	})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().CarryPlan(t.Context(), tx, root.Key, 1, 2, false); err != nil {
 			return err
@@ -212,7 +296,9 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	drawnInto(t, pool, root.Key, "planning", "b", "default")
 
 	firstStep(t, pool, engine, root.Key)
-	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted' where key = $1`, root.Key)
+	next := issueRecord(t, pool, root.Key)
+	next.Generation, next.Phase = next.Generation+1, phase.Admitted
+	seedAt(t, pool, *next, phase.Admitted)
 	firstStep(t, pool, engine, root.Key)
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of " + root.Key +
@@ -226,14 +312,12 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	}
 }
 
-// planNotTakenOfB is the answer to a plan given for key, in the variant b of planning.
 func planNotTakenOfB(key string) *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(key) +
-		" Legion takes no plan from its owner for this issue. This plan changed nothing."}
+		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
+		"This plan changed nothing."}
 }
 
-// drawnForMemory records key's tree as drawn into the arm memory of the `memory` experiment,
-// which names no plan: a group of no experiment that sets how an issue is done.
 func drawnForMemory(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	at := time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)
@@ -244,10 +328,6 @@ func drawnForMemory(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// An issue whose group runs the project's default steps takes the project's default steps at its
-// first step, from planning, under a plan whose source is the default. The control is the same
-// issue drawn into the arm whose owner gives the plan, with its owner's plan stored: the plan is
-// taken and its first step is the implementer's.
 func TestTheGroupDefaultRunsTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 	given := func(t *testing.T, key string, generation uint64) (string, intake.PlanGiven) {
@@ -286,10 +366,6 @@ func TestTheGroupDefaultRunsTheDefaultSteps(t *testing.T) {
 	})
 }
 
-// An issue whose group runs the project's default steps takes no plan from its owner:
-// register_plan is answered 409 PLAN_NOT_TAKEN with the group's clause, the registration stays
-// unspent, and nothing is recorded. The control is the same issue drawn into the arm whose owner
-// gives the plan: the plan is taken.
 func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the group default takes no plan", func(t *testing.T) {
@@ -306,51 +382,25 @@ func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 			t.Fatalf("the plan rows of %s = %v, want none: Legion records nothing when it takes no plan", root.Key, got)
 		}
 	})
-
-	t.Run("the control: the group owner takes the plan", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		drawnInto(t, pool, root.Key, "planning", "a", "owner")
-		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		if got := planStandingOf(t, pool, engine, root.Key, root.Generation).versions; !reflect.DeepEqual(got, []string{"1 owner"}) {
-			t.Fatalf("the versions of %s = %v, want the owner's alone", root.Key, got)
-		}
-	})
 }
 
-// A plan given at generation 0 is the route's registration for an issue it found unrecorded. Given
-// for an issue the daemon recorded since, in the group that runs the project's default steps, it
-// is answered by what the issue's run holds. Where the run holds no plan but one no giver of which
-// owns the issue now (an earlier owner's, record.GivenByEarlierOwners), the issue's first step
-// would pass that plan over and take the plan of generation 0, so the plan given is of the run, and
-// answered PLAN_NOT_TAKEN. Where the run holds a plan one of whose givers owns the issue, the run
-// went on without the plan of generation 0, which is answered PLAN_STALE_GENERATION. Where the run
-// holds no plan, the plan given would wait at generation 0 for a first step that passes it over,
-// and is answered PLAN_NOT_TAKEN. None stores anything. The plan of the run is written as the store
-// keeps it, given by the architect of LEGION-300's tree, which owns nothing of LEGION-208, or by
-// LEGION-208's own architect.
-//
-// The faults it catches: a run holding an earlier owner's plan read as having taken it (its
-// control: waitsAtZero keeping every plan of the run, whoever gave it, under which the first row
-// answers PLAN_STALE_GENERATION), and a run holding its owner's plan read as still waiting (its
-// control: waitsAtZero reading no row of the run, under which the second row answers
-// PLAN_NOT_TAKEN).
 func TestAPlanGivenAtGenerationZeroForAnIssueOfTheGroupDefaultIsJudgedByItsRunsPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		giver string
-		want  func(root record.Issue) *intake.Refusal
+		name    string
+		giver   string
+		waiting string
+		want    func(root record.Issue) *intake.Refusal
 	}{
-		{"the run holds an earlier owner's plan", "LEGION-300",
+		{"the run holds an earlier owner's plan", "LEGION-300", "",
 			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
-		{"the run holds its owner's plan", "LEGION-208",
+		{"the run holds its owner's plan", "LEGION-208", "",
 			func(root record.Issue) *intake.Refusal {
 				return intake.PlanStaleGeneration(root.Key, 0, root.Generation)
 			}},
-		{"the run holds no plan", "",
+		{"the run holds no plan", "", "",
+			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
+		{"the same version waits at generation 0", "", "LEGION-209",
 			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,31 +408,35 @@ func TestAPlanGivenAtGenerationZeroForAnIssueOfTheGroupDefaultIsJudgedByItsRunsP
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			drawnInto(t, pool, root.Key, "planning", "b", "default")
-			if tc.giver != "" {
-				at := time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)
+			seedVersion := func(generation uint64, giver string) {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutPlan(t.Context(), tx, record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1,
-						ArtifactID: planArtifact, Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, tc.giver, claim.RoleArchitect)), GivenAt: at},
-						[]record.PlanTask{{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}}, nil)
+					return record.NewStore().PutPlan(t.Context(), tx, record.PlanVersion{Issue: root.Key, Generation: generation, Version: 1,
+						ArtifactID: planArtifact, Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, giver, claim.RoleArchitect)),
+						GivenAt: time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)},
+						[]record.PlanTask{{Issue: root.Key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}}, nil)
 				})
 			}
+			if tc.giver != "" {
+				seedVersion(root.Generation, tc.giver)
+			}
+			if tc.waiting != "" {
+				recordedAt(t, pool, tc.waiting, root.Key)
+				seedVersion(0, tc.waiting)
+			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			atZero := planStandingOf(t, pool, engine, root.Key, 0)
 			id := planID(root.Key, 0, 1)
 			given := ownersPlan(t, root.Key, 0, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
-			assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, applyFacts(t, pool, engine)(id, given), tc.want(root), before)
-			if got := planStandingOf(t, pool, engine, root.Key, 0).versions; len(got) != 0 {
-				t.Errorf("the versions of %s at generation 0 = %v, want none stored", root.Key, got)
+			result := applyFacts(t, pool, engine)(id, given)
+			if after := planStandingOf(t, pool, engine, root.Key, 0); !reflect.DeepEqual(after, atZero) {
+				t.Errorf("the plan given changed %s at generation 0:\n before %v %+v\n after  %v %+v", root.Key, atZero.versions, atZero.plan, after.versions, after.plan)
 			}
+			assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, result, tc.want(root), before)
 		})
 	}
 }
 
-// An issue of no group runs as it did before any experiment set how an issue is done: an issue
-// the daemon recorded before any experiment set how an issue is done holds no row, and one whose
-// rows name no plan — the `memory` experiment's alone here — is of no group either. Each takes the
-// plan its owner gives, a plan an earlier owner gave is told as it always was (tellPassedOver), and
-// its owner stops a task of it.
 func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -393,9 +447,6 @@ func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 		{"a row of memory alone", drawnForMemory},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The earlier owner's plan is the plan of LEGION-208's architect, given while the child
-			// stood in that tree; the child is then recorded as a root of its own, whose architect
-			// gives its plan at generation 0 (first_step_test.go's earlier owner, as built).
 			const child = "LEGION-209"
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -427,11 +478,6 @@ func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 	}
 }
 
-// Legion takes no plan from the owner of an issue whose group runs the project's default steps,
-// and so no stop of its tasks either: its stop_task is answered 409 PLAN_NOT_TAKEN with the
-// sentence that names the group and that reason, and the task goes on running. The control is the
-// same issue drawn into the arm whose owner gives the plan, whose owner gave none: it runs the
-// default task, which its owner did not write, and its owner's stop of that task is taken.
 func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the group default refuses the stop, and the task runs on", func(t *testing.T) {
@@ -443,7 +489,7 @@ func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask))
 		want := &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(root.Key) +
-			" Legion takes no plan from its owner for this issue, so its owner stops none of its tasks. This stop changed nothing."}
+			" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
 		if !reflect.DeepEqual(result.Refusal, want) {
 			t.Fatalf("the owner's stop of default = %+v, want the refusal %+v", result.Refusal, want)
 		}

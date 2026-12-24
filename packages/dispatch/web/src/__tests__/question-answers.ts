@@ -3,7 +3,6 @@ import { spyOn } from "bun:test";
 import { api } from "../api/client";
 import type { AskRead } from "../api/types";
 
-/** The ask a `#q2` names in the rows that answer it here, and the question that ask asks. */
 export const NAMED_ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 export const NAMED_ASK = `dispatch://CORE-1/ask/${NAMED_ASK_ID}`;
 export const NAMED_QUESTION = "Ship it?";
@@ -41,21 +40,15 @@ const namedAsk = {
   route_status_reason: null,
 } as unknown as AskRead;
 
-/**
- * Answers the reads a `#q2` is named through, for the text of one record alone: that record's
- * question map declares the ask above as `q2`, and the ask's own read says what it asks. Every
- * other record's map declares nothing, so a mount that hands its construct the wrong record, or
- * none, leaves `#q2` as the words written - which is what each row that uses this tells apart.
- */
 export function answerQuestionOf(kind: string, id: string): { restore(): void } {
   const questions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (asked, askedId) =>
-      asked === kind && askedId === id
+      (asked === kind && askedId === id) || (asked === "artifact" && askedId === "the-document")
         ? {
             document: "the-document",
             questions: [{ ask: NAMED_ASK_ID, block_id: "q2", reference: NAMED_ASK }],
           }
-        : { document: "the-document", questions: [] }
+        : { document: "another-document", questions: [] }
   );
   const ask = spyOn(api, "getAsk").mockResolvedValue(namedAsk);
   return {

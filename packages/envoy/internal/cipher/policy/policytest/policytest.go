@@ -1,9 +1,8 @@
-// Package policytest builds a live policy for tests: secrets held by a secrets.Local, under one
-// namespace and encrypted with one agent-secrets key, loaded by the real policy.Loader.
+// Package policytest builds a live policy for tests: secrets held by a memory store, under one
+// namespace, loaded by the real policy.Loader.
 package policytest
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -15,42 +14,33 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-const (
-	// Prefix is the namespace every Secret sits under.
-	Prefix = "example/agent-secrets/"
-	// KeyARN is the agent-secrets key every Secret is encrypted with (an AWS documentation
-	// account).
-	KeyARN = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-)
+// Prefix is the namespace every Secret sits under.
+const Prefix = "example/agent-secrets/"
 
-// Secret is the namespace secret a session asks for as name (an environment-variable name such as
-// DEEL_API_KEY), tagged with owner and tier, encrypted with KeyARN, holding value.
-func Secret(name, owner, tier, value string) secrets.LocalSecret {
-	return secrets.LocalSecret{
-		Name:     ID(name),
-		KmsKeyID: KeyARN,
-		Tags:     map[string]string{policy.TagOwner: owner, policy.TagTier: tier},
-		Value:    value,
+// Secret is the namespace secret a session asks for as name (an uppercase name such as
+// DEEL_API_KEY, or a dotted name such as github.legion), tagged with owner and tier, holding
+// value, on the agent-secrets key.
+func Secret(name, owner, tier, value string) memory.Secret {
+	return memory.Secret{
+		Name:  ID(name),
+		Tags:  map[string]string{policy.TagOwner: owner, policy.TagTier: tier},
+		Value: value,
 	}
 }
 
 // Judged is s with a judge tag of seconds (policy.TagJudge), which makes it a key the model judge
 // decides for that long, and a guidance tag of guidance (policy.TagGuidance) unless guidance is "".
-func Judged(s secrets.LocalSecret, seconds int, guidance string) secrets.LocalSecret {
+func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
 	s.Tags[policy.TagJudge] = strconv.Itoa(seconds)
 	if guidance != "" {
 		s.Tags[policy.TagGuidance] = guidance
@@ -62,15 +52,13 @@ func Judged(s secrets.LocalSecret, seconds int, guidance string) secrets.LocalSe
 // guidance unless it is "", as its owner's `agent-secrets secret retag --judge --guidance` does,
 // and has cur read the namespace again, so the policy a test's broker holds gives the judge that
 // key from here on.
-func JudgeTags(t testing.TB, store *secrets.Local, cur *policy.Current, name string, seconds int, guidance string) {
+func JudgeTags(t testing.TB, store *memory.Store, cur *policy.Current, name string, seconds int, guidance string) {
 	t.Helper()
-	tags := []smtypes.Tag{{Key: aws.String(policy.TagJudge), Value: aws.String(strconv.Itoa(seconds))}}
-	if guidance != "" {
-		tags = append(tags, smtypes.Tag{Key: aws.String(policy.TagGuidance), Value: aws.String(guidance)})
+	secret, ok := store.Get(ID(name))
+	if !ok {
+		t.Fatalf("tag %s with judge %d: the store holds no %s", name, seconds, ID(name))
 	}
-	if _, err := store.TagResource(t.Context(), &secretsmanager.TagResourceInput{SecretId: aws.String(ID(name)), Tags: tags}); err != nil {
-		t.Fatalf("tag %s with judge %d: %v", name, seconds, err)
-	}
+	store.Put(Judged(secret, seconds, guidance))
 	if err := cur.Refresh(t.Context()); err != nil {
 		t.Fatalf("policy.Current.Refresh after tagging %s: %v", name, err)
 	}
@@ -93,16 +81,21 @@ const FixtureMaxGrant = "1h"
 // tag. A google-service-account or anthropic-federation secret carries the requesters its own
 // rules demand — its owner alone — and the max-grant its type must set (FixtureMaxGrant), so the
 // fixture loads for an owner who is a person or a group; a test of those refusals edits the
-// tags. An anthropic-federation secret is human tier only, so it loads only for tier human.
-func TypeSecret(name, owner, tier, secretType, value string) secrets.LocalSecret {
+// tags. An anthropic-federation secret is human tier only, so it loads only for tier human. A
+// userdata secret carries its owner as its one requester too, since its rules demand a list that
+// names no service, so it loads for an owner who is a person or a group.
+func TypeSecret(name, owner, tier, secretType, value string) memory.Secret {
 	secret := Secret(name, owner, tier, value)
 	secret.Tags[policy.TagType] = secretType
 	if policy.TypeNeedsGitHubOwners(secretType) {
 		secret.Tags[policy.TagGitHubOwners] = FixtureGitHubOwners
 	}
-	if secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation {
+	switch secretType {
+	case policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation:
 		secret.Tags[policy.TagRequesters] = owner
 		secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
+	case policy.TypeUserData:
+		secret.Tags[policy.TagRequesters] = owner
 	}
 	return secret
 }
@@ -111,9 +104,9 @@ func TypeSecret(name, owner, tier, secretType, value string) secrets.LocalSecret
 // holding it: the policy reads and decodes each type secret's value (policy.Current), and refuses
 // one it cannot decode (policy.ReasonValueMalformed). A github-app value names App 123456 and a
 // private key made once for the test binary (fixtureAppKey), built at run time rather than written
-// here. A github-installations value holds a token of each account FixtureGitHubOwners names
-// (GitHubInstallationsValue). No field holds a credential. It panics for a type ParseValue reads no
-// value of, which is a test bug.
+// here. A github-app-kms value names App 123456 and FixtureKMSKeyVersion. A github-installations
+// value holds a token of each account FixtureGitHubOwners names (GitHubInstallationsValue). No
+// field holds a credential. It panics for a type ParseValue reads no value of, which is a test bug.
 func TypeValue(secretType string) string {
 	if secretType == policy.TypeGitHubInstallations {
 		return GitHubInstallationsValue()
@@ -123,6 +116,8 @@ func TypeValue(secretType string) string {
 	case policy.TypeGitHubApp:
 		fields["app_id"] = "123456"
 		fields["private_key"] = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fixtureAppKey())}))
+	case policy.TypeGitHubAppKMS:
+		fields["app_id"], fields["kms_key_version"] = "123456", FixtureKMSKeyVersion
 	case policy.TypeGoogleLogin:
 		fields["type"], fields["client_id"], fields["client_secret"], fields["refresh_token"] = "authorized_user", "client", "secret", "refresh"
 	case policy.TypeGoogleServiceAccount:
@@ -132,6 +127,10 @@ func TypeValue(secretType string) string {
 	case policy.TypeAnthropicFederation:
 		fields["organization_id"], fields["federation_rule_id"] = "00000000-0000-4000-8000-000000000000", "fdrl_01examplerule"
 		fields["service_account_id"], fields["service_account"] = "svac_01exampletarget", "robot-1@acme-deployment.iam.gserviceaccount.com"
+	case policy.TypeSlackLogin:
+		return `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`
+	case policy.TypeUserData:
+		fields["service_account"], fields["bucket"], fields["domain"] = "robot-1@acme-deployment.iam.gserviceaccount.com", "acme-user-data", "example.com"
 	default:
 		panic(fmt.Sprintf("policytest.TypeValue: no value of type %q", secretType))
 	}
@@ -141,6 +140,9 @@ func TypeValue(secretType string) string {
 	}
 	return string(value)
 }
+
+// FixtureKMSKeyVersion is the Cloud KMS key version TypeValue's github-app-kms value names.
+const FixtureKMSKeyVersion = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1"
 
 // GitHubInstallationsValue is a github-installations value as a minter outside the broker writes
 // one, at shapeVersion 1: for each account FixtureGitHubOwners names, acme and ada, its
@@ -206,16 +208,22 @@ func UnsignableAppKey(t testing.TB) string {
 // FixtureMaxGrant: the shape of a secret whose list says who may ask for it, with a cap short
 // enough that the type and admin rules which demand one (policy.TagRules) are met as well. A test
 // of a refusal those rules answer edits the tags of what this returns.
-func ListedSecret(name, owner, tier, requesters, value string) secrets.LocalSecret {
+func ListedSecret(name, owner, tier, requesters, value string) memory.Secret {
 	secret := Secret(name, owner, tier, value)
 	secret.Tags[policy.TagRequesters] = requesters
 	secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
 	return secret
 }
 
-// ID is the Secrets Manager name of the secret a session asks for as name.
+// ID is the name in the store of the secret a session asks for as name.
 func ID(name string) string {
 	return Prefix + mustSlug(name)
+}
+
+// Source is the source the policy serves the secret a session asks for as name by: the memory
+// store's own (memory.Source) of its ID.
+func Source(name string) string {
+	return memory.Source(ID(name))
 }
 
 // mustSlug is name's slug under the prefix; a fixture naming no valid secret name is a test bug.
@@ -227,54 +235,15 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Store is the secrets.AWS over store, keyed on KeyARN: what Loader and every rig read with.
-func Store(store *secrets.Local) secrets.AWS {
-	return secrets.AWS{Client: store, KMS: store, KeyARN: KeyARN}
-}
-
-// StoreThrough is Store with client, a wrapper over store that counts, delays or fails its Secrets
-// Manager calls, in place of store itself.
-func StoreThrough(store *secrets.Local, client secrets.SecretsManagerAPI) secrets.AWS {
-	return secrets.AWS{Client: client, KMS: store, KeyARN: KeyARN}
-}
-
-// CountingDescriber counts the DescribeSecret calls a reread or a reload makes through it.
-type CountingDescriber struct {
-	secrets.SecretsManagerAPI
-	Calls atomic.Int64
-}
-
-func (c *CountingDescriber) DescribeSecret(ctx context.Context, in *secretsmanager.DescribeSecretInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
-	c.Calls.Add(1)
-	return c.SecretsManagerAPI.DescribeSecret(ctx, in, opts...)
-}
-
-// HeldDescriber holds each DescribeSecret until Release closes, reporting the secret name on
-// Entered before it waits. It lets a test control exactly when a reread's metadata read returns.
-type HeldDescriber struct {
-	secrets.SecretsManagerAPI
-	Entered chan<- string
-	Release <-chan struct{}
-}
-
-func (d HeldDescriber) DescribeSecret(ctx context.Context, in *secretsmanager.DescribeSecretInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
-	d.Entered <- aws.ToString(in.SecretId)
-	select {
-	case <-d.Release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return d.SecretsManagerAPI.DescribeSecret(ctx, in, opts...)
-}
-
-// Loader is the policy.Loader over store, with services registered.
-func Loader(store *secrets.Local, services ...string) policy.Loader {
-	return policy.Loader{Store: Store(store), Prefix: Prefix, Services: services}
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
+func Loader(store secretstore.Store, services ...string) policy.Loader {
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store
 // changes. It stops reloading when t ends.
-func Current(t testing.TB, store *secrets.Local, services ...string) *policy.Current {
+func Current(t testing.TB, store secretstore.Store, services ...string) *policy.Current {
 	t.Helper()
 	return current(t, Loader(store, services...))
 }
@@ -296,7 +265,7 @@ func Profiles(t testing.TB, file string, services ...string) policy.Profiles {
 
 // ProfiledCurrent is Current with file as the deployment's profiles file (Profiles), so the
 // policy it loads serves those profiles and refuses each that fails against its source.
-func ProfiledCurrent(t testing.TB, store *secrets.Local, file string, services ...string) *policy.Current {
+func ProfiledCurrent(t testing.TB, store secretstore.Store, file string, services ...string) *policy.Current {
 	t.Helper()
 	loader := Loader(store, services...)
 	loader.Profiles = Profiles(t, file, services...)
@@ -304,8 +273,8 @@ func ProfiledCurrent(t testing.TB, store *secrets.Local, file string, services .
 }
 
 // AppProfile is the profile that serves the github-app secret name by its own name, as the
-// broker serves every App it releases (policy.ReasonGitHubAppNoProfile refuses one no profile
-// names): a github block on the accounts TypeSecret's github-owners tag names
+// broker serves every uppercase App it releases (policy.ReasonGitHubAppByName refuses one no
+// profile names): a github block on the accounts TypeSecret's github-owners tag names
 // (FixtureGitHubOwners), with the metadata read GitHub gives every App, and no proxy block.
 func AppProfile(name string) string {
 	return `{"name": "` + name + `", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`
@@ -345,32 +314,44 @@ func KindsFileOf(kinds string, profiles ...string) string {
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `], "kinds": ` + kinds + `}`
 }
 
+// Declaring is file, a profiles file's text as ProfilesFile, KindsFile and KindsFileOf write it,
+// one JSON object, with namespaces declared in its namespaces list, as a deployment declares the
+// namespaces that are its own and no person's.
+func Declaring(file string, namespaces ...string) string {
+	quoted := make([]string, len(namespaces))
+	for i, namespace := range namespaces {
+		quoted[i] = fmt.Sprintf("%q", namespace)
+	}
+	return `{"namespaces": [` + strings.Join(quoted, ", ") + `], ` + strings.TrimPrefix(file, "{")
+}
+
 // Proxied is s with a proxy tag naming kind (policy.TagProxy), which puts it behind Cipher's proxy
 // under that kind of the profiles file.
-func Proxied(s secrets.LocalSecret, kind string) secrets.LocalSecret {
+func Proxied(s memory.Secret, kind string) memory.Secret {
 	s.Tags[policy.TagProxy] = kind
 	return s
 }
 
 // Narrowed is s with the proxy-narrowed tag (policy.TagProxyNarrowed), which has the policy serve it
 // through exactly one profile, and one with an allow.
-func Narrowed(s secrets.LocalSecret) secrets.LocalSecret {
+func Narrowed(s memory.Secret) memory.Secret {
 	s.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
+// MeteredCurrent is Current with the policy's metrics on registry, as cmd/cipherd/main.go
 // registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
-func MeteredCurrent(t testing.TB, store *secrets.Local, registry *metrics.Registry, services ...string) *policy.Current {
+// (policy.NewStoreReads), and broker_policy_revision, broker_policy_age_seconds and
+// broker_unservable_secrets once that load answered (policy.NewPolicyGauges,
+// policy.NewUnservableSecrets).
+func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
 }
 
 // MeteredProfiledCurrent is MeteredCurrent with file as the deployment's profiles file (Profiles),
 // or none for "", as BROKER_PROFILES_FILE is set or not.
-func MeteredProfiledCurrent(t testing.TB, store *secrets.Local, registry *metrics.Registry, file string, services ...string) *policy.Current {
+func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, file string, services ...string) *policy.Current {
 	t.Helper()
 	loader := Loader(store, services...)
 	if file != "" {
@@ -379,13 +360,14 @@ func MeteredProfiledCurrent(t testing.TB, store *secrets.Local, registry *metric
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
+// Metered is loader's policy with the policy's metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)
+	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
 	return cur
 }

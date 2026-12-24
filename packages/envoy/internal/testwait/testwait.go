@@ -1,228 +1,424 @@
-// Package testwait holds the bounded wait Envoy's tests share. A test that drives real
-// processes, a real database or a real socket waits for something it cannot make happen on its
-// own — a delivery, the transaction that answers it — and the wait is bounded by the test
-// binary's own deadline rather than a fixed span: on a loaded machine a step that is merely slow
-// is not a failure, and a condition that never holds still fails, naming what it waited for.
-// Eventually is the wait a test usually wants; WithinPolling takes a bound and a pace of its
-// own; Holds answers rather than fails, for a caller whose failure text is its own; and Bounded
-// is the clamp alone, for a wait that holds the rest itself.
-//
-// Until and Receive take no bound at all, not even Eventually's minute: each gives up margin (30 s)
-// before the test binary's deadline, the one go test's -timeout sets, and at no other moment, so
-// only the fact it waits for ends it, and under -timeout 0 it has no end. A wait that begins with
-// 30 s or less of the binary's deadline left, as every wait does under a -timeout of 30 s or less,
-// has already passed that moment: Until asks once, Receive takes only a value already sent or a
-// close, and either fails the test at once when that answer is not there. Until waits until a
-// reading holds and returns it, asking every Poll, and its failure prints the last value it read;
-// UntilPolling is Until at a pace the caller gives, for a reading that costs something, such as a
-// request to a cluster. Receive waits for one receive from a channel. Context is a context whose
-// deadline is that same moment, the test binary's deadline less margin, for a call that takes a
-// context or a socket whose deadline is the context's. A wait that gives up writes
-// "testwait: <test>: gave up waiting for <what> 30s before the test binary's deadline; last read:
-// <reading>" to stderr at once, then fails the test with the same text: without -v, Go's alarm
-// panics without printing a running test's log, so a cleanup that outlasted the margin would
-// otherwise take the message with it. The text is one line: a newline in what or in the reading is
-// written as \n.
 package testwait
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// Poll is how often a condition is asked. It is short enough that a test which passes in
-// milliseconds still does, and long enough that a waiting test costs a loaded machine little.
-const Poll = 10 * time.Millisecond
+const margin = 30 * time.Second
 
-// Eventually waits for condition, failing the test with what it waited for when the deadline
-// passes. The deadline is a minute, or the test binary's own less a second when that is sooner,
-// so a `-timeout` smaller than a minute still reports the wait rather than the binary's panic.
-func Eventually(t *testing.T, what string, condition func() bool) {
+const pace = 10 * time.Millisecond
+
+var started = time.Now()
+
+const eventuallySpare = time.Second
+
+func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
-	WithinPolling(t, Bounded(t, time.Minute, time.Second), Poll, what, condition)
-}
-
-// Bounded is bound, or what is left of the test binary's own deadline less spare when that is
-// sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// Eventually is Bounded of a minute and a second; a wait with a span or a spare of its own takes
-// those. spare is the caller's, not this package's margin.
-func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
-	if testDeadline, ok := t.Deadline(); ok {
-		if left := time.Until(testDeadline) - spare; left < bound {
-			bound = left
-		}
+	began := time.Now()
+	end, when, description := eventuallyEnd(t, began)
+	if !askedBy(end, holds) {
+		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: description})
 	}
-	return bound
 }
 
-// WithinPolling waits for condition under the caller's own bound and its own pace, with no
-// clamp to the test binary's deadline, failing the test with what it waited for when the bound
-// passes: a wait whose span is the thing under test, or one that must outlast a minute, says
-// how long it means to wait.
-func WithinPolling(t *testing.T, bound, poll time.Duration, what string, condition func() bool) {
-	t.Helper()
-	if waitUntil(time.Now().Add(bound), poll, condition) {
-		return
+func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
+	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
+	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
+		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
 	}
-	t.Fatalf("timed out waiting for %s", what)
+	return end, when, description
 }
 
-// Holds reports whether condition held before bound passed, and fails nothing itself: a caller
-// that keeps a failure text of its own, prints what it read when it gave up, or carries on
-// either way takes the answer rather than the test. The caller gives the pace as well, because
-// a question that costs something — a database read, a walk of /proc — or that is itself an
-// attempt must not be asked a hundred times a second; Poll is this package's own.
-func Holds(bound, poll time.Duration, condition func() bool) bool {
-	return waitUntil(time.Now().Add(bound), poll, condition)
-}
-
-// waitUntil asks condition every poll until it holds or deadline passes, reporting which. It
-// asks once more after the deadline, so a condition that came true during the last sleep is not
-// reported false: the alternative loses a race against the thing it waits for, and the cost is
-// one more question on the path where the wait has already failed.
-func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bool {
-	for time.Now().Before(deadline) {
-		if condition() {
-			return true
-		}
-		time.Sleep(poll)
-	}
-	return condition()
-}
-
-// Margin is how long before the test binary's deadline Until and Receive give up: the time the
-// failing test's cleanups and the failure itself have to run in before Go's alarm panics the
-// binary. A bound of another package's that must end before that alarm too (testdb's connect
-// timeout) leaves the same.
-const Margin = 30 * time.Second
-
-// PastTheRun is a span longer than any run of a test binary: longer than the longest -timeout a
-// command of this repository gives one (the API race step's 70 minutes,
-// .github/workflows/ci-job-envoy-go-race-api.yaml). A test sets a product's window, interval or
-// timeout to it where the row needs that span never to end during the run (a hold that must stay
-// live, a ping on a healthy connection, a publish bound the row does not race), so a loaded machine
-// cannot end it before the binary's deadline ends the test.
-const PastTheRun = 24 * time.Hour
-
-// Until waits until read reports true, asking every Poll, and returns what it read then. Its one
-// bound is the test binary's deadline less margin, and its failure prints the last value read.
-func Until[T any](t *testing.T, what string, read func() (T, bool)) T {
-	t.Helper()
-	return UntilPolling(t, Poll, what, read)
-}
-
-// UntilPolling is Until asking every poll, for a reading too costly to ask a hundred times a
-// second (Holds).
-func UntilPolling[T any](t *testing.T, poll time.Duration, what string, read func() (T, bool)) T {
+func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 	t.Helper()
 	var value T
-	end, bounded := giveUpAt(t)
-	holds := func() bool {
-		var ok bool
-		value, ok = read()
-		return ok
-	}
-	if !asked(end, bounded, poll, holds) {
-		gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+	poll(t, what, func() bool {
+		var holds bool
+		value, holds = read()
+		return holds
+	}, func() string { return shared.Describe(value) })
+	return value
+}
+
+func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
+	t.Helper()
+	early := false
+	value := Until(t, fact, func() (T, bool) {
+		value, holds := read()
+		if !holds && len(answered) > 0 {
+			value, holds = read()
+			early = !holds
+		}
+		return value, holds || early
+	})
+	if early {
+		t.Fatalf("%s answered %v before %s", call, <-answered, fact)
 	}
 	return value
 }
 
-// Receive waits for one receive from ch (a value, or the close of ch, which gives the zero value).
-// Its one bound is the test binary's deadline less margin. A Receive begun once that moment has
-// passed asks ch once and does not wait: it reads the clock rather than race an expired timer
-// against ch, so a value already sent is taken every time, not on the half of the runs where the
-// select happens to pick ch.
-func Receive[T any](t *testing.T, what string, ch <-chan T) T {
+func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
-	if end, bounded := giveUpAt(t); !bounded || clock.Now().Before(end) {
-		expired, stop := expiry(t)
-		defer stop()
-		select {
-		case value := <-ch:
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	var expired <-chan time.Time
+	over := false
+	for {
+		value, holds, changed := read()
+		if holds {
 			return value
-		case <-expired:
+		}
+		if over || bounded && !time.Now().Before(end) {
+			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
+			return value
+		}
+		if bounded && expired == nil {
+			timer := time.NewTimer(time.Until(end))
+			expired = timer.C
+			defer timer.Stop()
+		}
+		if _, woke := received(changed, expired); !woke {
+			over = true
 		}
 	}
-	// The margin has passed, before the wait began or during it: ask once more, so a value already
-	// sent, or one that came beside the timer, is taken.
+}
+
+func Receive[T any](t testing.TB, what string, ch <-chan T) T {
+	t.Helper()
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	expired, stop := expiryAt(end, bounded)
+	defer stop()
+	value, ok := received(ch, expired)
+	if !ok {
+		gaveUp(t, what, began, end, nil)
+	}
+	return value
+}
+
+func received[T any](ch <-chan T, expired <-chan time.Time) (T, bool) {
 	select {
 	case value := <-ch:
-		return value
+		return value, true
+	case <-expired:
+	}
+	select {
+	case value := <-ch:
+		return value, true
 	default:
 	}
-	gaveUp(t, what, nil)
+	var zero T
+	return zero, false
+}
+
+func Returns(t testing.TB, what string, fn func()) {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		fn()
+	}()
+	Receive(t, what, returned)
+}
+
+type Stream[T any] struct {
+	mu      sync.Mutex
+	items   []T
+	read    int
+	changed chan struct{}
+}
+
+func (s *Stream[T]) Add(item T) {
+	s.mu.Lock()
+	s.items = append(s.items, item)
+	changed := s.changed
+	s.changed = nil
+	s.mu.Unlock()
+	if changed != nil {
+		close(changed)
+	}
+}
+
+func (s *Stream[T]) unread(from int) ([]T, int, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	from = max(from, s.read)
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.items[from:len(s.items):len(s.items)], from, s.changed
+}
+
+func (s *Stream[T]) passed(index int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = index + 1
+}
+
+func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T {
+	t.Helper()
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	expired, stop := expiryAt(end, bounded)
+	defer stop()
+	var last T
+	seen, next, over := false, 0, false
+	for {
+		items, first, changed := s.unread(next)
+		for i, item := range items {
+			if match(item) {
+				s.passed(first + i)
+				return item
+			}
+			last, seen = item, true
+		}
+		next = first + len(items)
+		if over {
+			break
+		}
+		select {
+		case <-changed:
+		case <-expired:
+			over = true
+		}
+	}
+	gaveUp(t, what, began, end, func() string {
+		if !seen {
+			return "none"
+		}
+		return shared.Describe(last)
+	})
 	var zero T
 	return zero
 }
 
-// Context gives a context whose deadline is the test binary's deadline less margin, cancelled
-// when t ends: Receive's end, for a call that takes a context, or a socket whose deadline is the
-// context's. Under -timeout 0 it has no deadline; under a -timeout of 30 s or less its deadline
-// has already passed when the test starts, so a call under it fails at once, as every wait here
-// does.
-func Context(t *testing.T) context.Context {
-	end, bounded := giveUpAt(t)
+func GiveUpAt(t testing.TB) (time.Time, bool) {
+	return lessMargin(deadlineOf(t))
+}
+
+func deadlineOf(t testing.TB) (time.Time, bool) {
+	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		return named.Deadline()
+	}
+	return flagDeadline()
+}
+
+func Context(t testing.TB) context.Context {
+	end, bounded := GiveUpAt(t)
 	if !bounded {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		return ctx
 	}
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
 }
 
-// asked asks holds every poll until it reports true, and reports whether it did. Once end has
-// passed a false answer ends the asking, so the question is asked once after end; with no end
-// (bounded false) it asks until holds reports true.
-func asked(end time.Time, bounded bool, poll time.Duration, holds func() bool) bool {
+func Span(t testing.TB, d time.Duration, why string) {
+	t.Helper()
+	requireWhy(t, "Span", why, whyNoProofReaches)
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	expired, stop := expiryAt(end, bounded)
+	defer stop()
+	span := time.NewTimer(d)
+	defer span.Stop()
+	select {
+	case <-span.C:
+	case <-expired:
+		gaveUp(t, fmt.Sprintf("the end of a %s span (%s)", d, why), began, end, nil)
+	}
+}
+
+func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why string) {
+	t.Helper()
+	requireWhy(t, "Quiet", why, whyNoProofReaches)
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	expired, stop := expiryAt(end, bounded)
+	defer stop()
+	span := time.NewTimer(d)
+	defer span.Stop()
+	select {
+	case value, open := <-ch:
+		if !open {
+			t.Fatalf("testwait: %s: %s was closed within %s, where it was to stay quiet (%s)", t.Name(), what, d, why)
+			return
+		}
+		t.Fatalf("testwait: %s: %s yielded %+v within %s, where it was to stay quiet (%s)", t.Name(), what, value, d, why)
+	case <-span.C:
+	case <-expired:
+		gaveUp(t, fmt.Sprintf("the end of a %s quiet span of %s (%s)", d, what, why), began, end, nil)
+	}
+}
+
+func InMain(what string, holds func() bool) error {
+	return InHelper("TestMain", what, holds)
+}
+
+func InHelper(helper, what string, holds func() bool) error {
+	end, bounded := MainGiveUpAt()
+	if asked(end, bounded, holds) {
+		return nil
+	}
+	return errors.New(announce(helper, what, beforeTheDeadline, nil))
+}
+
+func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
+	expired, stop := expiryAt(MainGiveUpAt())
+	defer stop()
+	value, ok := received(ch, expired)
+	if !ok {
+		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
+	}
+	return value, nil
+}
+
+const whyNoProofReaches = "which of the test's state, synctest.Wait and a later action's effect does not reach the code, and why"
+
+func requireWhy(t testing.TB, function, why, says string) {
+	t.Helper()
+	if strings.TrimSpace(why) == "" {
+		t.Fatalf("testwait: %s: %s needs a why: %s", t.Name(), function, says)
+	}
+}
+
+func poll(t testing.TB, what string, holds func() bool, reading func() string) {
+	t.Helper()
+	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
+	if !asked(end, bounded, holds) {
+		gaveUp(t, what, began, end, reading)
+	}
+}
+
+func asked(end time.Time, bounded bool, holds func() bool) bool {
 	for !holds() {
-		if bounded && !clock.Now().Before(end) {
+		if bounded && !time.Now().Before(end) {
 			return false
 		}
-		time.Sleep(poll)
+		time.Sleep(pace)
 	}
 	return true
 }
 
-// expiry is a channel that receives once the moment giveUpAt names for t has passed, nil (which
-// never receives) under -timeout 0, and the function that releases its timer.
-func expiry(t *testing.T) (<-chan time.Time, func() bool) {
-	end, bounded := giveUpAt(t)
+func askedBy(end time.Time, holds func() bool) bool {
+	if holds() {
+		return true
+	}
+	if !time.Now().Before(end) {
+		return false
+	}
+	expired := time.NewTimer(time.Until(end))
+	defer expired.Stop()
+	pacer := time.NewTimer(pace)
+	defer pacer.Stop()
+	for {
+		select {
+		case <-pacer.C:
+		case <-expired.C:
+		}
+		if holds() {
+			return true
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+		pacer.Reset(pace)
+	}
+}
+
+func beganAt(bounded bool) time.Time {
+	if !bounded {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 	if !bounded {
 		return nil, func() bool { return false }
 	}
-	return clock.Timer(end)
+	timer := time.NewTimer(time.Until(end))
+	return timer.C, timer.Stop
 }
 
-// giveUpAt is the moment Until, Receive and Context give up in t: the test binary's deadline less
-// margin, and false when the binary has no deadline (-timeout 0).
-func giveUpAt(t *testing.T) (time.Time, bool) {
-	deadline, bounded := t.Deadline()
+func MainGiveUpAt() (time.Time, bool) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	return lessMargin(flagDeadline())
+}
+
+func MainDeadline() (time.Time, bool) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	return shared.ByOuterDeadline(flagDeadline())
+}
+
+func DeadlineGivingUpAt(end time.Time) time.Time {
+	return end.Add(margin)
+}
+
+func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-Margin), true
+	return deadline.Add(-margin), true
 }
 
-// oneLine writes a newline or a carriage return as its escape, so a failure text is one line.
+func flagDeadline() (time.Time, bool) {
+	if at, set := shared.AlarmDeadline(); set {
+		return at, true
+	}
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return time.Time{}, false
+	}
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return time.Time{}, false
+	}
+	span, ok := getter.Get().(time.Duration)
+	if !ok || span <= 0 {
+		return time.Time{}, false
+	}
+	return started.Add(span), true
+}
+
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-// gaveUp ends a wait in t that the margin ended: it writes the failure's text to stderr at once,
-// in one write, then fails t with the same text. reading is the wait's last reading, or nil for a
-// wait that has none.
-func gaveUp(t *testing.T, what string, reading func() string) {
-	t.Helper()
-	text := fmt.Sprintf("testwait: %s: gave up waiting for %s %s before the test binary's deadline", t.Name(), what, Margin)
+var beforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", margin)
+
+const afterTheMinute = "after Eventually's one minute"
+
+var aSecondBeforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", eventuallySpare)
+
+func announce(name, what, when string, reading func() string) string {
+	text := fmt.Sprintf("testwait: %s: gave up waiting for %s %s", name, what, when)
 	if reading != nil {
 		text += "; last read: " + reading()
 	}
 	text = oneLine.Replace(text)
 	_, _ = os.Stderr.WriteString(text + "\n")
-	t.Fatalf("%s", text)
+	return text
+}
+
+func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
+	t.Helper()
+	text := announce(t.Name(), what, beforeTheDeadline, reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
 }

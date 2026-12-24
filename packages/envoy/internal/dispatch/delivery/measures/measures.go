@@ -1,65 +1,64 @@
-// Package measures is the delivery measures' pure computation (LEGION-567 slice 2): deploys a day,
-// lead time, change failure rate, time to restore, rework share, deploy-run success and their
-// per-UTC-day series, judged against Sami's KPI targets. It ports the prototype's
-// web/src/lib/dora.ts formula by formula, and each function cites the prototype lines it ports. It
-// reads no settings, applies no facet and filters no window: the caller hands it the population
-// PRs that survived the facets and the deploy runs its store query selected, and Compute counts
-// exactly those.
 package measures
 
 import (
-	"math"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 const day = 24 * time.Hour
 
-// Window is [From, To): half-open, as GET /api/v1/delivery/timeline's window is.
 type Window struct{ From, To time.Time }
 
-// PR is what Compute needs of one population pull request, already facet-filtered.
 type PR struct {
-	ID            string // "owner/repo#N"
+	ID            string
 	CreatedAt     time.Time
 	MergedAt      time.Time
 	FirstCommitAt *time.Time
 	DeployRunID   *int64
-	DeployedAt    *time.Time // the production job's CompletedAt (delivery.Apply.CompletedAt)
+	DeployedAt    *time.Time
+	LeadTimed     bool
 	Rework        bool
 }
 
-// Run is one deploy-workflow run on main started in the window (the store query applies the
-// branch and window; Compute filters nothing).
+func PROf(pr delivery.DeliveryPullRequest) PR {
+	measured := PR{
+		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
+		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
+	}
+	if pr.Deploy != nil {
+		deployedAt := pr.Deploy.DeployedAt
+		measured.DeployRunID, measured.DeployedAt, measured.LeadTimed = pr.Deploy.RunID, &deployedAt, pr.Deploy.LeadTimed
+	}
+	return measured
+}
+
 type Run struct {
 	ID                int64
 	StartedAt         time.Time
 	Conclusion        *delivery.DeliveryRunConclusion
-	ReachedProduction bool // the production job concluded success (delivery.ProductionApplies found it)
-	ShippedPRs        int  // population PRs merged in the window whose first shipping apply is this run, before facets
+	ReachedProduction bool
+	ShippedPRs        int
 }
 
-// Flag is one failed-change flag against a population PR: the PR that broke production, the PR
-// that fixed or reverted it, and whether the dora role holder has confirmed it.
 type Flag struct {
-	Broken, Fix string // PR ids
-	Kind        string // "revert" | "fix"
-	State       string // "pending" | "confirmed" | "rejected"
+	Broken, Fix string
+	Kind        string
+	State       string
 }
 
-// Spread is a set of durations' median, 90th percentile and maximum, in minutes; all three are
-// nil for an empty set.
 type Spread struct {
 	MedianMinutes *float64 `json:"median_minutes"`
 	P90Minutes    *float64 `json:"p90_minutes"`
 	MaxMinutes    *float64 `json:"max_minutes"`
 }
 
-// DailyPoint is one UTC day of the window; Partial when the window covers only part of it.
 type DailyPoint struct {
-	Day               string   `json:"day"` // YYYY-MM-DD, UTC
+	Day               string   `json:"day"`
 	Partial           bool     `json:"partial"`
 	Deploys           int      `json:"deploys"`
 	Concluded         int      `json:"concluded"`
@@ -68,7 +67,6 @@ type DailyPoint struct {
 	RunSuccessRate    *float64 `json:"run_success_rate"`
 }
 
-// FlagCounts is the change failure rate's flags by state, counted against PRs or against deploys.
 type FlagCounts struct {
 	Confirmed int     `json:"confirmed"`
 	Pending   int     `json:"pending"`
@@ -78,16 +76,12 @@ type FlagCounts struct {
 	Rate      float64 `json:"rate"`
 }
 
-// DeployFlagCounts is the per-deploy change failure rate, with the rate it would be if every
-// pending flag were confirmed: ConfirmedOrPending counts each deploy once.
 type DeployFlagCounts struct {
 	FlagCounts
 	ConfirmedOrPending int     `json:"confirmed_or_pending"`
 	UpperBoundRate     float64 `json:"upper_bound_rate"`
 }
 
-// DeployFrequency counts the window's successful production deploys, and those that shipped at
-// least one population PR, in total and per day.
 type DeployFrequency struct {
 	SuccessfulDeploys int     `json:"successful_deploys"`
 	DeploysWithPRs    int     `json:"deploys_with_prs"`
@@ -95,8 +89,6 @@ type DeployFrequency struct {
 	WithPRsPerDay     float64 `json:"with_prs_per_day"`
 }
 
-// LeadTime is the four lead-time spreads: merge, first commit and open to production over the
-// deployed PRs, and open to merge over every PR.
 type LeadTime struct {
 	MergeToProduction       Spread `json:"merge_to_production"`
 	FirstCommitToProduction Spread `json:"first_commit_to_production"`
@@ -104,20 +96,15 @@ type LeadTime struct {
 	OpenedToMerge           Spread `json:"opened_to_merge"`
 }
 
-// ChangeFailureRate is the flags counted against PRs and against deploys.
 type ChangeFailureRate struct {
 	PerPR     FlagCounts       `json:"per_pr"`
 	PerDeploy DeployFlagCounts `json:"per_deploy"`
 }
 
-// TimeToRestore is the median minutes from a broken PR's deploy to its fix's, over confirmed
-// flags whose two PRs both deployed; nil when there is none.
 type TimeToRestore struct {
 	MedianMinutes *float64 `json:"median_minutes"`
 }
 
-// DeployRunSuccess is the deploy runs that concluded success or failure, how many of those reached
-// production, the cancelled runs beside them, and the rate; Rate is nil when none concluded.
 type DeployRunSuccess struct {
 	Concluded         int      `json:"concluded"`
 	ReachedProduction int      `json:"reached_production"`
@@ -125,8 +112,6 @@ type DeployRunSuccess struct {
 	Rate              *float64 `json:"rate"`
 }
 
-// Result is every number the measures panel and GET /api/v1/delivery/measures show for one window
-// and population.
 type Result struct {
 	DeployFrequency   DeployFrequency   `json:"deploy_frequency"`
 	LeadTime          LeadTime          `json:"lead_time"`
@@ -137,19 +122,15 @@ type Result struct {
 	Daily             []DailyPoint      `json:"daily"`
 }
 
-// Targets are Sami's engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets",
-// set 2026-09-28): "under" is strictly below, "at least" is >=.
 type Targets struct {
-	DeploysPerDay              float64 `json:"deploys_per_day"`                // at least
-	ChangeFailureRate          float64 `json:"change_failure_rate"`            // under, per deploy
-	MergeToProductionMinutes   float64 `json:"merge_to_production_minutes"`    // under, for every change (the max)
-	OpenedToMergeMedianMinutes float64 `json:"opened_to_merge_median_minutes"` // under, the median
-	DeployRunSuccessRate       float64 `json:"deploy_run_success_rate"`        // at least
-	UnownedP0                  int     `json:"unowned_p0"`                     // exactly
+	DeploysPerDay              float64 `json:"deploys_per_day"`
+	ChangeFailureRate          float64 `json:"change_failure_rate"`
+	MergeToProductionMinutes   float64 `json:"merge_to_production_minutes"`
+	OpenedToMergeMedianMinutes float64 `json:"opened_to_merge_median_minutes"`
+	DeployRunSuccessRate       float64 `json:"deploy_run_success_rate"`
+	UnownedP0                  int     `json:"unowned_p0"`
 }
 
-// DefaultTargets are the targets every measures response is judged against (the prototype's
-// web/src/lib/dora.ts:11-18).
 var DefaultTargets = Targets{
 	DeploysPerDay:              20,
 	ChangeFailureRate:          0.05,
@@ -159,7 +140,6 @@ var DefaultTargets = Targets{
 	UnownedP0:                  0,
 }
 
-// Status is whether each KPI meets its target; nil when the window has nothing to measure.
 type Status struct {
 	DeploysPerDay               bool  `json:"deploys_per_day"`
 	ChangeFailureRate           *bool `json:"change_failure_rate"`
@@ -171,118 +151,49 @@ type Status struct {
 	UnownedP0                   bool  `json:"unowned_p0"`
 }
 
-// Quantile is p's quantile of ascending, non-empty sorted, linear between the two nearest ranks:
-// d3's quantileSorted, as the prototype's collector/src/collector/pipeline.py:69-77 writes it.
 func Quantile(sorted []float64, p float64) float64 {
-	i := float64(len(sorted)-1) * p
-	lo := int(math.Floor(i))
-	if lo+1 >= len(sorted) {
-		return sorted[len(sorted)-1]
-	}
-	return sorted[lo] + (sorted[lo+1]-sorted[lo])*(i-float64(lo))
+	return SortedSamples{merged: sorted, n: len(sorted)}.Quantile(p)
 }
 
-// SpreadOf is minutes' median, 90th percentile and maximum (the prototype's dora.ts:48-56).
-func SpreadOf(minutes []float64) Spread {
-	if len(minutes) == 0 {
-		return Spread{}
-	}
-	sorted := slices.Sorted(slices.Values(minutes))
-	median := Quantile(sorted, 0.5)
-	p90 := Quantile(sorted, 0.9)
-	maximum := sorted[len(sorted)-1]
-	return Spread{MedianMinutes: &median, P90Minutes: &p90, MaxMinutes: &maximum}
-}
-
-// minutesBetween is b - a in minutes, one division of whole nanoseconds, so a duration the
-// prototype computes from whole milliseconds (dora.ts:25-27) comes out to the same float.
 func minutesBetween(a, b time.Time) float64 {
 	return float64(b.Sub(a)) / float64(time.Minute)
 }
 
-// concluded is a run that concluded success or failure: the run-success denominator. A cancelled
-// run is not a deploy attempt (dora.ts:61-63).
 func concluded(run Run) bool {
-	return run.Conclusion != nil &&
-		(*run.Conclusion == delivery.DeliveryRunConclusionSuccess || *run.Conclusion == delivery.DeliveryRunConclusionFailure)
+	if run.Conclusion == nil {
+		return false
+	}
+	class := cievidence.Conclusion(*run.Conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassFail
 }
 
 func cancelled(run Run) bool {
-	return run.Conclusion != nil && *run.Conclusion == delivery.DeliveryRunConclusionCancelled
+	return run.Conclusion != nil && cievidence.Conclusion(*run.Conclusion).Class() == cievidence.ClassCancelled
 }
 
-func ratio(numerator, denominator int) *float64 {
-	if denominator == 0 {
-		return nil
-	}
-	rate := float64(numerator) / float64(denominator)
-	return &rate
-}
-
-func rateOrZero(numerator, denominator int) float64 {
-	if denominator == 0 {
-		return 0
-	}
-	return float64(numerator) / float64(denominator)
-}
-
-func midnight(t time.Time) time.Time {
+func Midnight(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// DailySeries is the window's per-UTC-day deploys and run success, oldest first, every day of the
-// window present, runs or not (the prototype's dora.ts:83-117). Runs bucket by StartedAt, the field
-// the window's query filters on, so the days sum to the window's totals. A window ending exactly
-// at midnight covers none of the day that starts then. The prototype's window end is inclusive;
-// Dispatch's store query never passes a run that starts at To, so the last-day clamp only ever
-// holds a run that starts inside it.
-func DailySeries(runs []Run, window Window) []DailyPoint {
-	first := midnight(window.From)
-	last := midnight(window.To)
+func windowDays(window Window) []time.Time {
+	first := Midnight(window.From)
+	last := Midnight(window.To)
 	if last.Equal(window.To) {
 		last = last.Add(-day)
 	}
 	if last.Before(first) {
 		last = first
 	}
-	var points []DailyPoint
+	var days []time.Time
 	for d := first; !d.After(last); d = d.Add(day) {
-		points = append(points, DailyPoint{
-			Day:     d.Format(time.DateOnly),
-			Partial: d.Before(window.From) || d.Add(day-time.Millisecond).After(window.To),
-		})
+		days = append(days, d)
 	}
-	for _, run := range runs {
-		index := min(int(run.StartedAt.Sub(first)/day), len(points)-1)
-		point := &points[index]
-		if run.ReachedProduction {
-			point.Deploys++
-		}
-		if cancelled(run) {
-			point.Cancelled++
-		}
-		if concluded(run) {
-			point.Concluded++
-			if run.ReachedProduction {
-				point.ReachedProduction++
-			}
-		}
-	}
-	for i := range points {
-		points[i].RunSuccessRate = ratio(points[i].ReachedProduction, points[i].Concluded)
-	}
-	return points
+	return days
 }
 
-// Compute is every measure of the window over prs and runs (the prototype's dora.ts:163-266
-// computeDora). Every run counts and every PR counts: the caller's query applied the window and
-// branch to runs, and the facets to prs.
-func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
-	var result Result
-
-	// Deploy frequency and deploy-run success (dora.ts:169-174, 218-223, 253-258).
-	var successful, withPRs, concludedRuns, concludedReached, cancelledRuns int
+func DeployFrequencyDay(day time.Time, runs []Run) []DayPart {
+	successful, withPRs := 0, 0
 	for _, run := range runs {
 		if run.ReachedProduction {
 			successful++
@@ -290,126 +201,354 @@ func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
 				withPRs++
 			}
 		}
+	}
+	return []DayPart{CountPart(day, SeriesDeploys, successful, map[string]float64{CountWithPRs: float64(withPRs)})}
+}
+
+func DeployRunSuccessDay(day time.Time, runs []Run) []DayPart {
+	concludedRuns, reached, cancelledRuns := 0, 0, 0
+	for _, run := range runs {
 		if concluded(run) {
 			concludedRuns++
 			if run.ReachedProduction {
-				concludedReached++
+				reached++
 			}
 		}
 		if cancelled(run) {
 			cancelledRuns++
 		}
 	}
-	windowDays := float64(window.To.Sub(window.From)) / float64(day)
-	result.DeployFrequency = DeployFrequency{
-		SuccessfulDeploys: successful,
-		DeploysWithPRs:    withPRs,
-		PerDay:            float64(successful) / windowDays,
-		WithPRsPerDay:     float64(withPRs) / windowDays,
-	}
-	result.DeployRunSuccess = DeployRunSuccess{
-		Concluded:         concludedRuns,
-		ReachedProduction: concludedReached,
-		Cancelled:         cancelledRuns,
-		Rate:              ratio(concludedReached, concludedRuns),
-	}
+	return []DayPart{RatioPart(day, SeriesRuns, reached, concludedRuns, map[string]float64{CountCancelled: float64(cancelledRuns)})}
+}
 
-	// Lead time (dora.ts:176-184) and rework share (dora.ts:215, 252).
-	var mergeToProduction, firstCommitToProduction, openedToProduction, openedToMerge []float64
-	byID := make(map[string]PR, len(prs))
+func MergeToProductionDay(day time.Time, prs []PR) []DayPart {
+	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil {
+			return 0, false
+		}
+		return minutesBetween(pr.MergedAt, *deployedAt), true
+	})
+}
+
+func FirstCommitToProductionDay(day time.Time, prs []PR) []DayPart {
+	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil || pr.FirstCommitAt == nil {
+			return 0, false
+		}
+		return minutesBetween(*pr.FirstCommitAt, *deployedAt), true
+	})
+}
+
+func OpenToProductionDay(day time.Time, prs []PR) []DayPart {
+	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil {
+			return 0, false
+		}
+		return minutesBetween(pr.CreatedAt, *deployedAt), true
+	})
+}
+
+func (pr PR) leadTimeEnd() *time.Time {
+	if !pr.LeadTimed {
+		return nil
+	}
+	return pr.DeployedAt
+}
+
+func OpenToMergeDay(day time.Time, prs []PR) []DayPart {
+	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
+		return minutesBetween(pr.CreatedAt, pr.MergedAt), true
+	})
+}
+
+func leadTimeDay(day time.Time, prs []PR, minutesOf func(PR) (float64, bool)) []DayPart {
+	var minutes []float64
+	for _, pr := range prs {
+		if value, timed := minutesOf(pr); timed {
+			minutes = append(minutes, value)
+		}
+	}
+	return []DayPart{SamplesPart(day, SeriesMinutes, minutes, nil)}
+}
+
+func ReworkShareDay(day time.Time, prs []PR) []DayPart {
 	rework := 0
 	for _, pr := range prs {
-		byID[pr.ID] = pr
-		openedToMerge = append(openedToMerge, minutesBetween(pr.CreatedAt, pr.MergedAt))
 		if pr.Rework {
 			rework++
 		}
-		if pr.DeployedAt == nil {
-			continue
-		}
-		mergeToProduction = append(mergeToProduction, minutesBetween(pr.MergedAt, *pr.DeployedAt))
-		openedToProduction = append(openedToProduction, minutesBetween(pr.CreatedAt, *pr.DeployedAt))
-		if pr.FirstCommitAt != nil {
-			firstCommitToProduction = append(firstCommitToProduction, minutesBetween(*pr.FirstCommitAt, *pr.DeployedAt))
-		}
 	}
-	result.LeadTime = LeadTime{
-		MergeToProduction:       SpreadOf(mergeToProduction),
-		FirstCommitToProduction: SpreadOf(firstCommitToProduction),
-		OpenedToProduction:      SpreadOf(openedToProduction),
-		OpenedToMerge:           SpreadOf(openedToMerge),
-	}
-	result.ReworkShare = rateOrZero(rework, len(prs))
+	return []DayPart{RatioPart(day, SeriesPRs, rework, len(prs), nil)}
+}
 
-	// Change failure rate (dora.ts:186-204, 230-250): a flag counts against the population only
-	// when its broken PR is in it; per deploy, the deploys that shipped a flagged PR, each once.
-	var perPR FlagCounts
-	confirmedDeploys := map[int64]bool{}
-	pendingDeploys := map[int64]bool{}
-	rejectedDeploys := map[int64]bool{}
-	var restoreMinutes []float64
+type JudgedFlag struct {
+	Flag
+	Broken PR
+	Fix    *PR
+}
+
+func (f JudgedFlag) Day() time.Time {
+	if f.Broken.DeployedAt != nil {
+		return Midnight(*f.Broken.DeployedAt)
+	}
+	return Midnight(f.Broken.MergedAt)
+}
+
+func judgeFlags(prs []PR, flags []Flag) []JudgedFlag {
+	if len(flags) == 0 {
+		return nil
+	}
+	byID := make(map[string]PR, len(prs))
+	for _, pr := range prs {
+		byID[pr.ID] = pr
+	}
+	var judged []JudgedFlag
 	for _, flag := range flags {
 		broken, ok := byID[flag.Broken]
 		if !ok {
 			continue
 		}
+		flagged := JudgedFlag{Flag: flag, Broken: broken}
+		if fix, ok := byID[flag.Fix]; ok {
+			flagged.Fix = &fix
+		}
+		judged = append(judged, flagged)
+	}
+	return judged
+}
+
+func ChangeFailureRateDay(day time.Time, prs []PR, runs []Run, flags []JudgedFlag) []DayPart {
+	successful := 0
+	for _, run := range runs {
+		if run.ReachedProduction {
+			successful++
+		}
+	}
+	var confirmed, pending, rejected, reverts int
+	confirmedDeploys, pendingDeploys, rejectedDeploys := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	for _, flag := range flags {
 		var deploys map[int64]bool
 		switch flag.State {
 		case "confirmed":
-			perPR.Confirmed++
+			confirmed++
 			if flag.Kind == "revert" {
-				perPR.Reverts++
+				reverts++
 			}
 			deploys = confirmedDeploys
-			// Time to restore (dora.ts:206-213, 251).
-			if fix, ok := byID[flag.Fix]; ok && broken.DeployedAt != nil && fix.DeployedAt != nil {
-				restoreMinutes = append(restoreMinutes, minutesBetween(*broken.DeployedAt, *fix.DeployedAt))
-			}
 		case "pending":
-			perPR.Pending++
+			pending++
 			deploys = pendingDeploys
 		case "rejected":
-			perPR.Rejected++
+			rejected++
 			deploys = rejectedDeploys
 		default:
 			continue
 		}
-		if broken.DeployRunID != nil {
-			deploys[*broken.DeployRunID] = true
+		if flag.Broken.DeployRunID != nil {
+			deploys[*flag.Broken.DeployRunID] = true
 		}
 	}
-	perPR.Total = len(prs)
-	perPR.Rate = rateOrZero(perPR.Confirmed, len(prs))
 	confirmedOrPending := len(confirmedDeploys)
 	for run := range pendingDeploys {
 		if !confirmedDeploys[run] {
 			confirmedOrPending++
 		}
 	}
-	result.ChangeFailureRate = ChangeFailureRate{
-		PerPR: perPR,
-		PerDeploy: DeployFlagCounts{
-			FlagCounts: FlagCounts{
-				Confirmed: len(confirmedDeploys),
-				Pending:   len(pendingDeploys),
-				Rejected:  len(rejectedDeploys),
-				Reverts:   perPR.Reverts,
-				Total:     successful,
-				Rate:      rateOrZero(len(confirmedDeploys), successful),
-			},
-			ConfirmedOrPending: confirmedOrPending,
-			UpperBoundRate:     rateOrZero(confirmedOrPending, successful),
-		},
+	return []DayPart{
+		RatioPart(day, SeriesPerDeploy, len(confirmedDeploys), successful, map[string]float64{
+			CountPending: float64(len(pendingDeploys)), CountRejected: float64(len(rejectedDeploys)),
+		}),
+		RatioPart(day, SeriesUpperBound, confirmedOrPending, successful, nil),
+		RatioPart(day, SeriesPerPR, confirmed, len(prs), map[string]float64{
+			CountPending: float64(pending), CountRejected: float64(rejected), CountReverts: float64(reverts),
+		}),
 	}
-	result.TimeToRestore = TimeToRestore{MedianMinutes: SpreadOf(restoreMinutes).MedianMinutes}
-
-	result.Daily = DailySeries(runs, window)
-	return result
 }
 
-// KPIStatus judges result and the count of unowned P0 issues against targets (the prototype's
-// dora.ts:280-295): "at least" targets are met at the target, "under" targets are missed at it,
-// and a measure with nothing to measure is nil rather than met.
+func TimeToRestoreDay(day time.Time, flags []JudgedFlag) []DayPart {
+	var minutes []float64
+	for _, flag := range flags {
+		if flag.State == "confirmed" && flag.Fix != nil && flag.Broken.DeployedAt != nil && flag.Fix.DeployedAt != nil {
+			minutes = append(minutes, minutesBetween(*flag.Broken.DeployedAt, *flag.Fix.DeployedAt))
+		}
+	}
+	return []DayPart{SamplesPart(day, SeriesMinutes, minutes, nil)}
+}
+
+func FoldDeployFrequency(parts []DayPart, window Window) *DeployFrequency {
+	deploys := FoldSeries(parts, SeriesDeploys)
+	if deploys.Parts == 0 {
+		return nil
+	}
+	windowDays := float64(window.To.Sub(window.From)) / float64(day)
+	withPRs := deploys.Counts[CountWithPRs]
+	return &DeployFrequency{
+		SuccessfulDeploys: int(deploys.Sum),
+		DeploysWithPRs:    int(withPRs),
+		PerDay:            deploys.Sum / windowDays,
+		WithPRsPerDay:     withPRs / windowDays,
+	}
+}
+
+func FoldDeployRunSuccess(parts []DayPart) *DeployRunSuccess {
+	runs := FoldSeries(parts, SeriesRuns)
+	if runs.Parts == 0 {
+		return nil
+	}
+	return &DeployRunSuccess{
+		Concluded:         int(runs.Den),
+		ReachedProduction: int(runs.Num),
+		Cancelled:         int(runs.Counts[CountCancelled]),
+		Rate:              runs.share(),
+	}
+}
+
+func FoldLeadTime(parts []DayPart) LeadTimeCell {
+	sorted := MergedSamples(parts, SeriesMinutes)
+	cell := LeadTimeCell{N: sorted.Len()}
+	if sorted.Len() == 0 {
+		return cell
+	}
+	cell.MedianMinutes = new(sorted.Quantile(0.5))
+	cell.P90Minutes = new(sorted.Quantile(0.9))
+	cell.MaxMinutes = new(sorted.Max())
+	return cell
+}
+
+func FoldReworkShare(parts []DayPart) *float64 {
+	return FoldSeries(parts, SeriesPRs).share()
+}
+
+func FoldChangeFailureRate(parts []DayPart) ChangeFailureRate {
+	perDeploy := FoldSeries(parts, SeriesPerDeploy)
+	upperBound := FoldSeries(parts, SeriesUpperBound)
+	perPR := FoldSeries(parts, SeriesPerPR)
+	if perDeploy.Parts+upperBound.Parts+perPR.Parts == 0 {
+		return ChangeFailureRate{}
+	}
+	reverts := int(perPR.Counts[CountReverts])
+	return ChangeFailureRate{
+		PerPR: FlagCounts{
+			Confirmed: int(perPR.Num),
+			Pending:   int(perPR.Counts[CountPending]),
+			Rejected:  int(perPR.Counts[CountRejected]),
+			Reverts:   reverts,
+			Total:     int(perPR.Den),
+			Rate:      ValueOrZero(perPR.share()),
+		},
+		PerDeploy: DeployFlagCounts{
+			FlagCounts: FlagCounts{
+				Confirmed: int(perDeploy.Num),
+				Pending:   int(perDeploy.Counts[CountPending]),
+				Rejected:  int(perDeploy.Counts[CountRejected]),
+				Reverts:   reverts,
+				Total:     int(perDeploy.Den),
+				Rate:      ValueOrZero(perDeploy.share()),
+			},
+			ConfirmedOrPending: int(upperBound.Num),
+			UpperBoundRate:     ValueOrZero(upperBound.share()),
+		},
+	}
+}
+
+func FoldTimeToRestore(parts []DayPart) TimeToRestore {
+	sorted := MergedSamples(parts, SeriesMinutes)
+	if sorted.Len() == 0 {
+		return TimeToRestore{}
+	}
+	return TimeToRestore{MedianMinutes: new(sorted.Quantile(0.5))}
+}
+
+func DailySeries(deploys, runs []DayPart, window Window) []DailyPoint {
+	deploysByDay, runsByDay := partsByDay(deploys), partsByDay(runs)
+	var points []DailyPoint
+	for _, d := range windowDays(window) {
+		point := DailyPoint{
+			Day:     utcDay(d),
+			Partial: d.Before(window.From) || d.Add(day-time.Millisecond).After(window.To),
+		}
+		if frequency := FoldDeployFrequency(deploysByDay[point.Day], Window{From: d, To: d.Add(day)}); frequency != nil {
+			point.Deploys = frequency.SuccessfulDeploys
+		}
+		if success := FoldDeployRunSuccess(runsByDay[point.Day]); success != nil {
+			point.Concluded, point.ReachedProduction, point.Cancelled = success.Concluded, success.ReachedProduction, success.Cancelled
+			point.RunSuccessRate = success.Rate
+		}
+		points = append(points, point)
+	}
+	return points
+}
+
+type deliveryRows struct {
+	day   time.Time
+	prs   []PR
+	runs  []Run
+	flags []JudgedFlag
+}
+
+func deliveryDays(prs []PR, runs []Run, flags []Flag, window Window) []*deliveryRows {
+	byDay := map[time.Time]*deliveryRows{}
+	rowsOn := func(t time.Time) *deliveryRows {
+		d := Midnight(t)
+		if byDay[d] == nil {
+			byDay[d] = &deliveryRows{day: d}
+		}
+		return byDay[d]
+	}
+	for _, d := range windowDays(window) {
+		rowsOn(d)
+	}
+	for _, pr := range prs {
+		rows := rowsOn(pr.MergedAt)
+		rows.prs = append(rows.prs, pr)
+	}
+	for _, run := range runs {
+		rows := rowsOn(run.StartedAt)
+		rows.runs = append(rows.runs, run)
+	}
+	for _, flag := range judgeFlags(prs, flags) {
+		rows := rowsOn(flag.Day())
+		rows.flags = append(rows.flags, flag)
+	}
+	return slices.SortedFunc(maps.Values(byDay), func(a, b *deliveryRows) int { return a.day.Compare(b.day) })
+}
+
+func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
+	var frequency, success, mergeToProduction, firstCommitToProduction, openedToProduction, openedToMerge, rework, changeFailure, restore []DayPart
+	for _, rows := range deliveryDays(prs, runs, flags, window) {
+		frequency = append(frequency, DeployFrequencyDay(rows.day, rows.runs)...)
+		success = append(success, DeployRunSuccessDay(rows.day, rows.runs)...)
+		mergeToProduction = append(mergeToProduction, MergeToProductionDay(rows.day, rows.prs)...)
+		firstCommitToProduction = append(firstCommitToProduction, FirstCommitToProductionDay(rows.day, rows.prs)...)
+		openedToProduction = append(openedToProduction, OpenToProductionDay(rows.day, rows.prs)...)
+		openedToMerge = append(openedToMerge, OpenToMergeDay(rows.day, rows.prs)...)
+		rework = append(rework, ReworkShareDay(rows.day, rows.prs)...)
+		changeFailure = append(changeFailure, ChangeFailureRateDay(rows.day, rows.prs, rows.runs, rows.flags)...)
+		restore = append(restore, TimeToRestoreDay(rows.day, rows.flags)...)
+	}
+	spread := func(parts []DayPart) Spread {
+		cell := FoldLeadTime(parts)
+		return Spread{MedianMinutes: cell.MedianMinutes, P90Minutes: cell.P90Minutes, MaxMinutes: cell.MaxMinutes}
+	}
+	return Result{
+		DeployFrequency: *FoldDeployFrequency(frequency, window),
+		LeadTime: LeadTime{
+			MergeToProduction:       spread(mergeToProduction),
+			FirstCommitToProduction: spread(firstCommitToProduction),
+			OpenedToProduction:      spread(openedToProduction),
+			OpenedToMerge:           spread(openedToMerge),
+		},
+		ChangeFailureRate: FoldChangeFailureRate(changeFailure),
+		TimeToRestore:     FoldTimeToRestore(restore),
+		ReworkShare:       ValueOrZero(FoldReworkShare(rework)),
+		DeployRunSuccess:  *FoldDeployRunSuccess(success),
+		Daily:             DailySeries(frequency, success, window),
+	}
+}
+
 func KPIStatus(result Result, unownedP0 int, targets Targets) Status {
 	under := func(value *float64, target float64) *bool {
 		if value == nil {

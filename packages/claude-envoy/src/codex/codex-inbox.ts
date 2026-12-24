@@ -1,40 +1,26 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { writeAtomicStateFile } from "../session-state"
+import type { TakenMessage } from "../taken-messages"
 
-/**
- * The Codex plugin's inbox: messages waiting for the running turn of one session.
- *
- * Codex gives a plugin no way to write into a running conversation, but a `PostToolUse` hook's
- * `additionalContext` reaches the model in its very next request. So a message that arrives while
- * a turn runs is written here as one file, and two parties may take it: the `PostToolUse` hook,
- * which puts it into the turn at the next tool call, and the MCP server, which hands it to
- * `codex queue` when the turn ends with it still here. Each takes a message by renaming its file
- * into a directory of its own, so exactly one of them delivers it: `rename` within one directory
- * tree is atomic, and the second rename of the same file fails.
- *
- * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
- * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
- */
 export interface CodexInboxItem {
-  /** The text the model is to read. */
   readonly content: string
-  /** The Envoy event this message is, where it is one. */
   readonly eventId?: string
-  /** The Dispatch message this is, when it is a person's own message. */
   readonly dispatchMessageId?: string
+  readonly cardDispatchMessageId?: string
+  readonly take?: TakenMessage
 }
 
 export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
-/** The inbox directory of one session, under the plugin's state directory. */
 export function codexInboxDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "codex-inbox", encodeURIComponent(sessionId))
 }
 
-/** A file name for a new line: it sorts after every name chosen before it in this process. */
 let lastOrder = 0
 export function inboxItemName(): string {
   const order = Math.max(Date.now(), lastOrder + 1)
@@ -42,9 +28,6 @@ export function inboxItemName(): string {
   return `${String(order).padStart(15, "0")}-${randomBytes(4).toString("hex")}.json`
 }
 
-/** Writes `item` as a waiting message named `name` and answers the name, which `takenBy` and
- *  `withdrawWaiting` look up. The file is renamed into place whole, so a reader never sees half of
- *  it. A caller that must be ready for the line before anyone can see it chooses `name` first. */
 export async function putInbox(
   directory: string,
   item: CodexInboxItem,
@@ -58,7 +41,6 @@ export async function putInbox(
   return name
 }
 
-/** Who took the message named `name`, or undefined while it waits (or when nobody knows it). */
 export async function takenBy(
   directory: string,
   name: string,
@@ -67,17 +49,11 @@ export async function takenBy(
     try {
       await readFile(join(directory, TAKEN_DIRECTORY[taker], name))
       return taker
-    } catch {
-      // Not taken by this one.
-    }
+    } catch {}
   }
   return undefined
 }
 
-/**
- * Takes the one line `name` out of `directory`'s waiting lines, where nothing took it yet: answers
- * whether it was still waiting, so a caller refuses its write only when no taker can deliver it.
- */
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -87,13 +63,6 @@ export async function withdrawWaiting(directory: string, name: string): Promise<
   }
 }
 
-/**
- * Removes the messages waiting in `directory` that no write of this process waits for: lines an
- * earlier server of the session left when it stopped. Each one's write never resolved, so the
- * Envoy frame it carried was never answered and Envoy sends it again to whoever binds the session
- * next; delivering the file as well would give the session the message twice (after `codex
- * resume`, for one). `keep` names the files to leave.
- */
 export async function discardWaiting(
   directory: string,
   keep: (name: string) => boolean = () => false,
@@ -111,32 +80,13 @@ export async function discardWaiting(
     try {
       await rm(join(waiting, name))
       removed++
-    } catch {
-      // Taken by the hook or the sweep meanwhile.
-    }
+    } catch {}
   }
   return removed
 }
 
-/**
- * The most a `PostToolUse` hook hands Codex at once, in bytes of `inboxContext`'s text. Codex
- * caps a hook's `additionalContext` at 2,500 tokens by default (`hooks/src/output_spill.rs` in
- * 0.154.0); past it the model gets a preview and the rest goes to a file, while the message would
- * count as delivered whole. A token of a tokenizer like the one Codex's models use rarely covers
- * fewer than about three and a half bytes of English, so 8,000 bytes leaves room under the cap for
- * ordinary text. A message dense in rare characters can still run past it.
- */
 export const HOOK_CONTEXT_MAX_BYTES = 8_000
 
-/**
- * Takes waiting messages for `taker`, oldest first, and answers them. A message another taker
- * renamed first is skipped, as is one whose file cannot be read once taken (it is left in the
- * taker's directory, where nothing reads it again).
- *
- * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
- * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
- * turn's end, which takes a message of any length.
- */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
@@ -179,23 +129,179 @@ export async function takeInbox(
       ) {
         taken.push({ item: parsed as CodexInboxItem, name })
       }
-    } catch {
-      // Unreadable once taken: nothing else will try it.
+    } catch {}
+  }
+  if (taker === "hook" && taken.length > 0) {
+    try {
+      await recordContext(
+        directory,
+        taken.map(({ item }) => item),
+      )
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      process.stderr.write(`envoy: codex inbox: a hook context's record was not kept: ${reason}\n`)
     }
   }
   return taken
 }
 
-/** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
- *  under one line saying where they came from. A person's own message says it is theirs, since
- *  Codex frames hook text as an instruction rather than as something a person typed. */
+const INBOX_CONTEXT_HEADER =
+  "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
+
+const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
+
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
-    "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):",
+    INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `A person wrote to you from Dispatch (message ${item.dispatchMessageId}):\n${item.content}`,
+        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
     ),
   ].join("\n\n")
+}
+
+export const QUEUE_RUN_MAX_MS = 30_000
+
+export interface CodexQueuedDelivery {
+  readonly eventId?: string
+  readonly dispatchMessageId?: string
+  readonly cardDispatchMessageId?: string
+  readonly take?: TakenMessage
+  readonly cut?: true
+}
+
+interface SentRecord extends CodexQueuedDelivery {
+  readonly at: number
+}
+
+export interface CodexDeliveries {
+  context(text: string): readonly CodexInboxItem[] | undefined
+  queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+}
+
+export const NO_DELIVERIES: CodexDeliveries = {
+  context: () => undefined,
+  queued: () => undefined,
+}
+
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+function readRecord(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return undefined
+  }
+}
+
+async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
+  await writeAtomicStateFile(
+    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
+    JSON.stringify({ items }),
+  )
+}
+
+export function recordQueued(
+  directory: string,
+  text: string,
+  item: CodexInboxItem,
+  at: number = Date.now(),
+): void {
+  const sentDirectory = join(directory, "sent")
+  mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
+  const file = join(sentDirectory, `${digestOf(text)}.json`)
+  const kept = record(readRecord(file))?.["sent"]
+  const sent: SentRecord[] = [
+    ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
+    {
+      at,
+      ...(text === item.content ? {} : { cut: true as const }),
+      ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
+      ...(item.dispatchMessageId === undefined
+        ? {}
+        : { dispatchMessageId: item.dispatchMessageId }),
+      ...(item.cardDispatchMessageId === undefined
+        ? {}
+        : { cardDispatchMessageId: item.cardDispatchMessageId }),
+      ...(item.take === undefined ? {} : { take: item.take }),
+    },
+  ]
+  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
+  renameSync(temporary, file)
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function takenMessage(value: unknown): TakenMessage | undefined {
+  const fields = record(value)
+  const sessionId = fields?.["sessionId"]
+  const messageId = fields?.["messageId"]
+  return typeof sessionId === "string" &&
+    sessionId !== "" &&
+    typeof messageId === "string" &&
+    messageId !== ""
+    ? { messageId, sessionId }
+    : undefined
+}
+
+export function uuidV7Time(id: string): number | undefined {
+  if (id.length !== 36 || id[14] !== "7" || [8, 13, 18, 23].some((at) => id[at] !== "-")) {
+    return undefined
+  }
+  const hex = `${id.slice(0, 8)}${id.slice(9, 13)}`
+  for (const character of hex) {
+    if (!"0123456789abcdefABCDEF".includes(character)) return undefined
+  }
+  return Number.parseInt(hex, 16)
+}
+
+export function inboxDeliveries(directory: string): CodexDeliveries {
+  return {
+    context(text) {
+      if (!text.startsWith(INBOX_CONTEXT_HEADER)) return undefined
+      const items = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))?.[
+        "items"
+      ]
+      if (!Array.isArray(items)) return undefined
+      const read: CodexInboxItem[] = []
+      for (const item of items) {
+        const fields = record(item)
+        if (typeof fields?.["content"] !== "string") return undefined
+        read.push(fields as unknown as CodexInboxItem)
+      }
+      return inboxContext(read) === text ? read : undefined
+    },
+    queued(text, clientId) {
+      const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+      if (made === undefined) return undefined
+      const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
+      if (!Array.isArray(sent)) return undefined
+      for (let index = sent.length - 1; index >= 0; index--) {
+        const entry = sent[index]
+        const fields = record(entry)
+        const at = fields?.["at"]
+        if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
+        const eventId = fields?.["eventId"]
+        const dispatchMessageId = fields?.["dispatchMessageId"]
+        const cardDispatchMessageId = fields?.["cardDispatchMessageId"]
+        const take = takenMessage(fields?.["take"])
+        return {
+          ...(fields?.["cut"] === true ? { cut: true as const } : {}),
+          ...(typeof eventId === "string" ? { eventId } : {}),
+          ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
+          ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
+          ...(take === undefined ? {} : { take }),
+        }
+      }
+      return undefined
+    },
+  }
 }

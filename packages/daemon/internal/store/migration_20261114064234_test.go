@@ -7,19 +7,10 @@ import (
 	"testing"
 )
 
-// gateBasisVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const gateBasisVersion = 20261114064234
 
-// 20261114064234 gives a design-gate step its basis, the person's approval it keeps apart while a
-// basis stands, the ancestors it rests on and the count of its basis's moves
-// (dispatch://INFRA-3320), and an issue the ancestor its spec is a view on. The negative control
-// is the write itself, which names columns the tables do not have before the migration. A gate and
-// an issue the earlier release wrote migrate with none of it, the count at zero, and a write of an
-// earlier release, which names none of the new columns, is still taken on a row that carries them
-// and leaves them as they are. Each version and sequence refuses zero, as 0055's do, and each read
-// by a basis, a pending request or a rest has its index.
 func TestTheGateBasisArrivesWith20261114064234(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, gateBasisVersion-1)
@@ -72,8 +63,6 @@ func TestTheGateBasisArrivesWith20261114064234(t *testing.T) {
 		basisWrite,
 		`update design_gates set basis_pending_ask = 'ask-1', basis_approved_seq = null, basis_approver = null where issue = 'LEGION-208'`,
 		`update issues set view_of = 'LEGION-100' where key = 'LEGION-208'`,
-		// The earlier release's own writes, which name none of the new columns, on a row that
-		// carries them: a new version, a changes request, a person's approval, and its upsert.
 		`update design_gates set latest_version = 5 where issue = 'LEGION-208'`,
 		`update design_gates set approved_version = null where issue = 'LEGION-208'`,
 		`update design_gates set approved_version = 5, approved_seq = 50 where issue = 'LEGION-208'`,

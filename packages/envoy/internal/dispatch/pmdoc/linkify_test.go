@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Go links exactly what the browser editor's engine (remark-gfm) links, and leaves text where the
-// engine does. Each row's expectation is the engine's reading (gen/differential.ts), an email's
-// href its mailto: URL.
 func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{
@@ -35,15 +32,11 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	}
 }
 
-// literalURL answers a URL at each offset of a line as a fresh read would, through the two records
-// that keep a line linear: the domain read from an earlier trigger (literalDomains), which a www
-// literal starting inside it reads again with its own underscores and dots, and a trail run
-// already found to continue the URL (literalTrail).
 func TestLiteralURLReadsEachOffsetAsAFreshRead(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		line string
-		want map[int]int // offset → the URL's length, 0 for none; offsets not listed are checked against a fresh read only
+		want map[int]int
 	}{
 		{"_www.a_www.a_www.ab", map[int]int{1: 0, 7: 0, 13: 6}},
 		{"www.a_b.c.d www.d", map[int]int{0: 11, 12: 5}},
@@ -83,7 +76,7 @@ func inlineSummary(paragraph *Node) string {
 		part := fmt.Sprintf("%s %q", node.Type, node.Text)
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				part += " link " + mark.Attrs["href"].(string)
+				part += " link " + attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value()
 			}
 		}
 		parts = append(parts, part)

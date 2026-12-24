@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// cancelAtCheckLaunch is the store whose launch recheck (CheckLaunch) is where the daemon's stop
-// lands: once the relaunch's admission has committed, it cancels the decision's context, as the stop
-// does.
 type cancelAtCheckLaunch struct {
 	*memStore
 	cancel context.CancelFunc
@@ -21,12 +18,8 @@ func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 	return ctx.Err()
 }
 
-// A released uncertain launch is written queued at the generation it had — by the release, then
-// by its relaunch's admission and, before that, by the retirement of a task whose turn is over —
-// and launching at its next generation only by the launch itself. A stop between the two leaves the
-// claim stored queued at that generation with no process, which the daemon's next boot counts as a
-// launch to finish, never launching at a generation no process was started for (LEGION-650).
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		pending *Delivery
@@ -77,12 +70,8 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 	}
 }
 
-// A boot relaunch whose admission is refused — its tree's cleanup reserved — leaves the store and
-// the machine agreeing: both hold the claim queued at the generation it had, the release written
-// before the admission is asked. A release kept in memory alone would leave the store saying
-// launch_uncertain, which its readers take for a claim that may still have a process, after the
-// boot's reconciliation had shown it has none (LEGION-650).
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
+	t.Parallel()
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation, uncertain.TreeEpoch = StateLaunchUncertain, 1, 1
 	store := &epochStore{epoch: 1, reserved: true}
@@ -106,30 +95,47 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 	h.wantCalls("Spawn", 0)
 }
 
-// A release the store does not take is undone: the claim stays launch_uncertain in memory as it is
-// in the store, so nothing launches on a release no restart would find.
 func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
-	h := newBareHarness(t)
-	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
-	if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
-		t.Fatal(err)
-	}
-	h.start(uncertain)
-	h.store.fail("PutClaim", errBoom)
+	t.Parallel()
+	for _, tc := range claimWriteFailures() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			uncertain := queuedClaim()
+			uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
+				t.Fatal(err)
+			}
+			h.start(uncertain)
+			h.store.fail("PutClaim", tc.err)
 
-	if released, err := h.m.ReleaseUncertainLaunch(h.ctx); released || !errors.Is(err, errBoom) {
-		t.Fatalf("release = %t, %v; want it refused with the store's error", released, err)
-	}
-	if got := h.m.Claim().State; got != StateLaunchUncertain {
-		t.Fatalf("after a release the store refused the machine holds %s, want launch_uncertain", got)
-	}
-	if got := h.m.View().State; got != StateLaunchUncertain {
-		t.Fatalf("after a release the store refused View reports %s, want launch_uncertain", got)
+			released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+			want := StateLaunchUncertain
+			if tc.owed {
+				want = StateQueued
+				if !released || err != nil {
+					t.Fatalf("release = %t, %v; want it released, its write owed", released, err)
+				}
+			} else if released || !errors.Is(err, tc.err) {
+				t.Fatalf("release = %t, %v; want it refused with the store's error", released, err)
+			}
+			if got := h.m.Claim().State; got != want {
+				t.Fatalf("after the failed release write the machine holds %s, want %s", got, want)
+			}
+			if got := h.m.View().State; got != want {
+				t.Fatalf("after the failed release write View reports %s, want %s", got, want)
+			}
+			if owed := h.m.owedWrite != nil; owed != tc.owed {
+				t.Fatalf("the release write is owed = %t, want %t", owed, tc.owed)
+			}
+			if got := h.store.load(uncertain.Token).State; got != StateLaunchUncertain {
+				t.Fatalf("the store holds %s, want the launch_uncertain the failed write left", got)
+			}
+		})
 	}
 }
 
 func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation, uncertain.Session, uncertain.SessionFile = StateLaunchUncertain, 1, session, sessionFile

@@ -1,19 +1,37 @@
 package leakguard
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestMain takes out of the test process every variable that could lead a git to a workspace,
-// repository, remote or credential not the test's own (docs/testing.md, "A test that starts jj or
-// git inherits no pod's environment"). This package's own code starts git to read a push's
-// records, and its fixtures build the repository those records come from, so both sides need the
-// guard; in a Legion issue pod an unguarded run would read the pod's live workspace through the
-// GIT_DIR its environment carries.
 func TestMain(m *testing.M) {
-	fixtureenv.MustGuard()
-	os.Exit(m.Run())
+	fixtureenv.MustGuard(PrepushStraceVar, "LEGION_PREPUSH_FIXTURE")
+	os.Exit(runWithTempDirs(m))
+}
+
+const PrepushStraceVar = "LEGION_PREPUSH_STRACE"
+
+var PrepushHarnessDir string
+
+func runWithTempDirs(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "legion-leakguard-role-state")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	roleStateBase = dir
+	harness, err := os.MkdirTemp("", "legion-leakguard-prepush-harness")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(harness)
+	PrepushHarnessDir = harness
+	return testwait.Run(m)
 }

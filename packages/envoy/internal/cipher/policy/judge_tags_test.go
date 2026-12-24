@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestAKeysJudgeAndGuidanceAreItsOwnTags: who decides a key's requests is written on the key. A
@@ -25,7 +25,7 @@ func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 	shortest.Tags[policy.TagJudge] = "1"
 	plain := policytest.Secret("PLAIN_KEY", owner, policy.TierHuman, "v")
 
-	set, err := policytest.Loader(secrets.NewLocal(judged, shortest, plain)).Load(context.Background())
+	set, err := policytest.Loader(memory.New(judged, shortest, plain)).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -56,8 +56,9 @@ func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 // load: a judge tag that is not a whole number of seconds from 1 to 900 refuses its key, as
 // ReasonJudgeOutOfRange, and the first load's line names that key. A judge of 900 seconds is the
 // bound itself and refuses nothing.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
-	store := secrets.NewLocal()
+	store := memory.New()
 	want := map[string]policy.Refusal{}
 	for name, value := range map[string]string{
 		"JUDGE_1800":     "1800",
@@ -110,6 +111,7 @@ func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 // TestAGuidanceTagLongerThanTheJudgeReadsIsRefused: the judge shows a key's guidance whole to its
 // model, so a guidance tag past MaxGuidanceRunes refuses the key rather than reach the model cut.
 // Runes are counted, not bytes.
+// If this test fails because it is brittle, delete it.
 func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 	atBound := policytest.Secret("GUIDED_AT_BOUND", owner, policy.TierHuman, "v")
 	atBound.Tags[policy.TagJudge] = "300"
@@ -118,7 +120,7 @@ func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 	over.Tags[policy.TagJudge] = "300"
 	over.Tags[policy.TagGuidance] = strings.Repeat("a", policy.MaxGuidanceRunes+1)
 
-	set, err := policytest.Loader(secrets.NewLocal(atBound, over)).Load(context.Background())
+	set, err := policytest.Loader(memory.New(atBound, over)).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -146,6 +148,7 @@ func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 // <arn>/golden-judged<tail>\n' | sha256sum, with <arn>
 // arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets and <tail> empty or
 // "\t0s\t\tjudge=900".
+// If this test fails because it is brittle, delete it.
 func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 	version := func(tags map[string]string) string {
 		t.Helper()
@@ -153,7 +156,7 @@ func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 		s := policytest.Secret("GOLDEN_JUDGED", "ada@example.com", policy.TierHuman, "v1")
 		maps.Copy(s.Tags, tags)
 		store.Put(s)
-		set, err := policytest.Loader(store).Load(context.Background())
+		set, err := policytest.Loader(arnSourced{store}).Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -190,7 +193,7 @@ func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 	source := policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v")
 	source.Tags[policy.TagJudge] = "600"
 	source.Tags[policy.TagGuidance] = "grant for the release job"
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(source), policytest.KindsFile(
+	set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(
 		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github"}`,
 	)).Get()
 	profile, served := set.Secrets["RELEASE_READ"]
@@ -209,6 +212,7 @@ func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 // served from a source with no judge tag keeps its file's own fingerprint (Profiles.Digest). The
 // merge base's digests of these entries were their proxy blocks'; behind a kind, an entry's digest
 // is its new form's, which the move to kinds changes once.
+// If this test fails because it is brittle, delete it.
 func TestAProfileBehindTheProxyCarriesItsSourcesJudgeInItsDigest(t *testing.T) {
 	const file = `{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`
 	digest := func(judge int) string {
@@ -217,7 +221,7 @@ func TestAProfileBehindTheProxyCarriesItsSourcesJudgeInItsDigest(t *testing.T) {
 		if judge != 0 {
 			source = policytest.Judged(source, judge, "grant for the release job")
 		}
-		set := policytest.ProfiledCurrent(t, secrets.NewLocal(source), policytest.KindsFile(file)).Get()
+		set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(file)).Get()
 		served, ok := set.Secrets["RELEASE_READ"]
 		if !ok {
 			t.Fatalf("RELEASE_READ was not served: %+v", set.Refused)

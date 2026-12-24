@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A claim the boot could not suspend keeps its process, and that process keeps the Envoy role its
-// session claimed, so the outbox publishes nothing to the role of a claim that records a session
-// it does not hold (outbox.publish, reviews rounds 13 to 15 of #4220), whatever the claim's state:
-// a role message to a ready claim and to a retired one finishes undelivered with the publisher
-// never called. A message to a claim holding its own session, and to a topic of no claim this
-// daemon supervises, is published as before (R9).
-//
-// The controls (the pull request records the runs): publish handing every topic to the publisher
-// as it came publishes to both claims that do not hold their sessions.
 func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,9 +30,8 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	held, unheld, retired := mustClaimToken(t, "LEGION-941", claim.RoleImplementer), mustClaimToken(t, "LEGION-942", claim.RoleImplementer), mustClaimToken(t, "LEGION-944", claim.RoleTester)
 
 	const noClaim = "a-topic-of-no-claim"
-	for i, role := range []string{string(unheld), string(held), string(retired), noClaim} {
-		row := mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now())
-		row.ID = int64(90 + i)
+	for _, role := range []string{string(unheld), string(held), string(retired), noClaim} {
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now()))
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute the role message to %s: %v", role, err)
 		}
@@ -52,19 +42,6 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	}
 }
 
-// A hook's prompt publishes with keep (publishKeptToRole), and a kept copy waits on the role's kept
-// lane for the role's next live holder, which is the unheld session's process while it lives. So
-// the gate holds a kept publish as it holds every other (outbox.publishKept, the merge of
-// cybermonklabs/legion#4088 into #4220): to a claim that records a session it does not hold, a hook
-// prompt publishes nothing, kept or not, and its row waits for a session to hold the role as it
-// waits on the listener's own no-holder answer (publishKeptToRole). To a claim holding its own
-// session, it is published with keep as before (R9). One hook prompt to each claim stands in for
-// the kept rows, since a hook prompt and a phase-ended message are the two kinds publishKeptToRole
-// publishes, and one stands in for both.
-//
-// The control (the pull request records the run): publishKeptToRole calling the publisher's
-// PublishKept directly, as #4088 wrote it, publishes the row to the claim whose session another
-// claim holds as well.
 func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,9 +53,9 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 
 	hook := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing,
 		Count: 1, Counts: map[string]int{"testing-implementing": 1}, Prompt: "Read the tester's thread before you write anything."}
-	for i, issue := range []string{"LEGION-942", "LEGION-941"} {
-		row := mustOutboxRow(t, issue, hook, time.Now())
-		row.ID, row.CreatedAt = int64(80+i), time.Now()
+	for _, issue := range []string{"LEGION-942", "LEGION-941"} {
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, hook, time.Now()))
+		row.CreatedAt = time.Now()
 		err := runner.execute(ctx, row)
 		if issue == "LEGION-942" {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
@@ -105,75 +82,6 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 	}
 }
 
-// The controller topic follows the deployment's controller mode (heldTopic, review round 15 of
-// #4220). Under `controller: daemon` the launched controller claim is the project's controller, so
-// a controller notice waits while that claim records a session it does not hold: the row is
-// retried as a wait, logged as one rather than as a failure. It is published as before while that
-// claim holds its session (R9). Under `controller: operator` the topic is the operator's own
-// controller's, so a launched controller claim an earlier boot retired, whose session another
-// claim holds, holds nothing back, and the notice is published.
-//
-// The controls (the pull request records the runs): heldTopic mapping the controller topic under
-// either mode, as round 15 first did, holds the notice under `controller: operator` too; and
-// controllerNotice answering the gate's refusal as a plain failure fails the wait assertion.
-func TestTheControllerTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	controller := claim.ControllerToken("legion")
-	notice := func(t *testing.T) record.OutboxRow {
-		row := mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-		row.ID = 99
-		return row
-	}
-	t.Run("controller: daemon, its claim not holding its session", func(t *testing.T) {
-		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true}, []supervise.Claim{
-			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
-		}, "ses_controller")
-		err := runner.execute(ctx, notice(t))
-		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
-			t.Fatalf("the controller notice = %v, want a wait on the gate's refusal", err)
-		}
-		if got := publisher.topics(); len(got) != 0 {
-			t.Fatalf("published to %v while the daemon's controller claim records a session it does not hold", got)
-		}
-	})
-	t.Run("controller: daemon, its claim holding its session", func(t *testing.T) {
-		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true}, []supervise.Claim{
-			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
-		})
-		if err := runner.execute(ctx, notice(t)); err != nil {
-			t.Fatalf("the controller notice while the daemon's controller claim holds its session = %v, want it published", err)
-		}
-		if got, want := publisher.topics(), []string{notify.ControllerTopic("legion")}; !slices.Equal(got, want) {
-			t.Fatalf("published to %v, want %v: the controller claim holds its own session", got, want)
-		}
-	})
-	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
-		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{}, []supervise.Claim{
-			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
-		}, "ses_controller")
-		if err := runner.execute(ctx, notice(t)); err != nil {
-			t.Fatalf("the controller notice under controller: operator = %v, want it published", err)
-		}
-		if got, want := publisher.topics(), []string{notify.ControllerTopic("legion")}; !slices.Equal(got, want) {
-			t.Fatalf("published to %v, want %v: the operator's controller holds the topic", got, want)
-		}
-	})
-}
-
-// A claim's forget of a session another claim holds opens the claim's role topic, since a claim
-// recording no session holds what it records, and the Envoy listener still names that session as
-// the role's holder while the other claim's process lives under it (as after a rollback). So the
-// forget waits until the listener no longer does (supervise's mayForget, review round 16 of
-// #4220): while it names the session the forget is refused and the claim's role messages are not
-// published, and the gate writes its Warn once while two rows of the claim take turns; once the
-// role has no holder the forget goes on, the message is published to the claim's own role, and
-// the gate's Warn record of the claim is gone.
-//
-// The controls (the pull request records the runs): today's forget, mayForget admitting every
-// clear, is admitted while the listener names ses_942 and the role message is published to the
-// role whose holder is ses_942, the process of the claim that holds that session; the gate keyed
-// by row writes its Warn twice.
 func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,20 +89,25 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	const shared = "ses_942"
 	listener := &fakeRoleListener{holders: map[string]string{string(contained): shared}}
 	var logs syncBuffer
-	sup, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.lookup, log: slog.New(slog.NewJSONHandler(&logs, nil))},
+	sup, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.RoleHolder, log: slog.New(slog.NewJSONHandler(&logs, nil))},
 		[]supervise.Claim{{Token: contained, Tree: "LEGION-942", Issue: "LEGION-942", Role: claim.RoleImplementer, Session: shared, State: supervise.StateSuspended}},
 		shared)
 	m, ok := sup.Machine(contained)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
+	rows := map[int64]record.OutboxRow{}
 	message := func(id int64) {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now())
-		row.ID = id
+		row, queued := rows[id]
+		if !queued {
+			row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
+			rows[id] = row
+		}
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute role message %d: %v", id, err)
 		}
+		runner.settle(ctx, row, nil)
 	}
 
 	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
@@ -226,59 +139,113 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 }
 
-// fakeRoleListener is the Envoy listener's role lookup as a forget asks it (supervise.Deps.
-// RoleHolder): the session each named role's claim names, live, and no holder for any other.
+func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := claim.ControllerToken("legion")
+	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
+		return leasedOutboxRow(t, runner.pool, runner.records,
+			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	}
+	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
+		t.Parallel()
+		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{controllerSession: "ses_operator"}, []supervise.Claim{
+			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
+		}, "ses_controller")
+		if err := runner.execute(ctx, notice(t, runner)); err != nil {
+			t.Fatalf("the controller notice under controller: operator = %v, want it published to the operator's controller", err)
+		}
+		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
+			t.Fatalf("published to %v, want %v: the operator's controller holds the role", got, want)
+		}
+	})
+	t.Run("controller: daemon, its claim not holding its session", func(t *testing.T) {
+		t.Parallel()
+		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
+			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
+		}, "ses_controller")
+		err := runner.execute(ctx, notice(t, runner))
+		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
+			t.Fatalf("the controller notice = %v, want a wait on the gate's refusal", err)
+		}
+		if got := publisher.topics(); len(got) != 0 {
+			t.Fatalf("published to %v while the daemon's controller claim records a session it does not hold", got)
+		}
+	})
+	t.Run("controller: daemon, its claim holding its session", func(t *testing.T) {
+		t.Parallel()
+		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
+			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
+		})
+		if err := runner.execute(ctx, notice(t, runner)); err != nil {
+			t.Fatalf("the controller notice while the daemon's controller claim holds its session = %v, want it published", err)
+		}
+		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
+			t.Fatalf("published to %v, want %v: the controller claim holds its own session", got, want)
+		}
+	})
+}
+
 type fakeRoleListener struct {
 	mu      sync.Mutex
 	holders map[string]string
 }
 
-func (l *fakeRoleListener) lookup(_ context.Context, role string) (string, string, error) {
+func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if session, ok := l.holders[role]; ok {
-		return session, "live", nil
+		return session, notify.StateLive, nil
 	}
 	return "", "", nil
 }
 
-// free is the role claim reaper taking role's claim: the listener names no holder of it.
+func (l *fakeRoleListener) holds(role, session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.holders == nil {
+		l.holders = map[string]string{}
+	}
+	l.holders[role] = session
+}
+
 func (l *fakeRoleListener) free(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.holders, role)
 }
 
-// heldTopicsOptions is how heldTopicsRig builds its daemon: launched is `controller: daemon`,
-// roleHolder the supervisor's listener lookup (nil asks none), and log the outbox's (nil is quiet).
 type heldTopicsOptions struct {
-	launched   bool
-	roleHolder func(ctx context.Context, role string) (string, string, error)
-	log        *slog.Logger
+	launched          bool
+	roleHolder        func(ctx context.Context, role string) (string, string, error)
+	log               *slog.Logger
+	controllerSession string
 }
 
-// heldTopicsRig is a supervisor with a machine for each of claims, in project legion at generation
-// 1, and an outbox built as newOutbox builds it, as opts says. Each of taken is a session another
-// claim, legion-943's implementer, recorded first.
 func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Claim, taken ...string) (*supervisor, *outboxPublisher, *outbox) {
 	t.Helper()
 	ctx := context.Background()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.RoleHolder = opts.roleHolder
-	store := sup.deps.Store.(*outboxClaimStore)
+	claimStore := sup.deps.Store.(*outboxClaimStore)
 	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
 	for _, s := range taken {
-		if _, err := store.HoldSessions(ctx, "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
+		if _, err := claimStore.HoldSessions(ctx, "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
 			t.Fatalf("hold %s for %s, the claim that recorded it first: %v", s, holder, err)
 		}
 	}
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, err := sup.Create(ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 			t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}
 	publisher := &outboxPublisher{}
-	runner := newOutbox(nil, nil, &outboxDispatch{}, publisher, sup, nil, nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, nil, opts.launched, cmp.Or(opts.log, quietLogger()))
+	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
+	if opts.controllerSession != "" {
+		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
+		publisher.holds(legionController, opts.controllerSession)
+	}
+	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, outboxTreeStore(t, pool), nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil, "legion", "LEGION", t.TempDir(), "", nil, ownActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
 	return sup, publisher, runner
 }

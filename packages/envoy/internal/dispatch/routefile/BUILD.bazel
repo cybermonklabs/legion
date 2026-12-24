@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "routefile",
+    srcs = ["routefile.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/routefile",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "routefile_test",
+    srcs = ["routefile_test.go"],
+    embed = [":routefile"],
+)

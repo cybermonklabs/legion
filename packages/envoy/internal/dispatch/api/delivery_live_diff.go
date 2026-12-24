@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// deliveryLiveEncoded is one computed body, encoded once: the body as the GET route writes it, and
-// each list item, map entry, count and whole field with its revision, so every subscriber of the
-// view diffs against the one encoding. revs is every revision the body holds: a snapshot sends it,
-// and a subscriber sent a delta against it holds it afterwards. It is shared by every subscriber
-// of the view and never mutated.
 type deliveryLiveEncoded struct {
 	kind   string
 	body   json.RawMessage
@@ -24,35 +19,30 @@ type deliveryLiveEncoded struct {
 	revs   DeliveryLiveRevs
 }
 
-// deliveryLiveItem is one list item: its id (a string id as it is, a numeric one in decimal), its
-// encoding and its revision.
 type deliveryLiveItem struct {
 	id  string
 	raw json.RawMessage
 	rev string
 }
 
-// deliveryLiveValue is one map entry's or whole field's encoding and revision.
 type deliveryLiveValue struct {
 	raw json.RawMessage
 	rev string
 }
 
-// encodeDeliveryBody encodes body, a view of kind's GET body, by its kind's field classes. It
-// refuses a list item without an id, and two items of one list with the same id, since either
-// would leave a page holding something no delta can reach.
-func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
+func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Duration, error) {
+	var revising time.Duration
 	classes, ok := deliveryLiveKinds[kind]
 	if !ok {
-		return deliveryLiveEncoded{}, fmt.Errorf("delivery live: unknown view kind %q", kind)
+		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: unknown view kind %q", kind)
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return deliveryLiveEncoded{}, fmt.Errorf("delivery live: encode %s body: %w", kind, err)
+		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: encode %s body: %w", kind, err)
 	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
-		return deliveryLiveEncoded{}, fmt.Errorf("delivery live: read %s body: %w", kind, err)
+		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s body: %w", kind, err)
 	}
 	field := func(name string) (json.RawMessage, error) {
 		value, ok := top[name]
@@ -79,23 +69,25 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
 	for _, list := range classes.lists {
 		value, err := field(list)
 		if err != nil {
-			return deliveryLiveEncoded{}, err
+			return deliveryLiveEncoded{}, revising, err
 		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(value, &items); err != nil {
-			return deliveryLiveEncoded{}, fmt.Errorf("delivery live: read %s.%s: %w", kind, list, err)
+			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s.%s: %w", kind, list, err)
 		}
 		encodedItems := make([]deliveryLiveItem, 0, len(items))
 		revs := make(map[string]string, len(items))
 		for _, item := range items {
 			id, err := deliveryLiveItemID(item)
 			if err != nil {
-				return deliveryLiveEncoded{}, fmt.Errorf("delivery live: %s.%s: %w", kind, list, err)
+				return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s: %w", kind, list, err)
 			}
 			if _, duplicate := revs[id]; duplicate {
-				return deliveryLiveEncoded{}, fmt.Errorf("delivery live: %s.%s holds id %q twice", kind, list, id)
+				return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s holds id %q twice", kind, list, id)
 			}
+			started := time.Now()
 			rev := deliveryLiveRevision(item)
+			revising += time.Since(started)
 			revs[id] = rev
 			encodedItems = append(encodedItems, deliveryLiveItem{id: id, raw: item, rev: rev})
 		}
@@ -106,16 +98,18 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
 	for _, name := range classes.maps {
 		value, err := field(name)
 		if err != nil {
-			return deliveryLiveEncoded{}, err
+			return deliveryLiveEncoded{}, revising, err
 		}
 		var entries map[string]json.RawMessage
 		if err := json.Unmarshal(value, &entries); err != nil {
-			return deliveryLiveEncoded{}, fmt.Errorf("delivery live: read %s.%s: %w", kind, name, err)
+			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s.%s: %w", kind, name, err)
 		}
 		values := make(map[string]deliveryLiveValue, len(entries))
 		revs := make(map[string]string, len(entries))
 		for key, entry := range entries {
+			started := time.Now()
 			rev := deliveryLiveRevision(entry)
+			revising += time.Since(started)
 			values[key] = deliveryLiveValue{raw: entry, rev: rev}
 			revs[key] = rev
 		}
@@ -126,18 +120,20 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
 	for _, name := range classes.counts {
 		value, err := field(name)
 		if err != nil {
-			return deliveryLiveEncoded{}, err
+			return deliveryLiveEncoded{}, revising, err
 		}
 		var facets map[string]map[string]int
 		if err := json.Unmarshal(value, &facets); err != nil {
-			return deliveryLiveEncoded{}, fmt.Errorf("delivery live: read %s.%s: %w", kind, name, err)
+			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s.%s: %w", kind, name, err)
 		}
 		revs := make(map[string]map[string]string, len(facets))
 		for facet, counts := range facets {
 			facetRevs := make(map[string]string, len(counts))
+			started := time.Now()
 			for key, count := range counts {
 				facetRevs[key] = deliveryLiveCountRevision(count)
 			}
+			revising += time.Since(started)
 			revs[facet] = facetRevs
 		}
 		encoded.counts[name] = facets
@@ -147,11 +143,13 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
 	for name, excluded := range classes.whole {
 		value, err := field(name)
 		if err != nil {
-			return deliveryLiveEncoded{}, err
+			return deliveryLiveEncoded{}, revising, err
 		}
-		rev, err := deliveryLiveWholeRevision(value, excluded)
+		started := time.Now()
+		rev, err := deliveryLiveRevisionWithout(value, excluded)
+		revising += time.Since(started)
 		if err != nil {
-			return deliveryLiveEncoded{}, fmt.Errorf("delivery live: %s.%s: %w", kind, name, err)
+			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s: %w", kind, name, err)
 		}
 		encoded.fields[name] = deliveryLiveValue{raw: value, rev: rev}
 		encoded.revs.Fields[name] = rev
@@ -159,16 +157,17 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, error) {
 	for _, name := range classes.withChanges {
 		value, err := field(name)
 		if err != nil {
-			return deliveryLiveEncoded{}, err
+			return deliveryLiveEncoded{}, revising, err
 		}
+		started := time.Now()
 		rev := deliveryLiveRevision(value)
+		revising += time.Since(started)
 		encoded.fields[name] = deliveryLiveValue{raw: value, rev: rev}
 		encoded.revs.Fields[name] = rev
 	}
-	return encoded, nil
+	return encoded, revising, nil
 }
 
-// deliveryLiveItemID is a list item's "id": a string as it is, a number in its JSON form.
 func deliveryLiveItemID(item json.RawMessage) (string, error) {
 	var keyed struct {
 		ID json.RawMessage `json:"id"`
@@ -190,15 +189,11 @@ func deliveryLiveItemID(item json.RawMessage) (string, error) {
 	}
 }
 
-// deliveryLiveCountRevision is a count's revision: its JSON encoding's.
 func deliveryLiveCountRevision(count int) string {
 	return deliveryLiveRevision(strconv.AppendInt(nil, int64(count), 10))
 }
 
-// deliveryLiveWholeRevision is a whole field's revision, over its encoding without the subfields
-// excluded leaves out (the timeline's measures move their computed_at, window and freshness on
-// every compute, and a page is sent the measures only when a number in them moved).
-func deliveryLiveWholeRevision(value json.RawMessage, excluded []string) (string, error) {
+func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
 	if len(excluded) == 0 {
 		return deliveryLiveRevision(value), nil
 	}
@@ -216,8 +211,6 @@ func deliveryLiveWholeRevision(value json.RawMessage, excluded []string) (string
 	return deliveryLiveRevision(kept), nil
 }
 
-// snapshot is the snapshot frame of e for one subscription: the body, the change position it
-// reflects, when that change was recorded, and every revision.
 func (e deliveryLiveEncoded) snapshot(sub string, seq int64, changedAt *time.Time) DeliveryLiveSnapshot {
 	return DeliveryLiveSnapshot{
 		Type: "snapshot", Sub: sub, Seq: strconv.FormatInt(seq, 10), ChangedAt: changedAt,
@@ -225,16 +218,8 @@ func (e deliveryLiveEncoded) snapshot(sub string, seq int64, changedAt *time.Tim
 	}
 }
 
-// deliveryLiveNull is a map entry's value in a delta when the key left.
 var deliveryLiveNull = json.RawMessage("null")
 
-// diffDeliveryBody is what a subscriber holding held is sent so that it holds next: every list item
-// whose revision differs (whole, in the body's order) or that left (by id), every map entry and
-// count that differs (null for one that left), and every whole field that differs. The bool is
-// false when none of those differs, and the delta is then not sent; a field sent only with changes
-// (the window) never makes a delta by itself, and is included whenever it moved. Sub, Seq and
-// ChangedAt are the caller's.
-// After a delta is sent, the subscriber holds next.revs.
 func diffDeliveryBody(next deliveryLiveEncoded, held DeliveryLiveRevs) (DeliveryLiveDelta, bool) {
 	classes := deliveryLiveKinds[next.kind]
 	delta := DeliveryLiveDelta{

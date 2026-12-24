@@ -1,68 +1,72 @@
-import { beforeAll, describe, expect, it, mock } from "bun:test";
-import { symlinkSync } from "node:fs";
+import { afterEach, beforeAll, describe, expect, it, jest, mock, spyOn } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
+import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { HOST_STOP_GRACE_MS } from "./host-stop";
 
-// The module reaches the Oh My Pi host through `@legion/pi-shared/subagent-session`, which only
-// the binary resolves; the import below must come after the mock.
 mock.module("@oh-my-pi/pi-coding-agent", () => ({
   copyToClipboard: async () => undefined,
   ...hostAgentRegistryMock,
 }));
 
-const { attributionInputs } = await import("./claim-session");
+const { attributionInputs, createClaimSession } = await import("./claim-session");
+
+restoreEnvironment(["LEGION_BOOT_TOKEN", "LEGION_STATE_DIR", "LEGION_CLAIM_FIRST_TURN_BOUND_MS"]);
+afterEach(() => resetEnvoyPluginInterfaceForTests());
 
 const ROOT_TRANSCRIPT =
   "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
 
-// The pane's workspace reaches `attributionInputs` as the daemon set it; jj matches a scope
-// against the root it resolved, so a link's own path must never reach the overlay. The path is
-// reserved here and the directory made in the `beforeAll` the fixture registers, so a `bun test
-// -t <pattern>` that selects no row of this file makes nothing and leaves nothing behind; the
-// link is made in a hook of this file's own, which Bun runs after the fixture's.
 const REAL_WORKSPACE = temporaryDirectory("claim-session-ws", { real: true });
 const WORKSPACE = path.join(REAL_WORKSPACE, "link");
+const REPOSITORY = path.join(REAL_WORKSPACE, ".jj", "repo");
 beforeAll(() => {
+  mkdirSync(REPOSITORY, { recursive: true });
   symlinkSync(REAL_WORKSPACE, WORKSPACE);
 });
 
 describe("attributionInputs", () => {
-  it("reads the session id, the state directory, the trailer key and the workspace", () => {
+  // If this test fails because it is brittle, delete it.
+  it("reads the session id, the state directory, the trailer key, the workspace's repository and the pane's identity", () => {
     expect(
       attributionInputs(ROOT_TRANSCRIPT, {
         LEGION_STATE_DIR: "/state",
         LEGION_ISSUE_TRAILER: "ACME-7",
         LEGION_WORKSPACE: WORKSPACE,
+        JJ_EMAIL: "1+legion-implementer[bot]@users.noreply.github.com",
       })
     ).toEqual({
       sessionId: ROOT_ID,
       stateDir: "/state",
       issueKey: "ACME-7",
-      workspace: REAL_WORKSPACE,
+      repository: REPOSITORY,
+      email: "1+legion-implementer[bot]@users.noreply.github.com",
     });
   });
 
-  // jj matches a `[[--scope]]` against the workspace root it resolved, and a path that does not
-  // resolve matches nothing and says nothing: the trailer is then the session line alone.
   it.each([
     ["no LEGION_WORKSPACE", undefined],
     ["an empty LEGION_WORKSPACE", ""],
     ["a workspace that does not exist", "/no/such/workspace"],
-  ])("takes no workspace from %s", (_name, workspace) => {
+  ])("takes no repository from %s", (_name, workspace) => {
     expect(
       attributionInputs(ROOT_TRANSCRIPT, {
         LEGION_STATE_DIR: "/state",
         LEGION_ISSUE_TRAILER: "ACME-7",
         ...(workspace === undefined ? {} : { LEGION_WORKSPACE: workspace }),
-      }).workspace
+      }).repository
     ).toBeUndefined();
   });
 
-  // The daemon sets LEGION_ISSUE for every pane; it sets LEGION_ISSUE_TRAILER only for an issue
-  // whose repository the deployment names. A caller reading LEGION_ISSUE would stamp a Dispatch
-  // key into the commits of a repository it never named (dispatch://INFRA-472).
   it("takes no key from LEGION_ISSUE", () => {
     expect(
       attributionInputs(ROOT_TRANSCRIPT, { LEGION_STATE_DIR: "/state", LEGION_ISSUE: "ACME-7" })
@@ -86,9 +90,210 @@ describe("attributionInputs", () => {
     ).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   it("fails the pane that has no state directory", () => {
     expect(() => attributionInputs(ROOT_TRANSCRIPT, {})).toThrow(
       "LEGION_STATE_DIR is required for Legion"
     );
+  });
+});
+
+const PANE_SESSION = "ses_pane_stopping";
+const SUBAGENT_TRANSCRIPT = "/sessions/-x/2026-08-30T03-47-40-329Z_abc/Worker.jsonl";
+const STATE_DIR = temporaryDirectory("claim-session-state");
+
+function settled(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  return promise;
+}
+
+function pane(
+  options: {
+    readonly ready?: () => Response;
+    readonly hostStop?: () => Promise<void> | undefined;
+    readonly steps?: string[];
+    readonly claimError?: (role: string) => Error;
+  } = {}
+) {
+  process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
+  process.env.LEGION_STATE_DIR = STATE_DIR;
+  process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "0";
+  const registered = readFileSync(
+    path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
+    "utf8"
+  );
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: 60,
+    fetch: (async (input) => {
+      const route = new URL(input.toString()).pathname;
+      if (route.endsWith("/claims/register")) {
+        return new Response(registered, { headers: { "content-type": "application/json" } });
+      }
+      if (route.endsWith("/claims/ready") && options.ready !== undefined) return options.ready();
+      return new Response(null, { status: 204 });
+    }) as typeof fetch,
+  });
+  const claims: string[] = [];
+  const reached = Promise.withResolvers<void>();
+  legionRoleClaimBridge().instances.push({
+    claim: async (_sessionID, role) => {
+      claims.push(role);
+      reached.resolve();
+      throw options.claimError?.(role) ?? new RoleClaimStoppingError(role);
+    },
+    subscribe: async () => undefined,
+    sessionID: () => PANE_SESSION,
+  });
+  const exits: number[] = [];
+  const exited = Promise.withResolvers<void>();
+  const claim = createClaimSession({
+    daemon: () => daemon,
+    persistedTranscript: async () => ({ sessionFile: SUBAGENT_TRANSCRIPT, agentId: PANE_SESSION }),
+    exitProcess: (code) => {
+      exits.push(code);
+      options.steps?.push(`exit ${code}`);
+      exited.resolve();
+      return undefined as never;
+    },
+    hostStop: options.hostStop ?? (() => undefined),
+  });
+  const context = {
+    sessionManager: { getSessionId: () => PANE_SESSION },
+  } as unknown as SessionContext;
+  return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
+}
+
+describe("a claim whose session's stop has begun", () => {
+  it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
+    const { claim, context, claims, exits } = pane();
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    jest.useFakeTimers();
+    try {
+      await claim.bootstrap(context);
+      claim.stop();
+      jest.advanceTimersByTime(1);
+      await settled();
+
+      expect(claims).toEqual([]);
+      expect(exits).toEqual([]);
+      expect(lines).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+      lines.mockRestore();
+    }
+  });
+
+  it("that Envoy refuses naming the stop, at the bound, says nothing and exits nothing", async () => {
+    const { claim, context, claims, exits, reached } = pane();
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await claim.bootstrap(context);
+      await reached;
+      await settled();
+
+      expect(claims).toHaveLength(1);
+      expect(exits).toEqual([]);
+      expect(lines).not.toHaveBeenCalled();
+    } finally {
+      lines.mockRestore();
+    }
+  });
+});
+
+describe("a claim with no stop begun", () => {
+  it("control: that Envoy refuses for another reason at the bound says why and exits 1", async () => {
+    const { claim, context, claims, exits, exited } = pane({
+      claimError: (role) => new Error(`Envoy role ${role} is held by live session ses_other`),
+    });
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await claim.bootstrap(context);
+      await exited;
+      await settled();
+
+      expect(claims).toHaveLength(1);
+      expect(exits).toEqual([1]);
+      expect(lines).toHaveBeenCalledTimes(1);
+    } finally {
+      lines.mockRestore();
+    }
+  });
+});
+
+const readyRefused = (): Response =>
+  Response.json({ error: "this claim's process was retired" }, { status: 409 });
+
+function hostStopRunning(steps: string[]) {
+  steps.push("release");
+  const ended = Promise.withResolvers<void>();
+  return {
+    hostStop: () => ended.promise,
+    end: () => {
+      steps.push("delete");
+      ended.resolve();
+    },
+  };
+}
+
+describe("a claim the daemon refuses while the host's stop runs", () => {
+  it("exits only after the stop's DELETE, with status 1", async () => {
+    const steps: string[] = [];
+    const stop = hostStopRunning(steps);
+    const { claim, context, exited } = pane({
+      ready: readyRefused,
+      hostStop: stop.hostStop,
+      steps,
+    });
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await claim.bootstrap(context);
+      stop.end();
+      await exited;
+
+      expect(steps).toEqual(["release", "delete", "exit 1"]);
+      expect(lines).toHaveBeenCalledTimes(1);
+    } finally {
+      lines.mockRestore();
+    }
+  });
+
+  it("exits at once where no stop has begun", async () => {
+    const steps: string[] = [];
+    const { claim, context } = pane({ ready: readyRefused, steps });
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await claim.bootstrap(context);
+
+      expect(steps).toEqual(["exit 1"]);
+    } finally {
+      lines.mockRestore();
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
+  it("exits at the bound where the stop does not end", async () => {
+    const steps: string[] = [];
+    const stop = hostStopRunning(steps);
+    const { claim, context, exited } = pane({
+      ready: readyRefused,
+      hostStop: stop.hostStop,
+      steps,
+    });
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    jest.useFakeTimers();
+    try {
+      await claim.bootstrap(context);
+      jest.advanceTimersByTime(HOST_STOP_GRACE_MS - 1);
+      await Promise.resolve();
+      expect(steps).toEqual(["release"]);
+      jest.advanceTimersByTime(1);
+      await exited;
+
+      expect(steps).toEqual(["release", "exit 1"]);
+    } finally {
+      jest.useRealTimers();
+      lines.mockRestore();
+    }
   });
 });

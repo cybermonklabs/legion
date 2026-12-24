@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/intermediate.go
-// The intermediate a broker pod signs its leaves with when its settings name a pool of
-// Certificate Authority Service (BROKER_PROXY_CA_POOL): the pod makes an ECDSA P-256 key in its
-// own memory, sends a CSR for it to projects.locations.caPools.certificates.create with its own
-// Workload Identity token, and signs with the answer. The key is never written anywhere. The
-// pool's issuance policy fixes what the certificate may be - 7 days at most, an authority of path
-// length 0, the names of the profiles file's hosts - and the CSR asks for exactly that. The pod
-// asks for the next one when the one it holds has less than 2 days left, and goes on asking,
-// with a backoff, until it gets one.
 package proxy
 
 import (
@@ -99,12 +90,17 @@ func NewPoolAuthority(o AuthorityOptions) *Authority { return newAuthority(o) }
 // (IntermediateRenewBefore; the local stack's negative control sets 0), but never sooner than
 // intermediateRetryMax after it took that one (renewalTime). Each failed request, the answers it
 // refuses included, is logged and asked again after the backoff. Each certificate it takes is
-// logged by take.
+// logged by take, and then, before the wait, the moment it will ask for the next and the serial
+// of the one it holds: a test of the binary on a moved clock reads when the pod will renew from
+// that line, as a test of this package reads it from its clock's sleeps.
 func (a *Authority) Intermediates(ctx context.Context, pool Pool, renewBefore time.Duration) {
 	var taken time.Time
 	for {
 		if current := a.Certificate(); current != nil {
-			if !a.clock.SleepUntil(ctx, renewalTime(current, renewBefore, taken)) {
+			at := renewalTime(current, renewBefore, taken)
+			a.log.Info("proxy intermediate renewal", "serial", fmt.Sprintf("%x", current.SerialNumber),
+				"at", at.UTC().Format(time.RFC3339Nano))
+			if !a.clock.SleepUntil(ctx, at) {
 				return
 			}
 		}
@@ -118,8 +114,9 @@ func (a *Authority) Intermediates(ctx context.Context, pool Pool, renewBefore ti
 			if ctx.Err() != nil {
 				return
 			}
+			retryAt := a.clock.Now().Add(wait)
 			a.log.Warn("proxy intermediate request failed", "pool", pool.Name, "error", err.Error(), "retry_in", wait.String())
-			if !a.clock.SleepUntil(ctx, a.clock.Now().Add(wait)) {
+			if !a.clock.SleepUntil(ctx, retryAt) {
 				return
 			}
 			wait = min(2*wait, intermediateRetryMax)

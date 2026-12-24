@@ -1,52 +1,30 @@
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
-// What every file that proves a clause of a document write's advice over the whole path it is
-// printed through works out of: the real `dispatch` CLI of this checkout, run as a child process
-// against a real Dispatch server of this checkout, and the writes over the server's own routes
-// that make what a row writes about. The files are design-gate-advice.live.test.ts and
-// moved-approval-advice.live.test.ts; each keeps the constants, the writes and the sentences that
-// are its own, and reads the harness the two share from here.
+const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
-const { PATH: SHELL_PATH } = process.env;
+const COMMAND: readonly string[] =
+  DISPATCH_CLI_ENTRY === undefined || DISPATCH_CLI_ENTRY === ""
+    ? [process.execPath, join(import.meta.dir, "..", "bin", "dispatch.ts")]
+    : [DISPATCH_CLI_ENTRY];
 
-/** The CLI entry a row runs, as an agent's shell reaches it: this checkout's own `dispatch`. */
-const ENTRY = join(import.meta.dir, "..", "bin", "dispatch.ts");
-
-/** An issue as its creation answers it. */
 export interface CreatedIssue {
   readonly key: string;
   readonly primary_artifact_id: string;
 }
 
-/** A document as its upload answers it. */
 export interface UploadedDocument {
   readonly artifact: { readonly id: string };
   readonly version: { readonly number: number };
 }
 
-/** The two directories one live file works in. */
 export interface DispatchCliDirectories {
-  /** The directory the file's stack works in, as `startDispatchStack` takes it. */
   readonly stack: string;
-  /** The CLI's own `HOME` and state directory, which every row's child process is given. */
   readonly state: string;
 }
 
-/**
- * Reserves both directories one live file works in — the stack's own and the CLI's state — and
- * returns their paths.
- *
- * Every live file calls this once, at its own module scope, as
- * `const directories = useDispatchCliDirectories()`. The call cannot live in this module's body:
- * `useDispatchStackDirectory` and `temporaryDirectory` each register the `beforeAll` that makes a
- * directory and the `afterAll` that removes it where they are called, and `bun:test` takes the
- * scope of a hook from the point of the call, so a call made here would reserve one pair for
- * whichever file loaded this module first.
- */
 export function useDispatchCliDirectories(): DispatchCliDirectories {
   return {
     stack: useDispatchStackDirectory(),
@@ -54,60 +32,35 @@ export function useDispatchCliDirectories(): DispatchCliDirectories {
   };
 }
 
-/** What a live file hands the harness, which is everything the harness cannot know on its own. */
 export interface DispatchCliLiveOptions {
-  /** The running stack, read at every call: the file's `beforeAll` starts it, which is after this
-   *  factory has answered, and a helper called before that throws rather than reaching nothing. */
   readonly stack: () => DispatchStack | undefined;
-  /** The session the CLI acts as, which every child process below is run as. */
   readonly session: string;
-  /** The person whose own writes these are, as the server's header identity names them. */
   readonly person: string;
-  /** The spec every issue below is created with, which each file words for the rows it writes:
-   *  the design one file's gates record, and the design the other's approval requests are opened
-   *  on. No row asserts the text, and every row needs one. */
   readonly spec: string;
-  /** The directories the file reserved at its module scope. */
   readonly directories: DispatchCliDirectories;
 }
 
-/** The writes and the child process a live file makes what it proves out of. */
-export interface DispatchCliLive {
-  /** A person's own write, which the server's header identity takes as that person. */
-  asPerson<T>(method: string, route: string, body?: unknown): Promise<T>;
-  /** A machine's write, over the credential the deployment configured: the credential a
-   *  deployment's daemon publishes a gate record with, an agent records a plan review or opens an
-   *  approval request with, and the CLI itself reaches the server with. */
-  asMachine<T>(method: string, route: string, body?: unknown): Promise<T>;
-  /** An issue in the workflow, with a spec of its own: an issue Dispatch still shows in `triage`
-   *  is out of the workflow, and neither the advice's gates nor its approval requests name one. */
-  createIssue(project: string, title: string, parent?: string): Promise<CreatedIssue>;
-  /** A document of the issue, uploaded as the person who owns it. */
-  upload(issue: string, name: string, content: string): Promise<UploadedDocument>;
-  /**
-   * One insert at the end of a document, run through the real CLI entry as an agent's shell runs
-   * it, and the output it printed. A refusal, or anything on standard error, fails the row that
-   * called it: every row of both files is about the line a write that went through printed.
-   */
-  docEdit(issue: string, artifact: string, sentence: string): Promise<string>;
-  /**
-   * A read of one of the issue's documents, run through the real CLI entry as `docEdit` is, and
-   * the summary it printed: the document's `Approval:` line among it. A refusal, or anything on
-   * standard error, fails the row that called it.
-   */
-  read(issue: string, artifact: string): Promise<string>;
+export interface DispatchRun {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
 }
 
-/**
- * The harness both live files run their rows on, over the stack the calling file started.
- *
- * A file calls this once, in the body of its `describe`, and keeps for itself the project keys,
- * the writes and the sentences that are its own.
- */
+export interface DispatchCliLive {
+  asPerson<T>(method: string, route: string, body?: unknown): Promise<T>;
+  asMachine<T>(method: string, route: string, body?: unknown): Promise<T>;
+  createIssue(project: string, title: string, parent?: string): Promise<CreatedIssue>;
+  upload(issue: string, name: string, content: string): Promise<UploadedDocument>;
+  docEdit(issue: string, artifact: string, sentence: string): Promise<string>;
+  docEditOps(issue: string, artifact: string, ops: readonly unknown[]): Promise<string>;
+  read(issue: string, artifact: string): Promise<string>;
+  runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
+  holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
+}
+
 export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLive {
   const { session, person, directories } = options;
 
-  /** The running server, or the error that says why no row can run. */
   function server(): DispatchStack {
     const stack = options.stack();
     if (stack === undefined) throw new Error("the Dispatch stack did not start");
@@ -155,19 +108,19 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const upload = (issue: string, name: string, content: string): Promise<UploadedDocument> =>
     asPerson<UploadedDocument>("POST", `/api/v1/issues/${issue}/artifacts`, { name, content });
 
-  /** The real CLI entry run as an agent's shell runs it, `dispatch <command> --issue <issue>` and
-   *  `args`, and the output it printed. A refusal, or anything on standard error, throws. */
-  async function cli(command: string, issue: string, args: readonly string[]): Promise<string> {
-    const child = Bun.spawn([process.execPath, ENTRY, command, "--issue", issue, ...args], {
-      env: {
-        PATH: SHELL_PATH,
-        HOME: directories.state,
-        DISPATCH_STATE_DIR: directories.state,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: session,
-        DISPATCH_URL: server().url,
-        DISPATCH_TOKEN: server().token,
-      },
+  const runAs = async (
+    actingSession: string,
+    command: string,
+    args: readonly string[]
+  ): Promise<DispatchRun> => {
+    const child = Bun.spawn([...COMMAND, command, ...args], {
+      env: dispatchCliEnvironment({
+        path: SHELL_PATH,
+        state: directories.state,
+        session: actingSession,
+        url: server().url,
+        token: server().token,
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -176,22 +129,36 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
       new Response(child.stderr).text(),
       child.exited,
     ]);
+    return { code, stdout, stderr };
+  };
+
+  async function cli(command: string, issue: string, args: readonly string[]): Promise<string> {
+    const { code, stdout, stderr } = await runAs(session, command, ["--issue", issue, ...args]);
     if (code !== 0 || stderr !== "") {
       throw new Error(`dispatch ${command} on ${issue} exited ${code}: ${stderr}${stdout}`);
     }
     return stdout.trimEnd();
   }
 
+  const docEditOps = (issue: string, artifact: string, ops: readonly unknown[]): Promise<string> =>
+    cli("doc-edit", issue, ["--artifact", artifact, "--ops-json", JSON.stringify(ops)]);
+
   const docEdit = (issue: string, artifact: string, sentence: string): Promise<string> =>
-    cli("doc-edit", issue, [
-      "--artifact",
-      artifact,
-      "--ops-json",
-      JSON.stringify([{ op: "insert", markdown: sentence, after: "end" }]),
-    ]);
+    docEditOps(issue, artifact, [{ op: "insert", markdown: sentence, after: "end" }]);
 
   const read = (issue: string, artifact: string): Promise<string> =>
     cli("read", issue, ["--artifact", artifact]);
 
-  return { asPerson, asMachine, createIssue, upload, docEdit, read };
+  const holdRoles = async (
+    issue: string,
+    holders: Readonly<Record<string, string>>
+  ): Promise<void> => {
+    const project = issue.split("-", 1)[0];
+    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
+      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
+      actor: { kind: "session", id: `legion-daemon:${project}` },
+    });
+  };
+
+  return { asPerson, asMachine, createIssue, upload, docEdit, docEditOps, read, runAs, holdRoles };
 }

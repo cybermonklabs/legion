@@ -15,24 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root that leaves the workflow takes its step's wait on the ancestor's request with it
-// (dispatch://INFRA-3320, R3 and R8): the ancestor's architect hears that the root left, and
-// nothing of the root after that. Moved to the backlog or closed, the root keeps its step closed
-// with no basis when the person then approves the ancestor's version, whether that approval comes
-// as its live event, followed by a pending-basis seed's read of it, or as that read alone, as the
-// boot queues a seed for each step still waiting: the root's issue gets no message, its architect
-// no notice, and the ancestor's architect no notice after the one that says the root left. A step
-// still waiting on a root out of the workflow, as one written before a leave ended such waits,
-// opens on neither, and its wait ends with nobody told.
 func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
+	t.Parallel()
 	approved := dispatch.Approval{IssueKey: basisAncestor, State: "approved", LatestVersion: 4, Version: new(4), At: basisApprovedAt.Add(24 * time.Hour),
 		Seq: 60, By: basisPerson}
 	for _, place := range []struct {
 		name  string
 		leave func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
-		// told is how many resting-root notices the ancestor's architect holds once the root
-		// stands there: the pending registration's, and the leave's where the engine applied one.
-		told int
+		told  int
 	}{
 		{"moved to the backlog", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
@@ -86,16 +76,8 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// A step still waiting on an ancestor's request on a root out of the workflow, as a release that
-// does not end such waits at a root's leave leaves it (a rollback, then this release again), ends
-// with nobody told when the pending-basis seed that request's close queues reads it closed with no
-// approval, as the person's approval opens nothing there (dispatch://INFRA-3320, R3 and R8): the
-// root's tree runs nothing, so neither architect has a step to hear of. The root is moved to the
-// backlog in the store, with no leave of this release, and the ancestor's close withdraws the
-// request: the step stays closed, registered on the root's own document with no basis and resting
-// on nothing, and beside the seed the close queues no basis-ended notice, no resting-root notice,
-// no message and no other row.
 func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses(t *testing.T) {
+	t.Parallel()
 	pool, _, apply := registeredPending(t)
 	leave(t, pool, gatedRoot, phase.Done, "backlog")
 	rows, messages := outboxRows(t, pool), messageBodies(t, pool)
@@ -125,14 +107,8 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 	}
 }
 
-// A registration that carries a basis on a root that has left the workflow takes no basis
-// (dispatch://INFRA-3320, R3 and R8): the root's architect can still be in the turn the leave
-// suspends, and its register_gate on an ancestor's approval, pending or standing, then lands after
-// the leave. The step is written as a registration with no basis writes it: registered on the
-// root's own document, closed, with no basis and resting on nothing. Nobody is told anything of a
-// basis: the ancestor's architect gets no resting-root notice, the root's issue no message, the
-// root's architect no design-approved notice, and no pending-basis seed is queued.
 func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)

@@ -1,30 +1,21 @@
-// Package plan is the plan the owner of an issue gives Legion: its tasks, the steps of each task,
-// the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
-// what Legion cannot carry out in any release, and Supported, what this release does not carry
-// out yet. It reads the blocks of one version of the plan document (FromBlocks) and
-// compares two versions (ChangedTasks); it holds no store and calls nothing.
-//
-// It imports internal/phase alone, so both the configuration loader, which reads a project's
-// default steps with this grammar and these checks, and the workflow, which walks the line they
-// make (Line), can import it.
 package plan
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Type is the type of work a role does. Legion records it on each step and reads it for the
-// return of a failed step's work, the commit a review step is given and the retro, and for
-// nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -33,11 +24,15 @@ const (
 	TypeReview         Type = "review"
 )
 
-// Step is one step of a task: the role whose agent does it, and the key of that agent, which is
-// empty for a fresh agent.
-type Step struct{ Role, Key string }
+func BuiltinTypes() []Type {
+	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
+}
 
-// String is the step as a plan writes it: `role`, or `role:key`.
+type Step struct {
+	Role, Key string
+	Together  bool
+}
+
 func (s Step) String() string {
 	if s.Key == "" {
 		return s.Role
@@ -45,64 +40,225 @@ func (s Step) String() string {
 	return s.Role + ":" + s.Key
 }
 
-// DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
-// experiment's group takes none, which runs the project's default steps.
+type Agent struct {
+	Key   string
+	Task  string
+	Place int
+}
+
+type AgentID string
+
+func (a Agent) ID() AgentID {
+	if a.Key != "" {
+		return AgentID("key:" + a.Key)
+	}
+	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
+}
+
+func (id AgentID) Key() (string, bool) {
+	key, ok := strings.CutPrefix(string(id), "key:")
+	return key, ok && key != ""
+}
+
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
+	if (Agent{Key: key}).Owner() {
+		return ""
+	}
+	return stored
+}
+
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+func (a Agent) Owner() bool { return a.Key == "owner" }
+
 const DefaultTask = "default"
 
-// Task is one `plan_task` block of a plan, as FromBlocks reads it.
 type Task struct {
-	// ID is the block's id, which every record of the task's steps names.
-	ID string
-	// Needs are the `needs` values, each kept whole as the block writes it: a reference to a
-	// block or a word. This release only refuses them (Supported), so it decides nothing of how
-	// one names a task.
-	Needs []string
-	// PartOf is `part_of` and Owner is `owner`, each as the block writes it, "" when unset.
+	ID, BlockID   string
+	Needs         []string
+	ElementNeeds  []string
+	Unresolved    []string
+	OutsideIssue  []string
 	PartOf, Owner string
-	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
-	Merges bool
-	// Steps are the steps the block names, in order; none where its `steps` has no word or it has
-	// no `steps`, and then the task runs the project's default steps (StepsOf).
-	Steps []Step
-	// Text is the block's text, which says what each step must do and which a later version
-	// changes a task by (ChangedTasks).
-	Text string
+	ParentRef     string
+	IssueRef      string
+	MissingParent string
+	Merges        bool
+	Steps         []Step
+	Text          string
 }
 
-// NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
-// in this release, where each step is a phase.
-type RoleDef struct {
-	Name  string
-	Type  Type
-	Phase phase.Phase
+func Sinks(tasks []Task) []string {
+	needed := neededIDs(tasks)
+	var sinks []string
+	for _, task := range tasks {
+		if !needed[task.ID] {
+			sinks = append(sinks, task.ID)
+		}
+	}
+	slices.Sort(sinks)
+	return sinks
 }
 
-// Plan is one version of an owner's plan document as Legion reads it.
+func neededIDs(tasks []Task) map[string]bool {
+	needed := map[string]bool{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			needed[id] = true
+		}
+	}
+	return needed
+}
+
+type RoleDef struct {
+	Name    string
+	Type    Type
+	Phase   phase.Phase
+	Model   string
+	Backend string
+}
+
+type PlanRole struct {
+	Name   string
+	Type   Type
+	Model  string
+	Prompt string
+}
+
+const planRoleBackend = "omp"
+
 type Plan struct {
 	ArtifactID string
 	Version    int
-	// Tasks are the document's `plan_task` blocks, in its order.
-	Tasks []Task
-	// RoleBlocks are the names of the roles the plan defines, one for each `plan_role` block, in
-	// the document's order.
-	RoleBlocks []string
+	Tasks      []Task
+	Elements   []Element
+	Roles      []PlanRole
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
-// release that is BuiltinRoles alone.
-type Deployment struct{ Roles map[string]RoleDef }
+type Deployment struct {
+	Roles            map[string]RoleDef
+	Models           []string
+	ModelsShown      []string
+	PodVolumes       []string
+	PodSlots         bool
+	GHDirBesideFiles bool
+	DefaultSteps     bool
+	Unread           []string
+}
 
-// Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
-// whole plan, and the reason as the owner reads it.
+type Source int
+
+const (
+	SourceNone Source = iota
+	SourceLegion
+	SourcePlan
+)
+
+func SourceOf(name string, planned bool) Source {
+	switch {
+	case IsLegionName(name):
+		return SourceLegion
+	case planned:
+		return SourcePlan
+	}
+	return SourceNone
+}
+
+func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
+	def, deployed := d.Roles[name]
+	source := SourceOf(name, planned != nil)
+	switch source {
+	case SourceLegion:
+		if !deployed {
+			def = RoleDef{Name: name}
+		}
+	case SourcePlan:
+		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: planRoleBackend}
+	}
+	return def, source
+}
+
+func RolesOf(p Plan, d Deployment) map[string]RoleDef {
+	planned := rolesByName(p)
+	roles := make(map[string]RoleDef, len(d.Roles)+len(planned))
+	maps.Copy(roles, d.Roles)
+	for name, role := range planned {
+		roles[name], _ = RoleOf(name, &role, d)
+	}
+	return roles
+}
+
+func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
+	if role == claim.RoleController {
+		return false
+	}
+	if SourceOf(string(role), planned != nil) == SourcePlan {
+		return planned.Type != TypeReview
+	}
+	if def, ok := d.Roles[string(role)]; ok {
+		return def.Type != TypeReview
+	}
+	return role != claim.RoleReviewer
+}
+
+func (d Deployment) ReviewsRecordedHead(role claim.Role, planned *PlanRole) bool {
+	return ReviewWorker(role, d.CommitsInPhase(role, planned))
+}
+
+func ReviewWorker(role claim.Role, commits bool) bool {
+	return role != claim.RoleArchitect && role != claim.RoleController && !commits
+}
+
+type RoleCommits func(ctx context.Context, issue string, role claim.Role) (bool, error)
+
+func (d Deployment) CommitsOf(read func(ctx context.Context, issue string, role claim.Role) (PlanRole, bool, error)) RoleCommits {
+	return func(ctx context.Context, issue string, role claim.Role) (bool, error) {
+		var planned *PlanRole
+		if read != nil {
+			defined, found, err := read(ctx, issue, role)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				planned = &defined
+			}
+		}
+		return d.CommitsInPhase(role, planned), nil
+	}
+}
+
+func (c RoleCommits) InPhase(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	if c == nil {
+		return Deployment{}.CommitsInPhase(role, nil), nil
+	}
+	return c(ctx, issue, role)
+}
+
+func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	commits, err := c.InPhase(ctx, issue, role)
+	if err != nil {
+		return false, err
+	}
+	return ReviewWorker(role, commits), nil
+}
+
 type Refusal struct{ Task, Reason string }
 
-// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
-// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
-// finished work. The architect, the merger and the controller are no roles of a step. The answer
-// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
+type Giver string
+
+type Element struct {
+	ID, Of, Under string
+	IssueRef      string
+	Names         []string
+}
+
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -111,39 +267,99 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
-// task names its steps in any order (Supported).
-var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
-	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+func BuiltinRoleNames() []string {
+	names := make([]string, 0, len(builtinRoles))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
+	}
+	slices.Sort(names)
+	return names
 }
 
-// nameWord is the grammar of a role and of a key.
+func BuiltinRolesInOrder() []RoleDef {
+	return append(make([]RoleDef, 0, len(builtinRoles)), builtinRoles...)
+}
+
+var builtinRoles = []RoleDef{
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: planRoleBackend},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: planRoleBackend},
+	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
+}
+
+func IsLegionName(name string) bool {
+	return slices.Contains(legionNames, name)
+}
+
+var legionNames = LegionNames()
+
+func LegionNames() []string {
+	var names []string
+	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner) {
+		names = append(names, string(role))
+	}
+	for _, def := range builtinRoles {
+		if !slices.Contains(names, def.Name) {
+			names = append(names, def.Name)
+		}
+	}
+	for _, role := range claim.PodNames {
+		names = append(names, string(role))
+	}
+	return names
+}
+
+func RunsAs(role string) phase.Phase {
+	for _, builtin := range builtinRoles {
+		if builtin.Name == role {
+			return builtin.Phase
+		}
+	}
+	return phase.Step
+}
+
 var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
-// role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
-// word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out.
+const JoinMark = "+"
+
+func StepWords(word string) []string {
+	return strings.Split(word, JoinMark)
+}
+
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
-	steps := make([]Step, 0, len(words))
+	steps := make([]Step, 0, len(words)+strings.Count(text, JoinMark))
 	for _, word := range words {
-		role, key, keyed := strings.Cut(word, ":")
-		if !nameWord.MatchString(role) || keyed && !nameWord.MatchString(key) {
-			return nil, fmt.Errorf("the step %q is neither a role nor a role:key, where each matches [a-z][a-z0-9-]*", word)
+		for at, part := range StepWords(word) {
+			role, key, keyed := strings.Cut(part, ":")
+			if nameWord.MatchString(role) && (!keyed || nameWord.MatchString(key)) {
+				steps = append(steps, Step{Role: role, Key: key, Together: at > 0})
+				continue
+			}
+			if strings.Contains(word, JoinMark) {
+				return nil, fmt.Errorf("the steps %q are no steps joined by %s: each is a role or a role:key, where each matches [a-z][a-z0-9-]*", quoted(word), JoinMark)
+			}
+			return nil, fmt.Errorf("the step %q is neither a role nor a role:key, where each matches [a-z][a-z0-9-]*", quoted(word))
 		}
-		steps = append(steps, Step{Role: role, Key: key})
 	}
 	return steps, nil
 }
 
-// StepsOf is the steps task t runs: its own when its block names any, the project's defaults
-// when it names neither steps nor a sub-owner, and none for the task of a sub-owner, whose
-// work is its parts. The answer is t's or defaults' own slice, which the caller does not change.
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+var defaultSteps = func() []Step {
+	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
+	if err != nil {
+		panic("plan: the default steps are outside the plan's grammar: " + err.Error())
+	}
+	return steps
+}()
+
+func DefaultSteps() []Step {
+	return slices.Clone(defaultSteps)
+}
+
 func StepsOf(t Task, defaults []Step) []Step {
 	if t.NamesSteps() {
 		return t.Steps
@@ -154,71 +370,68 @@ func StepsOf(t Task, defaults []Step) []Step {
 	return nil
 }
 
-// Line is the phases a task walks in this release, where each step runs as the phase of its
-// role: the steps' phases in their order, then Legion's own retro and merge, which no plan names
-// and no plan leaves out. A role d does not define has no phase and stands in the line as
-// "", which no row of the workflow moves into, so the caller walks only a plan Validate took.
-func Line(steps []Step, d Deployment) []phase.Phase {
+func (p Plan) WriterOf(task string) Giver {
+	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
+		return Giver(p.Tasks[at].PartOf)
+	}
+	return ""
+}
+
+func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
-		line = append(line, d.Roles[step.Role].Phase)
+		line = append(line, RunsAs(step.Role))
+	}
+	if !merges {
+		return line
 	}
 	return append(line, phase.Retro, phase.Merging)
 }
 
-// MovesBackPairs is every move back a task this release takes can make, each written
-// "<from>-<to>" (phase.Pair), in the order of phase.MovePairs: a pair whose to stands before its
-// from on the Line of some task of Legion's own roles that Supported and Validate take, since a
-// task moves back from a phase of its line to any phase before it (workflow's backwardRows). It
-// is read off those two checks, over every order of every choice of Legion's five roles, so a
-// later release whose checks take another line moves the set with them. In this release it holds
-// 28 of the 42 pairs of two different workflow phases. The other 14 are a move back of no line:
-// each step phase to retro or to merging, and retro to merging, since the retro and the merge end
-// every line; and implementing to testing, reviewing or accepting, since every tester, reviewer
-// and acceptance step comes after the implementer's (stepReasons). The configuration loader takes
-// a hook's moves from this set alone (config's readHookMoves), so no hook names a move that never
-// fires. The answer is a fresh slice.
-func MovesBackPairs() []string {
-	return slices.Clone(movesBackPairs())
-}
-
-// CanMoveBack says whether from-to is a pair MovesBackPairs holds.
 func CanMoveBack(from, to phase.Phase) bool {
-	return slices.Contains(movesBackPairs(), phase.Pair(from, to))
+	return movesBack()[phase.Pair(from, to)]
 }
 
-// movesBackPairs is MovesBackPairs, built at its first read.
-var movesBackPairs = sync.OnceValue(func() []string {
+func MoveBackRefusal(from, to phase.Phase) string {
+	if CanMoveBack(from, to) {
+		return ""
+	}
+	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+}
+
+var movesBack = sync.OnceValue(func() map[string]bool {
+	own := []PlanRole{{Name: "own-a", Type: TypeTesting}, {Name: "own-b", Type: TypeTesting}}
+	names := make([]string, 0, len(builtinRoles)+len(own))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
+	}
+	for _, role := range own {
+		names = append(names, role.Name)
+	}
 	d := Deployment{Roles: BuiltinRoles()}
 	found := map[string]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Supported(p)) == 0 && len(Validate(p, d)) == 0 {
-			line := Line(steps, d)
+		p := Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
+			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
 					found[phase.Pair(from, to)] = true
 				}
 			}
 		}
-		for _, role := range builtinRoles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
+		for _, name := range names {
+			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == name }) {
 				continue
 			}
-			step := Step{Role: role.Name}
-			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
+			step := Step{Role: name}
+			if name == "acceptance" {
+				step.Key = "owner"
 			}
 			choose(append(slices.Clone(steps), step))
 		}
 	}
 	choose(nil)
-	pairs := make([]string, 0, len(found))
-	for _, pair := range phase.MovePairs() {
-		if found[pair] {
-			pairs = append(pairs, pair)
-		}
-	}
-	return pairs
+	return found
 })

@@ -1,12 +1,3 @@
-// Package dispatchread is the broker's one GET of a Dispatch access route, the read both of the
-// broker's clients of the Dispatch at BROKER_PROJECT_ACCESS_URL make: internal/cipher/projectaccess
-// (whether a person may see a project, and their member kind) and internal/cipher/projectrepos
-// (the repositories a project's issues resolve to). It holds what the two must not do two ways:
-// the read of the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), the bound on one
-// call, the headers, the bounded read of the body, which failures are that token's and not
-// Dispatch's (ErrBrokerRefused), and which are Dispatch giving no answer at all (ErrNoAnswer). It
-// decodes no answer: each client reads its own route's body, so no field of one answer reaches a
-// reader of the other.
 package dispatchread
 
 import (
@@ -24,69 +15,52 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrBrokerRefused is the broker's own account token not working: Dispatch answering 401 or 403 to
-// it (Dispatch does not list the broker's account as one that may ask, or does not accept the
-// token, one minted for another audience, say), or the broker unable to read it from
-// BROKER_PROJECT_ACCESS_TOKEN_FILE at all (missing, empty or unreadable). Either is a
-// misconfiguration and not an outage, so no caller mints, enrolls or answers through it as it would
-// through a failure to reach Dispatch: every read made with that credential would be wrong.
 var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")
 
-// ErrNoAnswer is a call Dispatch gave no whole answer to: the transport failed before its status
-// arrived or while its body was read (a refused or reset connection, a name server that did not
-// answer in time, an answer cut short), or the call's timeout, or its caller's deadline, passed
-// first. It is Dispatch, or the way to it, not answering, which clears by itself once it answers
-// again, unlike ErrBrokerRefused and unlike an answer that is wrong; so a caller that lets
-// something through only while Dispatch does not answer goes ahead on it
-// (projectaccess.Unanswered). A certificate that does not verify and a name that does not resolve
-// are no such failure (transportAnswers): each lasts until somebody fixes the deployment.
 var ErrNoAnswer = errors.New("dispatchread: dispatch gave no whole answer")
 
-// Reader reads Dispatch's routes at one base URL, presenting the broker's own account token, each
-// call bounded by its timeout and each body by its limit.
 type Reader struct {
+	program string
 	base    string
 	account ciphertoken.Account
 	http    *http.Client
+	clock   clock.Timeouts
 	timeout time.Duration
 	limit   int
 }
 
-// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL), presenting account
-// (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call. A nil httpClient is
-// http.DefaultClient. Each call, the dial and the body's read included, is bounded by timeout
-// whatever the client, and a body longer than limit bytes is an error.
-func New(baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
+func New(program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
+	return NewOn(nil, program, baseURL, account, httpClient, timeout, limit)
+}
+
+func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return Reader{base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, timeout: timeout, limit: limit}
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
 }
 
-// Answer is what Dispatch answered one call: its status, and its whole body.
+func (r Reader) timeouts() clock.Timeouts {
+	if r.clock == nil {
+		return clock.Real()
+	}
+	return r.clock
+}
+
 type Answer struct {
 	Status int
 	Body   []byte
 }
 
-// Get asks path, with query when it holds any, and answers Dispatch's status and body for the
-// caller to read, whatever the status, but for these errors, each naming what failed and never the
-// token. An account token it cannot read is ErrBrokerRefused naming
-// BROKER_PROJECT_ACCESS_TOKEN_FILE, and Dispatch is asked nothing. A 401 or a 403 is
-// ErrBrokerRefused too, Dispatch refusing that token, decided by the status alone before the body
-// is read: a body cut short or past the limit only leaves the error without the code it names, and
-// never turns the refusal into a failure to ask. A transport failure, the timeout passing, and a
-// body it could not read are ErrNoAnswer, but for a certificate that does not verify and a name
-// that does not resolve (transportAnswers), each an error of its own; a body past the limit is an
-// error of its own too, an answer too long rather than none.
-func (r Reader) Get(ctx context.Context, path string, query url.Values) (Answer, error) {
+func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
-		return Answer{}, fmt.Errorf("%w: BROKER_PROJECT_ACCESS_TOKEN_FILE could not be read: %w", ErrBrokerRefused, err)
+		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()
 	target := r.base + path
 	if len(query) > 0 {
@@ -98,6 +72,10 @@ func (r Reader) Get(ctx context.Context, path string, query url.Values) (Answer,
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Accept", "application/json")
+	if commit == "" {
+		commit = "(devel)"
+	}
+	request.Header.Set("User-Agent", r.program+"/"+commit)
 	response, err := r.http.Do(request)
 	if err != nil {
 		if transportAnswers(err) {
@@ -120,12 +98,6 @@ func (r Reader) Get(ctx context.Context, path string, query url.Values) (Answer,
 	return Answer{Status: response.StatusCode, Body: body}, nil
 }
 
-// transportAnswers reports whether err, a call that failed before Dispatch's status arrived, is
-// the way to Dispatch answering rather than not answering: a certificate that does not verify
-// (tls.CertificateVerificationError, or an x509 error the handshake returned as it is), or a name
-// the resolver answered does not resolve (a net.DNSError that is not found, or neither a timeout
-// nor temporary). Each lasts until somebody fixes the deployment's address or certificate, unlike
-// a name server that did not answer in time, which clears by itself.
 func transportAnswers(err error) bool {
 	var verify *tls.CertificateVerificationError
 	var unknownAuthority x509.UnknownAuthorityError
@@ -138,9 +110,6 @@ func transportAnswers(err error) bool {
 	return errors.As(err, &name) && (name.IsNotFound || !name.IsTimeout && !name.IsTemporary)
 }
 
-// RefusalCode is the code a refusal's body names, cut by Clip, and empty for a body that is cut
-// short, holds more than one value or names none: the status has already decided what the answer
-// is, and the code only adds to its error.
 func RefusalCode(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -149,12 +118,8 @@ func RefusalCode(body []byte) string {
 	return Clip(refusal.Code)
 }
 
-// MaxQuoted bounds how much of a string from Dispatch's answer an error quotes, so that a code, a
-// key or a value as long as the answer itself is never logged whole.
 const MaxQuoted = 64
 
-// Clip is text, or its first MaxQuoted bytes when it is longer: the most of a string from
-// Dispatch's answer that an error of the broker's quotes.
 func Clip(text string) string {
 	if len(text) > MaxQuoted {
 		return text[:MaxQuoted]

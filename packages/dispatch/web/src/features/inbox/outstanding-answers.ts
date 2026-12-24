@@ -1,152 +1,371 @@
-import { useQueryClient } from "@tanstack/react-query";
-
-import type { WriteBounds, WriteMethod } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
-import type { Ask, InboxRow } from "../../api/types";
-import { askWritten } from "../../api/write-events";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
-  type KeyedWriteResult,
-  livePress,
+  type Context,
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
+import { useKeyedMutationState } from "../../api/pending-writes";
+import { inboxQuery, myAsksKey } from "../../api/queries";
+import type { InboxRow } from "../../api/types";
+import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { SendStoppedError } from "../writes/keyed-write";
+import {
+  type KeyedPress,
+  type KeyedWriteOptions,
+  type SubjectWrites,
   useKeyedWrite,
-  useLiveRegistration,
 } from "../writes/useKeyedWrite";
+import type { Write } from "../writes/write-store";
+import {
+  type AskPress,
+  type AskRetryRefusals,
+  NO_INBOX,
+  pressAsk,
+  useAskWrites,
+  useInboxSubject,
+} from "./ask-writes";
 
-/**
- * The asks whose answer the reader has sent and the server has not decided, by ask id: the write
- * is in flight, or it was refused and the card still holds that refusal under their answer.
- *
- * It lives beside the drafts (`answer-drafts.ts`) for the same reason they do: what the reader
- * has put into an ask belongs to the ask, not to the form holding it, and the reading column
- * reads it from outside every card (`pane-selection.ts`, `paneAsk`). The column's card can be the
- * document's own - a question written as a decision block, drawn by `ProofDocument` - which takes
- * no prop of the Inbox's, so the form registers itself here rather than reporting upward as
- * `SnoozeControl` and `AssignToMe` do.
- *
- * What it is for: `useOutstandingAnswerWrite` below drops the answered row from the `["inbox"]`
- * read the moment the answer goes out, so without this hold the column would hand the selection
- * on at once and unmount the card that wrote - and that card is the only surface a refused
- * answer is shown on, since `useKeyedWrite({inline: true})` lets a refused write go from the
- * store. The hold is the rule a deferred row already follows (`snoozing` in `Inbox.tsx`): the
- * write's own liveness keeps the question where the reader pressed it, released once the server
- * decides it.
- *
- * No listeners: the column reads this at the commit the row leaves, which is a commit the
- * optimistic removal itself causes, and the write's own state re-renders every surface showing it.
- */
-const outstanding = new Set<string>();
+const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 
-/** Holds the ask while the reader's own answer to it is outstanding, or lets it go. */
-export function markAnswerOutstanding(askId: string, held: boolean): void {
-  if (held) outstanding.add(askId);
-  else outstanding.delete(askId);
+type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
+
+interface AnswerAttempt {
+  readonly before: InboxRowsBefore;
+  readonly focus: WritePress;
 }
 
-/** Whether the reader's own answer to `askId` is still the server's to decide. */
-export function answerOutstanding(askId: string): boolean {
-  return outstanding.has(askId);
-}
-
-/** Forgets every hold. The unit-test preload calls it after each test, since the store outlives
- *  any one render. */
-export function resetOutstandingAnswers(): void {
-  outstanding.clear();
-}
-
-/** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
- *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
- *  server has already recorded, whose ask has no open row there - and so kept nothing. */
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
-
-/** What every press of an answer or a decline carries: the ask it is of. `retry()` runs the
- *  newest render's `write` and callbacks with the press's own values (`useKeyedWrite`), and a
- *  host may draw one card for one ask after another, so the ask a write is sent to, the row it
- *  takes out of the Inbox and the ask it holds are the press's, whichever ask the card shows. */
-export interface AskPress {
-  readonly ask: Ask;
-}
-
-/** What an answer or a decline is written with, beyond what the hold itself does. */
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
-  /** What the shell's pending-writes indicator names this write, in the reader's words. */
+  readonly drawnFor?: string;
+  readonly scope?: string;
   readonly label: (variables: TVariables) => string;
-  /** The method of the request `write` makes (`KeyedWriteMade`). */
-  readonly method: WriteMethod;
-  readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
-  /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
-   *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
-   *  removal, in the one step - so a refusal restores exactly what that press took out. Every
-   *  press does by default. */
+  readonly made?: string;
+  readonly request: (variables: TVariables) => WriteRequest<TData>;
+  readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
+  readonly subject?: (variables: TVariables) => string;
+  readonly keepsRefusal?: boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
-  /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
-  readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
+  /** Whether a press takes its ask's row out of the Inbox, at its press (`removesRow`) or by the
+   *  read after it: false for one that leaves the row where it is, as a change of a recorded
+   *  answer does. The Inbox counts such a press of the reader's as their take while its press is
+   *  still theirs (`OutstandingAnswerWrites.pressOf`). Every press does by default. */
+  readonly takesRow?: (variables: TVariables) => boolean;
+  readonly onPress?: (variables: TVariables) => void;
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
+  /** Called after the row is back, so a refusal the surface reads is read on the restored list,
+   *  with the press the write began under (`pressOfWrite`), null where it began under none. */
+  readonly onError?: (
+    error: Error,
+    variables: TVariables,
+    before: InboxRowsBefore,
+    focus: WritePress
+  ) => void;
+  // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
+  readonly onKeptError?: (error: Error, write: Write) => boolean | void;
+  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
-  readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
+  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`). */
+  readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }
 
-/**
- * The reader's own answer to an ask, or their decline of it, as one write: it takes the ask's
- * row out of the Inbox the moment it goes, puts it back where the server refuses it, and holds
- * the ask here for as long as the answer is theirs to finish.
- *
- * The order is the point, and it is why the two writes share this rather than each keeping its
- * own copy. The hold is registered before the row goes, never a commit after it: the reading
- * column reads the hold at the commit the removal below makes, and a hold arriving later would
- * reach it once the card about to show a refusal had been unmounted with the question.
- *
- * The write is inline (`useKeyedWrite`): the surface that wrote shows the refusal itself, over
- * what the reader wrote, so the shell's indicator carries the write only while it is out. The
- * hold lasts the same `pending || failed` liveness the snooze reports its own write by
- * (`SnoozeControl`), let go when the server decides the answer, when the form is reset, and when
- * the card goes. A write that takes the row out holds the Inbox's reads until Dispatch has taken
- * it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
- * `SEND_DEADLINE_MS`): one asked before could be answered with the row still in it. The Inbox
- * lists the asks other people open, so the hold ends on the event rather than wait out an answer
- * that is late.
- */
-export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
-  label,
-  method,
-  onError,
-  onSettled,
-  onSuccess,
-  removesRow,
-  write,
-}: OutstandingAnswerWriteOptions<TData, TVariables>): KeyedWriteResult<
-  TData,
-  TVariables,
-  InboxRowsBefore
-> {
-  const queryClient = useQueryClient();
-  const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
+export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
+  readonly error: Error | null;
+  readonly isError: boolean;
+  readonly isPending: boolean;
+  readonly isSuccess: boolean;
+  readonly method: WriteMethod | undefined;
+  readonly mutate: (variables: TVariables) => void;
+  readonly reset: () => void;
+  readonly retry: () => void;
+  readonly submittedAt: number;
+  readonly variables: TVariables | undefined;
+}
+
+function outstandingAnswerWrite<TData, TVariables extends AskPress>(
+  queryClient: QueryClient,
+  surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>
+): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
+  const removes = (press: TVariables) => surfaceOf(press).removesRow?.(press) ?? true;
+  return {
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? [inboxQuery().queryKey] : [],
     }),
-    inline: true,
-    label,
-    method,
-    write,
+    inline: (press) => surfaceOf(press).keepsRefusal !== true,
+    mutationKey: OUTSTANDING_ANSWER_KEY,
+    label: (press) => surfaceOf(press).label(press),
+    made: (press) => surfaceOf(press).made,
+    refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
+    request: (press) => surfaceOf(press).request(press),
+    subject: (press) => surfaceOf(press).subject?.(press),
+    target: () => undefined,
+    write: (press, bounds) => {
+      const surface = surfaceOf(press);
+      return surface.write === undefined
+        ? api.send(surface.request(press), bounds)
+        : surface.write(press, bounds);
+    },
     onMutate: async (press) => {
-      if (removesRow !== undefined && !removesRow(press)) return undefined;
-      markAnswerOutstanding(press.ask.id, true);
+      const focus = pressOfWrite();
+      surfaceOf(press).onPress?.(press);
+      if (!removes(press)) return { before: undefined, focus };
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
       queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { rows };
+      return { before: { rows }, focus };
     },
-    onError: (error, variables, before) => {
+    onError: (error, press, attempt) => {
+      const before = attempt?.before;
       if (before !== undefined) {
         queryClient.setQueryData(inboxQuery().queryKey, before.rows);
         void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
       }
-      onError?.(error, variables, before);
+      surfaceOf(press).onError?.(error, press, before, attempt?.focus ?? null);
     },
-    onSettled,
-    onSuccess,
+    onSettled: (_data, _error, press) => {
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      surfaceOf(press).onSettled?.();
+    },
+    onSuccess: (data, press, attempt) => {
+      if (attempt.before !== undefined) attempt.before.landedAt = Date.now();
+      surfaceOf(press).onSuccess?.(data, press, attempt.focus);
+    },
+  };
+}
+
+export type PressSurface = RefObject<OutstandingAnswerWriteOptions<unknown, AskPress>>;
+
+export type OutstandingAnswerShown = Omit<
+  OutstandingAnswerWrite<AskPress>,
+  "mutate" | "reset" | "retry" | keyof SubjectWrites
+> & {
+  readonly scope: string | undefined;
+  readonly order: number | undefined;
+};
+
+export interface OutstandingAnswerWrites {
+  readonly draw: (askId: string, surface: PressSurface) => () => void;
+  readonly forget: (askId: string) => void;
+  readonly of: (askId: string) => OutstandingAnswerShown;
+  readonly out: ReadonlySet<string>;
+  readonly owns: (key: string) => boolean;
+  readonly retries: AskRetryRefusals;
+  readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
+  /** The press the reader made the newest press of `askId` under (`pressOfWrite`), out, landed or
+   *  failed, where that press takes the ask's row (`takesRow`); else null. */
+  readonly pressOf: (askId: string) => WritePress;
+  readonly press: (press: AskPress, surface: PressSurface) => void;
+  readonly retry: (askId: string, surface: PressSurface) => void;
+}
+
+export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
+  const queryClient = useQueryClient();
+  const [made] = useState(() => new WeakMap<AskPress, PressSurface>());
+  const [drawn] = useState(() => new Map<string, Set<PressSurface>>());
+  const surfaceOf = (press: AskPress): OutstandingAnswerWriteOptions<unknown, AskPress> => {
+    const maker = made.get(press);
+    if (maker === undefined) {
+      throw new Error("An ask write was pressed with no surface to write it");
+    }
+    const options = maker.current;
+    const shown = drawn.get(press.ask.id);
+    if (shown?.has(maker)) return options;
+    if (shown !== undefined) {
+      for (const surface of shown) {
+        if (surface.current.scope === options.scope) return surface.current;
+      }
+    }
+    return options;
+  };
+  const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
+    drawn.has(askId)
+  );
+  const { forgetLanded } = writes;
+  const draw = useCallback(
+    (askId: string, surface: PressSurface) => {
+      drawn.set(askId, (drawn.get(askId) ?? new Set()).add(surface));
+      return () => {
+        const surfaces = drawn.get(askId);
+        surfaces?.delete(surface);
+        if (surfaces?.size !== 0) return;
+        drawn.delete(askId);
+        forgetLanded(askId);
+      };
+    },
+    [drawn, forgetLanded]
+  );
+  return useMemo(
+    () => ({
+      draw,
+      forget: writes.forget,
+      of: (askId: string): OutstandingAnswerShown => {
+        const entry = writes.newest.get(askId);
+        const failure = entry?.state === "failed" ? entry.failure : undefined;
+        return {
+          error: failure ?? null,
+          isError: failure !== undefined,
+          isPending: entry?.state === "out",
+          isSuccess: entry?.state === "landed",
+          method:
+            failure instanceof SendStoppedError && entry !== undefined
+              ? made.get(entry.press)?.current.request(entry.press).method
+              : undefined,
+          scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
+          order: entry?.order,
+          submittedAt: entry?.at ?? 0,
+          variables: entry?.press,
+        };
+      },
+      out: writes.out,
+      owns: writes.owns,
+      pressedBy: (askId: string, surface: PressSurface) => {
+        const entry = writes.newest.get(askId);
+        return entry !== undefined && made.get(entry.press) === surface;
+      },
+      pressOf: (askId: string) => {
+        const entry = writes.newest.get(askId);
+        if (entry === undefined) return null;
+        return made.get(entry.press)?.current.takesRow?.(entry.press) === false
+          ? null
+          : entry.madeUnder;
+      },
+      press: (press: AskPress, surface: PressSurface) => {
+        made.set(press, surface);
+        writes.press(press);
+      },
+      retries: writes.retries,
+      retry: (askId: string, surface: PressSurface) => {
+        const entry = writes.newest.get(askId);
+        if (
+          entry?.state === "failed" &&
+          made.get(entry.press)?.current.scope === surface.current.scope
+        ) {
+          made.set(entry.press, surface);
+        }
+        writes.retry(askId);
+      },
+    }),
+    [draw, made, writes]
+  );
+}
+
+export type AskTakenOut = (askId: string, listedAt: number) => boolean;
+
+interface TakenOutPress {
+  readonly askId: string;
+  readonly landedAt: number | undefined;
+}
+
+export function useAsksTakenOut(): AskTakenOut {
+  const presses = useKeyedMutationState({
+    filters: {
+      exact: true,
+      mutationKey: OUTSTANDING_ANSWER_KEY,
+      predicate: ({ state }) => state.status === "pending" || state.status === "success",
+    },
+    select: ({ state }): TakenOutPress | undefined => {
+      const before = (state.context as AnswerAttempt | undefined)?.before;
+      const press = state.variables as KeyedPress<AskPress> | undefined;
+      if (before === undefined || press === undefined) return undefined;
+      return {
+        askId: press.variables.ask.id,
+        landedAt: state.status === "success" ? (before.landedAt ?? 0) : undefined,
+      };
+    },
   });
-  // The ask held is the newest press's, the one whose answer is still out or refused.
-  useLiveRegistration(livePress(mutation)?.ask.id, markAnswerOutstanding);
-  return mutation;
+  return useMemo<AskTakenOut>(() => {
+    const landings = new Map<string, number | undefined>();
+    for (const press of presses) {
+      if (press === undefined) continue;
+      const held = landings.get(press.askId);
+      if (!landings.has(press.askId)) landings.set(press.askId, press.landedAt);
+      else if (held !== undefined && (press.landedAt === undefined || press.landedAt > held)) {
+        landings.set(press.askId, press.landedAt);
+      }
+    }
+    return (askId, listedAt) => {
+      if (!landings.has(askId)) return false;
+      const landed = landings.get(askId);
+      return landed === undefined || landed >= listedAt;
+    };
+  }, [presses]);
+}
+
+export const AskAnswerWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);
+
+export const AskDeclineWritesContext = createContext<OutstandingAnswerWrites | undefined>(
+  undefined
+);
+
+export const AskClarificationWritesContext = createContext<OutstandingAnswerWrites | undefined>(
+  undefined
+);
+
+export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);
+
+export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
+  options: OutstandingAnswerWriteOptions<TData, TVariables>
+): OutstandingAnswerWrite<TVariables> {
+  return useKeyedWrite({
+    ...outstandingAnswerWrite(useQueryClient(), () => options),
+    drawnFor: options.drawnFor,
+    onKeptError: options.onKeptError,
+    onKeptSuccess: options.onKeptSuccess,
+  });
+}
+
+export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
+  inbox: OutstandingAnswerWrites | undefined,
+  askId: string,
+  options: OutstandingAnswerWriteOptions<TData, TVariables>
+): OutstandingAnswerWrite<TVariables> | undefined {
+  const erased = options as unknown as OutstandingAnswerWriteOptions<unknown, AskPress>;
+  const surface = useRef(erased);
+  useLayoutEffect(() => {
+    surface.current = erased;
+  });
+  const draw = inbox?.draw;
+  useLayoutEffect(() => draw?.(askId, surface), [askId, draw]);
+  const subject = useInboxSubject<TData>(
+    inbox ?? NO_INBOX,
+    askId,
+    {
+      drawnFor: inbox === undefined ? undefined : options.drawnFor,
+      onKeptError: options.onKeptError,
+      onKeptSuccess: options.onKeptSuccess,
+    },
+    inbox?.pressedBy(askId, surface) ?? false
+  );
+  if (inbox === undefined) return undefined;
+  const { scope, variables, ...shown } = inbox.of(askId);
+  return {
+    ...shown,
+    ...subject,
+    mutate: (variables) => inbox.press(variables, surface),
+    reset: () => inbox.forget(askId),
+    retry: () => inbox.retry(askId, surface),
+    variables: scope === options.scope ? (variables as TVariables | undefined) : undefined,
+  };
+}
+
+export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>(
+  context: Context<OutstandingAnswerWrites | undefined>,
+  askId: string,
+  options: OutstandingAnswerWriteOptions<TData, TVariables>
+): OutstandingAnswerWrite<TVariables> {
+  const inbox = useContext(context);
+  const own = useOwnAnswerWrite(
+    inbox === undefined ? options : { ...options, drawnFor: undefined }
+  );
+  return useInboxAnswerWrite(inbox, askId, options) ?? own;
 }

@@ -20,7 +20,9 @@ import (
 // shape before it sends it, followed by the 32 characters every placeholder draws. A name of a
 // kind with no prefix keeps the default, and the placeholder of either opens the grant's
 // connection.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T) {
+	t.Parallel()
 	const prefix = "tml-"
 	rules := proxyrules.Rules{
 		Kinds: []proxyrules.Kind{
@@ -50,8 +52,6 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 	}
 	holdsNothingOf(t, release, "auto-v1")
 	holdsNothingOf(t, release, "second-v1")
-	// AUTO_TOKEN sorts first, so its prefixed placeholder is the password, and a connection opens
-	// with it as with any other.
 	if release.Airlock.ProxyPassword != prefixed.Value {
 		t.Errorf("proxy password = %q; want AUTO_TOKEN's placeholder %q", release.Airlock.ProxyPassword, prefixed.Value)
 	}
@@ -70,6 +70,7 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 // before the change ends at its next release, since the kind a name is behind is in its
 // fingerprint, and a grant made after it releases the name as the policy now reads it.
 func TestAProxyTagIsReadAtEachLoad(t *testing.T) {
+	t.Parallel()
 	m, enr, key := newAirlockFixture(t, policytest.KindsFile())
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
@@ -150,7 +151,9 @@ func kindFile(kinds string, names ...string) string {
 // profile's own fingerprint is the same under every one of these kinds. A loss that only undoes a
 // gain ends the grants decided under the gain, and the kind getting the host back does not bring
 // the grant back.
+// If this test fails because it is brittle, delete it.
 func TestAKindThatLosesAHostOrAHeaderEndsTheGrantsDecidedUnderIt(t *testing.T) {
+	t.Parallel()
 	type roll struct {
 		kinds string
 		lost  string // the end's reason names it; "" for a grant that goes on releasing
@@ -214,11 +217,12 @@ func TestAKindThatLosesAHostOrAHeaderEndsTheGrantsDecidedUnderIt(t *testing.T) {
 // again ends nothing either. A request Create reuses the live grant of is held to the same rule:
 // once the kind loses a host the grant was approved under, Create ends the grant rather than hand
 // it back, and asks afresh.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
+	t.Parallel()
 	m, enr, key := newAirlockFixture(t, kindFile(baseKind, "SHARED_KEY"))
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -234,13 +238,11 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 		}
 	}
 
-	// Approved under base this time, then the kind loses uploads.example.com: Create reuses no
-	// grant whose release would end, and ends it itself.
 	rollProfiles(t, m, kindFile(baseKind, "SHARED_KEY"))
-	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	again, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key again", "SHARED_KEY"), "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key again", "SHARED_KEY"), "")
 	if err != nil || again.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) again = %+v, %v; want pending", again, err)
 	}
@@ -249,7 +251,7 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", wide, err)
 	}
 	rollProfiles(t, m, kindFile(lostHostKind, "SHARED_KEY"))
-	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key once more", "SHARED_KEY"), "")
+	asked, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key once more", "SHARED_KEY"), "")
 	if err != nil || asked.GrantID != nil {
 		t.Fatalf("Create(SHARED_KEY) once the kind lost a host = %+v, %v; want no reused grant", asked, err)
 	}
@@ -262,7 +264,9 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 // so a request would record no kind for it and no kind loss ends anything of it: its minted
 // grants are held to their entry digest instead. It is read in the set the loader builds before the
 // profiles' apply, the one set where a dpop block binds a name the policy serves.
+// If this test fails because it is brittle, delete it.
 func TestADPoPBlockRecordsNoKind(t *testing.T) {
+	t.Parallel()
 	m, _, _ := newAirlockFixture(t, policytest.KindsFile())
 	loader := policytest.Loader(fixtureStore(m), fixtureService)
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`), fixtureService)

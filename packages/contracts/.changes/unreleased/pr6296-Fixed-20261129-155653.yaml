@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The OpenAPI documents say that a check's text and a requirement's text, in the checks, results
+    and coverage reads, keep each `dispatch://` address as written, and still leave out every word
+    that holds a URL with a scheme outside such an address.
+time: 2026-11-29T15:56:53Z
+custom:
+    Issue: pr6296

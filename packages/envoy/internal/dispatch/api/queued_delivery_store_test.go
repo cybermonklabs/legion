@@ -6,19 +6,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// queuedModes are the delivery modes the stopped session of these tests takes.
 var queuedModes = []string{"aside", "btw", "steer"}
 
-// heldSession is a second stopped session, whose sends the listener holds unanswered, so the
-// attempt carrying one stays pending while the test reads the store.
 const heldSession = "ses_held0a1b2c3d4"
 
 // A mention of a session the listener holds stopped settles `queued`, and a queued attempt is a
@@ -48,16 +46,13 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	const token = "a-token-proving-alices-stopped-session"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	issue := rig.seedRoutedIssue(t)
+	stopRelay := relayUntilStopped(t, rig.deps)
 
 	held := decodeMentionedComment(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body":     "For a session whose send is still on its way.",
 		"mentions": []map[string]any{{"target": "session:" + heldSession}},
 	}, "bob"))
-	select {
-	case <-hold.arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the mention of %s never reached the listener, so no attempt stood pending", heldSession)
-	}
+	testwait.Receive(t, "the mention of "+heldSession+" to reach the listener, so that its attempt stands pending", hold.arrived)
 	requireAPendingAttemptEarnsNothing(t, rig.database, held.ID, heldSession)
 	hold.free()
 	settledCommentDeliveries(t, rig.database, held.ID)
@@ -71,15 +66,12 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 		attempts[0].SessionID == nil || *attempts[0].SessionID != brokerTestSession {
 		t.Fatalf("the mention's settled attempts = %#v, want one queued attempt pinned to %s", attempts, brokerTestSession)
 	}
-	if _, held, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindSession, brokerTestSession); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), rig.database.Pool, graphstore.KindSession, brokerTestSession); err != nil || !held {
 		t.Errorf("the store holds the queued attempt's session as a node: %t (err %v), want it from the settle on", held, err)
 	}
-	// The proved session's comment ties it to its person (the alias_of tuple graphstore.AuthorFacts
-	// states), which carries a delivery to the session onto that person's page. It is written after
-	// the node check because it writes the same node (graphstore.QueueAuthored). That check does
-	// not stop the test, so the page below is read whatever the check found.
 	rig.created(t, "the proved session's comment", rig.serve(caller.presenting(t, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", token, map[string]any{"body": "Written by the session the broker proved."})))
+	stopRelay()
 	rig.publish(t, issue)
 
 	page := rig.page(t, brokerTestPerson, brokerTestPerson)
@@ -92,10 +84,6 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	requireStoreCensusZero(t, rig.database, "after a mention queued for a stopped session")
 }
 
-// requireAPendingAttemptEarnsNothing reads the one attempt of comment while its send is held: it
-// stands pending and pinned to session, and the store holds no node of that session, no tuple
-// naming it and no comment.delivery receipt of the comment, which is what the outbox states a
-// delivered_to tuple from.
 func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, comment, session string) {
 	t.Helper()
 	ctx := context.Background()
@@ -105,7 +93,7 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 		attempts[0].SessionID == nil || *attempts[0].SessionID != session {
 		t.Fatalf("the held mention's attempts = %#v, want one pending attempt pinned to %s", attempts, session)
 	}
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || found {
 		t.Errorf("the store holds the pending attempt's session %s as a node: %t (err %v), want none", session, found, err)
 	}
 	var naming, receipts int
@@ -168,12 +156,9 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	requireStoreCensusZero(t, database, "after the queued message was answered")
 }
 
-// requireStoreCensusZero takes the store census over database as `envoy-dispatch census --store`
-// takes it and fails unless it read no difference in either direction over any kind. It reports
-// every kind it read, so a failure says which side of which kind drifted.
 func requireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)
 	}

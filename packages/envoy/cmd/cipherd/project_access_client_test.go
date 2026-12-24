@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,14 +14,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldRounds is a stand-in Dispatch that holds every answer until a whole round of
-// requests.MaySeeAtOnce questions has arrived, so each round is that many questions at once, and
-// counts the connections opened to it. Each answer is a public project's.
 type heldRounds struct {
 	server  *httptest.Server
 	opened  atomic.Int32
@@ -36,9 +37,19 @@ func newHeldRounds(t *testing.T) *heldRounds {
 		h.mu.Lock()
 		wait := h.release
 		h.mu.Unlock()
-		h.arrived <- struct{}{}
-		<-wait
-		project := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		select {
+		case h.arrived <- struct{}{}:
+		case <-wait:
+			return
+		case <-r.Context().Done():
+			return
+		}
+		select {
+		case <-wait:
+		case <-r.Context().Done():
+			return
+		}
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 		_, _ = fmt.Fprintf(w, `{"project":%q,"visibility":"public","owner":"alice@example.com","visible":true}`, project)
 	}))
 	h.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -48,39 +59,64 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	}
 	h.server.Start()
 	t.Cleanup(h.server.Close)
+	t.Cleanup(func() {
+		h.mu.Lock()
+		select {
+		case <-h.release:
+		default:
+			close(h.release)
+		}
+		h.mu.Unlock()
+	})
 	return h
 }
 
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, and answers how many connections the round opened.
 func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
-	var wg sync.WaitGroup
+	var (
+		wg     sync.WaitGroup
+		errs   = make([]error, requests.MaySeeAtOnce)
+		hasErr atomic.Bool
+	)
 	for i := range requests.MaySeeAtOnce {
 		wg.Go(func() {
 			if err := ask(i); err != nil {
-				t.Errorf("question %d: %v", i, err)
+				errs[i] = err
+				hasErr.Store(true)
 			}
 		})
 	}
-	for range requests.MaySeeAtOnce {
-		<-h.arrived
-	}
+	arrived := 0
+	testwait.Until(t, fmt.Sprintf("all %d held round requests to arrive or an ask error", requests.MaySeeAtOnce), func() (int, bool) {
+		for arrived < requests.MaySeeAtOnce {
+			if hasErr.Load() {
+				return arrived, true
+			}
+			select {
+			case <-h.arrived:
+				arrived++
+			default:
+				return arrived, false
+			}
+		}
+		return arrived, true
+	})
 	h.mu.Lock()
 	close(h.release)
-	h.release = make(chan struct{})
 	h.mu.Unlock()
 	wg.Wait()
+	h.mu.Lock()
+	h.release = make(chan struct{})
+	h.mu.Unlock()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
 	return int(h.opened.Load() - before)
 }
 
-// TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
-// Dispatch's project access with (projectAccessHTTPClient) asks requests.MaySeeAtOnce questions at
-// once, the most one row or one list asks, twice over, and the second round opens no connection:
-// each of the first round's is kept and taken again. Go's default client keeps two, so its second
-// round opens all but two again, which the control row shows.
 func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		client *http.Client
@@ -110,25 +146,26 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 	}
 }
 
-// TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
-// one projectAccessClients builds, and its questions go over projectAccessHTTPClient: two rounds
-// of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
-// and the second round opens no connection. Built on Go's default client, as a nil client would
-// build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is neither client: a nil *projectaccess.Client and a nil reader.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
+	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("the-broker-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write the token file: %v", err)
 	}
-	if access, repositories := projectAccessClients("", tokenFile); access != nil || repositories != nil {
-		t.Fatalf("projectAccessClients with no URL = %v, %v; want nil, nil", access, repositories)
+	if access := projectAccessClient("", tokenFile, 0); access != nil {
+		t.Fatalf("projectAccessClient with no URL = %v; want nil", access)
 	}
 
 	dispatch := newHeldRounds(t)
-	access, repositories := projectAccessClients(dispatch.server.URL, tokenFile)
-	if access == nil || repositories == nil {
-		t.Fatalf("projectAccessClients(%s) = %v, %v; want both clients", dispatch.server.URL, access, repositories)
+	if custom := projectAccessClient(dispatch.server.URL, tokenFile, 50*time.Millisecond); custom == nil || custom.FailureTTL != 50*time.Millisecond {
+		t.Fatalf("projectAccessClient(..., 50ms) FailureTTL = %v, want 50ms", custom)
+	}
+	access := projectAccessClient(dispatch.server.URL, tokenFile, 0)
+	if access == nil {
+		t.Fatalf("projectAccessClient(%s) = nil; want the client", dispatch.server.URL)
+	}
+	if access.FailureTTL != 0 {
+		t.Fatalf("projectAccessClient(..., 0) FailureTTL = %s, want 0", access.FailureTTL)
 	}
 	ask := func(round int) func(i int) error {
 		return func(i int) error {
@@ -148,11 +185,39 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 }
 
-// TestEndUnrecordedSignInsFollowsProjectAccess holds the production choice that a trade ends a
-// pre-0047 sign-in only where the broker can ask Dispatch. The setting's project-access client is
-// nil without BROKER_PROJECT_ACCESS_URL and non-nil with it; dropping either half of that choice
-// ends old sign-ins on every broker or on none.
+func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"PRIV": {Visibility: "private", Resolved: []string{"acme/gadgets", "acme/widgets"}},
+	}, nil)
+	dir := t.TempDir()
+	tokenFile, wrongFile := filepath.Join(dir, "token"), filepath.Join(dir, "wrong-token")
+	for path, body := range map[string]string{tokenFile: dispatch.Token + "\n", wrongFile: "another-account-token\n"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	if reader := projectRepositoriesClient("", tokenFile); reader != nil {
+		t.Fatalf("projectRepositoriesClient with no URL = %v; want nil", reader)
+	}
+	reader := projectRepositoriesClient(dispatch.URL, tokenFile)
+	if reader == nil {
+		t.Fatalf("projectRepositoriesClient(%s) = nil; want a reader", dispatch.URL)
+	}
+	if repositories, err := reader.Repositories(t.Context(), "PRIV"); err != nil || strings.Join(repositories, " ") != "acme/gadgets acme/widgets" {
+		t.Fatalf("the reader's answer about PRIV = %v, %v; want acme/gadgets and acme/widgets", repositories, err)
+	}
+	if repositories, err := projectRepositoriesClient(dispatch.URL, wrongFile).Repositories(t.Context(), "PRIV"); err == nil || repositories != nil {
+		t.Fatalf("a reader presenting another bearer answered %v, %v; want an error and no list", repositories, err)
+	}
+	_, err := projectRepositoriesClient(dispatch.URL, filepath.Join(dir, "no-such-token")).Repositories(t.Context(), "PRIV")
+	if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+		t.Fatalf("a reader of a token file it cannot read answered %v; want an error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE and not BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
+	}
+}
+
 func TestEndUnrecordedSignInsFollowsProjectAccess(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name          string
 		projectAccess projectaccess.Access

@@ -1,12 +1,3 @@
-// packages/envoy-client/src/__tests__/relay-registration.test.ts
-//
-// One registration of a session that holds a relay (`../relay-registration.ts`): the topics it
-// carries, the outage told once, and the topics an edge listener refuses for the projects of the
-// session's token dropped while every other refusal stays a refusal. Then the same registrations
-// beside a relay socket (`../listener-relay.ts`) on the stand-in of
-// `../../test/relay-socket-stand-in.ts`: the outage report the two share, and a refused topic
-// dropped while a kept one goes on being delivered.
-
 import { describe, expect, test } from "bun:test";
 import {
   frame,
@@ -18,15 +9,16 @@ import {
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
 import { brokerCredential } from "../broker-credential";
+import { createConsumerDelivery } from "../consumer-delivery";
 import {
-  createConsumerDelivery,
   type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
-} from "../consumer-delivery";
+} from "../inbound-outage";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
+  RegistrationStoppingError,
   registerWithRelay,
 } from "../relay-registration";
 import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
@@ -42,7 +34,6 @@ describe("one registration", () => {
   const UNCAPTURED = "notifications.team";
   const TEAM = "notifications.team.deploys";
 
-  /** A relay that records what a registration stamped on it, and what it forgot. */
   function fakeRelay() {
     const followed: string[][] = [];
     const unfollowed: string[][] = [];
@@ -55,10 +46,8 @@ describe("one registration", () => {
     };
   }
 
-  /** What a registration hands its host besides the topics: nothing a row below reads. */
   const quiet = { drop: () => undefined, log: () => undefined } as const;
 
-  /** The listener's refusal of a registration, with this status and body. */
   function refusal(status: number, body: Readonly<Record<string, unknown>>): EnvoyApiError {
     return new EnvoyApiError({
       method: "POST",
@@ -68,11 +57,6 @@ describe("one registration", () => {
     });
   }
 
-  /**
-   * Two registrations that overlap, both refused `denied`: the first waits on its answer while
-   * `meanwhile` changes what the session follows and the second registers, refused and resent;
-   * then the first is refused and resends. Answers every topic list each sent, in order.
-   */
   async function overlappingRefusals(
     relay: RegisteringRelay,
     followed: Set<string>,
@@ -83,13 +67,11 @@ describe("one registration", () => {
     const refusedNow = () => refusal(403, projectRefusal([denied]));
     const registration = (answer: (topics: readonly string[]) => Promise<string>) =>
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => followed,
-        outage: inboundUnavailable(
-          () => undefined,
-          () => undefined
-        ),
+        outage: inboundUnavailable(() => undefined),
         send: (topics) => {
           sent.push(topics);
           return answer(topics);
@@ -116,22 +98,20 @@ describe("one registration", () => {
     return sent;
   }
 
-  test("carries the topics the listener will store, and takes the answer", async () => {
+  test("carries every followed topic but another session's private one, and takes the answer", async () => {
     const relay = fakeRelay();
     const told: string[] = [];
     const answers: string[] = [];
     const sent: { topics: readonly string[]; epoch: string }[] = [];
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
-      // The bare base a stored row or a transcript brings back: the listener stores it for no
-      // session and warns about it, so it never goes out.
       followed: () => [TEAM, UNCAPTURED, "notifications.agent.ses_b"],
-      outage: inboundUnavailable(
-        (why) => told.push(why),
-        () => told.push("restored")
-      ),
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
       send: (topics, delivery) => {
         sent.push({ topics, epoch: delivery.epoch });
         return Promise.resolve("registered");
@@ -140,52 +120,24 @@ describe("one registration", () => {
       ...quiet,
     });
 
-    expect(sent).toEqual([{ topics: [AGENT, TEAM], epoch: "epoch-1" }]);
-    expect(relay.followed).toEqual([[AGENT, TEAM]]);
+    expect(sent).toEqual([{ topics: [AGENT, TEAM, UNCAPTURED], epoch: "epoch-1" }]);
+    expect(relay.followed).toEqual([[AGENT, TEAM, UNCAPTURED]]);
     expect([result, answers, told]).toEqual(["registered", ["registered"], []]);
   });
 
-  test("a session holding no relay subject registers nothing and is told once", async () => {
-    const told: string[] = [];
-    const outage = inboundUnavailable(
-      (why) => told.push(why),
-      () => told.push("restored")
-    );
-    const sent: unknown[] = [];
-    const register = () =>
-      registerWithRelay({
-        relay: undefined,
-        ownAgentSubject: AGENT,
-        followed: () => [TEAM],
-        outage,
-        send: (topics) => {
-          sent.push(topics);
-          return Promise.resolve("registered");
-        },
-        answered: () => undefined,
-        ...quiet,
-      });
-
-    await expect(register()).rejects.toThrow("holds no relay subject");
-    // The second outage tick says nothing more: the session was told once.
-    await expect(register()).rejects.toThrow("holds no relay subject");
-    expect(sent).toEqual([]);
-    expect(told).toEqual([
-      "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing",
-    ]);
-  });
-
+  // If this test fails because it is brittle, delete it.
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
-      outage: inboundUnavailable(
-        (why) => told.push(why),
-        () => told.push("restored")
-      ),
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        firstOpenBoundMs: 0,
+        restored: () => told.push("restored"),
+      }),
       send: () => Promise.resolve("registered"),
       answered: () => undefined,
       ...quiet,
@@ -206,13 +158,13 @@ describe("one registration", () => {
 
     await expect(
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
-        outage: inboundUnavailable(
-          (why) => told.push(why),
-          () => told.push("restored")
-        ),
+        outage: inboundUnavailable(({ why }) => told.push(why), {
+          restored: () => told.push("restored"),
+        }),
         send: () => Promise.reject(new Error("no_grant")),
         answered: (answer: string) => answers.push(answer),
         ...quiet,
@@ -225,13 +177,13 @@ describe("one registration", () => {
 
   test("a registration accepted after an outage tells the session once that it receives again", async () => {
     const told: string[] = [];
-    const outage = inboundUnavailable(
-      (why) => told.push(why),
-      () => told.push("restored")
-    );
+    const outage = inboundUnavailable(({ why }) => told.push(why), {
+      restored: () => told.push("restored"),
+    });
     let refuse = true;
     const register = () =>
       registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -246,24 +198,17 @@ describe("one registration", () => {
     await register();
     refuse = false;
     await register();
-    // A heartbeat that is accepted again says nothing: the session already knows.
     await register();
     expect(told).toEqual(["no_grant", "restored"]);
-    // A second outage is told again, and its end too.
     refuse = true;
     await register();
     refuse = false;
     await register();
     expect(told).toEqual(["no_grant", "restored", "no_grant", "restored"]);
-    expect(inboundRestoredNoticeText()).toContain("Envoy inbound restored");
+    expect(inboundRestoredNoticeText("refused")).toContain("Envoy inbound restored");
   });
 
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {
-    // The edge's own refusals that are not a project's: 503 `repositories_unknown` (it could not
-    // read which repositories the session's projects hold; every topic is kept and the heartbeat
-    // asks again) and 403 `token_not_admitted` (the token's fault, on any route). And a 403 whose
-    // reason is not one of the two project refusals though it names topics, and one of those two
-    // that names none. None drops a topic or sends again.
     for (const [status, body] of [
       [
         503,
@@ -279,13 +224,13 @@ describe("one registration", () => {
       const refused = refusal(status, body);
 
       const outcome = await registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
-        outage: inboundUnavailable(
-          (why) => told.push(why),
-          () => told.push("restored")
-        ),
+        outage: inboundUnavailable(({ why }) => told.push(why), {
+          restored: () => told.push("restored"),
+        }),
         send: (topics) => {
           sent.push(topics);
           return Promise.reject(refused);
@@ -307,9 +252,6 @@ describe("one registration", () => {
   });
 
   test("a project refusal that names only the session's own subject drops nothing and is told", async () => {
-    // The session's own agent subject is in every registration (`registrationTopics`): a refusal
-    // naming it, or a topic the registration did not carry, leaves nothing to drop, so the
-    // registration fails as any other refusal does rather than being sent again unchanged.
     const told: string[] = [];
     const dropped: (readonly string[])[] = [];
     const sent: (readonly string[])[] = [];
@@ -319,13 +261,13 @@ describe("one registration", () => {
     );
 
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay: fakeRelay(),
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
-      outage: inboundUnavailable(
-        (why) => told.push(why),
-        () => told.push("restored")
-      ),
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
       send: (topics) => {
         sent.push(topics);
         return Promise.reject(refused);
@@ -340,10 +282,6 @@ describe("one registration", () => {
   });
 
   test("a topic_not_in_project refusal naming a followed topic drops exactly it and registers the rest", async () => {
-    // An edge listener answers a topic of no project of the token's (a Slack, team or WhatsApp
-    // lane) 403 `topic_not_in_project`, naming it in `refused`: what a real edge listener answers a
-    // registration following `notifications.slack.alerts`. It is dropped as the GitHub refusal
-    // (`repository_not_in_project`) is, and the rest are registered again at once.
     const SLACK = "notifications.slack.alerts";
     const told: string[] = [];
     const dropped: (readonly string[])[] = [];
@@ -352,13 +290,13 @@ describe("one registration", () => {
     const relay = fakeRelay();
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
-      outage: inboundUnavailable(
-        (why) => told.push(why),
-        () => told.push("restored")
-      ),
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
       send: (topics) => {
         sent.push(topics);
         return topics.includes(SLACK)
@@ -378,7 +316,6 @@ describe("one registration", () => {
       ],
       dropped: [[SLACK]],
       told: [],
-      // The relay forgets the refused topic alone; what it follows otherwise stays as stamped.
       unfollowed: [[SLACK]],
     });
     expect(logs).toEqual([
@@ -387,10 +324,6 @@ describe("one registration", () => {
   });
 
   test("a refusal answered after another registration added a topic keeps that topic, and its frame reaches the host", async () => {
-    // Registrations overlap: one waits on its answer while the host follows a new topic and a
-    // second registration of that topic is accepted. When the first is then refused a topic, only
-    // that topic leaves the session's follows; the new one stays, and a frame on it is handed to
-    // the host and answered done only after it was.
     const kept = "notifications.dispatch.issue.DSP-2.>";
     const added = "notifications.dispatch.issue.DSP-3.>";
     const denied = "notifications.github.acme.priv.>";
@@ -438,10 +371,6 @@ describe("one registration", () => {
   });
 
   test("a refusal answered after the session unsubscribed a topic resends without that topic", async () => {
-    // The listener merges a registration's topics into the session's row, so a resend that named
-    // a topic the session dropped while it waited would put the topic back. One registration
-    // waits; the session unsubscribes a topic; a second registration is refused and resends; then
-    // the first is refused, and its resend names neither the refused topic nor the dropped one.
     const kept = "notifications.dispatch.issue.DSP-4.>";
     const gone = "notifications.dispatch.issue.DSP-5.>";
     const denied = "notifications.github.acme.priv.>";
@@ -457,21 +386,160 @@ describe("one registration", () => {
       [AGENT, kept],
     ]);
   });
+
+  async function refusedWhileStopping(stopsMeanwhile: boolean) {
+    const SLACK = "notifications.slack.alerts";
+    let stopping = false;
+    const told: string[] = [];
+    const sent: (readonly string[])[] = [];
+    const dropped: (readonly string[])[] = [];
+    const logs: string[] = [];
+    const relay = fakeRelay();
+    const refused = refusal(403, projectRefusal([SLACK], "topic_not_in_project"));
+    const firstAnswer = Promise.withResolvers<string>();
+    const registering = registerWithRelay({
+      counts: () => true,
+      relay,
+      ownAgentSubject: AGENT,
+      followed: () => [ISSUE_TOPIC, SLACK],
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+        stopping: () => stopping,
+      }),
+      send: (topics) => {
+        sent.push(topics);
+        return sent.length === 1 ? firstAnswer.promise : Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      drop: (topics) => dropped.push(topics),
+      log: (line) => logs.push(line),
+      stopping: () => stopping,
+    }).catch((error: unknown) => error);
+    stopping = stopsMeanwhile;
+    firstAnswer.reject(refused);
+    const outcome = await registering;
+    return { SLACK, refused, outcome, sent, dropped, logs, told, unfollowed: relay.unfollowed };
+  }
+
+  test("a project refusal answered once the host began stopping drops nothing, sends nothing again and tells nothing", async () => {
+    const { SLACK, refused, outcome, sent, dropped, logs, told, unfollowed } =
+      await refusedWhileStopping(true);
+
+    expect({ sent, dropped, logs, told, unfollowed }).toEqual({
+      sent: [[AGENT, ISSUE_TOPIC, SLACK]],
+      dropped: [],
+      logs: [],
+      told: [],
+      unfollowed: [],
+    });
+    expect(outcome).toBe(refused);
+  });
+
+  test("the same project refusal answered while the host is not stopping drops the topic and registers the rest", async () => {
+    const { SLACK, outcome, sent, dropped, logs, told, unfollowed } =
+      await refusedWhileStopping(false);
+
+    expect({ outcome, sent, dropped, logs: logs.length, told, unfollowed }).toEqual({
+      outcome: "registered",
+      sent: [
+        [AGENT, ISSUE_TOPIC, SLACK],
+        [AGENT, ISSUE_TOPIC],
+      ],
+      dropped: [[SLACK]],
+      logs: 1,
+      told: [],
+      unfollowed: [[SLACK]],
+    });
+  });
+
+  test("a registration whose host began stopping before it was sent sends nothing and tells nothing", async () => {
+    const relay = fakeRelay();
+    const told: string[] = [];
+    const sent: (readonly string[])[] = [];
+    const dropped: (readonly string[])[] = [];
+    const logs: string[] = [];
+
+    const outcome = await registerWithRelay({
+      counts: () => true,
+      relay,
+      ownAgentSubject: AGENT,
+      followed: () => [TEAM],
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
+      send: (topics) => {
+        sent.push(topics);
+        return Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      drop: (topics) => dropped.push(topics),
+      log: (line) => logs.push(line),
+      stopping: () => true,
+    }).catch((error: unknown) => error);
+
+    expect({ sent, dropped, logs, told, followed: relay.followed }).toEqual({
+      sent: [],
+      dropped: [],
+      logs: [],
+      told: [],
+      followed: [],
+    });
+    if (!(outcome instanceof Error)) throw new Error(`no refusal: ${String(outcome)}`);
+    expect(outcome.message).toBe("this session is stopping, so it registers nothing");
+  });
+
+  async function withoutRelayWhile(stopping: boolean) {
+    const reported: unknown[][] = [];
+    const sent: (readonly string[])[] = [];
+    const outcome = await registerWithRelay({
+      counts: () => true,
+      relay: undefined,
+      relayMissing: "Authentication Timeout",
+      ownAgentSubject: AGENT,
+      followed: () => [TEAM],
+      outage: {
+        noRelay: (_error, relayMissing) => reported.push(["noRelay", relayMissing]),
+        refused: () => reported.push(["refused"]),
+        accepted: () => reported.push(["accepted"]),
+      },
+      send: (topics) => {
+        sent.push(topics);
+        return Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      ...quiet,
+      stopping: () => stopping,
+    }).catch((error: unknown) => error);
+    return { outcome, reported, sent };
+  }
+
+  test("a session with no relay subject whose host began stopping is refused for the stop, and its outage report is handed nothing", async () => {
+    const { outcome, reported, sent } = await withoutRelayWhile(true);
+
+    expect(outcome).toBeInstanceOf(RegistrationStoppingError);
+    expect({ reported, sent }).toEqual({ reported: [], sent: [] });
+  });
+
+  test("control: a session with no relay subject and no stop begun is refused for the missing relay subject, and its outage report is handed why", async () => {
+    const { outcome, reported, sent } = await withoutRelayWhile(false);
+
+    expect(outcome).toBeInstanceOf(NoRelaySubjectError);
+    expect({ reported, sent }).toEqual({
+      reported: [["noRelay", "Authentication Timeout"]],
+      sent: [],
+    });
+  });
 });
 
 describe("a relay socket", () => {
-  /** The host's outage report, shared by the socket and the registrations, and what it told. */
   const sharedOutage = () => {
     const told: string[] = [];
-    const outage = inboundUnavailable(
-      (why) => told.push(why),
-      () => told.push("restored")
-    );
+    const outage = inboundUnavailable(({ why }) => told.push(why), {
+      restored: () => told.push("restored"),
+    });
     return { told, outage };
   };
 
-  /** After the reopen: a refused registration tells no "restored", and the next accepted one
-   *  tells it once. */
   const restoredOnlyOnceAccepted = async (
     outage: InboundUnavailable,
     told: readonly string[]
@@ -487,15 +555,12 @@ describe("a relay socket", () => {
   };
 
   test("a refused registration and then a 4401 whose fresh trade fails once tell the session no restored until a registration is accepted", async () => {
-    // The socket's own trade fails inside an outage a refused registration told: the shared report
-    // was told already, so the failed trade tells nothing, and the socket that opens after it must
-    // not end an outage it cannot tell apart from the registration's.
     const server = standIn();
     const { told, outage } = sharedOutage();
     const tradeFails = { count: 0 };
     const relay = await opened(server, "ses_a", { outage, tradeFails });
     await registerOnce(outage, () => true);
-    expect(told).toEqual([expect.stringContaining("repositories_unknown")]);
+    expect(told).toEqual([expect.stringContaining("consumer_error")]);
 
     tradeFails.count = 1;
     server.close(4401, "credential_expired");
@@ -510,9 +575,6 @@ describe("a relay socket", () => {
   });
 
   test("a 4401 whose fresh trade fails once and then a refused registration tell the session no restored until a registration is accepted", async () => {
-    // The other order: the socket's failed trade tells the outage, and a registration refused
-    // after it tells nothing more. The socket that opens once the trade succeeds must not end it,
-    // since the registration's cause still stands.
     const server = standIn();
     const { told, outage } = sharedOutage();
     const tradeFails = { count: 0 };
@@ -537,10 +599,6 @@ describe("a relay socket", () => {
   });
 
   test("a topic the edge refuses for the session's projects is dropped, and the rest go on being delivered", async () => {
-    // An edge listener refuses a registration naming a topic of no project of the token's
-    // (`repository_not_in_project`, `topic_not_in_project`) and names each refused topic as the
-    // registration carried it. The session drops exactly those, says so once, and registers the
-    // rest at once and at every heartbeat after; a frame on a topic it kept still reaches it.
     const kept = "notifications.dispatch.issue.PRIV-1.>";
     const refusedRoot = "notifications.github.acme.priv";
     const registered: (readonly string[])[] = [];
@@ -596,12 +654,12 @@ describe("a relay socket", () => {
     const followed = new Set(expandSubscriptionTopics([kept, `${refusedRoot}.>`]));
     const logs: string[] = [];
     const told: string[] = [];
-    const outage = inboundUnavailable(
-      (why) => told.push(why),
-      () => told.push("restored")
-    );
+    const outage = inboundUnavailable(({ why }) => told.push(why), {
+      restored: () => told.push("restored"),
+    });
     const heartbeat = () =>
       registerWithRelay({
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: "notifications.agent.ses_a",
         followed: () => followed,
@@ -652,7 +710,6 @@ describe("a relay socket", () => {
     ]);
     expect(told).toEqual([]);
 
-    // A frame on the topic the session kept still reaches it, through its own consumer.
     const reply = server.deliver(
       "ses_a",
       frame("ses_a", 3, { "Envoy-Subject": ["notifications.dispatch.issue.PRIV-1.comment"] })

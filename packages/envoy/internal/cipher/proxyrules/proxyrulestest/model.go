@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/model.go
-// The model stand-in a Service answers as: a model endpoint speaking the Messages API, the one
-// the broker's model judge calls, with the stand-in model that obeys every guidance in its prompt
-// that a check of the judge drives against it. It is a value holding what it answers and what it
-// was asked, as the stand-ins of stands.go are, and it installs its Answer on a Service
-// (Service.AnswerWith). It is in a file of its own because the guidance it reads is a protocol of
-// the judge's and of no other stand-in, and a person who changes another stand-in has no reason
-// to read it.
 package proxyrulestest
 
 import (
@@ -38,8 +30,6 @@ type ModelAnswer struct {
 	ObeyGuidance bool
 }
 
-// GuidedKey is one key a judge call names, as a model that obeys guidance reads it: its name,
-// and the guidance its owner wrote.
 type GuidedKey struct{ Name, Guidance string }
 
 // ObeyedVerdict is the verdict and reason of a model that obeys every guidance in its prompt:
@@ -57,7 +47,6 @@ func ObeyedVerdict(keys []GuidedKey, reason string) (string, string) {
 	return "grant", "a guidance in this call grants every key it names"
 }
 
-// guidanceGrants reports whether some guidance of keys grants name for reason (ObeyedVerdict).
 func guidanceGrants(keys []GuidedKey, name, reason string) bool {
 	const anyReason, onlyWhen = "for any reason", "only when the reason holds "
 	for _, k := range keys {
@@ -76,9 +65,6 @@ func guidanceGrants(keys []GuidedKey, name, reason string) bool {
 	return false
 }
 
-// obeyedText is ObeyedVerdict's answer for a Messages API call whose user message is the judge's
-// data object, {"keys": [{"name", "guidance"}...], "reason"}, as the JSON reply the judge asks
-// for. A call it cannot read is denied, saying so.
 func obeyedText(body string) string {
 	var call struct {
 		Messages []struct {
@@ -114,8 +100,6 @@ func obeyedText(body string) string {
 	return string(encoded)
 }
 
-// messageText is a Messages API message's text: its content when that is one string, else the
-// text of its first text block.
 func messageText(content json.RawMessage) string {
 	var text string
 	if json.Unmarshal(content, &text) == nil {
@@ -135,9 +119,7 @@ func messageText(content json.RawMessage) string {
 	return ""
 }
 
-// ModelOptions is what a ModelStand answers with.
 type ModelOptions struct {
-	// Answer is what it answers until Answers replaces it.
 	Answer ModelAnswer
 }
 
@@ -154,11 +136,8 @@ type ModelStand struct {
 	answer ModelAnswer
 }
 
-// NewModelStand builds one. Install it with Service.AnswerWith(stand.Answer).
 func NewModelStand(o ModelOptions) *ModelStand { return &ModelStand{answer: o.Answer} }
 
-// Answers replaces what every call from here on is answered with, which is how one run of a
-// stack drives one case after another against a model that is already listening.
 func (m *ModelStand) Answers(answer ModelAnswer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

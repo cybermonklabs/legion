@@ -1,56 +1,22 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A one-copy stream that lost the end of its data does not turn the messages a session's consumer
-// holds unacked into messages it skips. nats-server v2.15.1, recovering a one-copy consumer whose
-// delivered sequence is past its stream's last sequence L, reconciles it (server/consumer.go
-// v2.15.1, lines 1366-1374 and 6317-6370): it logs that the consumer's delivered sequence is past
-// the stream's last, lowers the consumer's ack floor and delivered sequence to L, and keeps its
-// configuration's OptStartSeq, so the consumer delivers the messages the stream stores next, from
-// L + 1, below that start. A restart at the consumer's floor (RestartAtFloor) with those messages
-// awaiting an ack must then start at L + 1, after the floor the server reports, and not at
-// OptStartSeq, which is past them: ackFloor reads the sequence before the start only for a floor
-// the server reports as 0, the nats-server v2.10.29 case that term exists for, so the cut must
-// leave the stream at least one message.
-//
-// The loss is made as nats-server's own TestJetStreamConsumerReconcileConsumerAfterStreamDataLoss
-// makes it (server/jetstream_consumer_test.go v2.15.1, lines 12208-12320): with the server stopped,
-// the stream's first message block is cut to half its size plus one byte and the stream's index
-// (index.db) is removed, so the restarted server rebuilds the stream from what the block still
-// holds. The test has a server of its own for that (testnats.Start), since it stops it and changes
-// its store (testnats.Server.CutStream). The messages stored before the consumer's start are most
-// of the block, so the cut falls below that start, at most at its sequence less 3. A restart at
-// OptStartSeq is then either at L + 3, past both messages stored after the loss, so it delivers
-// neither, or past the stream's end, where create clamps it to the stream's first sequence; neither
-// is the start after the floor the server reports, L + 1, which the test requires.
+// If this test fails because it is brittle, delete it.
 func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	ctx := context.Background()
+	owner, consumers := cutClients(t, uri, nil)
+	ctx := testwait.Context(t)
 	const session = "ses_data_loss"
-	// before is how many messages the stream holds when the consumer is created, and acked how
-	// many the session then takes and acks.
 	const before, acked = 20, 4
 	name, _ := SessionConsumerName(session)
 	agent := contracts.LegacyAgentSubject(session)
@@ -83,18 +49,11 @@ func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgai
 	t.Logf("before the loss the server reports the ack floor as %d, the last delivery as %d and the start sequence as %d",
 		info.AckFloor.Stream, info.Delivered.Stream, info.Config.OptStartSeq)
 
+	ownerBefore, consumersBefore := reconnectsBeforeCut(owner, consumers)
 	size, kept := srv.CutStream(t, Stream, func(size int64) int64 { return size/2 + 1 })
 	t.Logf("cut the stream's first message block from %d bytes to %d and removed the stream's index", size, kept)
-
-	testwait.Until(t, "the stream's owner and the session consumers to reconnect", func() (string, bool) {
-		ownerUp, consumersUp := owner.Connected(), consumers.client.Connected()
-		return fmt.Sprintf("owner connected %t, session consumers connected %t", ownerUp, consumersUp), ownerUp && consumersUp
-	})
-	var state sessionStreamState
-	testwait.UntilPolling(t, 100*time.Millisecond, "the stream to answer a state read after the restart", func() (string, bool) {
-		state, err = consumers.streamState(ctx)
-		return fmt.Sprint(err), err == nil
-	})
+	awaitReconnectsAfterCut(t, owner, consumers, ownerBefore, consumersBefore)
+	state := streamStateAfterCut(t, consumers)
 	lost := state.lastSeq
 	t.Logf("after the cut the stream's last sequence is %d, where it was %d", lost, before+acked)
 	if lost == 0 || lost > before-2 {

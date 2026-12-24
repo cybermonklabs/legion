@@ -4,17 +4,15 @@ import { createElement } from "react";
 
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { DraftsNotKept } from "./DraftsNotKept";
-import { createDraftStore, DRAFT_KEPT_UNITS, STORE_KEPT_UNITS } from "./draft-store";
+import { createDraftStore, DRAFT_KEPT_UNITS, draftStore, STORE_KEPT_UNITS } from "./draft-store";
+import { REPLY_DRAFTS } from "./reply-drafts";
 
-/** Where the store named `answer` keeps the draft of `key` in the tab. */
 const entry = (key: string) => `dispatch.draft:answer:${key}`;
 
-/** The shell's word on drafts the tab does not keep, or nothing while it keeps every one. */
 function notKeptWords(): string {
   return screen.queryByTestId("drafts-not-kept")?.textContent ?? "(nothing said)";
 }
 
-/** A tab's storage that holds what it held and refuses every write, as a full one does. */
 function refusingStorage(): Storage {
   const { storage } = keptTab();
   return {
@@ -31,8 +29,6 @@ function refusingStorage(): Storage {
   };
 }
 
-// A reload loads every module again over the same tab, so a store made over the same storage is
-// the store of the next page load.
 test("a draft is kept in the tab, and the next page load takes it up once the same person signs in", () => {
   const { storage } = keptTab();
   const before = createDraftStore("answer", storage);
@@ -45,6 +41,27 @@ test("a draft is kept in the tab, and the next page load takes it up once the sa
     afterTheSignIn: "My answer",
     beforeTheSignIn: "",
   });
+});
+
+test("an owner can update a kept draft before sign-in without changing another owner's draft", () => {
+  const { storage } = keptTab();
+  const before = createDraftStore("answer", storage);
+  before.signedIn("alice");
+  before.set("ask-1", "My answer");
+  before.set("ask-2", "To discard");
+  const after = createDraftStore("answer", storage);
+  after.updateKept("bob", "ask-1", () => "Not Bob's answer");
+  expect(JSON.parse(storage.getItem(entry("ask-1")) ?? "null")).toEqual({
+    login: "alice",
+    text: "My answer",
+    version: 1,
+  });
+  after.updateKept("alice", "ask-1", (text) => `${text} updated`);
+  after.updateKept("alice", "ask-2", () => "");
+  expect(storage.getItem(entry("ask-2"))).toBeNull();
+  expect(after.read("ask-1")).toBe("");
+  after.signedIn("alice");
+  expect(after.read("ask-1")).toBe("My answer updated");
 });
 
 test("the next page load takes up none of another person's drafts, and drops them from the tab", () => {
@@ -81,9 +98,6 @@ test("another person's sign-in forgets every draft in the tab too, and a lapse k
   });
 });
 
-// No store reads back the entries of a store name the app no longer has, so the first store to
-// load drops them, whoever kept them. An entry of a store the app has is that store's own load to
-// judge, so this pass leaves it, another person's included.
 test("the first load drops every entry of a store the app no longer has, and none of one it has", () => {
   const { storage } = keptTab();
   const kept = (login: string, text: string) => JSON.stringify({ login, text, version: 1 });
@@ -96,12 +110,37 @@ test("the first load drops every entry of a store the app no longer has, and non
   }).toEqual({ known: kept("bob", "Bob's reply"), retired: null });
 });
 
-// A sign-out that lands ends the person's session at this browser, so the next person to sign in
-// here must find nothing they typed: the store forgets their drafts in the page and in the tab,
-// and takes none a field hands it before the next sign-in (the shell going, its fields with it),
-// so the person's own sign-in after it finds nothing either. A page that has not been told who is
-// signed in yet drops what the tab kept for them; a store whose drafts are another person's keeps
-// those, in the page and in the tab. A lapse is no sign-out, and keeps everything.
+test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
+  const { storage } = keptTab();
+  storage.setItem(
+    "dispatch.draft:reply:ask-1",
+    JSON.stringify({ login: "alice", text: "Ship it on Friday", version: 1 })
+  );
+  const replies = draftStore("reply", REPLY_DRAFTS, storage);
+  replies.signedIn("alice");
+  expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: true });
+});
+
+test("a reply the reply store keeps is its own words to a store of text, and keeps its settledness beside them", () => {
+  const { storage } = keptTab();
+  const replies = draftStore("reply", REPLY_DRAFTS, storage);
+  replies.signedIn("alice");
+  replies.set("ask-1", { text: "Ship it on Friday", writtenSettled: true });
+  const asText = createDraftStore("reply", storage);
+  asText.signedIn("alice");
+  const reloaded = draftStore("reply", REPLY_DRAFTS, storage);
+  reloaded.signedIn("alice");
+  expect({
+    entry: JSON.parse(storage.getItem("dispatch.draft:reply:ask-1") ?? "null"),
+    readAsText: asText.read("ask-1"),
+    reloaded: reloaded.read("ask-1"),
+  }).toEqual({
+    entry: { login: "alice", text: "Ship it on Friday", version: 1, writtenSettled: true },
+    readAsText: "Ship it on Friday",
+    reloaded: { text: "Ship it on Friday", writtenSettled: true },
+  });
+});
+
 test("a sign-out forgets the person's drafts in the page and in the tab, keeps another person's, and a lapse keeps them", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
@@ -156,9 +195,6 @@ test("with nobody signed in yet, a draft stays in the page and nothing is kept i
   });
 });
 
-// The bound of one draft: past it the draft stays in the page, the copy the tab kept of it
-// before goes, since a reload would bring back text the reader has since changed, and the shell
-// says so. Back within it, the draft is kept and the word goes.
 test("a draft past the bound of one draft stays in the page, is not kept, and the page says so", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
@@ -185,9 +221,6 @@ test("a draft past the bound of one draft stays in the page, is not kept, and th
   });
 });
 
-// The bound of one store: the draft that would take the store past it stays in the page and is
-// not kept, the drafts kept before it stay kept, and the shell says so; once a kept draft leaves
-// the tab, the one that waited is kept and the word goes.
 test("a draft that would take its store past its bound is not kept, the page says so, and it is kept once there is room", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);

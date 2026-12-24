@@ -1,5 +1,10 @@
+/** @stack real each asserts where a send, reply, retry or upload was addressed, and the server's
+ *  refusals */
 import {
   agentRow,
+  issueListOf,
+  issueOption,
+  issueSearchIn,
   openAgents,
   plannerMention,
   plannerSession,
@@ -8,30 +13,20 @@ import {
 } from "./agents";
 import { createAgentMessage, createMessage, listComments, patchIssue } from "./api";
 import { openFromSidebar } from "./editor";
-import { keyedWrite } from "./keyed-writes";
+import {
+  answerTo,
+  dropFirstAnswer,
+  firstWritePerKey,
+  type KeyedWrite,
+  keyedWrite,
+  runClockUntil,
+} from "./keyed-writes";
 import { holdPosts, MESSAGE_REFUSED, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The issue picker's keyboard-step rule (`markKeyStep` in `AgentMessageComposer.tsx`) holds only
-// because every engine dispatches a closed select's `change` inside the key's own task, where the
-// HTML spec queues it as a task of its own. These rows notice an engine that moves to the spec's
-// queued task: its first arrow or letter would commit at once. So the six rows below that step a
-// select from the keyboard, or step one and leave it without Enter, carry `@webkit @firefox`, the
-// tags those two projects select by (`playwright.config.ts`), and they drive keys through
-// `page.keyboard`, which every engine has. Each of the three ways of leaving a select is a row of
-// its own, since each engine takes focus out of a select its own way. One row more carries
-// `@webkit` alone, for a reason of its own the comment above it gives: the send held across two
-// in-app navigations, whose every measured failure was in WebKit. Every other row of this file
-// is untagged: what the picker and Reply do with a message on its way to the server, and what a
-// pick dispatched from a script does, are the same in every engine, and Chromium asserts them.
-
-/** What a row's composer says once Dispatch refuses its message. A server that is down is tried
- *  again under the send's key, so the rows that need a refusal refuse with Dispatch's verdict. */
 const messageRefused = `Couldn't send — ${MESSAGE_REFUSED.error}`;
 
-/** The send the rows below make, and the path of the one `POST` it produces. A comment and a
- *  direct message share this shape, so the row that calls this names the path it expects. */
 async function sendAndCapturePath(page: Page, field: Locator): Promise<string> {
   const sent = page.waitForRequest(
     (request) =>
@@ -42,11 +37,14 @@ async function sendAndCapturePath(page: Page, field: Locator): Promise<string> {
   return new URL((await sent).url()).pathname;
 }
 
+async function optionIdOf(row: Locator, key: string): Promise<string> {
+  const id = await issueOption(row, key).getAttribute("id");
+  if (id === null) throw new Error(`the Issue list's option for "${key}" has no id`);
+  return id;
+}
+
 test.describe("agents page", () => {
-  // The arrows choose and Enter commits, so a reader can pass the first option to reach the
-  // second - and the Enter that picks is the picker's, not a newline at the top of the message.
-  // @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
-  test("the arrows move the issue selection and Enter commits it @webkit @firefox", async ({
+  test("the arrows move the active issue and Enter picks it, and Escape after an arrow picks nothing @webkit @firefox", async ({
     browser,
   }) => {
     await seedAgents();
@@ -60,7 +58,7 @@ test.describe("agents page", () => {
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       await expect(picker).toBeFocused();
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("ArrowDown");
@@ -72,8 +70,6 @@ test.describe("agents page", () => {
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(`${plannerMention} `);
 
-      // Escape after an arrow takes nothing: the selection was never committed. (The field is
-      // emptied first, since Escape over a written composer is its own discard prompt.)
       await field.fill("");
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();
@@ -89,17 +85,12 @@ test.describe("agents page", () => {
     }
   });
 
-  // A step is not a pick until Enter, so a reader who steps and then leaves the select any other
-  // way has picked nothing: the open select goes back to the issue the message is addressed to,
-  // and the toggle, the select and the send all name that one issue.
-  for (const [way, leave] of [
-    ["Tab", (page: Page) => page.keyboard.press("Tab")],
-    ["Shift+Tab", (page: Page) => page.keyboard.press("Shift+Tab")],
-    ["a click into the message", (_page: Page, field: Locator) => field.click()],
+  for (const [way, tags, leave] of [
+    ["Tab", " @webkit @firefox", (page: Page) => page.keyboard.press("Tab")],
+    ["Shift+Tab", " @webkit @firefox", (page: Page) => page.keyboard.press("Shift+Tab")],
+    ["a click into the message", "", (_page: Page, field: Locator) => field.click()],
   ] as const) {
-    // @webkit @firefox: a closed select's `change` dispatched inside the key's own task, left
-    // without Enter the way this engine takes focus out of a select.
-    test(`a step left by ${way} is dropped, so the select, the toggle and the send name one issue @webkit @firefox`, async ({
+    test(`an arrow left by ${way} picks nothing, so the toggle and the send name one issue${tags}`, async ({
       browser,
     }) => {
       const issueKey = await seedAgents();
@@ -109,7 +100,7 @@ test.describe("agents page", () => {
         await openAgents(page);
         const row = shownAgentRows(page).nth(0);
         const toggle = row.getByRole("button", { name: "Choose issue" });
-        const picker = row.getByRole("combobox", { name: "Issue" });
+        const picker = issueSearchIn(row);
         const field = row.getByRole("textbox", { name: "Comment" });
 
         await page.keyboard.press("j");
@@ -124,11 +115,13 @@ test.describe("agents page", () => {
 
         await page.keyboard.press("i");
         await expect(picker).toBeFocused();
+        const picked = await optionIdOf(row, issueKey);
+        await expect(picker).toHaveAttribute("aria-activedescendant", picked);
         await page.keyboard.press("ArrowDown");
-        await expect(picker).not.toHaveValue(issueKey);
+        await expect(picker).not.toHaveAttribute("aria-activedescendant", picked);
         await leave(page, field);
-        await expect(picker).not.toBeFocused();
-        await expect(picker).toHaveValue(issueKey);
+        await expect(picker).toHaveCount(0);
+        await expect(toggle).toHaveAttribute("aria-expanded", "false");
         await expect(toggle).toContainText(issueKey);
 
         expect(await sendAndCapturePath(page, field)).toBe(`/api/v1/issues/${issueKey}/comments`);
@@ -138,9 +131,7 @@ test.describe("agents page", () => {
     });
   }
 
-  // From `No issue` the message is a direct one, so a step left by Tab must not show an issue.
-  // @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
-  test("a step from No issue left by Tab is dropped, and the message goes to the agent directly @webkit @firefox", async ({
+  test("an arrow from No issue left by Tab picks nothing, and the message goes to the agent directly @webkit @firefox", async ({
     browser,
   }) => {
     await seedAgents();
@@ -150,17 +141,19 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
       await expect(picker).toBeFocused();
       await page.keyboard.press("ArrowDown");
-      await expect(picker).not.toHaveValue("");
+      await expect(picker).toHaveAttribute(
+        "aria-activedescendant",
+        await optionIdOf(row, "CORE-1")
+      );
       await page.keyboard.press("Tab");
-      await expect(picker).not.toBeFocused();
-      await expect(picker).toHaveValue("");
+      await expect(picker).toHaveCount(0);
       await expect(toggle).toContainText("No issue");
 
       expect(await sendAndCapturePath(page, field)).toBe(
@@ -171,9 +164,7 @@ test.describe("agents page", () => {
     }
   });
 
-  // Type-ahead is a step as the arrows are: the letter moves the selection and Enter commits it.
-  // @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
-  test("type-ahead from the keyboard moves the issue selection and Enter commits it @webkit @firefox", async ({
+  test("a word typed into the list leaves the issues it matches, and Enter picks the one left @webkit @firefox", async ({
     browser,
   }) => {
     await seedAgents();
@@ -183,19 +174,20 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
       await expect(picker).toBeFocused();
-      await page.keyboard.press("c");
-      await expect(picker).toHaveValue("CORE-1");
+      await page.keyboard.type("rollout");
+      await expect(issueListOf(row).getByRole("option")).toHaveCount(1);
+      await expect(issueOption(row, "CORE-2")).toBeVisible();
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(picker).toBeFocused();
 
       await page.keyboard.press("Enter");
-      await expect(toggle).toContainText("CORE-1");
+      await expect(toggle).toContainText("CORE-2");
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(`${plannerMention} `);
     } finally {
@@ -203,11 +195,7 @@ test.describe("agents page", () => {
     }
   });
 
-  // A message on its way to the server is addressed already, so its issue cannot change under it,
-  // and the text the server is taking must never come back to the composer, enabled - one
-  // Ctrl+Enter from sending it twice.
-  // @pr: A write on the wire: the picker is held while a send is out, and the text the server is taking never comes back to the composer.
-  test("a send in flight holds the picker, and the sent text never comes back @pr", async ({
+  test("a send in flight holds the picker, and the sent text never comes back", async ({
     browser,
   }) => {
     await seedAgents();
@@ -217,7 +205,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
       const send = await holdPosts(page, "**/api/v1/agents/*/messages");
 
@@ -227,13 +215,12 @@ test.describe("agents page", () => {
       await toggle.click();
       await expect(picker).toBeFocused();
       await field.click();
+      await expect(picker).toHaveCount(0);
       await page.keyboard.type("Status please");
       await page.keyboard.press("Control+Enter");
 
       await expect(field).toBeDisabled();
-      await expect(picker).toBeDisabled();
       await expect(toggle).toBeDisabled();
-      // `?` says so as well: from the row, `i` is greyed while the picker it would open is held.
       await row.focus();
       await page.keyboard.press("?");
       const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -245,10 +232,10 @@ test.describe("agents page", () => {
       send.release();
       await expect(field).toBeEnabled();
       await expect(field).toHaveValue("");
-      await expect(picker).toBeEnabled();
+      await expect(toggle).toBeEnabled();
 
-      // The pick the reader could not make mid-send takes nothing from the message already sent.
-      await picker.selectOption("CORE-1");
+      await toggle.click();
+      await issueOption(row, "CORE-1").click();
       await expect(toggle).toContainText("CORE-1");
       await expect(field).toHaveValue(`${plannerMention} `);
       expect(send.posts()).toBe(1);
@@ -257,8 +244,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A reply to a message on an issue is written on that issue, and the send ends the reply, which
-  // takes the composer back to the direct channel: it must come back empty.
   test("a reply sent on an issue leaves the direct composer empty", async ({ browser }) => {
     const issueKey = await seedAgents();
     await createMessage(issueKey, {
@@ -297,9 +282,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // Ending the reply while it is in the air would move the message to another channel under the
-  // send, so Cancel reply holds until the server answers, as Reply and the picker do. The send
-  // then ends the reply itself, and the text it took does not come back.
   test("Cancel reply holds while a reply is out, and the sent text never comes back", async ({
     browser,
   }) => {
@@ -338,9 +320,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The reply a refused send was for stays until the reader ends it. Ended then, the message goes
-  // back to the issue picked and the draft takes that issue's mention, so Retry reaches the agent
-  // there - a direct reply's refusal retried as an issue comment that still tells the agent.
   test("a reply refused and then cancelled retries on the issue, mentioning the agent", async ({
     browser,
   }) => {
@@ -356,17 +335,15 @@ test.describe("agents page", () => {
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
       const cancelReply = row.getByRole("button", { name: "Cancel reply" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
-      // The picker takes focus once its list lands; the arrows are for it, not the row.
       await expect(picker).toBeFocused();
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
       await expect(field).toHaveValue(`${plannerMention} `);
-      // A reply to a direct exchange is a direct message, whatever issue is picked.
       await row.getByRole("button", { name: "Reply" }).first().click();
       await field.fill("Yes");
       await field.press("Control+Enter");
@@ -385,8 +362,6 @@ test.describe("agents page", () => {
           new URL(request.url()).pathname === `/api/v1/issues/${issueKey}/comments`
       );
       await row.getByRole("button", { name: "Retry" }).click();
-      // Planner takes Aside and BTW but not Send, so a plain message to it is an Aside. The
-      // party it names is in its own text, so no mentions array goes with it.
       expect((await retried).postDataJSON()).toEqual({
         body: `${plannerMention} Yes`,
         delivery: "aside",
@@ -396,8 +371,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A message on its way is addressed, so Reply holds until the server answers, as the picker
-  // does. A refusal hands back the draft that was sent, and Retry sends exactly that again.
   test("Reply holds while a send is out, and a refusal's Retry posts exactly what was refused", async ({
     browser,
   }) => {
@@ -440,8 +413,6 @@ test.describe("agents page", () => {
           new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/messages`
       );
       await row.getByRole("button", { name: "Retry" }).click();
-      // The same message under a new key: Dispatch keeps the answer it gave a key, so the refused
-      // key would only be answered the refusal again.
       const first = keyedWrite(await sent);
       const again = keyedWrite(await retried);
       expect(first).toEqual({
@@ -455,8 +426,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A direct send owns its address in the same task that begins it. A Reply click before React
-  // re-renders must not move that in-flight request onto this issue's message route.
   test("a same-task Reply cannot re-address a direct send", async ({ browser }) => {
     const issueKey = await seedAgents();
     await createMessage(issueKey, {
@@ -502,8 +471,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // An already-open picker can commit an issue in the same task as Send. Its commit must not
-  // turn the direct send into an issue message before the request takes its owner.
   test("a same-task issue pick cannot re-address a direct send", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -513,7 +480,7 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
@@ -528,15 +495,14 @@ test.describe("agents page", () => {
       await toggle.click();
       await expect(picker).toBeVisible();
       await field.fill("Status please");
-      await row.evaluate((node) => {
+      const option = await issueOption(row, "CORE-1").elementHandle();
+      await row.evaluate((node, pick) => {
         const send = node.querySelector<HTMLButtonElement>('button[type="submit"]');
-        const picker = node.querySelector<HTMLSelectElement>('select[aria-label="Issue"]');
-        if (send === null || picker === null)
-          throw new Error("expected send and issue picker controls");
+        if (send === null || !(pick instanceof HTMLElement))
+          throw new Error("expected send and the issue's option");
         send.click();
-        picker.value = "CORE-1";
-        picker.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+        pick.click();
+      }, option);
 
       expect(new URL((await sent).url()).pathname).toBe(
         `/api/v1/agents/${plannerSession.session_id}/messages`
@@ -550,9 +516,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // An upload carries its target from the paste that starts it, as a send carries its request: a
-  // pick in the paste's own task, before React re-renders, moves where the next message goes but
-  // not where this file goes, and the reference the upload adds names the issue that holds it.
   test("a same-task issue pick cannot move an upload", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -562,7 +525,6 @@ test.describe("agents page", () => {
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
       const uploaded = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
@@ -573,23 +535,21 @@ test.describe("agents page", () => {
       await page.keyboard.press("Enter");
       await expect(field).toBeFocused();
       await toggle.click();
-      await picker.selectOption("CORE-1");
+      await issueOption(row, "CORE-1").click();
       await expect(field).toHaveValue(`${plannerMention} `);
       await toggle.click();
-      await expect(picker).toBeVisible();
-      await row.evaluate((node) => {
+      const option = await issueOption(row, "CORE-2").elementHandle();
+      await row.evaluate((node, pick) => {
         const textarea = node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
-        const select = node.querySelector<HTMLSelectElement>('select[aria-label="Issue"]');
-        if (textarea === null || select === null)
-          throw new Error("expected the composer and the issue picker");
+        if (textarea === null || !(pick instanceof HTMLElement))
+          throw new Error("expected the composer and the issue's option");
         const data = new DataTransfer();
         data.items.add(new File(["# Notes\n"], "notes.md", { type: "text/markdown" }));
         const paste = new Event("paste", { bubbles: true, cancelable: true });
         Object.defineProperty(paste, "clipboardData", { value: data });
         textarea.dispatchEvent(paste);
-        select.value = "CORE-2";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+        pick.click();
+      }, option);
 
       expect(new URL((await uploaded).url()).pathname).toBe("/api/v1/issues/CORE-1/artifacts");
       await expect(field).toHaveValue(`${plannerMention} dispatch://CORE-1/artifact/notes-md`);
@@ -599,8 +559,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // Cancel reply is the same address mutation in reverse. The send retains its direct reply
-  // target until its refusal arrives, even when the click shares Send's task.
   test("a same-task Cancel reply keeps the direct reply it sent", async ({ browser }) => {
     await seedAgents();
     await createAgentMessage(plannerSession.session_id, {
@@ -645,8 +603,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A refusal is about the draft it turned down. Retry sends the draft as it stands, so it is
-  // offered only when Send would be; Discard drops the draft, and the notice goes with it.
   test("Retry asks what Send asks, and Discard takes a refusal's notice with the draft", async ({
     browser,
   }) => {
@@ -676,7 +632,6 @@ test.describe("agents page", () => {
       await expect(notice).toBeVisible();
       await expect(retry).toBeVisible();
 
-      // Nothing Send would send, so nothing Retry may: the button goes, the notice stays.
       await field.fill("");
       await expect(retry).toHaveCount(0);
       await expect(notice).toBeVisible();
@@ -693,10 +648,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A message on its way is the server's until it answers. A `Discard draft?` the reader raised
-  // before sending goes with the send, and the field holds, so nothing they discard or type in the
-  // meantime can be overwritten by the outcome: the refusal hands back the draft that was sent,
-  // with its notice and Retry.
   test("a send takes the Discard prompt with it, and a refusal hands back the draft with its notice", async ({
     browser,
   }) => {
@@ -732,12 +683,7 @@ test.describe("agents page", () => {
     }
   });
 
-  // The list is every open issue, so an issue closed after it was picked drops out of it on the
-  // next read. The select keeps showing the committed issue, marked closed - as the issue header's
-  // Status select keeps a closed issue's own status among its options - so what the picker shows,
-  // what the toggle names and where the message goes stay one issue until the reader picks
-  // another; a closed issue takes comments, so the message posts there.
-  test("an issue closed after the pick stays named in the select and the toggle, marked closed, and takes the message", async ({
+  test("an issue closed after the pick stays named in the list and the toggle, marked closed, and takes the message", async ({
     browser,
   }) => {
     const issueKey = await seedAgents();
@@ -745,11 +691,10 @@ test.describe("agents page", () => {
     try {
       const page = await context.newPage();
       await openAgents(page);
-      // By id: closing the issue closes the Planner's ask on it, which moves its row below the
-      // Reviewer's.
       const row = agentRow(page, plannerSession.session_id);
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const list = issueListOf(row);
+      const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
 
       await page.keyboard.press("j");
@@ -762,18 +707,17 @@ test.describe("agents page", () => {
       await patchIssue(issueKey, { status: "done" });
       await toggle.click();
       await expect(picker).toBeVisible();
-      // The reader comes back to the tab once the list has gone stale (30 s), which refetches it -
-      // the page's own way to learn of the close, since no event names this list.
       await page.evaluate(() => {
         const now = Date.now();
         Date.now = () => now + 31_000;
         window.dispatchEvent(new Event("visibilitychange"));
         window.dispatchEvent(new Event("focus"));
       });
-      await expect(picker.locator("option", { hasText: "Rollout plan" })).toHaveCount(1);
-      await expect(picker.locator("option", { hasText: "Keyboard issue" })).toHaveCount(0);
-      await expect(picker).toHaveValue(issueKey);
-      await expect(picker.locator("option:checked")).toHaveText(`${issueKey} (closed)`);
+      await expect(list.getByRole("option", { name: /Rollout plan/ })).toHaveCount(1);
+      await expect(list.getByRole("option", { name: /Keyboard issue/ })).toHaveCount(0);
+      await expect(list.getByRole("option", { selected: true })).toHaveAccessibleName(
+        `${issueKey} (closed)`
+      );
       await expect(toggle).toContainText(`${issueKey} (closed)`);
 
       const posted = page.waitForResponse(
@@ -788,19 +732,16 @@ test.describe("agents page", () => {
         (await listComments(issueKey)).some((comment) => comment.body.includes("Status please"))
       ).toBe(true);
 
-      // Picking another issue ends it: the closed one is no longer offered at all.
-      await picker.selectOption("CORE-2");
+      await issueOption(row, "CORE-2").click();
       await expect(toggle).toContainText("CORE-2");
       await toggle.click();
-      await expect(picker.locator("option", { hasText: issueKey })).toHaveCount(0);
+      await expect(issueOption(row, issueKey)).toHaveCount(0);
     } finally {
       await context.close();
     }
   });
 
-  // An issue comment reaches this agent only by mentioning it, so the reset a send makes seeds the
-  // mention again, as a mount does - the next message is as addressed as the first. A direct
-  // message already reaches its session, and its channel seeds nothing.
+  // SLOW(>=2s): Three keyboard sends cross two routes, and the first comment waits for its replay.
   test("every message sent on an issue mentions the agent, and a direct one carries none", async ({
     browser,
   }) => {
@@ -808,29 +749,29 @@ test.describe("agents page", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      await page.clock.install();
       await openAgents(page);
       const row = agentRow(page, plannerSession.session_id);
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const sends: { input: unknown; key: string | undefined; ok: boolean; path: string }[] = [];
-      page.on("response", (response) => {
-        const request = response.request();
+      const comments = `/api/v1/issues/${issueKey}/comments`;
+      const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
+      const sends: (KeyedWrite<unknown> & { path: string })[] = [];
+      page.on("request", (request) => {
         const path = new URL(request.url()).pathname;
         if (request.method() !== "POST" || !/\/(comments|messages)$/.test(path)) return;
-        sends.push({ ...keyedWrite(request), ok: response.ok(), path });
+        sends.push({ ...keyedWrite(request), path });
       });
-      // Typed, not filled: the composer tracks its mention and delivery as the keys arrive, and
-      // a `fill` of the same text sends neither (measured).
-      const send = async (text: string) => {
-        const before = sends.length;
+      const send = async (text: string, path: string) => {
+        const answered = answerTo(page, "POST", path);
         await field.click();
         await page.keyboard.press("End");
         await page.keyboard.type(text);
         await page.keyboard.press("Control+Enter");
-        await expect
-          .poll(() => sends.length, { intervals: [50, 50, 100, 200, 500] })
-          .toBe(before + 1);
+        const answer = await runClockUntil(page, answered);
+        expect(answer.ok()).toBe(true);
+        return answer;
       };
 
       await page.keyboard.press("j");
@@ -841,88 +782,78 @@ test.describe("agents page", () => {
       await expect(toggle).toContainText(issueKey);
       await expect(field).toHaveValue(`${plannerMention} `);
 
-      await send("first");
+      const firstAnswer = dropFirstAnswer(page, `**${comments}`, "POST");
+      const first = await send("first", comments);
+      expect(first.headers()["idempotency-replayed"]).toBe("?1");
+      expect(await firstAnswer).toBe(201);
       await expect(field).toHaveValue(`${plannerMention} `);
-      await send("second");
+      await send("second", comments);
       await expect(field).toHaveValue(`${plannerMention} `);
 
       await toggle.click();
-      await picker.selectOption("");
+      await issueOption(row, "").click();
       await expect(field).toHaveValue("");
-      await send("third");
+      await send("third", messages);
       await expect(field).toHaveValue("");
 
-      // Every send is keyed, each under a key of its own.
+      const firstSends = firstWritePerKey(sends);
+      expect(sends.length).toBeGreaterThan(firstSends.length);
       const key = expect.any(String);
-      expect(sends).toEqual([
+      expect(firstSends).toEqual([
         {
           input: { body: `${plannerMention} first`, delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v1/issues/${issueKey}/comments`,
+          path: comments,
         },
         {
           input: { body: `${plannerMention} second`, delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v1/issues/${issueKey}/comments`,
+          path: comments,
         },
         {
           input: { body: "third", delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v1/agents/${plannerSession.session_id}/messages`,
+          path: messages,
         },
       ]);
-      expect(new Set(sends.map((send) => send.key)).size).toBe(3);
     } finally {
       await context.close();
     }
   });
 
-  // `i` opens the picker; it never shuts one. A row keeps its picker open when it collapses, so on
-  // that row `i` goes back into the select rather than clicking the toggle closed.
-  test("i on a collapsed row goes back into the picker it left open", async ({ browser }) => {
+  test("i on a row whose Issue list is open goes into it rather than shutting it", async ({
+    browser,
+  }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      const held = Promise.withResolvers<void>();
+      await page.route("**/api/v1/issues?*", async (route) => {
+        await held.promise;
+        return route.fallback();
+      });
       await openAgents(page);
       const row = agentRow(page, plannerSession.session_id);
-      const opener = row.getByRole("button", { exact: true, name: "Planner" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
-      const picker = row.getByRole("combobox", { name: "Issue" });
+      const picker = issueSearchIn(row);
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
-      await expect(picker).toBeFocused();
-      await opener.click();
-      await expect(opener).toHaveAttribute("aria-expanded", "false");
-      // Back on the row itself - a click beside its controls, on the directory, which is not
-      // one of them - for the key.
-      await row.locator("[data-agent-dir]").click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(row).toBeFocused();
       await page.keyboard.press("i");
-
-      await expect(opener).toHaveAttribute("aria-expanded", "true");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(picker).toBeFocused();
+
+      held.resolve();
+      await expect(issueOption(row, "CORE-1")).toBeVisible();
       await expect(picker).toBeFocused();
     } finally {
       await context.close();
     }
   });
 
-  // A message on its way holds the picker and Reply of the row that sent it, and its draft, until
-  // the server answers. A reader who leaves the page mid-send and comes back finds the row holding
-  // the same send - the draft, the picker and Reply held - and its answer lands there.
-  // @webkit under the second of the two reasons for an engine tag (`e2e/playwright.config.ts`,
-  // the comment above `tagged`): not a WebKit behaviour of its own - a send held open across two
-  // in-app navigations is the same in every engine - but the engine this row's own failures were
-  // in, every one of six, one run on each of six branches, where the `g i` chord's second key
-  // landed after the keymap had dropped the chord and the reader never left the page; the
-  // sidebar's links carry no such deadline (`openFromSidebar`, `e2e/editor.ts`). The tag is what
-  // keeps the row there now that the projects select rows by tag rather than by file
-  // (`webkitTagged`); without it the row would run only where its defect was never seen.
   test("a row back after the reader left mid-send holds the send it left, which then lands there @webkit", async ({
     browser,
   }) => {
@@ -951,8 +882,6 @@ test.describe("agents page", () => {
       await expect(toggle).toBeDisabled();
       await expect(reply).toBeDisabled();
 
-      // Away to the Inbox and back without a reload, so the app - and the send - stay loaded,
-      // by the sidebar's own links, which openFromSidebar explains.
       await openFromSidebar(page, "Inbox");
       await expect(row).toHaveCount(0);
       await openFromSidebar(page, "Agents");

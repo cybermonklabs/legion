@@ -1,45 +1,20 @@
 package legion
 
-// phase_work.go holds the one read of the phase-work half of tree.go's rule: which issues carry
-// Legion phase work. Its two readers ask it differently. The metrics read it over the whole log,
-// with the rest of their population (PhaseWorkKeys, legion/metrics). The Legion board reads it
-// only for the issues its tree walk can climb onto that the daemon reports nothing of, and only
-// on a board read that meets one (PhaseWorkOf, api/legion_board.go's readPhaseWork). Both come
-// through one read (readPhaseWork), under one title rule, and the board's is that read over the
-// issues it names rather than a second rule, so an issue carries the same phase work whichever
-// asks, and the two place it in the same tree.
-
 import (
 	"context"
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PhaseWorkKeys is every issue that carries Legion phase work, over the whole log of every
-// project: the issues a handoff was recorded for, and the issues an event of a session titled
-// `Legion <role> · <that issue's key>` was written on. The metrics read it, once per answer beside
-// the rest of their population (legion/metrics' readPhaseWork). It takes no project, so it answers
-// every project's issues and the metrics look up their own project's among them; and it takes no
-// window, since an issue's tree is a fact of its project rather than of the window a metric
-// measures (tree.go).
-//
-// The title rule is this package's own (WorkerTitle and RoleSessionWorks, session_title.go), and
-// the titles are resolved the one way Dispatch resolves them, each session's newest
-// (delivery.ResolveSessionTitles), so a session renamed after it wrote, or an event that carried
-// no title of its own, counts under the title the session has now.
 func PhaseWorkKeys(ctx context.Context, pool *store.Pool) (map[string]struct{}, error) {
 	return readPhaseWork(ctx, pool, nil)
 }
 
-// PhaseWorkOf is which of issues carry Legion phase work: PhaseWorkKeys's answer for those issues
-// alone, read from their own rows. An issue's phase work is the handoffs recorded for it and the
-// events written on it, each under its session's newest title, so the answer for one issue reads
-// no row of any other, and the two reads agree on every issue both answer. An empty list reads
-// nothing.
 func PhaseWorkOf(ctx context.Context, pool *store.Pool, issues []string) (map[string]struct{}, error) {
 	if len(issues) == 0 {
 		return map[string]struct{}{}, nil
@@ -47,8 +22,6 @@ func PhaseWorkOf(ctx context.Context, pool *store.Pool, issues []string) (map[st
 	return readPhaseWork(ctx, pool, issues)
 }
 
-// readPhaseWork is the one read both answer from: every issue it read that carries Legion phase
-// work, of the issues issues names, or of every issue where it is nil.
 func readPhaseWork(ctx context.Context, pool *store.Pool, issues []string) (map[string]struct{}, error) {
 	keys := map[string]struct{}{}
 	if err := readHandoffIssues(ctx, pool, issues, keys); err != nil {
@@ -70,9 +43,6 @@ func readPhaseWork(ctx context.Context, pool *store.Pool, issues []string) (map[
 	return keys, nil
 }
 
-// readHandoffIssues takes every issue a handoff was recorded for into keys: of issues alone where
-// it names any, by handoffs' unique (issue_key, phase, version), and of the whole table where it
-// is nil.
 func readHandoffIssues(ctx context.Context, pool *store.Pool, issues []string, keys map[string]struct{}) error {
 	query, args := `select distinct issue_key from handoffs`, []any(nil)
 	if issues != nil {
@@ -96,31 +66,14 @@ func readHandoffIssues(ctx context.Context, pool *store.Pool, issues []string, k
 	return nil
 }
 
-// sessionIssue is one session that wrote an event on one issue, a candidate for phase work until
-// the session's title is resolved.
 type sessionIssue struct{ issue, session string }
 
-// sessionWrote is the condition an event a session wrote on an issue meets, the one both shapes of
-// readSessionIssues read.
 const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null`
 
-// readSessionIssues is every (issue, session) pair an event names, once each, with the sessions as
-// a sorted list for the title read: of issues alone where it names any, and of the whole log where
-// it is nil. One row per pair is all the rule needs: whether a session the title rule makes a
-// Legion role of wrote on the issue at all.
-//
-// The narrowed read takes those issues' rows by events' unique (issue_key, seq) first and keeps
-// the sessions' among them after. Written as one condition beside sessionWrote, the planner, which
-// holds no statistics on actor's fields, takes the partial index on a session's id for a
-// selective one and scans every session event in the log to intersect it with the issues' rows:
-// over a million events, PhaseWorkOf of three issues of fifty events each took 119 ms that way
-// and takes 1.6 ms this one.
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
 	query, args := `select distinct issue_key, actor->>'id' from events where `+sessionWrote, []any(nil)
 	if issues != nil {
-		query, args = `
-			with scoped as materialized (select issue_key, actor from events where issue_key = any($1))
-			select distinct issue_key, actor->>'id' from scoped where `+sessionWrote, []any{issues}
+		query, args = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, []any{issues}
 	}
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
@@ -134,6 +87,9 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 		if err := rows.Scan(&one.issue, &one.session); err != nil {
 			return nil, nil, fmt.Errorf("scan a session that wrote on an issue: %w", err)
 		}
+		if DaemonSession(one.session) {
+			continue
+		}
 		written = append(written, one)
 		sessions[one.session] = struct{}{}
 	}
@@ -141,4 +97,30 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 		return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
 	}
 	return written, slices.Sorted(maps.Keys(sessions)), nil
+}
+
+type SessionEvent struct {
+	Issue   string
+	Session string
+	FirstAt time.Time
+}
+
+func FirstSessionEvents(ctx context.Context, pool *store.Pool, issues []string) ([]SessionEvent, error) {
+	rows, err := pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the Legion session events: %w", err)
+	}
+	defer rows.Close()
+	var events []SessionEvent
+	for rows.Next() {
+		var one SessionEvent
+		if err := rows.Scan(&one.Issue, &one.Session, &one.FirstAt); err != nil {
+			return nil, fmt.Errorf("scan a session event: %w", err)
+		}
+		events = append(events, one)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the Legion session events: %w", err)
+	}
+	return events, nil
 }

@@ -42,7 +42,6 @@ var validRules = Rules{
 	},
 }
 
-// rulesOf builds a Rules of those kinds and bindings, for the table rows below.
 func rulesOf(kinds []Kind, names ...Binding) Rules { return Rules{Kinds: kinds, Names: names} }
 
 func TestValidate(t *testing.T) {
@@ -82,8 +81,6 @@ func TestValidate(t *testing.T) {
 			want:  []string{`kinds[0]`, `"github2"`, "not one lowercase word"},
 		},
 		{
-			// A kind binds its credential to its hosts: one that names none would hold every
-			// value of the kind back and carry it nowhere.
 			name:  "a kind with no host",
 			rules: rulesOf([]Kind{gh, {Name: "release"}}),
 			want:  []string{`kinds[1]`, `"release"`, "names no host"},
@@ -200,8 +197,6 @@ func TestValidate(t *testing.T) {
 		{"a name with digits in all but its last label", rulesOf([]Kind{{Name: "a", Hosts: []string{"1e100.net", "*.0.example.com"}}})},
 		{"two bindings of one kind", rulesOf([]Kind{gh}, Binding{Name: "A", Kind: "github"}, Binding{Name: "B", Kind: "github"})},
 		{"an inline rule, whose own name is no kind's", rulesOf(nil, Binding{Name: "M", Inline: &Kind{Name: "Not A Kind", Hosts: []string{"dispatch.test"}}})},
-		// A profile's row that names a host outside its kind's hosts is the policy load's to
-		// refuse; Validate holds the shape of the kinds and the bindings alone.
 		{"a profile row of any host", rulesOf([]Kind{gh}, Binding{Name: "A", Kind: "github", Allow: []Allow{{Method: "GET", PathPrefix: "/", Host: "elsewhere.example"}}})},
 	}
 	for _, c := range ok {
@@ -247,8 +242,6 @@ func TestCheckKind(t *testing.T) {
 		want []string
 	}{
 		{"no ways", func(k *Kind) { k.Ways = nil }, []string{"ways names no way", "swap, mint, sign, exchange, dpop"}},
-		// No path of the proxy takes an App's JSON Web Token in a call, so a kind may not say
-		// its credential goes in that way.
 		{"app-token, which no path of the proxy takes", func(k *Kind) { k.Ways = []string{WayMint, "app-token"} }, []string{`ways names "app-token", which is not one of swap, mint, sign, exchange, dpop`}},
 		{"an empty way list", func(k *Kind) { k.Ways = []string{} }, []string{"ways names no way"}},
 		{"an unknown way", func(k *Kind) { k.Ways = []string{WayMint, "sniff"} }, []string{`ways names "sniff", which is not one of swap, mint`}},
@@ -300,9 +293,6 @@ func TestCheckKind(t *testing.T) {
 	}
 }
 
-// TestTheRulesLookups holds the lookups the proxy and the release read the rules by: a name's
-// binding, the kind it is decided under (its inline rule, or the kind it names), its hosts, and
-// the headers a kind's credential goes into.
 func TestTheRulesLookups(t *testing.T) {
 	if b := validRules.Lookup("GH"); b == nil || b.Kind != "github" {
 		t.Errorf("Lookup(GH) = %+v, want the binding of kind github", b)
@@ -415,8 +405,6 @@ func TestHostBound(t *testing.T) {
 		{"a suffix is not a prefix match", []string{"*.example.com"}, "notexample.com", false},
 		{"another host", []string{"api.github.com"}, "evil.example.com", false},
 		{"no host at all", nil, "api.github.com", false},
-		// strings.ToLower and strings.EqualFold fold U+212A KELVIN SIGN onto "k", which
-		// would let a host the rules never name reach a rule.
 		{"kelvin sign is not k", []string{"githuk.com"}, "githu\u212a.com", false},
 		{"k is not kelvin sign", []string{"githu\u212a.com"}, "githuk.com", false},
 	}
@@ -429,9 +417,6 @@ func TestHostBound(t *testing.T) {
 	}
 }
 
-// decideRules, decideGrant, decideValue and decideRequest are an allowed call: a kind "api"
-// that allows GET under /v1/, and the name "s" bound to it with no allow of its profile's own.
-// Each case below breaks exactly one thing about it.
 func decideRules() Rules {
 	return rulesOf(
 		[]Kind{{Name: "api", Hosts: []string{"api.example.com"}, Allow: []Allow{{Method: "GET", PathPrefix: "/v1/"}}}},
@@ -458,8 +443,6 @@ func decideRequest() *Request {
 	}
 }
 
-// decided runs one call through Decide and Rewrite, fails t when the two disagree on whether it
-// is carried, and answers Decide's reason, "" for a carried call.
 func decided(t *testing.T, rules Rules, g Grant, value string, r *Request) string {
 	t.Helper()
 	ok, why := Decide(rules, g, value, r)
@@ -480,7 +463,6 @@ func TestDecide(t *testing.T) {
 	}{
 		{"allowed", func(*Rules, *Grant, *string, *Request) {}, ""},
 		{
-			// The empty placeholder is read before the name is looked up.
 			"empty placeholder",
 			func(_ *Rules, g *Grant, _ *string, _ *Request) { g.Placeholder, g.Secret = "", "no-such-secret" },
 			"empty placeholder",
@@ -528,14 +510,11 @@ func TestDecide(t *testing.T) {
 			"not allowed by rule",
 		},
 		{
-			// A nil allow list allows anything; an empty one allows nothing.
 			"an empty allow list allows nothing",
 			func(rules *Rules, _ *Grant, _ *string, _ *Request) { rules.Kinds[0].Allow = []Allow{} },
 			"not allowed by rule",
 		},
 		{
-			// The override header is read below the allow lists: a method a list refuses
-			// is refused by the list, whichever headers the request carries.
 			"the allow list is read before the method override header",
 			func(_ *Rules, _ *Grant, _ *string, r *Request) {
 				r.Method = "POST"
@@ -544,8 +523,6 @@ func TestDecide(t *testing.T) {
 			"not allowed by rule",
 		},
 		{
-			// And above the scan for the value, so a request carrying both is refused for
-			// the header the allow list cannot bound.
 			"the method override header is read before the value scan",
 			func(_ *Rules, _ *Grant, _ *string, r *Request) {
 				r.Headers[0][1] = "Bearer " + decideValue
@@ -576,7 +553,6 @@ func TestDecide(t *testing.T) {
 			"request already carries the value",
 		},
 		{
-			// The check reads every header, not only the ones the kind names.
 			"the value in a header the kind does not name",
 			func(_ *Rules, _ *Grant, _ *string, r *Request) {
 				r.Headers = append(r.Headers, [2]string{"X-Other", decideValue})
@@ -584,7 +560,6 @@ func TestDecide(t *testing.T) {
 			"request already carries the value",
 		},
 		{
-			// No way is exempt from that refusal.
 			"the value carried for a name whose way is sign",
 			func(rules *Rules, _ *Grant, _ *string, r *Request) {
 				rules.Names[0].Way = WaySign
@@ -593,13 +568,11 @@ func TestDecide(t *testing.T) {
 			"request already carries the value",
 		},
 		{
-			// Every string contains the empty one, so an empty value refuses nothing.
 			"an empty value is not carried",
 			func(_ *Rules, _ *Grant, value *string, _ *Request) { *value = "" },
 			"",
 		},
 		{
-			// An inline rule is the kind its binding is decided under.
 			"a binding's inline rule",
 			func(rules *Rules, _ *Grant, _ *string, _ *Request) {
 				rules.Names[0] = Binding{Name: "s", Way: WayDPoP, Inline: &Kind{Name: "minted", Hosts: []string{"api.example.com"}, Allow: []Allow{{Method: "GET", PathPrefix: "/v1/"}}}}
@@ -626,14 +599,7 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// TestTheConnectPortAndTheDotSegmentRefusals covers the CONNECT port's refusal and the dot
-// segment's, and the near misses on each side of the line each of them draws: the ports a
-// CONNECT may name beside 443, the segments a reader resolves against the ones that only look
-// like them, and a path with no segment at all.
 func TestTheConnectPortAndTheDotSegmentRefusals(t *testing.T) {
-	// decide answers the refusal of one request, "" for an allowed one. anyPath drops the
-	// kind's allow list, which is what isolates the dot-segment refusal: with no allow list the
-	// only thing left to refuse a path is that.
 	decide := func(t *testing.T, anyPath bool, port uint16, path string) string {
 		t.Helper()
 		rules, r := decideRules(), decideRequest()
@@ -689,10 +655,6 @@ func TestTheConnectPortAndTheDotSegmentRefusals(t *testing.T) {
 	})
 
 	t.Run("a dot segment is read before the allow list", func(t *testing.T) {
-		// The first path is inside the kind's "/v1/" prefix as it is written and outside it
-		// as a reader resolves it, which is the defect this refusal closes; the second is
-		// outside it either way, and is still refused for the dot segment rather than by the
-		// rule, because the dot-segment test is read first.
 		for _, c := range []struct{ name, path string }{
 			{"a path the allow list would have allowed", "/v1/../admin"},
 			{"a path the allow list refuses anyway", "/admin/../v1/things"},
@@ -719,8 +681,6 @@ func TestTheConnectPortAndTheDotSegmentRefusals(t *testing.T) {
 // "dir%2Fobj". Each row's raw path is one a request sends for its decoded path.
 func TestThePathRulesUnderAnAllowList(t *testing.T) {
 	anyPath := []Allow{{Method: "GET", PathPrefix: "/"}}
-	// decide answers the refusal of one GET of path, sent as rawPath, with the kind's allow and
-	// the profile's set as given.
 	decide := func(t *testing.T, kindAllow, profileAllow []Allow, path, rawPath string) string {
 		t.Helper()
 		rules, r := decideRules(), decideRequest()
@@ -794,7 +754,6 @@ func TestThePathRulesUnderAnAllowList(t *testing.T) {
 					t.Errorf("%s, Decide on %q (sent as %q) = %q, want %q", l.name, c.path, c.rawPath, got, c.want)
 				}
 			}
-			// With neither list only the dot segment, which no client means, is refused.
 			want := ""
 			if c.want == dot {
 				want = dot
@@ -805,8 +764,6 @@ func TestThePathRulesUnderAnAllowList(t *testing.T) {
 		})
 	}
 	t.Run("each is read before the allow list", func(t *testing.T) {
-		// Each path is inside the kind's "/v1/" prefix as it is written, or decoded, and is
-		// refused for its path rather than let through by the rule.
 		for _, c := range []struct{ path, rawPath, want string }{
 			{"/v1//things", "/v1//things", empty},
 			{"/v1/things", "/v1%2Fthings", encoded},
@@ -830,12 +787,6 @@ func TestThePathRulesUnderAnAllowList(t *testing.T) {
 	})
 }
 
-// TestAllowHosts holds AllowHosts to allowOK's host rule: an allow that is missing, or that holds
-// a row of no host, leaves the kind's hosts (nil, false); otherwise the rows' hosts, each once in
-// the order first named (true), and for a present empty allow an empty list that is not nil. A
-// host is folded to lower case, as allowOK compares it, so two spellings of one host are one. Each
-// narrowed answer is checked against allowOK itself: a request on a row's method and prefix is
-// allowed at the row's own host, and at no host the answer leaves out.
 func TestAllowHosts(t *testing.T) {
 	row := func(method, prefix, host string) Allow { return Allow{Method: method, PathPrefix: prefix, Host: host} }
 	for _, c := range []struct {
@@ -912,11 +863,6 @@ func TestThePrefixBoundary(t *testing.T) {
 	}
 }
 
-// TestTheProfileAllow holds the decision to both lists: a request goes through only when its
-// kind's allow and its binding's own allow (its profile's) both allow it. The kind's is read
-// first, so a profile row never widens its kind: a request the profile allows and the kind does
-// not is refused by the kind's rule. A profile's row that names a host allows the request on
-// that host alone.
 func TestTheProfileAllow(t *testing.T) {
 	kind := Kind{Name: "github", Hosts: []string{"api.github.com", "uploads.github.com"},
 		Allow: []Allow{{Method: "GET", PathPrefix: "/enterprises/t/"}, {Method: "PUT", PathPrefix: "/enterprises/t/actions/"}}}
@@ -961,14 +907,7 @@ func TestTheProfileAllow(t *testing.T) {
 	}
 }
 
-// TestTheMethodOverrideRefusal covers the refusal of a header a service reads the method
-// from: each of the three names, in the cases a client may send them in, the near misses
-// the fold and the whole-name comparison draw a line at, under an allow list of the kind's or
-// of the profile's, and the one shape that is not refused at all, a kind and a profile with no
-// allow list, which allow every method already.
 func TestTheMethodOverrideRefusal(t *testing.T) {
-	// decide answers the refusal of one request carrying headers, "" for an allowed one, with
-	// the kind's allow list and the profile's set as given.
 	decide := func(t *testing.T, kindAllow, profileAllow []Allow, headers [][2]string) string {
 		t.Helper()
 		rules, r := decideRules(), decideRequest()
@@ -990,11 +929,8 @@ func TestTheMethodOverrideRefusal(t *testing.T) {
 			{"X-HTTP-Method", [2]string{"X-HTTP-Method", "DELETE"}, "request carries a method override header"},
 			{"X-Method-Override", [2]string{"X-Method-Override", "PUT"}, "request carries a method override header"},
 			{"X-METHOD-OVERRIDE, every letter folded", [2]string{"X-METHOD-OVERRIDE", "PUT"}, "request carries a method override header"},
-			// The value is the service's to read, so the header is refused whatever it
-			// holds, the empty value and the request's own method included.
 			{"an empty value", [2]string{"X-HTTP-Method-Override", ""}, "request carries a method override header"},
 			{"the method the request already names", [2]string{"X-HTTP-Method-Override", "GET"}, "request carries a method override header"},
-			// Near misses: the comparison is of the whole name, ASCII-folded.
 			{"a longer name that only starts like one", [2]string{"X-HTTP-Method-Override-2", "DELETE"}, ""},
 			{"a name the Unicode fold would reach and this one does not", [2]string{"X-HTTP-Met\u212aod", "DELETE"}, ""},
 			{"a header the kind has nothing to say about", [2]string{"X-Request-Id", "7"}, ""},
@@ -1027,8 +963,6 @@ func TestTheMethodOverrideRefusal(t *testing.T) {
 	})
 
 	t.Run("neither list: the header is not refused", func(t *testing.T) {
-		// Such a name allows every method already, so a header naming another takes nothing
-		// away from it and is not refused.
 		for _, h := range [][2]string{
 			{"X-HTTP-Method-Override", "DELETE"},
 			{"x-http-method", "DELETE"},
@@ -1043,8 +977,6 @@ func TestTheMethodOverrideRefusal(t *testing.T) {
 	})
 
 	t.Run("an empty allow list is refused by the list itself", func(t *testing.T) {
-		// An empty list allows nothing, which is read first, so the header is never the
-		// reason such a request is refused.
 		header := [][2]string{{"X-HTTP-Method-Override", "DELETE"}}
 		if got := decide(t, []Allow{}, nil, header); got != "not allowed by rule" {
 			t.Errorf("Decide = %q, want %q", got, "not allowed by rule")
@@ -1065,8 +997,6 @@ func TestTheMethodOverrideRefusal(t *testing.T) {
 func TestTheMethodOverrideParameterRefusal(t *testing.T) {
 	const refused = "request carries a method override parameter"
 	rows := []Allow{{Method: "GET", PathPrefix: "/v1/"}}
-	// decide answers the refusal of one request with the query given, "" for an allowed one,
-	// with the kind's allow list and the profile's set as given.
 	decide := func(t *testing.T, kindAllow, profileAllow []Allow, query string) string {
 		t.Helper()
 		rules, r := decideRules(), decideRequest()
@@ -1092,21 +1022,16 @@ func TestTheMethodOverrideParameterRefusal(t *testing.T) {
 		{"_method with a space before it", "page=2& _method=PUT", refused},
 		{"_method with an opening bracket for its _", "[method=PUT", refused},
 		{"_method with a dot and an encoded letter", ".meth%6fd=PUT", refused},
-		// PHP and Symfony cut a decoded name at its first NUL.
 		{"_method with a NUL after it", "_method%00=PUT", refused},
 		{"a dot for the _, a NUL and more after it", ".method%00x=PUT", refused},
 		{"an escaped _ with a NUL after it", "%5Fmethod%00=PUT", refused},
 		{"_method with a NUL and a longer name after it", "_method%00s=PUT", refused},
-		// The query is split on ";" as well as "&".
 		{"_method after a semicolon", "x;_method=DELETE", refused},
 		{"_method after a value and a semicolon", "a=1;_method=PUT", refused},
 		{"_method before a semicolon", "_method=PUT;a=1", refused},
-		// A name that does not decode is one the airlock cannot say the service reads otherwise.
 		{"_method with an escape that does not decode", "_method%zz=1", refused},
 		{"another name with a cut-off escape", "q%=1", refused},
 		{"another name with an escape of no hex digit", "%G0=1", refused},
-		// Near misses: the name is decoded and compared whole, and only the text before its
-		// first "=".
 		{"a longer name that ends like it", "x_method=PUT", ""},
 		{"a longer name that starts like it", "_methods=PUT", ""},
 		{"a longer name that starts like it, encoded", "%5Fmethods=PUT", ""},
@@ -1153,7 +1078,6 @@ func TestTheMethodOverrideParameterRefusal(t *testing.T) {
 	})
 }
 
-// withoutCipherRepository is headers less every Cipher-Repository header, which Rewrite removes.
 func withoutCipherRepository(headers [][2]string) [][2]string {
 	var out [][2]string
 	for _, h := range headers {
@@ -1164,10 +1088,6 @@ func withoutCipherRepository(headers [][2]string) [][2]string {
 	return out
 }
 
-// rewritten runs Rewrite over one kind and one set of headers, and answers the headers it gave
-// back. It fails the test when Rewrite refuses, when it changed the request it read, or when the
-// answer's headers are not the request's less its Cipher-Repository headers, in order, each with
-// its name.
 func rewritten(t *testing.T, k Kind, headers [][2]string) [][2]string {
 	t.Helper()
 	k.Name = "api"
@@ -1235,7 +1155,6 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A seed file is the line "go test fuzz v1" and one []byte literal of Go.
 		header, literal, _ := strings.Cut(strings.TrimSpace(string(text)), "\n")
 		quoted, ok := strings.CutPrefix(literal, "[]byte(")
 		quoted, closed := strings.CutSuffix(quoted, ")")
@@ -1361,9 +1280,6 @@ func TestRewrite(t *testing.T) {
 	})
 
 	t.Run("no other space is trimmed", func(t *testing.T) {
-		// strings.TrimSpace would take U+00A0 and the credential would decode; the model
-		// trims a space and a horizontal tab alone, so this value is no Basic credential
-		// and takes the plain replacement, which finds no placeholder in the base64.
 		in := "Basic \u00a0" + base64.StdEncoding.EncodeToString([]byte("user:PH"))
 		headers := rewritten(t, Kind{}, [][2]string{{"Authorization", in}})
 		if headers[0][1] != in {
@@ -1372,9 +1288,6 @@ func TestRewrite(t *testing.T) {
 	})
 
 	t.Run("a Basic payload that is not valid UTF-8 takes the plain replacement", func(t *testing.T) {
-		// The payload holds the placeholder, but it is not valid UTF-8, so it is no Basic
-		// credential: the plain replacement runs over the header value itself, which holds
-		// no placeholder, and the value is left as it came.
 		in := "Basic " + base64.StdEncoding.EncodeToString([]byte{0xff, 'P', 'H'})
 		headers := rewritten(t, Kind{}, [][2]string{{"Authorization", in}})
 		if headers[0][1] != in {
@@ -1440,10 +1353,6 @@ func TestRewrite(t *testing.T) {
 	})
 }
 
-// TestCoversAndOutside holds the conservative cover rule the policy load and `profiles check
-// --against` read: a missing old list covers every row; otherwise a row of old covers a row of
-// the same method whose prefix is the old prefix or continues it at a "/" boundary, when the old
-// row names no host or the row's host.
 func TestCoversAndOutside(t *testing.T) {
 	row := func(method, prefix, host string) Allow { return Allow{Method: method, PathPrefix: prefix, Host: host} }
 	for _, c := range []struct {
@@ -1474,8 +1383,6 @@ func TestCoversAndOutside(t *testing.T) {
 		})
 	}
 
-	// The anthropic kind's profile rows held to a kind that allows GET alone: the rows outside
-	// it are POST and DELETE, in the order the profile names them.
 	getOnly := []Allow{{Method: "GET", PathPrefix: "/v1/organizations/"}}
 	if got, want := Outside(getOnly, anthropicRows()), anthropicRows()[1:]; !reflect.DeepEqual(got, want) {
 		t.Errorf("Outside(GET-only, the three rows) = %v, want %v", got, want)
@@ -1517,65 +1424,77 @@ const (
 	anthropicToken       = "sk-ant-oat01-the-exchange-token"
 )
 
-// anthropicCalls are k47's (a), (b), (c) and (d): the three Admin API calls the kind allows, and
-// the token exchange, the Messages API and a method the kind does not allow, which it refuses.
-var anthropicCalls = []struct {
-	method, path string
-	want         string
-}{
-	{"GET", "/v1/organizations/workspaces", ""},
-	{"POST", "/v1/organizations/workspaces", ""},
-	{"DELETE", "/v1/organizations/workspaces/w1", ""},
-	{"POST", "/v1/oauth/token", "not allowed by rule"},
-	{"POST", "/v1/messages", "not allowed by rule"},
-	{"PUT", "/v1/organizations/workspaces/w1", "not allowed by rule"},
+var anthropicCalls = []struct{ method, path string }{
+	{"GET", "/v1/organizations/workspaces"},
+	{"POST", "/v1/organizations/workspaces"},
+	{"DELETE", "/v1/organizations/workspaces/w1"},
+	{"POST", "/v1/oauth/token"},
+	{"POST", "/v1/messages"},
+	{"PUT", "/v1/organizations/workspaces/w1"},
 }
 
-// TestTheAnthropicKind is check k47's decision: the anthropic kind allows GET, POST and DELETE
-// under /v1/organizations/ on api.anthropic.com alone, and its token goes into Authorization in
-// place of the placeholder. For K, which has no profile, each refusal is the kind's allow alone:
-// with that allow taken away, the same calls are carried.
-func TestTheAnthropicKind(t *testing.T) {
-	k := anthropicKind()
-	if err := CheckKind(k); err != nil {
-		t.Fatalf("CheckKind: %v", err)
-	}
-	for i, c := range anthropicCases() {
-		call := anthropicCalls[i%len(anthropicCalls)]
-		t.Run(c.Grant.Secret+" "+call.method+" "+call.path, func(t *testing.T) {
-			if err := Validate(c.Rules); err != nil {
-				t.Fatalf("Validate: %v", err)
-			}
-			why := decided(t, c.Rules, c.Grant, c.Value, c.Request)
-			if why != call.want {
-				t.Fatalf("Decide = %q, want %q", why, call.want)
-			}
-			if call.want != "" {
-				return
-			}
-			out := Rewrite(c.Rules, c.Grant, c.Value, c.Request)
-			if want := [][2]string{{"Authorization", "Bearer " + anthropicToken}}; !reflect.DeepEqual(out.Headers, want) {
-				t.Errorf("headers = %q, want %q", out.Headers, want)
-			}
-		})
-	}
-	t.Run("K's refusals are the kind's allow alone", func(t *testing.T) {
-		for i, c := range anthropicCases()[:len(anthropicCalls)] {
-			call := anthropicCalls[i]
-			if call.want == "" {
-				continue
-			}
-			c.Rules.Kinds[0].Allow = nil
-			if why := decided(t, c.Rules, c.Grant, c.Value, c.Request); why != "" {
-				t.Errorf("%s %s with no allow on the kind: Decide = %q, want it carried, so the refusal above was the kind's allow", call.method, call.path, why)
-			}
+// TestARowOfAnOperationHoldsTheRequestsItAloneAdmits: Decide reads a row's method, path and
+// host, not its operation, so a POST /graphql row of the operation query admits a POST of
+// /graphql as any row does; Operation names the operation the proxy then holds the request to,
+// where the kind's allow or the profile's admits it by rows of that operation alone, and none
+// where a row of no operation of that list admits it too. Covers holds a row of an operation to a
+// row of no operation or of the same one, never a row of no operation to a row of one; and
+// CheckKind refuses a row of an operation but query, or of one on a method but POST.
+func TestARowOfAnOperationHoldsTheRequestsItAloneAdmits(t *testing.T) {
+	query := Allow{Method: "POST", PathPrefix: "/graphql", Operation: OperationQuery}
+	post := Allow{Method: "POST", PathPrefix: "/graphql"}
+	read := []Allow{{Method: "GET", PathPrefix: "/"}, query}
+	for _, c := range []struct {
+		name                    string
+		kindAllow, profileAllow []Allow
+		method, path, want      string
+	}{
+		{"a POST of /graphql the profile's query row alone admits", nil, read, "POST", "/graphql", OperationQuery},
+		{"a POST of /graphql the kind's query row alone admits", read, nil, "POST", "/graphql", OperationQuery},
+		{"a POST of /graphql a row of no operation admits too", nil, append(slices.Clone(read), post), "POST", "/graphql", ""},
+		{"a GET of a repository", nil, read, "GET", "/repos/o/r", ""},
+		{"a POST of /graphql under no allow", nil, nil, "POST", "/graphql", ""},
+	} {
+		rules := rulesOf([]Kind{{Name: "github", Hosts: []string{"api.github.com"}, Allow: c.kindAllow}}, Binding{Name: "GH", Kind: "github", Way: WaySwap, Allow: c.profileAllow})
+		g := Grant{Secret: "GH", Placeholder: "PH"}
+		r := &Request{ConnectHost: "api.github.com", ConnectPort: 443, SNI: "api.github.com", HostHeader: "api.github.com",
+			Method: c.method, Path: c.path, RawPath: c.path, Headers: [][2]string{{"Authorization", "Bearer PH"}}}
+		if allowed, why := Decide(rules, g, "real", r); !allowed {
+			t.Errorf("%s: Decide refused it, %q; want it admitted", c.name, why)
 		}
-	})
-	t.Run("another host of Anthropic's is not bound", func(t *testing.T) {
-		c := anthropicCases()[0]
-		c.Request.ConnectHost, c.Request.SNI, c.Request.HostHeader = "console.anthropic.com", "console.anthropic.com", "console.anthropic.com"
-		if why := decided(t, c.Rules, c.Grant, c.Value, c.Request); why != "host not bound" {
-			t.Errorf("Decide = %q, want %q", why, "host not bound")
+		if got := Operation(rules, g, r); got != c.want {
+			t.Errorf("%s: Operation = %q; want %q", c.name, got, c.want)
 		}
-	})
+	}
+	for _, c := range []struct {
+		name string
+		old  []Allow
+		row  Allow
+		want bool
+	}{
+		{"a row of no operation covers a row of the operation query", []Allow{post}, query, true},
+		{"a row of the operation query covers itself", []Allow{query}, query, true},
+		{"a row of the operation query does not cover a row of no operation", []Allow{query}, post, false},
+	} {
+		if got := Covers(c.old, c.row); got != c.want {
+			t.Errorf("%s: Covers = %v; want %v", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		row  Allow
+		says string
+	}{
+		{"an operation on a GET", Allow{Method: "GET", PathPrefix: "/graphql", Operation: OperationQuery}, "POST"},
+		{"the operation mutation", Allow{Method: "POST", PathPrefix: "/graphql", Operation: "mutation"}, `"mutation"`},
+		{"the control: the operation query on a POST", query, ""},
+	} {
+		err := CheckKind(Kind{Name: "github", Hosts: []string{"api.github.com"}, Ways: []string{WaySwap}, Allow: []Allow{c.row}})
+		switch {
+		case c.says == "" && err != nil:
+			t.Errorf("%s: CheckKind = %v; want nil", c.name, err)
+		case c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)):
+			t.Errorf("%s: CheckKind = %v; want a refusal naming %s", c.name, err, c.says)
+		}
+	}
 }

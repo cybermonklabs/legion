@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// The image probe's Claude lane holds the claude-envoy root the image carries to the gate's
-// contract by equality, as the pod lane holds pi-legion (verifyClaude's readDeclaredContract): a
-// root whose manifest declares the contract below the gate's, or the one above it, is refused
-// naming the manifest, the package version and both numbers, with the remedy of a rebuilt image,
-// since claude-envoy ships in the image alone. The root of the gate's own contract is the control,
-// and passes with the line that says so. Each run is the whole probe `legion probe-image
-// --claude-root --claude-code-pin` makes, over an image whose Oh My Pi lanes pass, so a refusal is
-// the Claude lane's.
 func TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -38,7 +30,7 @@ func TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract(t *testing.T) {
 			var logged bytes.Buffer
 
 			err := ProbeImage(context.Background(), ImageProbe{
-				Omp: f.path, Contract: 3, Env: imageEnv(home), WorkDir: t.TempDir(),
+				Omp: f.invocation, Contract: 3, Env: imageEnv(home), WorkDir: t.TempDir(),
 				PluginRoot: legionRootOf(home), EnvoyPluginRoot: envoyRootOf(home),
 				ClaudeRoot: root, ClaudeCodePin: capabilitiestest.ClaudeCodePin(t),
 				RoleReferences: promptrefs.New(), Log: slog.New(slog.NewTextHandler(&logged, nil)),

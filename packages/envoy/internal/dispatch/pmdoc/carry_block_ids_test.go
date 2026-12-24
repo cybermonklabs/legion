@@ -9,26 +9,14 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An upload writes the whole document's markdown over the live one, and that markdown names no
-// untyped block's id (GET /text renders none), nor any id at all in a body an agent composed. The
-// blocks it leaves unchanged keep the ids live gave them, so the write tombstones no blockId
-// attribute it did not change, and an anchor or a reference keyed on such a block's id stays on
-// it; an ask keeping its id is what keeps the row holding a person's answer on the question it
-// answers. Only the changed block itself takes a fresh id, and an untyped container holding it
-// keeps its own, whose identity is its place in the tree (carryKept); an id never moves onto
-// other content (a swapped, retyped, moved or replaced block), a typed block whose markdown
-// names an id holds the one it names, and a repeat live carries is kept for its first holder
-// alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
-	spec, _, _ := docstest.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
+	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
 
-	// The ask each case below starts from, as the document holds it before the upload: the id is
-	// the document's, and state is the only server attribute it names.
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 
 	oneToken := func(t *testing.T, old, replacement string, wantTypes []string) {
@@ -222,7 +210,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, frag, live := writeLiveDocument(t, parsed)
-		if got := fmt.Sprint(live.Children[1].Attrs["answer"]); got != "Ship REST first." {
+		if got := fmt.Sprint(live.Children[1].Attrs.Block["answer"]); got != "Ship REST first." {
 			t.Fatalf("the live ask holds answer %q, want the one it was written with", got)
 		}
 		markdown, err := Render(live)
@@ -347,7 +335,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		repeated, _ := storedBlockID(parsed.Children[0])
-		parsed.Children[1].Attrs[BlockIDAttr] = repeated
+		parsed.Children[1].Attrs.BlockID = Some(repeated)
 		doc, frag, live := writeLiveDocument(t, parsed)
 		if id, _ := storedBlockID(live.Children[1]); id != repeated {
 			t.Fatalf("live's second paragraph has id %q, want the repeat %q", id, repeated)
@@ -395,17 +383,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 }
 
-// An untyped container's identity is its place in the tree and not what it holds, so an upload
-// that keeps one keeps its id though its contents changed. A list that gains, loses or alters an
-// item is still that list, and an id minted for it would assert a new list exists where none
-// does, reparenting every untouched sibling onto it. A typed block keeps the rule it had: its id
-// is the one its markdown names, so one whose contents changed keeps it and carries its unchanged
-// children's, and one naming another id is another block, of which nothing is carried. A changed
-// block holding inline content is other content and still takes a fresh id, and so does a
-// container the alignment does not keep: one of another kind in that place, one under another
-// parent, and one live never held. A reference keyed on the container it keeps still names a
-// block the document holds. docs' test of the same name holds the same rule through the document
-// upload path and the store: the parent tuples a one-item edit of a 1,980-item list appends.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	t.Parallel()
 	const listDocument = "Opening paragraph.\n\n- Alpha item\n- Beta item\n- Gamma item\n\nClosing paragraph.\n"
@@ -568,7 +545,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := text.Extract(stored, "")
+		found := text.Extract(stored, text.Origins{})
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
 		}
@@ -581,19 +558,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	})
 }
 
-// A changed block that is no untyped container takes a fresh id, a leaf included, as the spec
-// has it: "A changed leaf still takes a fresh id" (carryKept). A frontmatter block is its text, so
-// one whose text changed is other content, and an anchor or a reference keyed on live's block must
-// not follow it there; the blocks beside it keep their ids.
-//
-// The frontmatter block is the one leaf an upload can change that a carry keeping every changed
-// block other than a textblock would give live's id. A changed paragraph, heading or code block
-// takes a fresh id under that carry too, so a case of one passes whatever the carry does with any
-// other block. The markdown writes no block of HTML (Parse refuses one, ErrBlockHTML): html is an
-// inline atom, which holds no block id, so a changed html atom changes the paragraph holding it,
-// a textblock. No markdown writes a changed hr: an hr holds no content and no attributes, and
-// `---`, `***` and `___` all read as the one hr node (parseBlock), so an upload rewriting one
-// leaves it unchanged, and it keeps its id as every unchanged block does.
 func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	t.Parallel()
 	const document = "---\ntitle: Alpha\n---\n\nOpening paragraph.\n\n- Alpha item\n- Beta item\n\nClosing paragraph.\n"
@@ -621,8 +585,6 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
-// writeLiveDocument writes tree into a fresh document's fragment and returns the document, the
-// fragment and the tree read back from it, as a room holds it.
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 	t.Helper()
 	doc := crdt.New()
@@ -635,9 +597,6 @@ func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live
 }
 
-// liveMarkdown parses markdown into a fresh document (writeLiveDocument) and returns that
-// document, its fragment, the tree read back from it and the markdown that tree renders as,
-// which is what an upload over it writes.
 func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment, *Node, string) {
 	t.Helper()
 	parsed, err := Parse(markdown)
@@ -652,9 +611,6 @@ func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live, rendered
 }
 
-// uploadOver writes markdown over live as an upload does (ParseForWrite, then Update into the
-// document holding live) and returns the tree read back and the size of the update the write
-// added.
 func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node, markdown string) (*Node, int) {
 	t.Helper()
 	next, err := ParseForWrite(markdown, live)
@@ -670,12 +626,6 @@ func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node
 	return after, len(crdt.EncodeStateAsUpdateV1(doc, before))
 }
 
-// requireOnlyTheChangedLeafChangesID walks before and after in parallel, which must have one
-// shape, and requires exactly one text node to differ, the blocks holding it to be wantTypes
-// (outermost first), the innermost of them - the block the changed text sits in - to carry an id
-// before did not, and every other block to keep its id, each untyped container above the changed
-// text included: such a container's identity is its place in the tree and not its contents
-// (carryKept).
 func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantTypes []string) {
 	t.Helper()
 	var changedText [][]int
@@ -691,7 +641,7 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 		}
 		if a.Type != "doc" && !isInlineNodeType(a.Type) {
 			blocks++
-			if idA, _ := storedBlockID(a); idA != fmt.Sprint(b.Attrs[BlockIDAttr]) {
+			if idA, _ := storedBlockID(a); idA != b.ID() {
 				changedIDs = append(changedIDs, fmt.Sprint(path))
 			}
 		}
@@ -727,7 +677,6 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 	}
 }
 
-// blockIDsOf is the id of every block in tree that carries one, in document order.
 func blockIDsOf(tree *Node) []string {
 	var ids []string
 	walkBlockIDs(tree, func(id string) bool {
@@ -737,8 +686,6 @@ func blockIDsOf(tree *Node) []string {
 	return ids
 }
 
-// blockIDOfNode is node's stored block id, which every block of a written document carries
-// (EnsureBlockIDs).
 func blockIDOfNode(t *testing.T, node *Node) string {
 	t.Helper()
 	id, ok := storedBlockID(node)

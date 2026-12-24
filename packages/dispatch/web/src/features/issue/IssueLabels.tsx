@@ -1,22 +1,22 @@
+import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
-import { projectIssuesQuery } from "../../api/queries";
+import { projectLabelsQuery } from "../../api/queries";
+import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
+import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
 import {
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedStrongBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -41,6 +41,21 @@ function includesLabel(labels: readonly string[], label: string): boolean {
   return labels.some((current) => labelKey(current) === labelKey(label));
 }
 
+function ownRepoLabelKey(
+  labels: readonly string[],
+  externalLinks: readonly ExternalLink[]
+): string | undefined {
+  const repoKeys = new Set(
+    externalLinks.flatMap((link) => {
+      const address = parseGitHubAddress(link.url);
+      return address?.kind === "issue" && githubAddressURL(address) === link.url
+        ? [labelKey(`repo:${address.owner}/${address.name}`)]
+        : [];
+    })
+  );
+  return labels.map(labelKey).find((key) => repoKeys.has(key));
+}
+
 function labelsMatch(left: readonly string[], right: readonly string[]): boolean {
   const leftKeys = new Set<string>();
   const rightKeys = new Set<string>();
@@ -60,25 +75,8 @@ function saveLabels(draft: readonly string[], labels: readonly string[]): string
   ];
 }
 
-/** `main`'s name for the labels control: the name it answers to in every state outside
- *  `NoTooltips`, and inside while the control draws a label (`displayLabels`: the open popover's
- *  draft, else the issue's labels) and no save is in flight. */
 const editLabelsName = "Edit labels";
 
-/** The name the labels control answers to, which the new issue page's add menu, its `l` key and
- *  its rows find it by inside `NoTooltips` rather than drawing a second one. `inside` is
- *  required: the control's state inside `NoTooltips`, or `null` outside it, where the name is
- *  `main`'s "Edit labels" in every state. Inside it carries the labels the control draws,
- *  whether a save is in flight, and the page's words (`ANSWER_LINES` and `CONTROL_LABELS`). With
- *  no label the name is the words the control draws, then the list's `control_name_to` and the
- *  issue's key ("Add a label to CORE-1", as the priority's is "Add a priority to CORE-1"), so a
- *  voice user saying what they read presses it (WCAG 2.5.3); with no key it is those words
- *  alone. With a label it is `main`'s "Edit labels". While a save is in flight the control draws
- *  `saving_labels` ("Saving labels…") whatever it holds, so the name is those words with their
- *  trailing ellipsis dropped, then the list's `control_name_of` and the issue's key ("Saving
- *  labels of CORE-1"), or those words alone with no key. The words are the page's list's, passed
- *  in rather than imported: the page names the control outside React from the list it imports,
- *  and this file imports nothing of that list (`components/tooltips.tsx`). */
 export function labelsControlName(
   issueKey: string | undefined,
   inside: {
@@ -102,13 +100,9 @@ export function labelsControlName(
 }
 
 export interface IssueLabelsProps {
-  /** The shape of each label's chip, for a host that draws labels in a shape of its own (the
-   *  new issue page's Details draws the prototype's `.lchip`). Given, the labels wrap. */
   readonly chipClassName?: string;
   readonly disabled: boolean;
-  /** The issue's key, `labelsControlName`'s first argument, which ends the control's name inside
-   *  `NoTooltips` while the control draws no label (`displayLabels`: the open popover's draft,
-   *  else `labels`) or a save is in flight. Outside `NoTooltips` it changes nothing. */
+  readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
   readonly onSave: (labels: string[]) => Promise<unknown>;
@@ -117,14 +111,10 @@ export interface IssueLabelsProps {
   readonly variant?: "default" | "rail";
 }
 
-/** The issue header's labels: the current chips and the shared `MultiSelect`, which stages a
- *  draft while open and saves the final draft once, when it closes. Its groups, in this order:
- *  the chips with their "+N" (outside `NoTooltips`, at most 10 before it), then the control that
- *  edits them. Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words
- *  with their marks. */
 export function IssueLabels({
   chipClassName,
   disabled,
+  externalLinks,
   issueKey,
   labels,
   onSave,
@@ -136,28 +126,20 @@ export function IssueLabels({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
-  // The same list the project's issues table and IssueBoard load for this project, so opening
-  // the popover on a page that already has it fetches nothing.
-  const issues = useQuery({ ...projectIssuesQuery(project, []), enabled: open });
+  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open });
+  const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   const options = useMemo(
     () =>
-      uniqueLabels([
-        ...draft,
-        ...labels,
-        ...(issues.data ?? []).flatMap((issue) => issue.labels ?? []),
-      ]).sort((left, right) => {
-        const selectedOrder =
-          Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
-        return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
-      }),
-    [draft, issues.data, labels]
+      uniqueLabels([...draft, ...labels, ...(projectLabels.data ?? [])])
+        .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
+        .sort((left, right) => {
+          const selectedOrder =
+            Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
+          return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
+        }),
+    [draft, labels, ownLabelKey, projectLabels.data]
   );
   const displayLabels = open ? draft : labels;
-  // Inside `NoTooltips` the control's name begins with the words it draws: "Add a label" with no
-  // label (below), as the priority's "Add a priority to CORE-1" does, and "Saving labels…" while it
-  // saves, so a voice user says what they read (WCAG 2.5.3 Label in Name).
-  // `labelsControlName` builds that name, and the page finds the control by it. Given `null`
-  // everywhere outside, it is `main`'s name.
   const triggerName = labelsControlName(
     issueKey,
     page === null ? null : { labels: displayLabels, saving, words: page }
@@ -183,7 +165,7 @@ export function IssueLabels({
     [disabled, draft, labels, onSave, open, saving]
   );
   const changeDraft = (next: string[]) => {
-    if (next.length > maxLabels) {
+    if (next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
       setInputError(`An issue can have at most ${maxLabels} labels.`);
       return;
     }
@@ -238,14 +220,10 @@ export function IssueLabels({
           chips
         )}
         <MultiSelect
-          // Not disabled while it saves what the close committed: a disabled button cannot hold
-          // focus, so Escape's return to the trigger would be undone by the save's own render.
-          // `setOpenState` is what refuses to reopen until the save has landed, and `aria-disabled`
-          // is how the reader is told it is busy without focus being taken away.
           ariaDisabled={saving}
           disabled={disabled}
           emptyMessage="No labels yet."
-          error={inputError}
+          error={inputError ?? (projectLabels.isError ? "Could not load project labels." : null)}
           label="Labels"
           onChange={changeDraft}
           onCreate={createLabel}
@@ -256,9 +234,6 @@ export function IssueLabels({
           searchLabel="Search or create label"
           selected={draft}
           triggerAriaLabel={triggerName}
-          // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
-          // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
-          // header control's rule and muted words on the paper, with quiet words while it is busy.
           triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
@@ -275,9 +250,7 @@ export function IssueLabels({
             )
           ) : (
             <span {...page.pageChrome}>
-              {/* With no label the control says what it does, as the priority's says "Add a
-                  priority": its row of Details already names the property, so the property's
-                  name here drew "Labels" twice. */}
+              {}
               {saving
                 ? page.ANSWER_LINES.saving_labels
                 : displayLabels.length === 0
@@ -287,8 +260,7 @@ export function IssueLabels({
           )}
         </MultiSelect>
       </div>
-      {/* A refused save shows in the shell's pending-writes indicator, with every other write's
-          (`PendingWritesIndicator`), and the popover's draft is gone with its close. */}
+      {}
     </>
   );
 }

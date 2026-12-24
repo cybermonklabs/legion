@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pushOrders is every order of pushes.
 func pushOrders(pushes []record.ClassifiedPush) [][]record.ClassifiedPush {
 	if len(pushes) <= 1 {
 		return [][]record.ClassifiedPush{append([]record.ClassifiedPush{}, pushes...)}
@@ -24,11 +23,6 @@ func pushOrders(pushes []record.ClassifiedPush) [][]record.ClassifiedPush {
 	return orders
 }
 
-// A push for a later move that arrives before the move's first link waits for its chain, keeping
-// the head run open: the review App's red tests h4..h5 arrive first, then h3 arrives over the
-// implementer's fix h2..h3, then h5 past h4, and the review App's h3..h4 last. Only that push
-// completes the chain h3..h4..h5, which closes the run at the same moves the pushes arriving
-// first would have made.
 func TestAPushForALaterMoveWaitsForItsChain(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}}
@@ -52,9 +46,6 @@ func TestAPushForALaterMoveWaitsForItsChain(t *testing.T) {
 	}
 }
 
-// A push is spent once its move is judged: a head that arrives before its push keeps no more than
-// the push still to be linked, which the next head's arrival spends, and a head that arrives after
-// its push, its chain then known, spends that push at once.
 func TestPushesAreSpentOnceTheirMoveIsJudged(t *testing.T) {
 	for _, pushFirst := range []bool{false, true} {
 		pr, most := record.PullRequest{HeadSHA: "c0"}, 1
@@ -75,12 +66,6 @@ func TestPushesAreSpentOnceTheirMoveIsJudged(t *testing.T) {
 	}
 }
 
-// Dispatch's redelivery sweep can deliver a push up to three days late, after its head arrived and
-// the branch moved on, under a delivery of its own. The push is the move's the record already
-// judged, and it changes nothing: not the moves made or the settlement that stands, and not the
-// pushes the record keeps, recorded once under its two heads. A push so old that the
-// record has let its move go (maxMoves) waits for a link no head brings and, with no head run
-// open, judges nothing and is no code on its way.
 func TestALatePushOfAMoveJudgedSinceChangesNothing(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -116,16 +101,12 @@ func TestALatePushOfAMoveJudgedSinceChangesNothing(t *testing.T) {
 	}
 }
 
-// A push that links into no move the record makes - one of a line of commits the branch never
-// takes, or one behind a webhook that never arrives - is spent by no move. The pull request keeps
-// at most maxWaitingPushes of them, letting the oldest go first and saying which it let go
-// (ApplyPushDropping), and not counting there the pushes a move spent.
 func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 	pr := record.PullRequest{HeadSHA: "c0"}
 	for i := 1; i <= 80; i++ {
 		pr = AdvancePullRequestHead(pr, Arrival{}, fmt.Sprintf("c%d", i))
 		if i%2 == 0 {
-			continue // this move's push webhook is lost
+			continue
 		}
 		var dropped Dropped
 		pr, dropped = ApplyPushDropping(pr, record.ClassifiedPush{SHA: fmt.Sprintf("c%d", i-1), Before: fmt.Sprintf("c%d", i-2)})
@@ -136,8 +117,6 @@ func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 			t.Fatalf("after %d moves %d pushes are kept, want at most %d", i, len(pr.Pushes), maxWaitingPushes)
 		}
 	}
-	// The one push left waiting is c-1..c0, whose move the record never made; the line's pushes
-	// then wait behind it, and each past the bound lets the oldest go, never the one just recorded.
 	waiting := pushKeys(pr.Pushes)
 	for i := 1; i <= 40; i++ {
 		push := record.ClassifiedPush{SHA: fmt.Sprintf("a%d", i), Before: fmt.Sprintf("a%d", i-1)}
@@ -157,13 +136,11 @@ func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 	}
 }
 
-// The bound counts and lets go only the pushes waiting for a link. A push still on its way forward
-// from the head stays until its move is made, however many waiting pushes arrive behind it.
 func TestTheBoundKeepsPushesOnTheirWay(t *testing.T) {
 	kept := []record.ClassifiedPush{
-		{SHA: "h1", Before: "h0"},                    // code on its way from the head
-		{SHA: "h2", Before: "h1", ByReviewApp: true}, // the review App's red tests on their way after it
-		{SHA: "h3", Before: "h2"},                    // and a fix after them
+		{SHA: "h1", Before: "h0"},
+		{SHA: "h2", Before: "h1", ByReviewApp: true},
+		{SHA: "h3", Before: "h2"},
 	}
 	pr := record.PullRequest{HeadSHA: "h0"}
 	for _, p := range kept {
@@ -188,7 +165,6 @@ func TestTheBoundKeepsPushesOnTheirWay(t *testing.T) {
 	}
 }
 
-// pushKeys is the identities of pushes, in order.
 func pushKeys(pushes []record.ClassifiedPush) [][2]string {
 	keys := make([][2]string, 0, len(pushes))
 	for _, p := range pushes {
@@ -207,9 +183,6 @@ func TestApplySettlementUsesTheExportedSettlementClassifiers(t *testing.T) {
 	}
 }
 
-// TestApplyDesignGateEventTracksCurrentVersionApproval: an approval of the latest version opens
-// the gate and keeps its mark, and a newer version closes it while keeping that approval, mark and
-// all, as the version a human approved below the latest (the shared fixtures replay the same rule).
 func TestApplyDesignGateEventTracksCurrentVersionApproval(t *testing.T) {
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 2}
 	approved := record.EventMark{Seq: 12}
@@ -223,9 +196,6 @@ func TestApplyDesignGateEventTracksCurrentVersionApproval(t *testing.T) {
 	}
 }
 
-// A review at the version the gate last reviewed is stale when the gate's own review of it is
-// later: the person reviewed again after it. The recorded review itself, read again with only its
-// time or only its sequence, is not stale, and neither is a review no mark places.
 func TestStaleReviewIsAReviewTheGateAlreadyFollowedWithAnother(t *testing.T) {
 	at := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
 	recorded := record.EventMark{Seq: 12, At: at}
@@ -259,38 +229,31 @@ func TestStaleReviewIsAReviewTheGateAlreadyFollowedWithAnother(t *testing.T) {
 	}
 }
 
-// The approval a news item names stands while the gate's row holds the item's document and its
-// approved version is the item's: through a new version that closes the gate, which keeps that
-// approval as the one below the latest, and no longer once the person approves a later version or
-// requests changes, which clears it. An item of a version the gate never approved names no
-// approval at all, and neither does an item of a document the step no longer records.
-func TestDesignApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T) {
-	gate := record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact", LatestVersion: 4}
-	approved := ApplyDesignGateEvent(gate, DesignGateApproved, 4, record.EventMark{Seq: 10})
-	closed := ApplyDesignGateEvent(approved, DesignGateVersion, 5, record.EventMark{})
+func TestReviewSupersededIsAReviewAnApprovalFollowed(t *testing.T) {
+	at := time.Date(2026, 11, 11, 20, 3, 22, 0, time.UTC)
+	approvedAt := func(version int, mark record.EventMark) record.DesignGate {
+		return record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: version, ApprovedVersion: new(version), ApprovedMark: mark}
+	}
 	for _, tc := range []struct {
-		name     string
-		gate     record.DesignGate
-		artifact string
-		to       int
-		stands   bool
+		name       string
+		gate       record.DesignGate
+		mark       record.EventMark
+		superseded bool
 	}{
-		{name: "the approval of the version the item names", gate: approved, to: 4, stands: true},
-		{name: "a new version closed the gate since", gate: closed, to: 4, stands: true},
-		{name: "the person approved the new version", gate: ApplyDesignGateEvent(closed, DesignGateApproved, 5, record.EventMark{Seq: 12}), to: 4},
-		{name: "the item of that later approval", gate: ApplyDesignGateEvent(closed, DesignGateApproved, 5, record.EventMark{Seq: 12}), to: 5, stands: true},
-		{name: "the person requested changes on the new version", gate: ApplyDesignGateEvent(closed, DesignGateChangesRequested, 5, record.EventMark{Seq: 12}), to: 4},
-		{name: "an item of a version the gate never approved", gate: approved, to: 5},
-		{name: "a gate that records no approval", gate: gate, to: 4},
-		{name: "an item of a document the step no longer records", gate: approved, artifact: "another artifact", to: 4},
+		{name: "an approval of a later version", gate: approvedAt(19, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 52}, superseded: true},
+		{name: "an approval of a later version no mark places", gate: approvedAt(19, record.EventMark{}), mark: record.EventMark{Seq: 52}, superseded: true},
+		{name: "an approval of the same version after the review", gate: approvedAt(13, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 30}, superseded: true},
+		{name: "an approval of the same version after the review by time", gate: approvedAt(13, record.EventMark{At: at}), mark: record.EventMark{At: at.Add(-time.Minute)}, superseded: true},
+		{name: "an approval of the same version before the review", gate: approvedAt(13, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 41}},
+		{name: "an approval of the same version before the review by time", gate: approvedAt(13, record.EventMark{At: at}), mark: record.EventMark{At: at.Add(time.Minute)}},
+		{name: "an approval of an older version", gate: record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 13, ApprovedVersion: new(12),
+			ApprovedMark: record.EventMark{Seq: 40}}, mark: record.EventMark{Seq: 30}},
+		{name: "no approval at all", gate: RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 13}, 13, "name the rollback path",
+			record.EventMark{Seq: 30}), mark: record.EventMark{Seq: 30}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			artifact := tc.artifact
-			if artifact == "" {
-				artifact = gate.ArtifactID
-			}
-			if got := DesignApprovalStands(tc.gate, artifact, tc.to); got != tc.stands {
-				t.Fatalf("DesignApprovalStands(%#v, %q, %d) = %v, want %v", tc.gate, artifact, tc.to, got, tc.stands)
+			if got := ReviewSuperseded(tc.gate, 13, tc.mark); got != tc.superseded {
+				t.Fatalf("ReviewSuperseded(%#v, 13, %#v) = %v, want %v", tc.gate, tc.mark, got, tc.superseded)
 			}
 		})
 	}

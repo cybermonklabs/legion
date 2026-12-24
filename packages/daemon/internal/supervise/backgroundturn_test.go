@@ -7,14 +7,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Oh My Pi's agent_start can land before the answer to the prompt that caused it, so the
-// acknowledgement arrives in a turn that has already confirmed the delivery. The prompt is still
-// outstanding then (ackedInTurn), and the turns that follow are still only its own once its
-// result says so: without that, the ordering alone would decide whether a role's background
-// result could take its task.
 func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -24,19 +21,16 @@ func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testi
 	}
 	waitFor(t, "the send", gated.entered)
 
-	// The turn's start beats the prompt's answer, and confirms the delivery; the answer follows.
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	p := h.pending()
 	if p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the turn that started first to have confirmed it", p)
 	}
 
-	// A turn ends — the role's own background result's, for all the daemon knows — and the task
-	// is not retired on it.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	if h.claim().Pending == nil {
 		t.Fatal("an agent_end its prompt's result had not followed retired the task")
@@ -47,25 +41,10 @@ func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testi
 	}
 }
 
-// Background work is on for every role, so Oh My Pi wakes a settled session with its own
-// background result and starts a turn the daemon never prompted. That turn's agent_start carries
-// no delivery id — Oh My Pi's own never does — and its agent_end names no prompt either, so both
-// look exactly like the turn the daemon's task is waiting for. Only the prompt's own result says
-// which turn was the prompt's (omp://rpc.md: agent_end "carries no prompt identity, so correlate
-// prompts through `prompt_result`"), and it arrives on the heels of that turn's agent_end.
-//
-// The two orders the daemon can see this in are the two cases here, and they are not the same
-// question. Before the send, the turn is simply the claim working: the task waits for the turn's
-// end, which sends it. After the prompt was acknowledged, the daemon is waiting for *its* task's
-// turn, and the background result's is the one that starts; the task's own turn is the one after
-// it, because Oh My Pi's follow-up queue dequeues one delivery group per drain (omp://rpc.md,
-// "Mode semantics"). Either way the role is prompted exactly once, works the task in a turn that
-// serves its run and its entry, and the task is retired only when its prompt's work is over.
 func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// start brings the claim to the moment the background result's turn begins, and answers
-		// how many prompts the role has had by then.
+		name  string
 		start func(h *harness) int
 	}{
 		{name: "before the daemon sends the task", start: func(h *harness) int {
@@ -89,8 +68,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			h.reach(StateReady)
 			prompted := tc.start(h)
 
-			// The background result's turn: an agent_start the daemon did not prompt, and an
-			// agent_end with no prompt_result behind it (mustQuiet).
 			h.mustQuiet(StreamTurnStart{Claim: testToken})
 			h.wantState(StateWorking)
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
@@ -99,8 +76,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			if h.claim().Pending == nil {
 				t.Fatal("the background result's turn took the task: the claim holds none, and the role is never prompted for it again")
 			}
-			// Whichever order it came in, the task has now been prompted exactly once: the send
-			// before the turn, or the one the turn's end made.
 			sent := h.wantPrompts(1)[0]
 			if sent.Message != "implement the plan" {
 				t.Fatalf("the prompt is %+v, want the task", sent)
@@ -109,12 +84,11 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 				t.Fatal("the turn's end sent the task but the claim does not hold it as delivered")
 			}
 
-			// The task's own turn, the one after the background result's.
 			h.must(StreamTurnStart{Claim: testToken})
 			if got := h.claim().ServingRun(); got != 7 {
 				t.Fatalf("during the task's turn the claim serves run %d, want the task's 7", got)
 			}
-			if got := h.claim().ServingEntry(); got != 1 {
+			if got := h.claim().ServingEntry(""); got != 1 {
 				t.Fatalf("during the task's turn the claim serves entry %d, want the task's 1", got)
 			}
 			delivery := h.pending().ID
@@ -123,8 +97,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 				t.Fatal("the task retired at an agent_end its prompt's result had not followed")
 			}
 
-			// Oh My Pi says the prompt's work is over: that turn was its own, and the task's life
-			// ends with it.
 			h.must(StreamPromptResult{Claim: testToken, DeliveryID: delivery, AgentInvoked: true})
 
 			if p := h.claim().Pending; p != nil {
@@ -137,21 +109,15 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			if _, ok := h.store.delivery(testToken); ok {
 				t.Error("the store still holds the delivery whose prompt ended")
 			}
-			// The role was prompted for this task exactly once, whichever order it came in.
 			h.wantPrompts(1)
 		})
 	}
 }
 
-// The ordinary turn, with no background work in it: the task's own turn ends and its result
-// follows it, as Oh My Pi writes the two (the harness's own turn end carries the result,
-// resultAfterTurn), and the delivery retires once. The result is what retires it, so a result
-// that beats its turn's end — the two are milliseconds apart on one stream — retires it just the
-// same, from the end that follows.
 func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// finish ends the task's turn and its prompt, in this case's order.
+		name   string
 		finish func(h *harness, delivery string)
 	}{
 		{name: "the turn ends, then its result", finish: func(h *harness, _ string) {
@@ -186,21 +152,20 @@ func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testi
 	}
 }
 
-// A prompt Oh My Pi took and ran no turn for at all is the definitive form of what the wait for
-// the turn otherwise only times out on: the task goes back to waiting, keeping its read mark,
-// and the prompt is charged like any other that came to nothing.
 func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
 	first := h.wantPrompts(1)[0].DeliveryID
 
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Error: "the command ran locally"})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Error: "the command ran locally",
+		Outcome: runtime.OutcomeNoTurnRun})
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
 	p := h.pending()
-	if p.ID == first {
-		t.Fatal("the task kept the id of the prompt that ran no turn; a retry under it is an echo the shim answers")
+	if p.ID != first {
+		t.Fatalf("the task went back as %s, want its own id %s: one task keeps one delivery id", p.ID, first)
 	}
 	if p.DeliveredAt.IsZero() {
 		t.Error("the task lost its read mark: the agent took the prompt, so it may have read it")
@@ -210,16 +175,8 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 	}
 }
 
-// Oh My Pi answers a prompt it acknowledged with a result that ran no turn and names a turn of
-// its own: "Agent is already processing". That is the busy answer `refused` and `lateRefused`
-// already read, arriving on the third path a prompt can fail on, and it says the agent is
-// working rather than refusing the work. Charged, it drove a loop in production: a relaunch
-// resumes the session, the resume starts a turn, the next task meets that turn, three such
-// answers retire the claim, and the retirement launches again — a full session resume per cycle,
-// five of them in three minutes on one root. The task waits unread, charged nothing, and the
-// turn's end sends it.
 func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsTheTask(t *testing.T) {
-	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -228,7 +185,8 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 	for sent := 1; sent <= 4; sent++ {
 		prompt := h.wantPrompts(base + sent)[base+sent-1]
 
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false, Error: busy})
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false, Error: busyWords,
+			Outcome: runtime.OutcomeAgentBusy})
 
 		h.wantBudgets(Budgets{})
 		h.wantCalls("Suspend", 0)
@@ -239,15 +197,15 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 		if _, awaiting := h.m.timers[TimerTurn]; awaiting {
 			t.Fatalf("after busy result %d the wait for a turn of this prompt's is still armed", sent)
 		}
-		h.must(StreamTurnStart{Claim: testToken}) // the turn Oh My Pi said it was already in
+		h.must(StreamTurnStart{Claim: testToken})
 		if run := h.claim().ServingRun(); run != 0 {
 			t.Fatalf("during that turn the claim serves run %d, want none: the agent never read the task", run)
 		}
-		h.mustQuiet(StreamTurnEnd{Claim: testToken}) // its end sends the task again
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	}
 
 	h.wantPrompts(base + 5)
-	h.must(StreamTurnStart{Claim: testToken}) // the task's own turn
+	h.must(StreamTurnStart{Claim: testToken})
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("during the task's turn the claim serves run %d, want the task's 7", run)
 	}
@@ -259,11 +217,8 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 	h.wantCalls("Suspend", 0)
 }
 
-// The control: an agent that answers nothing at all is still retired. Its results run no turn
-// and name no turn of its own — a prompt answered locally, a provider that refused before any
-// turn began — so each is charged, and the budget ends in the retirement and the relaunch it
-// always did.
 func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	unresponsive := h.locator()
@@ -273,11 +228,11 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 	for sent := 1; sent <= 3; sent++ {
 		prompt := h.wantPrompts(base + sent)[base+sent-1]
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false,
-			Error: "No API key found for provider anthropic"})
+			Error: "No API key found for provider anthropic", Outcome: runtime.OutcomeNoTurnRun})
 		if sent < 3 {
 			h.wantBudgets(Budgets{PromptFailures: sent})
 			h.wantCalls("Suspend", 0)
-			h.observe(runtime.Alive) // the sweep re-sends it
+			h.observe(runtime.Alive)
 		}
 	}
 
@@ -289,14 +244,8 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 	h.wantState(StateLaunching)
 }
 
-// A turn whose work ended in a provider error is still that prompt's turn: Oh My Pi reports the
-// failure in the prompt_result (`status: "error"` and its error object, shimwire.PromptError).
-// The task is not retired on it (dispatch://INFRA-956 R2): the work the turn was given is still
-// owed, so the task goes back to waiting and the same session is prompted with it again. The
-// claim used to go idle holding nothing, and only an edit of the daemon's store gave the work
-// back. providererror_test.go holds the ladder, the decision and the notice at
-// providerErrorRunTold; this case holds the one line of promptResulted that stopped retiring.
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
@@ -306,8 +255,6 @@ func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 		t.Fatal("the task's own turn did not confirm it")
 	}
 
-	// Oh My Pi's order: the turn's agent_end, then the result that names the prompt it ran and
-	// how that work ended.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.must(StreamPromptResult{
 		Claim: testToken, DeliveryID: failed.ID, AgentInvoked: true, Error: "429 Too Many Requests", HTTPStatus: 429,
@@ -320,13 +267,11 @@ func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 		t.Fatalf("pending %+v, want the task the failed turn worked kept", kept)
 	case !kept.ConfirmedAt.IsZero():
 		t.Error("the kept task is still confirmed; its turn is over and the next prompt is a new one")
-	case kept.ID == failed.ID:
-		t.Error("the kept task kept the id of the prompt that failed; a retry under it is an echo the shim answers")
+	case kept.ID != failed.ID:
+		t.Errorf("the kept task went back as %s, want its own id %s: one task keeps one delivery id", kept.ID, failed.ID)
 	case kept.DeliveredAt.IsZero():
 		t.Error("the kept task lost its read mark: the turn ran, so the agent read it")
 	}
-	// The agent ran the turn and answered for it; nothing about the provider's failure is the
-	// prompt's, so no budget is charged.
 	h.wantBudgets(Budgets{})
 
 	h.advance(30 * time.Second)

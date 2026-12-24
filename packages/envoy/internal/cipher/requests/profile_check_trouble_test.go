@@ -1,48 +1,39 @@
-// packages/envoy/internal/cipher/requests/profile_check_trouble_test.go
-// Trouble that is no verdict on a profile's scope — a GitHub that cannot be reached or answers no
-// verdict, a stored value that cannot be read, the check's own bounds — ends the check mint and
-// leaves the request on the path it took before the check existed: the person is asked, and the
-// release makes the refusal the check did not. An outage at GitHub must not stop every GitHub
-// App request of the fleet, which is a larger failure than the spent approval the check saves.
-//
-// Each row below therefore goes the whole way: the request is written pending, a person approves
-// it, and the grant is released, which is where the refusal is read. The statuses named are the
-// ones the HTTP route maps those errors to (api/handlers_requests.go, grantValues); the rows read
-// the error rather than the status because the mapping is already pinned over real HTTP
-// (api_test.go's TestAFailedMintIs502MintFailed and api/profile_test.go), while which error one
-// kind of trouble earns is this file's own subject and the Machine's own answer.
 package requests_test
 
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // failingSecretRead is the broker's secrets reader with one source's read failing, which is the
 // Secrets Manager outage a check and a release both meet: the error is not "no such secret", so
 // neither reads it as a secret the policy no longer serves.
 type failingSecretRead struct {
-	secrets.Reader
+	secretstore.Reader
 	source string
 	err    error
 }
 
-func (f failingSecretRead) Read(ctx context.Context, source string) (string, error) {
+func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	if source == f.source {
 		return "", f.err
 	}
-	return f.Reader.Read(ctx, source)
+	return f.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // storeSourceOf is the Secrets Manager source name the broker reads name's stored value with,
@@ -86,20 +77,21 @@ func answersInstallationsWith(stand *gitHubStand, status int, body string) {
 }
 
 // TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses: trouble of any kind leaves
-// Create exactly where it was before the check existed — the request is written pending and its
-// approver is asked — and the refusal the trouble earns is then read at the release, where it
-// always was. No token GitHub would not mint is handed over either way: the release is refused
-// too. The check logs one skipped line for each request, and its reason= is the one thing an
-// operator reads to tell a broken App, a slow GitHub and an outage apart
+// Create on the path of a request no check ran for — the request is written pending and its
+// approver is asked — and the refusal the trouble earns is then read at the release. No token
+// GitHub would not mint is handed over either way: the release is refused too. The check logs one
+// skipped line for each request, and its reason= is the one thing an operator reads to tell a
+// broken App, a slow GitHub and an outage apart
 // (docs/site/src/content/docs/broker/operate.md, the "narrowing check was skipped" row): each of
 // them leaves the request pending all the same, so the request's state cannot tell them apart.
+// If this test fails because it is brittle, delete it.
 func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testing.T) {
-	// APP_KEY's profile names one repository; OTHER_APP_KEY's, one the stand-in refuses, which
-	// the spent-checks row asks for to spend the enrollment's checks.
+	t.Parallel()
 	profiles := map[string]string{
 		"APP_KEY":       `{"accounts": ["ada"], "repositories": ["ada/` + standInRepository + `"], "permissions": {"contents": "read", "metadata": "read"}}`,
 		"OTHER_APP_KEY": `{"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}`,
 	}
+	st := storetest.Open(t)
 	for _, tc := range []struct {
 		name string
 		// trouble arranges it, before the request under test is made.
@@ -108,7 +100,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		// profile_check.go writes it.
 		reason string
 		// releaseBound bounds the release as the broker bounds every call it serves
-		// (requestDeadline, cmd/cipherd/main.go); zero leaves it the test's own context.
+		// (requestDeadline, cmd/cipherd/main.go), on the machine's Clock, which a row that sets
+		// it gives the machine; zero leaves it the test's own context.
 		releaseBound time.Duration
 		// want is the refusal the release answers, and nil an error this package refuses with
 		// none of its own, which the route answers 500 INTERNAL.
@@ -119,8 +112,9 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 	}{
 		{
 			name: "GitHub cannot be reached at all",
-			trouble: func(_ *testing.T, f *profileFixture) {
-				f.stand.service.Close()
+			trouble: func(t *testing.T, f *profileFixture) {
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,
@@ -137,25 +131,27 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 		{
 			name: "the verdict mint answers after the check's own bound",
-			trouble: func(_ *testing.T, f *profileFixture) {
-				f.NarrowingCheckMint = 50 * time.Millisecond
+			trouble: func(t *testing.T, f *profileFixture) {
+				fake := clocktest.New(time.Now())
+				f.onClock(t, fake)
+				f.NarrowingCheckBudget, f.NarrowingCheckMint = 2*time.Minute, time.Minute
+				held := make(chan struct{})
+				t.Cleanup(func() { close(held) })
 				f.stand.answersTokensWith(func(w http.ResponseWriter, _ int) bool {
-					time.Sleep(2 * time.Second)
+					fake.Advance(time.Minute)
+					<-held
 					w.WriteHeader(http.StatusInternalServerError)
 					return true
 				})
 			},
 			reason:       "the check's time ran out, or its caller went away, before GitHub answered",
-			releaseBound: 500 * time.Millisecond,
+			releaseBound: time.Minute,
 			want:         requests.ErrMintFailed,
 			status:       "502 MINT_FAILED",
 		},
 		{
 			name: "GitHub answers the 422 of a rate limit",
 			trouble: func(_ *testing.T, f *profileFixture) {
-				// A 422 carrying GitHub's primary rate-limit header is no verdict on the
-				// scope, though a 422 is what a refused scope reads as (secrets'
-				// mintStatusError.rateLimited).
 				f.stand.answersTokensWith(answerStatus(http.StatusUnprocessableEntity,
 					map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"API rate limit exceeded"}`))
 			},
@@ -164,10 +160,6 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			status: "502 MINT_FAILED",
 		},
 		{
-			// A 4xx that is no rate limit is refused by the minter (secrets' mintStatusError),
-			// and every refusal but the App with no installation on the account says nothing
-			// about the scope: this one says the App's own JWT was not accepted, which a rotated
-			// or wrong key and a clock far out both earn.
 			name: "GitHub answers 401 to the App's installations call",
 			trouble: func(_ *testing.T, f *profileFixture) {
 				answersInstallationsWith(f.stand, http.StatusUnauthorized, `{"message":"A JSON web token could not be decoded"}`)
@@ -177,8 +169,6 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			status: "502 MINT_FAILED",
 		},
 		{
-			// The same for the token call: a 404 on access_tokens is GitHub refusing the call,
-			// not the scope it carried, so the caller is not told to fix its profile.
 			name: "GitHub answers 404 to the token request",
 			trouble: func(_ *testing.T, f *profileFixture) {
 				f.stand.answersTokensWith(answerStatus(http.StatusNotFound, nil, `{"message":"Not Found"}`))
@@ -188,10 +178,6 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			status: "502 MINT_FAILED",
 		},
 		{
-			// And for a 403 that carries no mark of a rate limit — no X-RateLimit-Remaining of 0
-			// and no rate limit named in its body (secrets' rateLimited) — on the token call:
-			// GitHub refused the App's call, not the scope it carried, so it too leaves the
-			// request to its approver and is no refusal of the scope.
 			name: "GitHub answers 403 to the token request",
 			trouble: func(_ *testing.T, f *profileFixture) {
 				f.stand.answersTokensWith(answerStatus(http.StatusForbidden, nil, `{"message":"Resource not accessible by integration"}`))
@@ -212,18 +198,12 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "the enrollment has spent its checks of the minute",
 			trouble: func(t *testing.T, f *profileFixture) {
-				// The whole burst of refused checks, each of which writes no row and so leaves
-				// nothing behind but the one check it spent. The count is the bound itself, so
-				// a deployment default raised later spends it here too rather than leaving this
-				// row's request with checks to spare.
 				f.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: "missing"})
 				for i := range requests.DefaultNarrowingChecks.Burst {
 					if _, err := f.create(t, "OTHER_APP_KEY"); !errors.Is(err, secrets.ErrMintNarrowingRefused) {
 						t.Fatalf("refused check %d = %v; want the scope refused, which writes no row and spends one check", i+1, err)
 					}
 				}
-				// The request under test never reaches GitHub, so the answer in force from here
-				// on is the release's alone: the ordinary refusal of every token request.
 				f.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefused})
 			},
 			reason: "this enrollment has made more checks than its bound allows",
@@ -232,22 +212,17 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := policytest.CaptureLog(t)
-			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, profiles)
+			f := newProfileFixtureOn(t, st, map[string]int64{standInOwner: 7}, profiles)
+			capture := &logtest.Recorder{}
+			f.Log = slog.New(capture)
 			tc.trouble(t, f)
 
 			request, err := f.create(t, "APP_KEY")
 			if err != nil || request.State != "pending" || request.RecordID == nil {
 				t.Fatalf("Create(APP_KEY) while %s = %+v, %v; want it pending, as it was before the check existed", tc.name, request, err)
 			}
-			var skipped []string
-			for line := range strings.Lines(logged.String()) {
-				if strings.Contains(line, requests.NarrowingCheckSkippedMessage) {
-					skipped = append(skipped, line)
-				}
-			}
-			if want := "reason=" + strconv.Quote(tc.reason); len(skipped) != 1 || !strings.Contains(skipped[0], want) {
-				t.Fatalf("the skipped-check lines are %q; want one line holding %s, which tells the operator the check was skipped and why", skipped, want)
+			if skipped := skippedChecks(capture); len(skipped) != 1 || skipped[0]["reason"] != tc.reason {
+				t.Fatalf("the skipped-check lines are %v; want one line whose reason is %q, which tells the operator the check was skipped and why", skipped, tc.reason)
 			}
 			decision, err := f.ApplyDecision(t.Context(), *request.RecordID, true, checkOperator)
 			if err != nil || decision.GrantID == "" {
@@ -256,7 +231,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 
 			ctx := t.Context()
 			if tc.releaseBound > 0 {
-				bounded, cancel := context.WithTimeout(ctx, tc.releaseBound)
+				bounded, cancel := f.Clock.WithTimeout(ctx, tc.releaseBound)
 				defer cancel()
 				ctx = bounded
 			}
@@ -279,7 +254,9 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 // said it will not mint the profile's token, so the request is refused whatever the search finds,
 // and only the reason the caller reads is left: a search that runs out of budget or meets an
 // answer that is no verdict names the whole scope and says the cause was not found.
+// If this test fails because it is brittle, delete it.
 func TestNarrowingCheckTroubleInTheCauseSearchStillRefusesTheRequest(t *testing.T) {
+	t.Parallel()
 	profiles := map[string]string{
 		"APP_KEY": `{"accounts": ["ada"], "repositories": ["ada/missing", "ada/` + standInRepository + `"], "permissions": {"contents": "read", "metadata": "read"}}`,
 	}
@@ -288,8 +265,11 @@ func TestNarrowingCheckTroubleInTheCauseSearchStillRefusesTheRequest(t *testing.
 		// refuseEveryToken puts the stand-in on its ordinary refusal instead of installing a
 		// hook: the control row, whose search meets no trouble at all.
 		refuseEveryToken bool
-		// budget bounds the whole check, zero leaving it the default.
-		budget time.Duration
+		// outrunsBudget has the stand-in hold every probe until the case ends, once it has moved
+		// the check's clock, a fake, past its budget of an hour: the budget is what ends the
+		// search, however slow the machine. A probe's own bound, two hours, is past the budget, so
+		// the move ends the budget and not that bound.
+		outrunsBudget bool
 		// probe answers every token request after the verdict mint, which the hook below refuses
 		// with GitHub's own 422.
 		probe func(w http.ResponseWriter) bool
@@ -297,14 +277,9 @@ func TestNarrowingCheckTroubleInTheCauseSearchStillRefusesTheRequest(t *testing.
 		mentions []string
 	}{
 		{
-			name:   "the search runs out of the check's budget",
-			budget: 400 * time.Millisecond,
-			probe: func(w http.ResponseWriter) bool {
-				time.Sleep(2 * time.Second)
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				return true
-			},
-			mentions: []string{"the narrowing cannot be served", "APP_KEY", "did not find which one", "accounts " + standInOwner, "missing", standInRepository},
+			name:          "the search runs out of the check's budget",
+			outrunsBudget: true,
+			mentions:      []string{"the narrowing cannot be served", "APP_KEY", "did not find which one", "accounts " + standInOwner, "missing", standInRepository},
 		},
 		{
 			name: "the search meets a rate limit",
@@ -323,18 +298,28 @@ func TestNarrowingCheckTroubleInTheCauseSearchStillRefusesTheRequest(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, profiles)
-			f.NarrowingCheckBudget = tc.budget
+			probe := tc.probe
+			if tc.outrunsBudget {
+				fake := clocktest.New(time.Now())
+				f.Clock, f.NarrowingCheckBudget, f.NarrowingCheckMint = fake, time.Hour, 2*time.Hour
+				held := make(chan struct{})
+				t.Cleanup(func() { close(held) })
+				probe = func(w http.ResponseWriter) bool {
+					fake.Advance(time.Hour)
+					<-held
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					return true
+				}
+			}
 			if tc.refuseEveryToken {
 				f.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefused})
 			} else {
-				// GitHub's own 422 to the verdict mint, and the row's own answer to every probe
-				// the search makes after it.
 				f.stand.answersTokensWith(func(w http.ResponseWriter, nth int) bool {
 					if nth == 1 {
 						w.WriteHeader(http.StatusUnprocessableEntity)
 						return true
 					}
-					return tc.probe(w)
+					return probe(w)
 				})
 			}
 

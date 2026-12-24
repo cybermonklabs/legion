@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/refresh_test.go
 //go:build linux
 
 package helper
@@ -13,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -20,10 +21,10 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptLogin logs a Broker in against f and returns the machine file it kept, for a second Broker
-// to Start on.
 func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
 	t.Helper()
 	b := loggedInBroker(t, f, "ada@example.com")
@@ -34,10 +35,6 @@ func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
 	return b.MachineFile, kept
 }
 
-// TestALoginIsKeptOnDiskAndAStartResumesIt: an approved login is saved to the machine file before
-// the helper installs it, and a new Broker started on that file holds the same credential at once,
-// reports it issued, and refreshes it right away: the refresh spends the kept refresh token, and
-// the file then holds the rotated one.
 func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -81,19 +78,17 @@ func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 	}
 }
 
-// TestARefusedRefreshDropsTheLoginAndItsFile: a refresh the broker answers invalid_grant (the
-// login was revoked, lapsed, or its refresh token was reused) drops the credential with its own
-// reason and deletes the machine file, so the next start holds no login.
 func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	held := b.cred.Load()
 	f.mu.Lock()
@@ -114,13 +109,11 @@ func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	}
 }
 
-// TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin: a refresh that fails for any other reason
-// (here the broker answers 503) keeps the credential and the machine file as they were, and the
-// refresh loop retries it at the fixed retry until one succeeds.
 func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
-	b := loggedInBroker(t, f, "ada@example.com")
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
 	held := b.cred.Load()
 	f.mu.Lock()
 	f.refreshOutcome = "unavailable"
@@ -136,14 +129,20 @@ func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 		t.Fatalf("the machine file after a failed refresh: %+v %v; want the held login unchanged", kept, err)
 	}
 
-	b.refreshEvery, b.refreshRetry = time.Hour, 50*time.Millisecond
+	f.mu.Lock()
+	before := f.refreshes
+	f.mu.Unlock()
+	b.refreshEvery = time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
+	for range 2 {
+		fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry after a 503")
+	}
 	waitFor(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return f.refreshes >= 3
+		return f.refreshes >= before+3
 	})
 	if b.cred.Load() != held {
 		t.Fatal("failed refreshes replaced the credential")
@@ -151,17 +150,13 @@ func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	f.mu.Lock()
 	f.refreshOutcome = ""
 	f.mu.Unlock()
+	fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry once the broker answers again")
 	waitFor(t, func() bool { cred := b.cred.Load(); return cred != nil && cred != held && cred.id == held.id })
 	if ls := b.LoginStatus(); ls.State != "issued" || !ls.CredentialHeld {
 		t.Fatalf("login-status after the retried refresh: %+v; want issued and held", ls)
 	}
 }
 
-// TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant: the helper reads the broker's invalid_grant
-// as the login's end only from a 400 or 401 answer (oauthrefusal.EndsGrant), narrower than the
-// refusal it reads a login poll's code from. A 403 or a 408 naming invalid_grant, and a 5xx, a
-// broker that could not answer, end nothing: the refresh is retried and the credential and the
-// machine file stay as they were.
 func TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusForbidden, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusServiceUnavailable} {
@@ -186,11 +181,6 @@ func TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant(t *testing.T) {
 	}
 }
 
-// TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts: a refresh with no answer
-// from the broker (a refused dial, a DNS failure, no route, a timeout, a lost answer, a cancelled
-// request), a 5xx or a 408, the outage set but 429 (oauthrefusal.Outage), waits the fixed 15 s
-// retry every time, however long the run, with no switch to backoff past the broker's five-minute
-// grace. The schedule's answers are computed, with no clock.
 func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *testing.T) {
 	t.Parallel()
 	post := func(err error) error {
@@ -209,7 +199,6 @@ func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *tes
 	}
 	for name, err := range noAnswer {
 		s := (&Broker{}).newRetrySchedule()
-		// An hour of attempts, each failing at once: 240 retries, far past the five-minute grace.
 		for i := range 240 {
 			if wait := s.next(err); wait != defaultRefreshRetry {
 				t.Fatalf("%s: wait after attempt %d = %s; want the fixed %s", name, i+1, wait, defaultRefreshRetry)
@@ -218,9 +207,6 @@ func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *tes
 	}
 }
 
-// TestARateLimitedRefreshWaitsItsRetryAfter: a 429 waits the Retry-After the broker named, no less
-// than the fixed retry when it names a shorter one or none (at most a minute, capped elsewhere),
-// and does not start a backoff.
 func TestARateLimitedRefreshWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	limited := func(retryAfter string) error {
@@ -243,9 +229,6 @@ func TestARateLimitedRefreshWaitsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestARefreshTheBrokerRefusedOtherwiseBacksOff: an error the broker answered that is neither a
-// 429 nor invalid_grant (a 400, a 403) waits a minute, doubling to an hour and holding there; a
-// success restarts it at a minute, and a run of no answers between keeps the fixed retry.
 func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	t.Parallel()
 	refused := func(status int, code string) error {
@@ -269,9 +252,6 @@ func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	}
 }
 
-// TestARefreshMovesTheExpiryAndSilencesTheOldWatch: a refresh swaps in the broker's new expiry,
-// so the credential is not dropped at the expiry it was installed with, and no warning or drop is
-// logged for that earlier expiry.
 func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -292,14 +272,11 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	if err := b.refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	timers.fire(t, old, 0)
-	for ended := range watchEnded {
-		if ended == old {
-			break
-		}
+	fireArmedAt(t, timers.fake, old.expiresAt.Add(-time.Hour), "the warning of the expiry the refresh moved")
+	for testwait.Receive(t, "the expiry watch of the credential the refresh replaced to end", watchEnded) != old {
 	}
 	now := b.cred.Load()
-	if now == nil || now.id != old.id || time.Until(now.expiresAt) < 6*24*time.Hour {
+	if now == nil || now.id != old.id || now.expiresAt.Sub(timers.fake.Now()) < 6*24*time.Hour {
 		t.Fatalf("the credential after its first expiry's timer: %+v; want %s held a week out", now, old.id)
 	}
 	for _, rec := range logRecords(t, &out) {
@@ -312,8 +289,6 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	}
 }
 
-// TestAMachineFileThatDoesNotParseStopsTheStart: Start refuses a machine file it cannot read as a
-// login, naming it, rather than starting with no login and a file it would later overwrite.
 func TestAMachineFileThatDoesNotParseStopsTheStart(t *testing.T) {
 	t.Parallel()
 	path := machineFilePath(t)
@@ -329,9 +304,6 @@ func TestAMachineFileThatDoesNotParseStopsTheStart(t *testing.T) {
 	}
 }
 
-// heldRefresh starts b.refresh with the fake holding its refresh grant at a gate, and returns once
-// the grant has reached the fake (refresh then holds credMu), with the function that releases the
-// grant and waits for refresh's answer.
 func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) {
 	t.Helper()
 	gate := make(chan struct{})
@@ -347,49 +319,47 @@ func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) 
 	})
 	return func() error {
 		close(gate)
-		return <-done
+		return testwait.Receive(t, "the held refresh to return once it was let go", done)
 	}
 }
 
-// TestAnExpiryDuringARefreshNeverUndoesIt: the held credential reaches its stored expiry while a
-// refresh of it is in flight, after the broker has rotated its tokens and before the helper swaps
-// the result in. The expiry's drop waits for the refresh, then finds the credential refreshed and
-// drops nothing: the helper holds the refreshed credential, its machine file names it, and no
-// expiry is logged.
 func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
-	// The held credential, as one whose stored expiry has just passed; its watch is started below,
-	// once the refresh is in flight, so the order of the two is the test's, not the timer's.
 	login := b.cred.Load()
-	lapsing := &machineCredential{key: login.key, id: login.id, expiresAt: time.Now().Add(-time.Second), refreshToken: login.refreshToken, gone: make(chan struct{})}
+	lapsing := &machineCredential{key: login.key, id: login.id, expiresAt: b.Clock.Now().Add(-time.Second), refreshToken: login.refreshToken, gone: make(chan struct{})}
 	b.stateMu.Lock()
 	b.cred.Store(lapsing)
 	b.stateMu.Unlock()
 	close(login.gone)
 
+	expiries := clocktest.New(time.Now())
+	f.mu.Lock()
+	f.clock = expiries.Now
+	f.mu.Unlock()
 	release := heldRefresh(t, f, b)
 	waiting := make(chan struct{})
 	b.testBeforeDrop = func() { close(waiting) }
 	watched := make(chan struct{})
 	go func() { b.watchExpiry(lapsing); close(watched) }()
-	<-waiting // the expiry's drop has been reached, while the refresh holds credMu
+	testwait.Receive(t, "the expiry's drop to be reached while the refresh holds credMu", waiting)
 	if err := release(); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	<-watched
+	testwait.Receive(t, "the expiry watch to return once the refresh was let go", watched)
 
 	held := b.cred.Load()
-	if held == nil || held == lapsing || held.id != login.id || time.Until(held.expiresAt) < 6*24*time.Hour {
-		t.Fatalf("after an expiry that raced a refresh the helper holds %+v; want the refreshed %s, a week out", held, login.id)
+	if held == nil || held == lapsing || held.id != login.id || held.expiresAt.Sub(expiries.Now()) < 6*24*time.Hour {
+		t.Fatalf("after an expiry that raced a refresh the helper holds %+v; want the refreshed %s, a week out by the broker's clock", held, login.id)
 	}
 	if ls := b.LoginStatus(); ls.State != "issued" || ls.Refused || !ls.CredentialHeld {
 		t.Fatalf("login-status: %+v; want issued and held", ls)
@@ -404,10 +374,6 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestARefusalDuringARefreshNeverUndoesIt: a launcher call signed with the credential being
-// refreshed is refused 401 LAUNCHER_INVALID while the refresh is in flight. The refusal's drop
-// waits for the refresh, then finds the credential refreshed: it drops nothing and hands the
-// caller the broker's refusal to retry, not errNoCredential.
 func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -419,11 +385,11 @@ func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	rejected := &BrokerError{Status: http.StatusUnauthorized, Code: "LAUNCHER_INVALID", Message: "the launcher credential is not valid"}
 	refused := make(chan error, 1)
 	go func() { refused <- b.clearOnInvalid(context.Background(), signed, rejected) }()
-	<-waiting
+	testwait.Receive(t, "the refusal's drop to be reached while the refresh holds credMu", waiting)
 	if err := release(); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	if err := <-refused; err != rejected {
+	if err := testwait.Receive(t, "the refusal's clear to return once the refresh was let go", refused); err != rejected {
 		t.Fatalf("a refusal of the credential a refresh replaced reached its caller as %v; want the broker's refusal as it came", err)
 	}
 	if held := b.cred.Load(); held == nil || held == signed || held.id != signed.id {
@@ -434,8 +400,6 @@ func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestAStartRefreshesTheKeptLoginBeforeItHoldsIt: Start refreshes a kept login before it returns,
-// so a restarted helper's first answer already holds the rotated login, in memory and on disk.
 func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -462,10 +426,6 @@ func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshIsRefusedHoldsNothing: the broker refuses the kept login's refresh
-// (revoked, lapsed or reused), so by the time Start returns the helper holds no credential,
-// reads expired, refused for that reason, and the machine file is gone: a revoked machine never
-// resumes its login as issued.
 func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -488,8 +448,6 @@ func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshFailsResumesTheLogin: a refresh whose outcome the helper does not learn
-// (here a 503) resumes the kept login as issued, the file unchanged, for the loop to retry.
 func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -512,16 +470,12 @@ func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	}
 }
 
-// TestALauncherRefusalSettlesTheMachineFileAtOnce: a launcher call the broker answers 401
-// LAUNCHER_INVALID drops the credential and wakes the refresh loop, which refreshes the dropped
-// login at once; the broker refuses it (the machine was revoked), so the machine file is deleted
-// within seconds rather than at the next day's refresh.
 func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -529,6 +483,7 @@ func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	f.mu.Lock()
 	f.enrollUnauthorizedNext = 1
@@ -546,15 +501,12 @@ func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	}
 }
 
-// TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile: a 401 LAUNCHER_INVALID can be a proof
-// the broker could not verify (clock skew, a URL mismatch) of a login it has not ended: the
-// refresh the drop wakes succeeds, and the machine file keeps the rotated login for a restart.
 func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -562,6 +514,7 @@ func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	held := b.cred.Load()
 	f.mu.Lock()
@@ -579,8 +532,6 @@ func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	}
 }
 
-// unwritable makes the directory holding path refuse new files until the returned restore runs
-// (also at cleanup), so a machine-file save fails the way a full or read-only disk fails it.
 func unwritable(t *testing.T, path string) (restore func()) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -596,8 +547,6 @@ func unwritable(t *testing.T, path string) (restore func()) {
 	return restore
 }
 
-// fileHoldsTheHeldLogin reports whether b holds a credential other than the one whose refresh
-// token is old, and its machine file names that credential's refresh token.
 func fileHoldsTheHeldLogin(b *Broker, old string) bool {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
@@ -606,10 +555,6 @@ func fileHoldsTheHeldLogin(b *Broker, old string) bool {
 	return err == nil && held != nil && now.RefreshToken == held.refreshToken && now.RefreshToken != old
 }
 
-// TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval: Start's refresh succeeds but its save
-// fails, so the disk still names the refresh token the broker just rotated. The helper holds the
-// rotated login and retries at the retry interval, not at the next day's refresh, so the file
-// holds a current refresh token soon after the disk takes writes again.
 func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -617,7 +562,8 @@ func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 	restore := unwritable(t, path)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), refreshRetry: 50 * time.Millisecond}
+	fake := clocktest.New(time.Now())
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), Clock: fake}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -629,19 +575,17 @@ func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 		t.Fatal("the helper must hold the rotated login whose save failed")
 	}
 	restore()
+	fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry of the failed save, at the retry interval rather than the next day's refresh")
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, kept.RefreshToken) })
 }
 
-// TestALauncherRefusalWhoseSettlementSaveFailsIsRetried: the settlement refresh a 401
-// LAUNCHER_INVALID wakes succeeds, but the rotated login cannot be saved. The helper holds the
-// rotated credential, so it keeps working, and retries at the retry interval until the file holds
-// the login it holds.
 func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), refreshRetry: 50 * time.Millisecond}
+	fake := clocktest.New(time.Now())
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: fake}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -649,6 +593,7 @@ func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	original := b.cred.Load().refreshToken
 	restore := unwritable(t, b.MachineFile)
@@ -659,19 +604,21 @@ func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 		t.Fatalf("an enroll the broker refused: %v; want errNoCredential", err)
 	}
 	waitFor(t, b.HasCredential)
-	time.Sleep(200 * time.Millisecond) // several retries against the unwritable directory
+	for range 3 {
+		fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry of the settlement's save")
+	}
+	retry := fake.Now().Add(b.refreshRetryOrDefault())
+	fake.AwaitArmedAt(t, "the refresh loop's retry after the third save met the unwritable directory", retry)
 	restore()
+	fake.Set(retry)
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, original) })
 }
 
-// TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter: the broker's 429 (its token
-// endpoint's per-address limit) is a refresh whose outcome the helper must retry, never a refusal:
-// the credential and the machine file stay as they were, and the next attempt waits at least the
-// Retry-After the broker named (1 s here), however short the loop's own retry.
 func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
-	b := loggedInBroker(t, f, "ada@example.com")
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
 	held := b.cred.Load()
 	f.mu.Lock()
 	f.refreshOutcome = "rate_limited"
@@ -690,31 +637,35 @@ func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 		t.Fatalf("the machine file after a rate-limited refresh: %+v %v; want it unchanged", kept, err)
 	}
 
-	// A 429 waits its Retry-After (1 s here), however short the fixed retry.
 	b.refreshEvery, b.refreshRetry = time.Hour, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.mu.Lock()
 	before := f.refreshes
 	f.mu.Unlock()
-	start := time.Now()
 	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
 	waitFor(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return f.refreshes >= before+2
+		return f.refreshes >= before+1
 	})
-	if elapsed := time.Since(start); elapsed < time.Second {
-		t.Fatalf("the loop retried a 429 after %s; want at least its Retry-After of 1 s", elapsed)
+	hour := fake.Now().Add(time.Hour)
+	retry := testwait.Until(t, "the wait the refresh loop takes after a 429", func() (time.Time, bool) {
+		for _, at := range fake.Armed() {
+			if at.Before(hour) {
+				return at, true
+			}
+		}
+		return time.Time{}, false
+	})
+	if retry.Before(fake.Now().Add(time.Second)) {
+		t.Fatalf("the loop retries the 429 at %s, %s from now; want at least its Retry-After of 1 s", retry, retry.Sub(fake.Now()))
 	}
 	if !b.HasCredential() {
 		t.Fatal("rate-limited refreshes dropped the login")
 	}
 }
 
-// TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound: a startup refresh the broker does not
-// answer is abandoned at Start's bound (shortened here from 5 s), so serve listens within the
-// wait `register` gives it: the kept login is installed as issued and the loop retries the refresh.
 func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -725,20 +676,14 @@ func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(),
-		startRefreshBound: 200 * time.Millisecond, refreshRetry: time.Hour}
-	// One cleanup, gate first: Close waits on credMu, which a Start that ignored its bound would
-	// hold until the gate opens.
+	fake := clocktest.New(time.Now())
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), Clock: fake}
 	t.Cleanup(func() { close(gate); b.Close() })
 	done := make(chan error, 1)
 	go func() { done <- b.Start(ctx) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start waited on a refresh the broker never answered")
+	fireArmedAt(t, fake, fake.Now().Add(defaultStartRefreshBound), "Start to bound its refresh at defaultStartRefreshBound")
+	if err := testwait.Receive(t, "Start to return once its refresh's bound ran out", done); err != nil {
+		t.Fatal(err)
 	}
 	if held := b.cred.Load(); held == nil || held.refreshToken != kept.RefreshToken {
 		t.Fatalf("as Start returns the helper holds %+v; want the kept login", held)
@@ -748,47 +693,206 @@ func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	}
 }
 
-// TestAShortLivedCredentialIsRefreshedBeforeItLapses: a broker that mints credentials for less
-// than the day between refreshes still sees each refreshed before it lapses: the loop refreshes
-// at half the time left, rescheduled when a login installs one.
 func TestAShortLivedCredentialIsRefreshedBeforeItLapses(t *testing.T) {
 	t.Parallel()
+	refreshShortLivedLogin(t, false)
+}
+
+func TestALoginInstalledBeforeTheRefreshLoopRunsIsRescheduled(t *testing.T) {
+	t.Parallel()
+	refreshShortLivedLogin(t, true)
+}
+
+func refreshShortLivedLogin(t *testing.T, holdLoop bool) {
+	t.Helper()
+	fake := clocktest.New(time.Now())
 	f := newFakeBroker(t)
 	f.mu.Lock()
 	f.loginLifetime = 2 * time.Second
+	f.clock = fake.Now
 	f.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: fake}
+	release := make(chan struct{})
+	if holdLoop {
+		b.testRefreshLoopStarts = func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	first := expiryLogin(t, b)
+	if holdLoop {
+		testwait.Until(t, "the login's install to ask the held refresh loop to reschedule", func() (int, bool) {
+			pending := len(b.refreshSignals().reschedule)
+			return pending, pending == 1
+		})
+		close(release)
+	}
+	refreshAt := fake.Now().Add(first.expiresAt.Sub(fake.Now()) / 2)
+	if !refreshAt.Before(first.expiresAt) {
+		t.Fatalf("half the time left is %s, not before the credential's expiry %s", refreshAt, first.expiresAt)
+	}
+	fireArmedAt(t, fake, refreshAt, "the refresh loop to reschedule its refresh at half the time left")
 	waitFor(t, func() bool {
 		cred := b.cred.Load()
 		return cred != nil && cred != first && cred.id == first.id && cred.expiresAt.After(first.expiresAt)
 	})
-	if time.Now().After(first.expiresAt) {
-		t.Fatalf("refreshed only after the credential's expiry %s", first.expiresAt)
+}
+
+type heldRefreshLoop struct {
+	due, waiting, resume chan struct{}
+	dues                 atomic.Int32
+	holdWait             atomic.Bool
+}
+
+func holdRefreshLoop(ctx context.Context, b *Broker, nth int32) *heldRefreshLoop {
+	h := &heldRefreshLoop{due: make(chan struct{}), waiting: make(chan struct{}), resume: make(chan struct{})}
+	hold := func(at chan struct{}) {
+		select {
+		case at <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-h.resume:
+		case <-ctx.Done():
+		}
 	}
+	b.testRefreshDue = func() {
+		if h.dues.Add(1) == nth {
+			hold(h.due)
+		}
+	}
+	b.testRefreshLoopWaits = func() {
+		if h.holdWait.CompareAndSwap(true, false) {
+			hold(h.waiting)
+		}
+	}
+	return h
+}
+
+func (h *heldRefreshLoop) releaseToNextWait(t *testing.T, what string) {
+	t.Helper()
+	h.holdWait.Store(true)
+	h.resume <- struct{}{}
+	testwait.Receive(t, what, h.waiting)
+}
+
+func reloginWhileHeld(t *testing.T, b *Broker) *machineCredential {
+	t.Helper()
+	relogged := expiryLogin(t, b)
+	testwait.Until(t, "the login's install to ask the held refresh loop to reschedule", func() (int, bool) {
+		pending := len(b.refreshSignals().reschedule)
+		return pending, pending == 1
+	})
+	return relogged
+}
+
+func TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
+	b.refreshEvery = time.Hour
+	if err := b.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := holdRefreshLoop(ctx, b, 1)
+	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
+	testwait.Receive(t, "the refresh loop's first refresh to come due", h.due)
+	relogged := reloginWhileHeld(t, b)
+	f.mu.Lock()
+	f.refreshOutcome = "unavailable"
+	f.mu.Unlock()
+	h.releaseToNextWait(t, "the refresh loop to wait after the refresh the broker did not answer")
+	if held := b.cred.Load(); held != relogged {
+		t.Fatalf("after the refresh the broker did not answer the helper holds %+v; want the login's credential, kept", held)
+	}
+	retryAt := fake.Now().Add(b.refreshRetryOrDefault())
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, retryAt.Equal) {
+		t.Fatalf("after the refresh the broker did not answer the fake holds %v; want the loop's retry at %s", armed, retryAt)
+	}
+	if pending := len(b.refreshSignals().reschedule); pending != 0 {
+		t.Fatalf("as the loop waits for its retry, %d reschedule is pending for the login the refresh already renewed: the loop would read it, clear the unknown outcome and wait %s instead of its retry of %s",
+			pending, b.nextRefresh(b.refreshEvery), b.refreshRetryOrDefault())
+	}
+	h.resume <- struct{}{}
+	f.mu.Lock()
+	f.refreshOutcome = ""
+	f.mu.Unlock()
+	fireArmedAt(t, fake, retryAt, "the refresh loop's retry after the refresh the broker did not answer")
+	waitFor(t, func() bool {
+		cred := b.cred.Load()
+		return cred != nil && cred != relogged && cred.id == relogged.id
+	})
+}
+
+func TestARefreshThatRacesALoginStartsTheLoginsBackoff(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
+	b.refreshEvery = time.Hour
+	f.mu.Lock()
+	f.refreshOutcome, f.oauthErrorStatus = "invalid_grant", http.StatusForbidden
+	f.mu.Unlock()
+	if err := b.refresh(context.Background()); err == nil {
+		t.Fatal("a refresh the broker answered 403 invalid_grant settled; want it refused")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := holdRefreshLoop(ctx, b, 4)
+	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
+	for _, wait := range []time.Duration{defaultRefreshBackoff, 2 * defaultRefreshBackoff, 4 * defaultRefreshBackoff} {
+		fireArmedAt(t, fake, fake.Now().Add(wait), "the refresh loop's backoff of "+wait.String()+" after a refused refresh")
+	}
+	testwait.Receive(t, "the refresh loop's fourth refresh to come due", h.due)
+	relogged := reloginWhileHeld(t, b)
+	h.releaseToNextWait(t, "the refresh loop to wait after the broker refused the login's refresh")
+	if held := b.cred.Load(); held != relogged {
+		t.Fatalf("after the broker refused the login's refresh the helper holds %+v; want the login's credential, kept", held)
+	}
+	backoffAt := fake.Now().Add(defaultRefreshBackoff)
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, backoffAt.Equal) {
+		t.Fatalf("after the broker refused the login's refresh the fake holds %v, the fake at %s; want the loop's backoff restarted at %s, %s from now",
+			armed, fake.Now(), backoffAt, defaultRefreshBackoff)
+	}
+	h.resume <- struct{}{}
+	f.mu.Lock()
+	f.refreshOutcome, f.oauthErrorStatus = "", 0
+	f.mu.Unlock()
+	fireArmedAt(t, fake, backoffAt, "the refresh loop's restarted backoff")
+	waitFor(t, func() bool {
+		cred := b.cred.Load()
+		return cred != nil && cred != relogged && cred.id == relogged.id
+	})
 }
 
 func TestNextRefreshIsHalfTheTimeLeftAtMostEvery(t *testing.T) {
 	t.Parallel()
-	b := &Broker{}
+	fake := clocktest.New(time.Now())
+	b := &Broker{Clock: fake}
 	if got := b.nextRefresh(24 * time.Hour); got != 24*time.Hour {
 		t.Fatalf("holding nothing: %s; want every", got)
 	}
-	b.cred.Store(&machineCredential{expiresAt: time.Now().Add(4 * time.Hour)})
-	if got := b.nextRefresh(24 * time.Hour); got > 2*time.Hour || got < 2*time.Hour-time.Minute {
+	b.cred.Store(&machineCredential{expiresAt: fake.Now().Add(4 * time.Hour)})
+	if got := b.nextRefresh(24 * time.Hour); got != 2*time.Hour {
 		t.Fatalf("4 h left: %s; want 2 h", got)
 	}
-	b.cred.Store(&machineCredential{expiresAt: time.Now().Add(7 * 24 * time.Hour)})
+	b.cred.Store(&machineCredential{expiresAt: fake.Now().Add(7 * 24 * time.Hour)})
 	if got := b.nextRefresh(24 * time.Hour); got != 24*time.Hour {
 		t.Fatalf("a week left: %s; want a day", got)
 	}
-	b.cred.Store(&machineCredential{expiresAt: time.Now().Add(-time.Hour)})
+	b.cred.Store(&machineCredential{expiresAt: fake.Now().Add(-time.Hour)})
 	if got := b.nextRefresh(24 * time.Hour); got != 0 {
 		t.Fatalf("past its expiry: %s; want 0", got)
 	}

@@ -36,53 +36,64 @@ func sha256Hex(token string) string {
 
 // TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken: a release writes one
 // MintMessage line for each token a minter made for it, at INFO, so a scan that finds a token on a
-// pod can tell, by its hash, which grant it was minted for. A github-app release behind the proxy
-// writes one line for each installation's token, naming its slot and account and the App it was
-// minted as; a github-app profile of one account that releases a bare token writes one line of the
-// value slot, naming that account and the repositories of it the mint asked for; an
-// anthropic-federation release writes one line naming the service account it was minted as. Each
-// line names the enrollment, the grant, the secret, the way and the type, and its sha256 is the
-// hex SHA-256 of the token. No line holds a token: the whole captured log is searched for each,
+// pod can tell, by its hash, which grant it was minted for. The proxy's read of a github-app name
+// behind the proxy (AirlockValues) writes one line for each installation's token, naming its slot
+// and account and the App it was minted as; a github-app profile of one account that releases a
+// bare token to the session writes one line of the value slot, naming that account and the
+// repositories of it the mint asked for; the proxy's read of a github-app profile of value app
+// writes one line of the value slot naming the App alone, since the App's JSON Web Token has no
+// account, repository or permission, whatever the profile names; and its read of an
+// anthropic-federation name writes one line naming the service account it was minted as. Each
+// line names the enrollment, the grant, the secret, the way, its reason (each of these releases
+// minted its own token: release-minted) and the type, and its sha256 is the
+// hex SHA-256 of the token. A session's release of a name behind the proxy mints nothing, so it
+// writes no line of that name. No line holds a token: the whole captured log is searched for each,
 // and the same search finds one logged on purpose, so it can see a token where one is. A release
 // of stored values alone writes no such line.
 func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.T) {
+	t.Parallel()
 	const (
 		acmeToken      = "ghs_" + "AcmeInstallationTokenMinted0001"
 		adaToken       = "ghs_" + "AdaInstallationTokenMinted00002"
 		bareToken      = "ghs_" + "AdaBareTokenOfOneRepository0003"
 		anthropicToken = "sk-ant-oat01-" + "FederationTokenMinted000004"
+		appJWT         = "eyJ" + "AppJSONWebTokenMinted0000000005"
 		appID          = "123456"                                          // policytest.TypeValue's github-app value
 		serviceAccount = "robot-1@acme-deployment.iam.gserviceaccount.com" // policytest.TypeValue's anthropic-federation value
 	)
-	capture := captureRecords(t)
 	github := `"github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}`
 	file := policytest.KindsFile(
 		`{"name": "APP_KEY", "proxy": "example", `+github+`}`,
 		`{"name": "APP_ADA_TOKEN", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/widgets"], "permissions": {"metadata": "read"}, "value": "token"}}`,
+		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
 		`{"name": "FEDERATION_KEY", "proxy": "anthropic"}`,
 	)
 	m, enr, key := newAirlockFixture(t, file)
+	capture := captureRecords(m)
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
 	retag(t, m,
 		policytest.TypeSecret("APP_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	fixture := m.Minters
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub != nil && req.GitHub.Value == githubname.ValueToken {
 				return secrets.Minted{Value: bareToken}, nil
+			}
+			if req.GitHub != nil && req.GitHub.Value == githubname.ValueApp {
+				return secrets.Minted{Value: appJWT}, nil
 			}
 			return secrets.Minted{Value: `{"installations":{` +
 				`"Acme":{"installation_id":41,"token":"` + acmeToken + `","expires_at":"2100-01-01T00:00:00Z"},` +
 				`"Ada":{"installation_id":42,"token":"` + adaToken + `","expires_at":"2100-01-01T00:00:00Z"}}}`}, nil
-		},
-		policy.TypeAnthropicFederation: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		}, Metadata: installationsMetadata(secrets.Installation{Account: "Acme", ID: 41}, secrets.Installation{Account: "Ada", ID: 42})},
+		policy.TypeAnthropicFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: anthropicToken}, nil
-		},
+		}, Metadata: fixture[policy.TypeAnthropicFederation].Metadata},
 	}
 
-	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
 	if _, err := m.Values(t.Context(), stored, enr, ReleaseCall{}); err != nil {
 		t.Fatalf("Values(SECOND_TOKEN): %v", err)
@@ -95,7 +106,11 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if release, err := m.Values(t.Context(), apps, enr, ReleaseCall{}); err != nil || release.Airlock == nil || release.Values["APP_ADA_TOKEN"] != bareToken {
 		t.Fatalf("Values(APP_KEY, APP_ADA_TOKEN, SECOND_TOKEN) = %+v, %v; want APP_KEY behind the proxy and APP_ADA_TOKEN's bare token handed over", release, err)
 	}
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the organization's keys", "FEDERATION_KEY"), "")
+	_, jwt := grantOf(t, m, enr, key, "read the App", "APP_JWT")
+	if release, err := m.Values(t.Context(), jwt, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
+		t.Fatalf("Values(APP_JWT) = %+v, %v; want it released behind the github kind", release, err)
+	}
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the organization's keys", "FEDERATION_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(FEDERATION_KEY) = %+v, %v; want a pending request", pending, err)
 	}
@@ -106,15 +121,25 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
 		t.Fatalf("Values(FEDERATION_KEY) = %+v, %v; want it released behind the anthropic kind", release, err)
 	}
+	if lines := mintLines(t, capture); len(lines) != 1 || lines[0]["sha256"] != sha256Hex(bareToken) {
+		t.Fatalf("the sessions' releases wrote the mint lines %v; want the bare token's alone: a name behind the proxy is minted by the proxy", lines)
+	}
+	for _, grantID := range []string{apps, jwt, decided.GrantID} {
+		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
+			t.Fatalf("AirlockValues(%s): %v", grantID, err)
+		}
+	}
 
 	want := map[string]map[string]any{
-		acmeToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "type": policy.TypeGitHubApp,
+		acmeToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotGitHubPrefix + "acme", "app": appID, "account": "acme", "permissions": "metadata:read", "sha256": sha256Hex(acmeToken)},
-		adaToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "type": policy.TypeGitHubApp,
+		adaToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotGitHubPrefix + "ada", "app": appID, "account": "ada", "permissions": "metadata:read", "sha256": sha256Hex(adaToken)},
-		bareToken: {"enrollment": enr, "grant": apps, "secret": "APP_ADA_TOKEN", "way": "mint", "type": policy.TypeGitHubApp,
+		bareToken: {"enrollment": enr, "grant": apps, "secret": "APP_ADA_TOKEN", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotValue, "app": appID, "account": "ada", "repositories": "ada/widgets", "permissions": "metadata:read", "sha256": sha256Hex(bareToken)},
-		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "type": policy.TypeAnthropicFederation,
+		appJWT: {"enrollment": enr, "grant": jwt, "secret": "APP_JWT", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
+			"slot": SlotValue, "app": appID, "sha256": sha256Hex(appJWT)},
+		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeAnthropicFederation,
 			"slot": SlotValue, "account": serviceAccount, "sha256": sha256Hex(anthropicToken)},
 	}
 	lines := mintLines(t, capture)
@@ -142,8 +167,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			t.Errorf("the log holds a minted token whole: %q", token)
 		}
 	}
-	// The control: the same search, over the same capture, finds a token once one is logged.
-	slog.Info("a line that holds a token, written on purpose", "token", acmeToken)
+	m.Log.Info("a line that holds a token, written on purpose", "token", acmeToken)
 	if !strings.Contains(loggedText(capture), acmeToken) {
 		t.Fatal("the search finds no token in a log that holds one, so its finding none above says nothing")
 	}

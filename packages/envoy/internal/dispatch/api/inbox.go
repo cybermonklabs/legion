@@ -6,7 +6,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type inboxIssue struct {
@@ -21,30 +29,14 @@ type inboxDocument struct {
 	Name    string `json:"name"`
 }
 
-// askThread is the initial data a card renders beside an ask: its reply chain, the rewordings
-// the question went through, its answers, and the sessions it reaches. The Inbox and an issue's
-// ask list asked for a thread both carry one per ask, so a client renders a thread without a
-// fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
-// fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 
-// askReach is who besides the followers a person's answer and replies on an ask reach: the
-// session holding the claim on the ask's issue (the outbox's claimant route) and the issue's
-// route, a session or a role holder. The embedded model.IssueRouteReach is that route's reach
-// right now (routeRoster.reach, the same the issue reads carry): RouteStatus says whether the
-// route reaches anyone (live, no_holder, or unknown when the listener did not answer), and
-// RouteHolder is the session it reaches while live, so a reader can count a session that is both
-// claimant and route holder once and tell an unreachable route from one it cannot see.
-// Claimant is null while nobody or a person holds the claim; Route, RouteStatus and RouteHolder
-// while the issue has no route; RouteHolder whenever RouteStatus is not live; and all four on a
-// project document's ask, which has no issue. The single-ask read and every askThread carry it
-// at the same keys.
 type askReach struct {
 	Claimant *string `json:"claimant"`
 	Route    *string `json:"route"`
@@ -53,21 +45,17 @@ type askReach struct {
 
 type inboxAsk struct {
 	shapedAsk
-	Issue     *inboxIssue         `json:"issue,omitempty"`
-	Document  *inboxDocument      `json:"document,omitempty"`
-	Priority  *int                `json:"priority"`
-	LastReply *model.AskLastReply `json:"last_reply"`
-	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
-	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
-	// who folds it away while this moment is still ahead and sees it again once it passes.
-	SnoozedUntil *string   `json:"snoozed_until"`
-	Thread       askThread `json:"thread"`
+	Issue            *inboxIssue                     `json:"issue,omitempty"`
+	Document         *inboxDocument                  `json:"document,omitempty"`
+	Priority         *int                            `json:"priority"`
+	ResolvedPriority *int                            `json:"resolved_priority"`
+	PriorityFrom     *string                         `json:"priority_from"`
+	LastReply        *model.AskLastReply             `json:"last_reply"`
+	ApprovalGate     []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	SnoozedUntil     *string                         `json:"snoozed_until"`
+	Thread           askThread                       `json:"thread"`
 }
 
-// inboxAssigneeFilter turns ?assignee= into the SQL mode and email the inbox query binds:
-// "" (no filter), "unassigned", or "login" with the canonical email of a person who has signed
-// in. `me` is the caller; a named person is canonicalised first so a shared `?assignee=Alice@…`
-// link never 400s.
 func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller model.Actor) (mode, login string, err error) {
 	switch value := strings.TrimSpace(raw); value {
 	case "":
@@ -85,6 +73,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
+const inboxViewer = "(select arg from ask_visibility)"
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -93,93 +83,170 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	assigneeMode, assigneeLogin, err := s.inboxAssigneeFilter(r.Context(), r.URL.Query().Get("assignee"), caller)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
-	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
-	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
-	//
-	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask handed to somebody is in that person's list and out of the
-	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
-	// defaults to. askReadFrom joins all three tables that expression reads - the ask's issue as
-	// i, its own document as ar and their project as p - so this read joins none of them itself
-	// and reads the document's columns off the shared join. `unassigned` is left standing for
-	// the caller that sends it: every question reaches a person now, so it answers nothing.
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name,
-		       sn.snoozed_until
-		`+askReadFrom+`
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $4
-		where a.state = 'open'
-		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
-		order by i.priority asc nulls last, waiting_on desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, project, assigneeMode, assigneeLogin, model.CanonicalLogin(caller.ID))
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
+	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	reader.resolve()
+	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	gated := 0
+	for index := range asks {
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
+	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	accesslog.NoteInboxQuoted(r.Context(), 0)
+	WriteJSON(w, http.StatusOK, asks)
+}
+
+type inboxAskRead struct {
+	ask    inboxAsk
+	thread askThreadParts
+}
+
+func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
+	asks := make([]inboxAsk, len(reads))
+	for index := range reads {
+		asks[index] = reads[index].ask
+		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		resolveRoute(&asks[index].Thread.askReach)
+	}
+	for index := range asks {
+		asks[index].shape(reader)
+	}
+	return asks
+}
+
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
+	_, atCut := asof.CutFrom(ctx)
+	args := []any{project, assigneeMode, assigneeLogin, credential}
+	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
+	if !atCut {
+		args = append(args, caller.ID)
+		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
+	}
+	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where `+listed+`
+		), `+refs.IssuePriorityTerms+`
+		select `+inboxsql.AskReadColumns+`,
+		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		`+inboxsql.AskReadFrom+`
+		`+refs.IssuePriorityJoin+snoozeJoin+`
+		where `+listed+`
+		  and ($2 = ''
+		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)
+		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
+		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
+		         coalesce(lr.created_at, a.created_at) desc, a.id desc
+	`, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	asks := []inboxAsk{}
 	for rows.Next() {
-		var ask inboxAsk
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
-		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		ask, err := scanInboxAsk(rows)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			return nil, err
 		}
-		ask.Ask = row
-		ask.LastReply = reply
-		if snoozedUntil != nil {
-			stamp := timestampValue(*snoozedUntil)
-			ask.SnoozedUntil = &stamp
-		}
-		if issueKey != nil {
-			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
-		}
-		if documentProject != nil {
-			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
+		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
+			continue
 		}
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return nil, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
 	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	batch := &pgx.Batch{}
+	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
+	gates := queueApprovalGates(ctx, batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
+		}
 	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	if err := applyAskDetails(); err != nil {
+		return nil, err
+	}
+	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return nil, err
 	}
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	reads := make([]inboxAskRead, len(asks))
 	for index := range asks {
-		asks[index].Thread = threads[asks[index].ID]
-		// The row's shape is taken once the ask is final: attachAskReadFields has just written
-		// the part ids of its options and of its answer into the row these fields stand in
-		// front of.
-		asks[index].shape(reader)
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, asks)
+	return reads, nil
+}
+
+func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
+	var ask inboxAsk
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+	var snoozedUntil *time.Time
+	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
+		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
+	if err != nil {
+		return inboxAsk{}, err
+	}
+	ask.Ask = row
+	ask.LastReply = reply
+	if snoozedUntil != nil {
+		stamp := timestampValue(*snoozedUntil)
+		ask.SnoozedUntil = &stamp
+	}
+	if issueKey != nil {
+		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+	}
+	if documentProject != nil {
+		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
+	}
+	return ask, nil
 }

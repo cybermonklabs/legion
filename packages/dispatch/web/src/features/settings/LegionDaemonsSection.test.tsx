@@ -5,8 +5,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
@@ -16,14 +19,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every spy a test installed, put back when it ends, so one test's identity or answers are
- *  never the next one's. */
 const spies: { mockRestore(): void }[] = [];
 
 afterEach(() => {
@@ -38,17 +37,12 @@ const setting: LegionSetting = {
   updated_at: "2026-11-03T05:04:00Z",
 };
 
-/** The three calls the section makes, over rows a test holds. */
 interface LegionServer {
   get(project: string): Promise<LegionSetting | null>;
   put(project: string, stateUrl: string): Promise<LegionSetting>;
   remove(project: string): Promise<void>;
 }
 
-/** The Legion daemon routes' server state as the Settings page reaches it: at most one row per
- *  project, read one project at a time, `null` for a project that names none; a save of a project
- *  that already names a daemon moves its URL, and a removal drops the row, so the read a write
- *  settles into answers what the write did rather than the fixture it started from. */
 function legionServer(initial: readonly LegionSetting[]): LegionServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
@@ -72,12 +66,6 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
   };
 }
 
-/** Renders the section against `server`, over a deployment of two projects, ACME and CORE, in
- *  `queryClient`, which a case that stops a late write reaches as the shell's indicator does.
- *  `human` is what `/auth/whoami` says: a person is offered the field and the Remove, a bearer is
- *  not. A bearer's answer names a kind the browser's own contract does not — the SPA types the
- *  route by the one answer it is meant to get — so this writes the answer a bearer really
- *  receives. */
 async function renderSection(
   server: LegionServer,
   human = true,
@@ -126,8 +114,16 @@ test("a deployment where no project names a daemon says so", async () => {
   expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
 });
 
-// No route lists every daemon, so one project's read can fail while the others answer: the
-// section says it could not load them rather than drawing a table that leaves that project out.
+test("the section says Dispatch reads a daemon whole only to start or check its record", async () => {
+  const section = await renderSection(legionServer([]));
+
+  expect(
+    await section.findByText(
+      /Dispatch reads the daemon's whole state only to start that record or to check what it recorded; it does not poll the daemon on a timer\./
+    )
+  ).toBeDefined();
+});
+
 test("a project whose daemon cannot be read fails the list rather than dropping out of it", async () => {
   const server = legionServer([setting]);
   const section = await renderSection({
@@ -149,7 +145,7 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
   spies.push(putLegionDaemon);
   const section = await renderSection(server);
 
-  await user.selectOptions(await section.findByLabelText("Legion project"), "ACME");
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(section.getByLabelText("Legion daemon state URL"));
   await user.paste("http://127.0.0.1:9731");
   await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
@@ -158,7 +154,6 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
     expect(putLegionDaemon).toHaveBeenLastCalledWith("ACME", "http://127.0.0.1:9731", keyedAttempt)
   );
   expect(await section.findByRole("cell", { name: "http://127.0.0.1:9731" })).toBeDefined();
-  // The form is empty again, ready for the next project's daemon.
   expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "");
 });
 
@@ -177,6 +172,43 @@ test("removing a project's daemon sends the DELETE and drops its row", async () 
   expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
 });
 
+test.each([
+  { label: "Save Legion daemon", role: "button", start: undefined },
+  { label: "Legion daemon state URL", role: "textbox", start: undefined },
+  {
+    label: "Remove the Legion daemon of CORE",
+    role: "button",
+    start: "Remove the Legion daemon of ACME",
+  },
+] as const)(
+  "$label, held while a write of the section is out, keeps the focus, and a second press sends nothing",
+  async ({ label, role, start }) => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<never>();
+    const writes = [
+      spyOn(api, "putLegionDaemon").mockReturnValue(answer.promise),
+      spyOn(api, "deleteLegionDaemon").mockReturnValue(answer.promise),
+    ];
+    spies.push(...writes);
+    const section = await renderSection(
+      legionServer([setting, { ...setting, project: "CORE", state_url: "https://daemon.example" }])
+    );
+    try {
+      await section.findByRole("cell", { name: "CORE" });
+      await pickFromLabelled(user, "Legion project", "ACME · ACME");
+      await user.click(section.getByLabelText("Legion daemon state URL"));
+      await user.paste("http://127.0.0.1:9731");
+      await pressHeld(user, section.getByRole(role, { name: label }), {
+        name: label,
+        sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
+        start: start === undefined ? undefined : section.getByRole("button", { name: start }),
+      });
+    } finally {
+      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    }
+  }
+);
+
 test("a refusal the server made is shown as the server wrote it, and the row goes back", async () => {
   const user = userEvent.setup();
   const server = legionServer([]);
@@ -189,7 +221,7 @@ test("a refusal the server made is shown as the server wrote it, and the row goe
   spies.push(putLegionDaemon);
   const section = await renderSection(server);
 
-  await user.selectOptions(await section.findByLabelText("Legion project"), "ACME");
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(section.getByLabelText("Legion daemon state URL"));
   await user.paste("http://127.0.0.1:9731");
   await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
@@ -202,9 +234,6 @@ test("a refusal the server made is shown as the server wrote it, and the row goe
   expect(section.getByText("No project names a Legion daemon yet.")).toBeDefined();
 });
 
-// The field refuses what the route refuses, in the route's own words (`legionStateURL`,
-// packages/envoy/internal/dispatch/api/settings_legion.go), rather than sending a URL the server
-// is bound to turn down.
 test("a URL with a path is refused by the field, in the words the route uses", async () => {
   const user = userEvent.setup();
   const server = legionServer([]);
@@ -212,22 +241,73 @@ test("a URL with a path is refused by the field, in the words the route uses", a
   spies.push(putLegionDaemon);
   const section = await renderSection(server);
 
-  await user.selectOptions(await section.findByLabelText("Legion project"), "ACME");
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(section.getByLabelText("Legion daemon state URL"));
   await user.paste("http://127.0.0.1:9731/legion/v1/state");
+  expect(section.getByLabelText("Legion daemon state URL")).toHaveAttribute(
+    "title",
+    "http://127.0.0.1:9731/legion/v1/state"
+  );
   await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
 
   expect((await section.findByRole("alert")).textContent).toContain(
     "state_url must be an absolute http(s) URL with a host and no path"
   );
-  // No Retry: the URL has to change first.
   expect(section.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(putLegionDaemon).not.toHaveBeenCalled();
 });
 
-// A daemon's save the reader stopped may have been made: the section says so, and that its Retry
-// sends the same `PUT` again, which is the same however often it is made. The section is drawn on
-// the real clock, so every read it makes has answered before the clock is held for the save.
+test("with no project picked, Save Legion daemon files nothing and says to choose a project", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([]);
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(server.put);
+  spies.push(putLegionDaemon);
+  const section = await renderSection(server);
+
+  expect(await section.findByLabelText("Legion project")).toHaveTextContent("Choose a project");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9731");
+  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
+  await act(async () => {});
+  expect(putLegionDaemon, "a daemon was saved for no project").not.toHaveBeenCalled();
+  expect(section.getByRole("alert")).toHaveTextContent("Choose a project.");
+
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  expect(section.queryByRole("alert")).toBeNull();
+  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
+  await waitFor(() =>
+    expect(putLegionDaemon).toHaveBeenLastCalledWith("ACME", "http://127.0.0.1:9731", keyedAttempt)
+  );
+  expect(putLegionDaemon).toHaveBeenCalledTimes(1);
+});
+
+test("the Legion daemon's project list holds a text box that narrows its projects", async () => {
+  const user = userEvent.setup();
+  const section = await renderSection(legionServer([]));
+
+  const trigger = await section.findByLabelText("Legion project");
+  const before = new Set(textBoxes());
+  await user.click(trigger);
+  const own = textBoxes().filter((box) => !before.has(box));
+  expect(own, "the Legion project list holds no text box of its own").toHaveLength(1);
+  const box = own[0] as HTMLElement;
+  expect(box).toHaveAccessibleName("Search projects");
+  const list = listOf(box);
+  expect(within(list).getAllByRole("option")).toHaveLength(2);
+  await user.type(box, "co");
+  await waitFor(() =>
+    expect(
+      within(list).queryAllByRole("option", { name: /^ACME\b/ }),
+      `"co" leaves ACME in the Legion project list`
+    ).toHaveLength(0)
+  );
+  expect(
+    within(list)
+      .getAllByRole("option")
+      .map((option) => option.textContent)
+  ).toEqual(["CORE · CORE"]);
+});
+
 test("a daemon save the reader stopped says Retry sends it again, not that it failed", async () => {
   const putLegionDaemon = spyOn(api, "putLegionDaemon").mockRejectedValue(
     new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
@@ -235,18 +315,16 @@ test("a daemon save the reader stopped says Retry sends it again, not that it fa
   spies.push(putLegionDaemon);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const section = await renderSection(legionServer([]), true, queryClient);
-  const projectField = await section.findByLabelText("Legion project");
+  await pickFromLabelled(userEvent.setup(), "Legion project", "ACME · ACME");
 
   jest.useFakeTimers();
   try {
     const user = userOnFakeClock();
-    await user.selectOptions(projectField, "ACME");
     await user.click(section.getByLabelText("Legion daemon state URL"));
     await user.paste("http://127.0.0.1:9731");
     await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
     await stopTheLateWrite(queryClient);
 
-    // The alert's paragraph, without its Retry button's name.
     expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the Legion daemon of ACME", "saved", {
         method: "PUT",
@@ -258,9 +336,6 @@ test("a daemon save the reader stopped says Retry sends it again, not that it fa
   }
 });
 
-// A daemon's removal the reader stopped may have been made. The section keeps what it says of a
-// failed write from the write's own error handler (`onError`), so a stopped one is told apart
-// there: the section says what Retry does with it, not that the removal failed.
 test("a daemon removal the reader stopped says Retry makes it again, not that it failed", async () => {
   const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
     new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
@@ -276,7 +351,6 @@ test("a daemon removal the reader stopped says Retry makes it again, not that it
     await user.click(remove);
     await stopTheLateWrite(queryClient);
 
-    // The alert's paragraph, without its Retry button's name.
     expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the removal of ACME's Legion daemon", "made", {
         method: "DELETE",
@@ -298,12 +372,24 @@ test("a reader who is not a person is shown the daemons and offered no control",
   expect(section.queryByRole("button", { name: "Remove the Legion daemon of ACME" })).toBeNull();
 });
 
-/** `server` with every read it is asked recorded by project, in order, and every write held
- *  until the row answers it (`answer`): the write reaches the server's rows only then, or, with
- *  `savedFirst`, at once, its answer alone held. Once `holdReads` is called, each read answers
- *  what the server held when it was asked, but only as the row lets it go - the oldest first
- *  (`releaseRead`), or all (`releaseReads`, which also ends the holding) - as a read Dispatch took
- *  before a write and answers after it does. */
+test("the daemons' box takes tabindex -1 while a person's row draws Remove", async () => {
+  const section = await renderSection(legionServer([setting]));
+  const remove = await section.findByRole("button", { name: "Remove the Legion daemon of ACME" });
+  expect(remove.closest(TABLE_SHELL)?.getAttribute("tabindex")).toBe("-1");
+});
+
+test("the daemons' box takes no tabindex for a reader who is not a person", async () => {
+  const reader = await renderSection(legionServer([setting]), false);
+  const url = await reader.findByRole("cell", { name: "http://127.0.0.1:9731" });
+  expect(url.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
+});
+
+test("the daemons' box takes no tabindex while no project names a daemon", async () => {
+  const section = await renderSection(legionServer([]));
+  const empty = await section.findByText("No project names a Legion daemon yet.");
+  expect(empty.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
+});
+
 function heldWrites(
   server: LegionServer,
   { savedFirst = false }: { readonly savedFirst?: boolean } = {}
@@ -333,7 +419,6 @@ function heldWrites(
     server: {
       get: async (project) => {
         reads.push(project);
-        // The server's answer as the read reaches it, before the row lets it go.
         const row = await server.get(project);
         if (holding) {
           const released = Promise.withResolvers<void>();
@@ -364,7 +449,6 @@ function heldWrites(
   };
 }
 
-/** Each daemon state URL the section lists, top to bottom. */
 function shownUrls(): (string | null)[] {
   return Array.from(
     document.querySelectorAll("[data-legion-daemon-url]"),
@@ -372,20 +456,13 @@ function shownUrls(): (string | null)[] {
   );
 }
 
-/** Names `url` as ACME's daemon through the section's form, without pressing Save. */
 async function fillDaemonForm(url: string) {
   const user = userEvent.setup();
-  await user.selectOptions(screen.getByLabelText("Legion project"), "ACME");
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(screen.getByLabelText("Legion daemon state URL"));
   await user.paste(url);
 }
 
-// Dispatch takes this page's save at once, and another browser then names a daemon of its own for
-// the project, which this page hears (an event refreshes the project) while its save's answer is
-// still on the way. No live event names the daemon this page wrote, so a hold would keep that
-// read back until the answer, however late: the save holds nothing, and the read asked then goes
-// at once and shows the other browser's daemon. Once the late answer lands, the page reads the
-// project again rather than put its own URL back.
 test("another browser's daemon of the project shows while this page's save is out, and the save's late answer does not undo it", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -403,7 +480,6 @@ test("another browser's daemon of the project shows while this page's save is ou
   );
   expect(shownUrls()).toEqual(["https://daemon.example"]);
 
-  // The other browser's save, and the event's refresh of this page's project.
   await server.put("ACME", "https://elsewhere.example");
   const asked = held.reads.length;
   await act(async () => {
@@ -422,9 +498,6 @@ test("another browser's daemon of the project shows while this page's save is ou
   expect(shownUrls()).toEqual(["https://elsewhere.example"]);
 });
 
-// Dispatch takes this page's removal at once, and another browser then names a daemon for the
-// project again, which this page hears while the removal's answer is still on the way. The read
-// asked then goes at once and shows that daemon, and the removal's late answer leaves it there.
 test("another browser's daemon of the project shows while this page's removal is out, and the removal's late answer does not undo it", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -442,7 +515,6 @@ test("another browser's daemon of the project shows while this page's removal is
   await waitFor(() => expect(deleteLegionDaemon).toHaveBeenCalledWith("ACME", keyedAttempt));
   expect(shownUrls()).toEqual([]);
 
-  // The other browser's save, and the event's refresh of this page's project.
   await server.put("ACME", "https://elsewhere.example");
   const asked = held.reads.length;
   await act(async () => {
@@ -461,8 +533,6 @@ test("another browser's daemon of the project shows while this page's removal is
   expect(shownUrls()).toEqual(["https://elsewhere.example"]);
 });
 
-// The save shows its row in the step of the press: whatever reads the project then - a second
-// press, an event's refresh - reads the URL just saved, not the one from before it.
 test("a daemon's save is in the project's query in the step of the press", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = heldWrites(legionServer([setting]));
@@ -489,9 +559,6 @@ test("a daemon's save is in the project's query in the step of the press", async
   expect(shownUrls()).toEqual(["https://daemon.example"]);
 });
 
-// A read of the project out when a save's answer lands, asked while the save was out, would put
-// the URL from before the press back over the one the reader just saved, if Dispatch took it
-// before the save. Each read here answers what the server held when it reached it.
 test("a read of a project out when its daemon's save is answered does not put back the old URL", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -501,7 +568,7 @@ test("a read of a project out when its daemon's save is answered does not put ba
   const section = await renderSection(held.server, true, queryClient);
 
   await section.findByRole("cell", { name: "http://127.0.0.1:9731" });
-  await user.selectOptions(section.getByLabelText("Legion project"), "ACME");
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(section.getByLabelText("Legion daemon state URL"));
   await user.paste("https://daemon.example");
   await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
@@ -509,7 +576,6 @@ test("a read of a project out when its daemon's save is answered does not put ba
     expect(putLegionDaemon).toHaveBeenCalledWith("ACME", "https://daemon.example", keyedAttempt)
   );
 
-  // Asked while the save is out, as an event's refresh would ask it.
   held.holdReads();
   await act(async () => {
     void queryClient.invalidateQueries({ queryKey: legionDaemonQuery("ACME").queryKey });
@@ -518,13 +584,11 @@ test("a read of a project out when its daemon's save is answered does not put ba
   await act(async () => {
     held.answer();
   });
-  // The answer is in: the form is emptied for the next project.
   await waitFor(() =>
     expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "")
   );
   expect(shownUrls()).toEqual(["https://daemon.example"]);
 
-  // The oldest read still out answers.
   await act(async () => {
     held.releaseRead();
     await settle();

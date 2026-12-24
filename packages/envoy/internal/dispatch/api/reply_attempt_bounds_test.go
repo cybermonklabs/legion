@@ -27,7 +27,6 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The mention sender delivers attempt 1 after the comment's response (INFRA-606).
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
 	}
@@ -40,28 +39,30 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	message := decodeBody[model.Message](t, created)
 
 	routes := []struct {
-		path, code string
-		body       func(attempt int) map[string]any
+		path, v2Path, code string
+		body               func(attempt int) map[string]any
 	}{
 		{
-			path: "/api/v1/comments/" + comment.ID + "/reply", code: "COMMENT_NOT_FOUND",
+			path: "/api/v1/comments/" + comment.ID + "/reply", v2Path: "/api/v2/comments/" + comment.ID + "/replies", code: "COMMENT_NOT_FOUND",
 			body: func(attempt int) map[string]any {
 				return map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": attempt,
 					"target": "session:s1", "body": "Looked."}
 			},
 		},
 		{
-			path: "/api/v1/messages/" + message.ID + "/reply", code: "MESSAGE_NOT_FOUND",
+			path: "/api/v1/messages/" + message.ID + "/reply", v2Path: "/api/v2/messages/" + message.ID + "/replies", code: "MESSAGE_NOT_FOUND",
 			body: func(attempt int) map[string]any {
 				return map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": attempt, "body": "It shipped."}
 			},
 		},
 	}
 	for _, route := range routes {
-		for _, attempt := range []int{2147483648, 3000000000, 2147483647} {
-			response := bearerRequest(t, handler, http.MethodPost, route.path, route.body(attempt))
-			if response.Code != http.StatusNotFound || responseCode(t, response) != route.code {
-				t.Errorf("%s with attempt %d: status=%d body=%s, want 404 %s", route.path, attempt, response.Code, response.Body.String(), route.code)
+		for _, path := range []string{route.path, route.v2Path} {
+			for _, attempt := range []int{2147483648, 3000000000, 2147483647} {
+				response := bearerRequest(t, handler, http.MethodPost, path, route.body(attempt))
+				if response.Code != http.StatusNotFound || responseCode(t, response) != route.code {
+					t.Errorf("%s with attempt %d: status=%d body=%s, want 404 %s", path, attempt, response.Code, response.Body.String(), route.code)
+				}
 			}
 		}
 		if response := bearerRequest(t, handler, http.MethodPost, route.path, route.body(1)); response.Code != http.StatusCreated {

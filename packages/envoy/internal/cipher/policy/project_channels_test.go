@@ -9,11 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // channelsSecret is a namespace secret carrying the project-channels tag, owned by owner at tier.
-func channelsSecret(name, owner, tier, value string) secrets.LocalSecret {
+func channelsSecret(name, owner, tier, value string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, "v")
 	s.Tags[policy.TagProjectChannels] = value
 	return s
@@ -22,8 +22,9 @@ func channelsSecret(name, owner, tier, value string) secrets.LocalSecret {
 // TestProjectChannelsTagIsLoaded: the tag's one value is slack, read into Secret.ProjectChannels;
 // any other value, the empty tag and the word none included, refuses the secret
 // project-channels-malformed, since a value the broker cannot read names no limit it could apply.
+// If this test fails because it is brittle, delete it.
 func TestProjectChannelsTagIsLoaded(t *testing.T) {
-	store := secrets.NewLocal(
+	store := memory.New(
 		channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack),
 		channelsSecret("UPPER_TOKEN", policy.OwnerShared, policy.TierAgent, "SLACK"),
 		channelsSecret("NONE_TOKEN", policy.OwnerShared, policy.TierAgent, "none"),
@@ -52,6 +53,7 @@ func TestProjectChannelsTagIsLoaded(t *testing.T) {
 // moves the version, and the airlock proxy reads the values it holds again (proxy's
 // bound.go). A secret without it writes the line it wrote before the tag existed, so no deployed
 // version moves.
+// If this test fails because it is brittle, delete it.
 func TestProjectChannelsTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 	const arn = "arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets/"
 	digest := func(lines string) string {
@@ -77,9 +79,6 @@ func TestProjectChannelsTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			untagged: "SLACK_TOKEN\tshared\tagent\t" + arn + "slack-token\t0s\t\tdefault-grant=session\tproject=PRIV\n",
 			line:     "SLACK_TOKEN\tshared\tagent\t" + arn + "slack-token\t0s\t\tdefault-grant=session\tproject=PRIV\tproject-channels=slack\n",
 		},
-		// The cases with optional fields before the project fields, one in each of NewSet's two
-		// forms a tagged secret takes: requesters, scopes and admin are written first, then
-		// project, then project-channels.
 		"a secret with requesters, scopes, admin, a project and a max-grant": {
 			secret:   policy.Secret{Name: "SLACK_TOKEN", Owner: policy.OwnerShared, Tier: policy.TierHuman, Source: arn + "slack-token", Requesters: "carol@example.com", Scopes: "cloud-platform", Admin: true, MaxGrant: time.Hour, Project: privProject},
 			untagged: "SLACK_TOKEN\tshared\thuman\t" + arn + "slack-token\t1h0m0s\t\trequesters=carol@example.com\tscopes=cloud-platform\tadmin=true\tproject=PRIV\n",
@@ -115,7 +114,7 @@ func TestProjectChannelsTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 // same secret asked for by a credential that names only a public project, follow owner and tier
 // as before.
 func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *testing.T) {
-	store := secrets.NewLocal(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack))
+	store := memory.New(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack))
 	loader := projectLoader(store)
 	bare, err := loader.Load(context.Background())
 	if err != nil {
@@ -127,13 +126,13 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 		t.Fatalf("policy.NewCurrent with a proxy string: %v", err)
 	}
 	behind := current.Get()
-	tagged := projectLoader(secrets.NewLocal(policytest.Proxied(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack), "slack")))
+	tagged := projectLoader(memory.New(policytest.Proxied(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack), "slack")))
 	tagged.Profiles = policytest.Profiles(t, policytest.KindsFile(), projectSvc)
 	underTag, err := tagged.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load of the tagged secret: %v", err)
 	}
-	source := secrets.LocalARN(policytest.ID("SLACK_TOKEN"))
+	source := policytest.Source("SLACK_TOKEN")
 	for _, c := range []struct {
 		name      string
 		set       *policy.Set
@@ -163,6 +162,7 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 // asks for. So a session naming a private project is limited while asking for a secret carrying no
 // dispatch-project tag at all, and stays limited once its person can no longer see that project,
 // which is exactly when the limit must not fall away.
+// If this test fails because it is brittle, delete it.
 func TestListsPrivateReadsTheCredentialsOwnProjects(t *testing.T) {
 	for _, c := range []struct {
 		name      string

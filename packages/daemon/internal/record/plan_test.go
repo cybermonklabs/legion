@@ -1,7 +1,8 @@
-package record
+package record_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,77 +13,43 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-const (
-	planOwner   claim.Token = "legion-legion-legion-208-architect"
-	otherOwner  claim.Token = "legion-legion-legion-300-architect"
-	planIssue               = "LEGION-208"
-	unrecorded              = "LEGION-999"
-	planAuthor              = "artifact-plan-208"
-	planStepOne             = "implementer"
-)
-
-var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
-
-// ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip this test can fail for.
-func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
-	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
-	tasks := []PlanTask{{
-		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
-		Needs: []string{"b"}, PartOf: "widgets", OwnerRole: "architect", Merges: true, StepsByDefault: true,
-		State: TaskWaiting,
-	}}
-	steps := []PlanStep{
-		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
-		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	}
-	return v, tasks, steps
-}
-
-// storedOf is what Plan reads for the rows ownersPlan writes.
 func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
-	plan := &StoredPlan{Version: v, Tasks: tasks, Steps: map[string][]PlanStep{}}
+	plan := &StoredPlan{Version: v, Tasks: tasks, Steps: map[string][]PlanStep{}, Roles: []PlanRole{}}
 	for _, step := range steps {
 		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
 	}
 	return plan
 }
 
-func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) {
+func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
 	t.Helper()
-	if err := NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
-		t.Fatalf("put version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
-	}
+	_, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,
+		issue, int64(generation), task)
+	must(t, err)
+	id := taskOf(t, tx, issue, generation, task).ID
+	must(t, NewStore().DeleteTasks(t.Context(), tx, issue, generation, []string{task}))
+	return id
 }
 
-func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {
-	t.Helper()
-	plan, err := NewStore().Plan(context.Background(), tx, issue, generation)
-	if err != nil {
-		t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
-	}
-	return plan
-}
-
-// The plan of an issue is three tables keyed by the issue and its generation: one task and its two
-// steps read back as they were written, every column of each, and the generation beside it reads
-// no plan at all. A plan given before the daemon records its issue is written at generation 0, and
-// no row of the issues table is needed for it: the plan names an issue the daemon has not recorded.
 func TestPlanRowsRoundTrip(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
+	tasks[0].Counts = ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
+	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
@@ -96,6 +63,11 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		if got, want := readPlan(t, tx, unrecorded, 0), storedOf(early, earlyTasks, earlySteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of unrecorded %s at generation 0 = %#v, want %#v", unrecorded, got, want)
 		}
+		plans, err := NewStore().PlansOf(ctx, tx, []string{planIssue})
+		must(t, err)
+		if got := plans[planIssue]; got == nil || len(got.Steps["a"]) != 2 || !got.Steps["a"][1].Together {
+			t.Fatalf("PlansOf reads the plan of %s as %#v, want task a's step 2 joined to the step before it", planIssue, got)
+		}
 		recorded, err := NewStore().Issue(ctx, tx, unrecorded)
 		must(t, err)
 		if recorded != nil {
@@ -104,11 +76,8 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	})
 }
 
-// A later version is the plan in force: Plan reads the highest version, the tasks it gives are
-// written over the tasks of the same id, and their steps are the steps it gives, so a step the
-// later version leaves out is gone. The same version given twice is refused, and so is a step of a
-// task the version does not give, whose steps the write would otherwise leave beside the task.
 func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v1, tasks1, steps1 := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
@@ -137,57 +106,93 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 	})
 }
 
-// A phases row carries the step its role runs, the task and the step's place in it, which enter
-// writes for an issue with plan rows (record.PhaseRow.StepTask and StepPlace). A row written with
-// neither, which is the row of every issue with no plan rows, reads no task and place 0.
-func TestAPhaseRowCarriesItsStep(t *testing.T) {
+func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Entry: 2, StepTask: "a", StepPlace: 2}
-	implementer := PhaseRow{Issue: planIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer", Entry: 1}
+	v, tasks, steps := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
+	steps[1].Role = string(claim.RoleArchitect)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issueFixture(planIssue)))
+		err := NewStore().PutPlan(ctx, tx, v, tasks, steps)
+		if err == nil || !strings.Contains(err.Error(), "step 2 of task a") || !strings.Contains(err.Error(), string(claim.RoleArchitect)) {
+			t.Fatalf("a plan whose step 2 of task a is the architect's = %v, want it refused naming the task, the step and the role", err)
+		}
+		if got := readPlan(t, tx, planIssue, 3); got != nil {
+			t.Fatalf("the plan of %s after the refusal = %#v, want none", planIssue, got)
+		}
+		var rows int
+		must(t, tx.QueryRow(ctx, `select count(*) from plan_steps where issue = $1 and generation = 3`, planIssue).Scan(&rows))
+		if rows != 0 {
+			t.Fatalf("plan_steps holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
+		}
+	})
+}
+
+func TestAPhaseRowCarriesItsStep(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
+	implementer := PhaseRow{Issue: planIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer"}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issueFixture(planIssue)))
 		must(t, NewStore().PutPhase(ctx, tx, reviewer))
 		must(t, NewStore().PutPhase(ctx, tx, implementer))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := PhaseRowOf(rows, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
-		if got := PhaseRowOf(rows, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
 			t.Fatalf("the implementer's row runs step %d of task %q, want no step: it was written with none", got.StepPlace, got.StepTask)
 		}
 	})
 }
 
-// The step a phases row runs is a step of one generation's plan, whose task ids the next
-// generation's plan need not share, so a new generation clears it with the entry's task: the row
-// reads no step until the new generation's own start of the role writes one. Its entry stays, as
-// ClearGeneration keeps every entry. The row reads its step before the clear, which is the
-// control: a store that never kept the step would read none after it too.
 func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
-	row := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Entry: 2, EntryTask: "Review it.", StepTask: "a", StepPlace: 2}
+	row := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
+	entry := func(tx pgx.Tx) RunEntry {
+		t.Helper()
+		runs, err := NewStore().EntryRuns(ctx, tx, []string{planIssue})
+		must(t, err)
+		run, ran := RoleEntryRun(runs, planIssue, claim.RoleReviewer)
+		if !ran || run.Ref.Task().String() != "a" || run.Ref.Position() != 2 {
+			t.Fatalf("the reviewer's entry stands on run %+v (%t), want the run of a's step 2 the fixture started", run.Ref, ran)
+		}
+		return run.Entry
+	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
+		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().PutPhase(ctx, tx, row))
+		seedEntry(t, tx, planIssue, claim.RoleReviewer, RunEntry{Entry: 2, Task: "Review it."}, planGivenAt)
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := PhaseRowOf(rows, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row before the new generation runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
-		must(t, NewStore().ClearGeneration(ctx, tx, planIssue, planGivenAt))
+		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
+			t.Fatalf("the reviewer's entry before the new generation = %+v, want entry 2 carrying its task as it was raised", got)
+		}
+		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
+		if got := entry(tx); got.Entry != 2 || got.Task != "" {
+			t.Fatalf("the reviewer's entry after a new generation = %+v, want 2 kept and its task cleared", got)
+		}
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		got := PhaseRowOf(rows, claim.RoleReviewer)
-		if got.Entry != 2 {
-			t.Fatalf("the reviewer's entry after a new generation = %d, want 2 kept", got.Entry)
+		got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer)
+		if got.Role != claim.RoleReviewer || got.Claim != row.Claim {
+			t.Fatalf("the reviewer's row after a new generation = %+v, want the row the fixture wrote, kept", got)
 		}
 		if got.StepTask != "" || got.StepPlace != 0 {
 			t.Fatalf("the reviewer's row after a new generation runs step %d of task %q, want none", got.StepPlace, got.StepTask)
@@ -195,21 +200,17 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 	})
 }
 
-// A run of a child again, a person's todo on it and a re-admission of a root start the owner's plan
-// from its start (CarryPlan with carried false): the new generation holds the same versions and
-// the same steps, each task waiting at no act with every count 0; the old generation's rows stay
-// as they were. The count of starts of each place is not the plan's: it lives in step_starts alone
-// (record.StepPlace), which the copy does not touch.
 func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].Task, steps[0].Task, steps[1].Task = "c", "c", "c"
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
+	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
@@ -225,6 +226,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 		freshSteps = append(freshSteps, step)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		freshTask.ID = taskOf(t, tx, planIssue, 2, "c").ID
 		if got, want := readPlan(t, tx, planIssue, 2), storedOf(fresh, []PlanTask{freshTask}, freshSteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the new generation = %#v, want the owner's plan from its start: %#v", got, want)
 		}
@@ -234,16 +236,13 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its orphan's run (CarryPlan with carried true) carries where each task
-// stands: its state, its place and its counts, so the orphan goes on at the step it stood at. An
-// issue that ran before the release has no plan rows, and the carry writes none for it: it goes on
-// as today.
 func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
+	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -259,6 +258,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 		carriedSteps = append(carriedSteps, step)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		carriedTask.ID = taskOf(t, tx, planIssue, 2, "a").ID
 		if got, want := readPlan(t, tx, planIssue, 2), storedOf(carried, []PlanTask{carriedTask}, carriedSteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the carried plan = %#v, want every task where it stood: %#v", got, want)
 		}
@@ -268,13 +268,8 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	})
 }
 
-// The owners' newest plan is the newest plan in force that an owner of the issue gave, in any
-// generation, the generation 0 of a plan given before the daemon recorded the issue among them.
-// An owner is an architect of the issue's tree now (ArchitectOfTree): a plan another tree's
-// architect gave is not an owner's, however new, until that architect's issue is a member of the
-// tree, and neither is a plan of the default steps, which nobody gave. An issue of a tree whose
-// architects gave none has none.
 func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -304,7 +299,7 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 	}
 	member := issueFixture("LEGION-300")
 	member.Tree = planIssue
-	inTx(t, st, func(tx pgx.Tx) { must(t, NewStore().PutIssue(ctx, tx, member)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 	if got, want := newest(t, issue), storedOf(another, anotherTasks, anotherSteps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the owners' newest plan with LEGION-300 a member = %#v, want the one its sub-architect gave at generation 1: %#v", got, want)
 	}
@@ -315,19 +310,15 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 	}
 }
 
-// An architect of an issue's tree now is the architect of the tree's root, or of a member the
-// record holds in that tree, a sub-architect: the one rule of who owns an issue, which an
-// architect's call on a recorded issue and the giver of a plan at the issue's first step are both
-// held to. The architect of another tree is not, nor the architect of an issue that stood in the
-// tree and now stands in a tree of its own, nor a claim that is no architect's.
 func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	member, moved, issue := issueFixture("LEGION-209"), issueFixture("LEGION-210"), issueFixture("LEGION-211")
 	member.Tree, issue.Tree = planIssue, planIssue
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, recorded := range []Issue{issueFixture(planIssue), member, moved, issue} {
-			must(t, NewStore().PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, NewStore(), recorded))
 		}
 		for architect, want := range map[claim.Token]bool{
 			planOwner:                              true,
@@ -346,13 +337,8 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 	})
 }
 
-// The plans of earlier owners a first step passes over are each plan of the issue in force whose
-// giver is no architect of the issue's tree now (ArchitectOfTree), with its version and its giver,
-// in the order they were given: a plan of the tree root's architect is not among them, nor a plan
-// of a sub-architect, nor a plan of the default steps, which nobody gave. Once the issue stands in
-// a tree of its own, each of those owners' plans is an earlier owner's. (A first step in a group
-// that takes no plan passes its owner's plans over too, which workflow's passOverOwners reads.)
 func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const key = "LEGION-210"
@@ -365,7 +351,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 	defaultTasks := []PlanTask{{Issue: key, Generation: 3, Task: "default", BlockText: "The project's default steps.", State: TaskWaiting}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, recorded := range []Issue{issueFixture(planIssue), member, issue} {
-			must(t, NewStore().PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, NewStore(), recorded))
 		}
 		putPlan(t, tx, earlier, earlierTasks, earlierSteps)
 		putPlan(t, tx, bySub, bySubTasks, bySubSteps)
@@ -388,9 +374,8 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 	})
 }
 
-// DeletePlan deletes one plan, every row of its generation in each of the three tables, and leaves
-// the plan of each other generation as it was.
-func TestDeletePlanRemovesTheThreeTables(t *testing.T) {
+func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	gone, goneTasks, goneSteps := ownersPlan(planIssue, 0, 2, otherOwner, planGivenAt)
@@ -399,11 +384,12 @@ func TestDeletePlanRemovesTheThreeTables(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, gone, goneTasks, goneSteps)
 		putPlan(t, tx, later, laterTasks, laterSteps)
+		must(t, NewStore().PutPlanRoles(ctx, tx, planIssue, 0, 3, []PlanRole{planRole(planIssue, 0, 3, "prober")}))
 		putPlan(t, tx, kept, keptTasks, keptSteps)
 		must(t, NewStore().DeletePlan(ctx, tx, planIssue, 0))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, table := range []string{"issue_plans", "plan_tasks", "plan_steps"} {
+		for _, table := range []string{"issue_plans", "plan_tasks", "plan_steps", "plan_roles"} {
 			var left int
 			must(t, tx.QueryRow(ctx, "select count(*) from "+table+" where issue = $1 and generation = 0", planIssue).Scan(&left))
 			if left != 0 {
@@ -416,17 +402,103 @@ func TestDeletePlanRemovesTheThreeTables(t *testing.T) {
 	})
 }
 
-// DeleteTasks deletes each task it names with its steps, the act of a later version that removes a
-// waiting or a stopped task, and leaves the plan's version and every other task as they were.
+func planRole(issue string, generation uint64, version int, name string) PlanRole {
+	return PlanRole{
+		Issue: issue, Generation: generation, Role: name, PlanVersion: version,
+		Type: "testing", Model: "listed-model", Prompt: "# " + name + "\n\nProbe the change.\n",
+	}
+}
+
+func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	at := issue.Generation
+	v1, tasks1, steps1 := ownersPlan(planIssue, at, 1, planOwner, planGivenAt)
+	v2, tasks2, steps2 := ownersPlan(planIssue, at, 2, planOwner, planGivenAt.Add(time.Hour))
+	prober, critic := planRole(planIssue, at, 1, "prober"), planRole(planIssue, at, 2, "critic")
+	roles := func(tx pgx.Tx, issue string, generation uint64) []PlanRole {
+		t.Helper()
+		plan := readPlan(t, tx, issue, generation)
+		if plan == nil {
+			t.Fatalf("the plan of %s at generation %d reads none", issue, generation)
+		}
+		return plan.Roles
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v1, tasks1, steps1)
+		must(t, records.PutPlanRoles(ctx, tx, planIssue, at, 1, []PlanRole{prober}))
+		if got := roles(tx, planIssue, at); !reflect.DeepEqual(got, []PlanRole{prober}) {
+			t.Fatalf("the roles of version 1 = %#v, want prober alone", got)
+		}
+		putPlan(t, tx, v2, tasks2, steps2)
+		must(t, records.PutPlanRoles(ctx, tx, planIssue, at, 2, []PlanRole{critic}))
+		if got := roles(tx, planIssue, at); !reflect.DeepEqual(got, []PlanRole{critic}) {
+			t.Fatalf("the roles of version 2 = %#v, want critic alone: version 2 dropped prober", got)
+		}
+		must(t, records.PutPlanRoles(ctx, tx, planIssue, at, 2, nil))
+		if got := roles(tx, planIssue, at); got == nil || len(got) != 0 {
+			t.Fatalf("the roles of a version that defines none = %#v, want an empty list", got)
+		}
+		must(t, records.PutPlanRoles(ctx, tx, planIssue, at, 2, []PlanRole{critic}))
+	})
+	for _, wrong := range []PlanRole{
+		planRole("LEGION-209", at, 2, "critic"),
+		planRole(planIssue, at+1, 2, "critic"),
+		planRole(planIssue, at, 1, "critic"),
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := records.PutPlanRoles(ctx, tx, planIssue, at, 2, []PlanRole{wrong}); err == nil || !strings.Contains(err.Error(), "critic") {
+				t.Fatalf("a role of %s at generation %d and version %d put as version 2 of %s at generation %d = %v, want it refused naming it",
+					wrong.Issue, wrong.Generation, wrong.PlanVersion, planIssue, at, err)
+			}
+			if got := roles(tx, planIssue, at); !reflect.DeepEqual(got, []PlanRole{critic}) {
+				t.Fatalf("the roles after a refused put = %#v, want critic as it was", got)
+			}
+		})
+	}
+
+	const fresh = "LEGION-209"
+	fv, ftasks, fsteps := ownersPlan(fresh, 1, 1, planOwner, planGivenAt)
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, fv, ftasks, fsteps)
+		must(t, records.PutPlanRoles(ctx, tx, fresh, 1, 1, []PlanRole{planRole(fresh, 1, 1, "critic")}))
+		must(t, records.CarryPlan(ctx, tx, fresh, 1, 2, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got, want := roles(tx, fresh, 2), []PlanRole{planRole(fresh, 2, 1, "critic")}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the roles of the carried plan = %#v, want %#v", got, want)
+		}
+		if got, want := roles(tx, fresh, 1), []PlanRole{planRole(fresh, 1, 1, "critic")}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the roles of the old generation after the copy = %#v, want them as they were: %#v", got, want)
+		}
+
+		got, found, err := records.PlanRoleOf(ctx, tx, planIssue, "critic")
+		must(t, err)
+		if !found || !reflect.DeepEqual(got, critic) {
+			t.Fatalf("PlanRoleOf(%s, critic) = %#v, %t; want %#v", planIssue, got, found, critic)
+		}
+		ghost, found, err := records.PlanRoleOf(ctx, tx, planIssue, "ghost")
+		if err != nil || found || ghost != (PlanRole{}) {
+			t.Fatalf("PlanRoleOf(%s, ghost) = %#v, %t, %v; want no role and no error", planIssue, ghost, found, err)
+		}
+	})
+}
+
 func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	b := tasks[0]
-	b.Task, b.Needs, b.PartOf, b.OwnerRole, b.Merges = "b", nil, "", "", false
+	b.Task, b.Needs, b.Merges = "b", nil, false
 	bStep := PlanStep{Issue: planIssue, Generation: 1, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, append(tasks, b), append(steps, bStep))
+		b.ID = taskOf(t, tx, planIssue, 1, "b").ID
 		must(t, NewStore().DeleteTasks(ctx, tx, planIssue, 1, []string{"a"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -436,13 +508,81 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 	})
 }
 
-// MoveTask writes where one task stands and its state, the place one function of the walk keeps
-// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
-// a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's restartTask). A stop
-// is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
-// plan has and a stop without its reason are refused.
+func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	b := tasks[0]
+	b.Task, b.Needs, b.Merges = "b", nil, false
+	bStep := PlanStep{Issue: planIssue, Generation: 1, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"}
+	head := strings.Repeat("a", 40)
+	reported := func(text string) Defect {
+		return Defect{Issue: planIssue, Generation: 1, Kind: DefectKindDefect, Text: text, Role: claim.RoleMerger, Head: head, ReportedAt: planGivenAt}
+	}
+	ids := map[string]int64{}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issueFixture(planIssue), phase.Admitted)
+		putPlan(t, tx, v, append(tasks, b), append(steps, bStep))
+		for _, name := range []string{"of a", "of b", "of the change", "of a, then the change", "of a at generation 2"} {
+			id, err := records.PutDefect(ctx, tx, reported(name))
+			must(t, err)
+			ids[name] = id
+		}
+		check := Defect{Issue: planIssue, Generation: 1, Kind: DefectKindCheck, Text: "c-done failed", Check: "c-done", Result: "result-1",
+			ReportedAt: planGivenAt, CarriedBy: 1}
+		id, err := records.PutDefect(ctx, tx, check)
+		must(t, err)
+		ids["a check's"] = id
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "a", []int64{ids["of a"], ids["of a, then the change"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "b", []int64{ids["of b"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "", []int64{ids["of the change"], ids["of a, then the change"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 2, "a", []int64{ids["of a at generation 2"]}))
+	})
+	for _, refused := range []Defect{
+		{Issue: planIssue, Generation: 1, Kind: DefectKindRequest, Text: "a request", Role: claim.RoleController, ReportedAt: planGivenAt,
+			CarriedBy: 1, CarriedTask: "a"},
+		func() Defect { d := reported("uncarried"); d.CarriedTask = "a"; return d }(),
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if _, err := records.PutDefect(ctx, tx, refused); err == nil {
+				t.Fatalf("PutDefect took %+v, want it refused: only a reported defect a change carries names a task", refused)
+			}
+		})
+	}
+	carries := func() map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		inTx(t, st, func(tx pgx.Tx) {
+			open, err := records.OpenDefects(ctx, tx, planIssue)
+			must(t, err)
+			for name, id := range ids {
+				for _, defect := range open {
+					if defect.ID == id {
+						got[name] = fmt.Sprintf("%d/%s", defect.CarriedBy, defect.CarriedTask)
+					}
+				}
+			}
+		})
+		return got
+	}
+	if got, want := carries(), map[string]string{"of a": "1/a", "of b": "1/b", "of the change": "1/", "of a, then the change": "1/",
+		"of a at generation 2": "2/a", "a check's": "1/"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the carries (carried_by/task) = %v, want %v: each carry writes its task, the change's none", got, want)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.DeleteTasks(ctx, tx, planIssue, 1, []string{"a"}))
+	})
+	if got, want := carries(), map[string]string{"of a": "0/", "of b": "1/b", "of the change": "1/", "of a, then the change": "1/",
+		"of a at generation 2": "2/a", "a check's": "1/"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the carries after task a was removed = %v, want %v: only a's carry of generation 1 given back", got, want)
+	}
+}
+
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -459,21 +599,21 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		return plan.Tasks[0]
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its move = %s at %+v, want running at step 2", got.State, got.Place)
 		}
 		const why = "task a of LEGION-208 was stopped by its owner"
-		must(t, records.StopTask(ctx, tx, planIssue, 1, "a", why))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.StoppedReason != "" || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
 			t.Fatalf("task a after its start again at step 1 = %s (%q) at %+v, want running at step 1 with no reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceRetro}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceRetro}) {
 			t.Fatalf("task a after its move to its retro = %s at %+v, want running at its retro", got.State, got.Place)
 		}
@@ -483,22 +623,22 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		act  func(tx pgx.Tx) error
 	}{
 		{"a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "z", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+			return records.MoveTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
 		}},
 		{"a step at place 0", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep}, TaskRunning)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep}, TaskRunning)
 		}},
 		{"a retro at a place", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
 		}},
 		{"a stop by a move", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
 		}},
 		{"a stop without its reason", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, planIssue, 1, "a", "")
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "")
 		}},
 		{"a stop of a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, planIssue, 1, "z", "stopped")
+			return records.StopTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "stopped")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -512,12 +652,8 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 	}
 }
 
-// A task whose issue leaves the workflow before the task is done is left where it stands: MoveTask
-// writes the state left at its place, and nothing starts it again, neither a stop (StopTask) nor a
-// move to any other state, since a todo opens a new run with rows of its own. The same stop and the
-// same move of the task while it still runs are written: that is the control, which shows each
-// refusal is the state's and not a write the task could not take.
 func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -525,17 +661,21 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
 	})
 	acts := []struct {
 		name string
 		act  func(tx pgx.Tx) error
 	}{
-		{"a stop", func(tx pgx.Tx) error { return records.StopTask(ctx, tx, planIssue, 1, "a", "stopped by its owner") }},
-		{"a restart at its first step", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+		{"a stop", func(tx pgx.Tx) error {
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped by its owner")
 		}},
-		{"a move to done", func(tx pgx.Tx) error { return records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskDone) }},
+		{"a restart at its first step", func(tx pgx.Tx) error {
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+		}},
+		{"a move to done", func(tx pgx.Tx) error {
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskDone)
+		}},
 	}
 	try := func(t *testing.T, act func(tx pgx.Tx) error) error {
 		t.Helper()
@@ -550,7 +690,7 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskLeft))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
 		if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.Place != step2 {
 			t.Fatalf("task a after its issue left = %s at %+v, want left at step 2", got.State, got.Place)
 		}
@@ -564,11 +704,8 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	}
 }
 
-// A stopped task whose issue then leaves the workflow is left where it stands and keeps the
-// reason it was stopped for: the state left says the run is over before the task was done, and
-// the reason is the only record of why it was not done. The control is the same leave of a task
-// that still runs, which had no reason and is left with none.
 func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
+	t.Parallel()
 	const why = "task a of LEGION-208 was stopped by its owner"
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
 	for _, tc := range []struct {
@@ -586,11 +723,11 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
 				putPlan(t, tx, v, tasks, steps)
-				must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskRunning))
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
 				if tc.stopped {
-					must(t, records.StopTask(ctx, tx, planIssue, 1, "a", why))
+					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 				}
-				must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskLeft))
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
 				if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.StoppedReason != tc.want || got.Place != step2 {
 					t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 2 with the reason %q", got.State, got.StoppedReason, got.Place, tc.want)
 				}
@@ -599,8 +736,6 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 	}
 }
 
-// queryCountingTx counts each statement its caller sends, so a test can hold a read to the one
-// query it promises.
 type queryCountingTx struct {
 	pgx.Tx
 	statements int
@@ -621,13 +756,8 @@ func (tx *queryCountingTx) Exec(ctx context.Context, sql string, args ...any) (p
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// PlanTasksOf is the task of each issue of a project at the issue's own generation, in one query
-// whatever the number of issues, which the state's projection reads beside every issue it serves.
-// An issue whose plan rows are of an older generation gives no row: those rows are a run that is
-// over. An issue of another project gives none either. A project with no plan rows at all gives an
-// empty list, in that one query too. The control is the issue whose rows are of its own
-// generation, which is read whole.
 func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -637,13 +767,13 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	elsewhere.Project = "OTHER"
 	v, tasks, steps := ownersPlan(current.Key, current.Generation, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
+	tasks[0].Counts = ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{current, older, elsewhere} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, current.Key, current.Generation, "a", tasks[0].Place, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, current.Key, current.Generation, "a").ID, tasks[0].Place, TaskRunning))
 		must(t, records.PutReturnCounts(ctx, tx, current.Key, current.Generation, "a", tasks[0].Counts))
 		olderV, olderTasks, olderSteps := ownersPlan(older.Key, older.Generation-1, 2, planOwner, planGivenAt)
 		putPlan(t, tx, olderV, olderTasks, olderSteps)
@@ -666,12 +796,8 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	})
 }
 
-// Where a task stands names the place a step runs at, for the count of its starts and for its
-// record (record.StepPlace, the key of step_starts): the task, the kind and the place, in the words
-// the count of starts already writes (workflow's placeOnWalk), so the start the walk counts for a task at
-// its place is the row of step_starts that the end of that run reads, and the plan keeps no count of
-// its own.
 func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		place TaskPlace
 		want  StepPlace
@@ -686,23 +812,21 @@ func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
 	}
 }
 
-// The counts of returns live on the task for an issue with plan rows, and on the implementer's
-// phases row for an issue with none, where they lived before plans (record.PhaseRow's Pass, Rounds,
-// ConflictRounds, BackwardMoves and CapTold): ReturnCounts and PutReturnCounts read and write the
-// same place, and the write leaves every other column of that place as it was. A task the plan of
-// an issue with plan rows does not hold is refused.
 func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	const noPlan = "LEGION-209"
 	implementer := PhaseRow{Issue: noPlan, Role: claim.RoleImplementer, Claim: "legion-legion-legion-209-implementer", HandoffCommit: "abc123", Entry: 3, Pass: 1}
-	counts := ReturnCounts{Pass: 4, Rounds: 3, ConflictRounds: 1, BackwardMoves: map[string]int{"testing-implementing": 1, "reviewing-implementing": 2}, CapTold: 3}
+	counts := ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"testing-implementing": 1, "reviewing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.PutIssue(ctx, tx, issueFixture(noPlan)))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture(noPlan)))
 		must(t, records.PutPhase(ctx, tx, implementer))
+		_, err := tx.Exec(ctx, `update phases set entry = $3 where issue = $1 and role = $2`, noPlan, string(claim.RoleImplementer), implementer.Entry)
+		must(t, err)
 		must(t, records.PutReturnCounts(ctx, tx, planIssue, 1, "a", counts))
 		must(t, records.PutReturnCounts(ctx, tx, noPlan, 1, "default", counts))
 	})
@@ -724,8 +848,8 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 		rows, err = records.Phases(ctx, tx, noPlan)
 		must(t, err)
 		want := implementer
-		want.Pass, want.Rounds, want.ConflictRounds, want.BackwardMoves, want.CapTold = counts.Pass, counts.Rounds, counts.ConflictRounds, counts.BackwardMoves, counts.CapTold
-		if got := PhaseRowOf(rows, claim.RoleImplementer); !reflect.DeepEqual(got, want) {
+		want.Pass, want.BackwardMoves = counts.Pass, counts.BackwardMoves
+		if got, _ := StepRowOf(rows, claim.RoleImplementer, "", 0); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the implementer's row of %s = %#v, want the counts on it and every other column kept: %#v", noPlan, got, want)
 		}
 	})
@@ -737,40 +861,163 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 	}
 }
 
-// The task a run with plan rows is on is its plan's one task, whatever that task's state: this
-// release's plans hold one (plan.Supported). A plan that holds none, or more than one, names no
-// task, and says how many it holds.
-func TestThePlansTaskIsItsOneTask(t *testing.T) {
-	v := PlanVersion{Issue: "LEGION-212", Generation: 1}
-	stopped := PlanTask{Issue: "LEGION-212", Generation: 1, Task: "a", State: TaskStopped}
-	if got, err := (&StoredPlan{Version: v, Tasks: []PlanTask{stopped}}).Task(); err != nil || !reflect.DeepEqual(got, stopped) {
-		t.Fatalf("the task of a plan of one task = %+v, %v; want %+v", got, err, stopped)
+func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	const native, converted, noPlan, outside = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"
+	counts := ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}}
+	root := issueFixture(planIssue)
+	root.Parent = nil
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, root, root.Phase)
+		for _, key := range []string{native, converted, noPlan, outside} {
+			member := issueFixture(key)
+			member.Tree, member.Parent = root.Key, ParentOf(root.Key)
+			at := member.Phase
+			if key == noPlan {
+				at = phase.Admitted
+			}
+			if key == outside {
+				member.Tree, member.Parent = key, nil
+			}
+			seedAt(t, tx, member, at)
+		}
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
+		putPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
+			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
+				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
+		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,
+			[]string{root.Key, converted, outside})
+		must(t, err)
+	})
+	const untouched = `select jsonb_agg(to_jsonb(t) order by issue, generation)::text from plan_tasks t
+		where issue = $1 or issue = $2 and generation = 2 or issue = $3`
+	for treeReturn := 1; treeReturn <= 2; treeReturn++ {
+		inTx(t, st, func(tx pgx.Tx) {
+			root.Generation++
+			seedAt(t, tx, root, root.Phase)
+			must(t, records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "default", counts))
+			_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = $1`, root.Key)
+			must(t, err)
+			for _, key := range []string{native, converted, noPlan, outside} {
+				must(t, records.PutReturnCounts(ctx, tx, key, 3, "default", counts))
+			}
+			var equal bool
+			must(t, tx.QueryRow(ctx, `select (to_jsonb(n) - 'issue' - 'branch' - 'legacy_phase_counts') =
+				(to_jsonb(c) - 'issue' - 'branch' - 'legacy_phase_counts') from plan_tasks n cross join plan_tasks c
+				where n.issue = $1 and n.generation = 3 and c.issue = $2 and c.generation = 3`, native, converted).Scan(&equal))
+			if !equal {
+				t.Fatal("native and converted current default tasks differ beyond their identity and reset provenance")
+			}
+			var before, after string
+			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&before))
+
+			_, err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
+			must(t, err)
+
+			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&after))
+			if after != before {
+				t.Fatalf("tree return %d changed a root, historical or other-tree task:\n%s\nwant\n%s", treeReturn, after, before)
+			}
+			for _, key := range []string{native, converted, noPlan} {
+				want := counts
+				if key != native {
+					want = ReturnCounts{Pass: counts.Pass}
+				}
+				got, err := records.ReturnCounts(ctx, tx, key, 3, "default")
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("tree return %d: %s's counts = %+v, %v, want %+v", treeReturn, key, got, err, want)
+				}
+			}
+		})
 	}
-	for _, tc := range []struct {
-		tasks []PlanTask
-		want  string
+}
+
+func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
+	t.Parallel()
+	ctx, records := context.Background(), NewStore()
+	for _, clear := range []struct {
+		name string
+		run  func(pgx.Tx, Issue) error
 	}{
-		{nil, "the plan of LEGION-212 at generation 1 holds 0 tasks, and this release walks one"},
-		{[]PlanTask{{Task: "a", State: TaskWaiting}, {Task: "b", State: TaskRunning}},
-			"the plan of LEGION-212 at generation 1 holds 2 tasks, and this release walks one"},
+		{"ClearGeneration", func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{"ClearChangeGeneration", func(tx pgx.Tx, issue Issue) error {
+			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
 	} {
-		if got, err := (&StoredPlan{Version: v, Tasks: tc.tasks}).Task(); err == nil || err.Error() != tc.want || !reflect.DeepEqual(got, PlanTask{}) {
-			t.Errorf("the task of a plan of %d tasks = %+v, %v; want no task and %q", len(tc.tasks), got, err, tc.want)
+		for _, origin := range []struct {
+			name   string
+			legacy bool
+			carry  bool
+		}{
+			{name: "native default"},
+			{name: "converted started", legacy: true},
+			{name: "native default carried from its start", carry: true},
+			{name: "converted started carried from its start", legacy: true, carry: true},
+		} {
+			t.Run(clear.name+"/"+origin.name, func(t *testing.T) {
+				st := migratedStore(t)
+				issue := issueFixture(planIssue)
+				issue.Tree = "LEGION-200"
+				counts := ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
+				inTx(t, st, func(tx pgx.Tx) {
+					seedAt(t, tx, issue, issue.Phase)
+					must(t, records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "default", counts))
+					_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = $2 where issue = $1`, issue.Key, origin.legacy)
+					must(t, err)
+					var before, after string
+					const historical = `select to_jsonb(t)::text from plan_tasks t where issue = $1 and generation = 3`
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&before))
+
+					must(t, clear.run(tx, issue))
+					issue.Generation++
+					if origin.carry {
+						must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation-1, issue.Generation, false))
+					}
+					seedAt(t, tx, issue, phase.Admitted)
+					seedAt(t, tx, issue, phase.Implementing)
+
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&after))
+					if after != before {
+						t.Fatalf("the historical task after %s = %s, want %s", clear.name, after, before)
+					}
+					got, err := records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
+					if err != nil || !reflect.DeepEqual(got, ReturnCounts{}) {
+						t.Fatalf("the new generation's counts = %+v, %v, want zero", got, err)
+					}
+					must(t, records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "default", counts))
+					root := issueFixture(issue.Tree)
+					root.Parent, root.Generation = nil, issue.Generation+1
+					seedAt(t, tx, root, phase.Admitted)
+					_, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+					must(t, err)
+					got, err = records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
+					if err != nil || !reflect.DeepEqual(got, counts) {
+						t.Fatalf("the new generation's counts after its tree returns = %+v, %v, want native counts %+v", got, err, counts)
+					}
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&after))
+					if after != before {
+						t.Fatalf("the historical task after the tree return = %s, want %s", after, before)
+					}
+				})
+			})
 		}
 	}
 }
 
-// An owner's plan holds an issue for two more reasons: its owner stopped its task, and it waits
-// before its retro for the issues beneath it. Each is written and read back as any reason of a
-// hold is.
 func TestAHoldKeepsEachNewReason(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	for _, reason := range []HoldReason{HoldTaskStopped, HoldForChildren} {
-		issue := issueFixture("LEGION-" + string(reason))
+	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {
+		issue := issueFixture(key)
 		issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: reason}
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, NewStore().PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			got, err := NewStore().Issue(ctx, tx, issue.Key)
 			must(t, err)
 			if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {

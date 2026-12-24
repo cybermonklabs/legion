@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// machineID is the machine every seeded record names; the script runs the listener under the same
-// ENVOY_MACHINE_ID.
 const machineID = "e2e-refill"
 
-// recordSet is one named set of records: count records, written at variant.
 type recordSet struct {
 	name    string
 	count   int
@@ -50,7 +47,6 @@ func parseSets(spec string) ([]recordSet, error) {
 
 func sessionID(set string, index int) string { return fmt.Sprintf("ses_refill_%s_%d", set, index) }
 
-// parseSessionID names the set and index of a seeded session id.
 func parseSessionID(id string) (string, int, bool) {
 	rest, ok := strings.CutPrefix(id, "ses_refill_")
 	if !ok {
@@ -71,37 +67,23 @@ func sessionTitle(set string, index, variant int) string {
 	return fmt.Sprintf("refill %s %d v%d", set, index, variant)
 }
 
-// variantTopicPrefix begins every variant topic of set. The topics sit under notifications.team.,
-// which the listener's stream captures (internal/bus streamSubjects): a registration through the
-// listener stores only topics a stream subject captures, and leaves any other out of the interest
-// it writes (cmd/listener splitUncapturedTopics), so a variant topic anywhere else would vanish
-// from every registered session's row.
-func variantTopicPrefix(set string) string {
-	return "notifications.team.refill." + set + ".v"
+func sessionDir(set string, variant int) string {
+	return fmt.Sprintf("/refill/%s/v%d", set, variant)
 }
 
-func variantTopic(set string, variant int) string {
-	return fmt.Sprintf("%s%d", variantTopicPrefix(set), variant)
-}
-
-// topics are the topics a seeded session subscribes to: its set's variant topic, and the role topic
-// for the first session of a set seeded with a role, which makes that session the role's holder in
-// every list row (cmd/listener roleNames).
-func topics(set recordSet, index int, role string) []string {
-	out := []string{variantTopic(set.name, set.variant)}
+func topics(index int, role string) []string {
+	out := []string{}
 	if role != "" && index == 0 {
 		out = append(out, contracts.RoleTopicPrefix+role)
 	}
 	return out
 }
 
-// sessionRecord is the record a registration of the set's index-th session writes, naming its own
-// key as every writer's does (session.SessionEntry.SessionID).
 func sessionRecord(set recordSet, index int, now int64) session.SessionEntry {
 	return session.SessionEntry{
 		SessionID:      sessionID(set.name, index),
 		MachineID:      machineID,
-		Dir:            "/refill/" + set.name,
+		Dir:            sessionDir(set.name, set.variant),
 		Title:          sessionTitle(set.name, index, set.variant),
 		UpdatedAt:      now,
 		SelfSubscribed: true,
@@ -113,8 +95,8 @@ func interestRecord(set recordSet, index int, now int64, role string) store.Inte
 	return store.Interest{
 		SessionID: id,
 		MachineID: machineID,
-		Dir:       "/refill/" + set.name,
-		Topics:    append(topics(set, index, role), contracts.LegacyAgentSubject(id)),
+		Dir:       sessionDir(set.name, set.variant),
+		Topics:    append(topics(index, role), contracts.LegacyAgentSubject(id)),
 		UpdatedAt: now,
 	}
 }

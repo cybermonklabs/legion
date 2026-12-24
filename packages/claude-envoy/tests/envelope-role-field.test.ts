@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Envelope } from "@legion/contracts"
-import { sessionConfigFile } from "@legion/envoy-client/session-settings"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"
 import { deliveryIdentity } from "../src/channel-topics"
@@ -15,18 +15,12 @@ import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   FakeNotifier,
+  openDelivery,
   sessionOptions,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
-
-// Every reader of an envelope a listener delivers in this package, given one that carries `role`:
-// the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
-// that role, and echoes in the answer to that send. Each row reads one envelope with the field and
-// without it, and checks that the reader reads every other field as before. No reader here names
-// the field: each one parses with the shared renderer, the shared identity schema or the shared
-// transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
 
 isolatePaneEnvironment()
 
@@ -36,7 +30,6 @@ const AGENT = `notifications.agent.${SESSION}`
 const ROLE = "legion-legion-legion-1-architect"
 const ROLE_TOPIC = `notifications.role.${ROLE}`
 
-/** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
 const withoutRole = {
   ...(envelopeWithoutRole as Omit<Envelope, "role">),
   topic: AGENT,
@@ -47,13 +40,19 @@ const withRole = { ...withoutRole, role: ROLE }
 test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it", async () => {
   const written = async (envelope: object) => {
     const notifier = new FakeNotifier()
+    const replies: DispatchDelivery[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
       notifier,
-      configFile: sessionConfigFile("claude", process.env),
+      reply: async (target) => {
+        replies.push(target)
+      },
+      stderr: (line) => void process.stderr.write(line),
     })
-    expect(await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) })).toBe(true)
-    return { notifications: notifier.notifications, inbox: delivery.inbox() }
+    expect(
+      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+    ).toBe(true)
+    return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutRole)
 
@@ -70,6 +69,7 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
       summary: "Review the plan",
     },
   ])
+  expect(before.replies).toEqual([])
 })
 
 test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a frame with the role field has the identity it has without it", () => {
@@ -83,6 +83,35 @@ test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a fra
     source_event_id: withoutRole.source_event_id,
     topic: AGENT,
   })
+})
+
+const { holder_epoch: _epoch, ...withoutEpoch } = withRole
+const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
+
+test("createChannelDelivery and deliveryIdentity: a role frame with the holder epoch is written, listed and identified as without it", async () => {
+  const written = async (envelope: object) => {
+    const notifier = new FakeNotifier()
+    const replies: DispatchDelivery[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, "/tmp"),
+      notifier,
+      reply: async (target) => {
+        replies.push(target)
+      },
+      stderr: (line) => void process.stderr.write(line),
+    })
+    expect(
+      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+    ).toBe(true)
+    return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
+  }
+  const before = await written(withoutEpoch)
+
+  expect(await written(withEpoch)).toEqual(before)
+  expect(before.notifications).toHaveLength(1)
+  expect(deliveryIdentity(JSON.stringify(withEpoch))).toStrictEqual(
+    deliveryIdentity(JSON.stringify(withoutEpoch)),
+  )
 })
 
 test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-delivery.ts parseIdentity): a copy of a written frame that carries the role field is the same message, written once", async () => {
@@ -123,13 +152,13 @@ test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-
   }
 })
 
-/** The session the tools act for, following nothing but its own subject. */
 const toolSession: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [AGENT],
-  follow: async () => [],
-  unfollow: async () => [],
+  follow: async () => ({ added: [], warnings: [] }),
+  unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
+  stopping: () => false,
   onRoleRegained: () => undefined,
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
@@ -137,7 +166,6 @@ const toolSession: ChannelSession = {
   shutdown: async () => undefined,
 }
 
-/** A runtime whose listener answers every send and publish with `answer` and `status`. */
 function runtimeAnswering(answer: object, status = 200): ChannelToolRuntime {
   return {
     identity: new SessionIdentity(SESSION, process.cwd()),

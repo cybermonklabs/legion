@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A failed attempt's error is the far side's own text, and PostgreSQL refuses a NUL and a byte
-// that is not UTF-8 in text (SQLSTATE 22021): a retry that stored it whole would be refused, and
-// the row's attempts and next time would never move. The row takes the bounded far-side text
-// instead: valid UTF-8 with U+FFFD for each NUL and each invalid byte, its first words kept, and
-// cut to 2048 runes ending with an ellipsis, since a relayed command's whole stderr runs to a
-// megabyte.
 func TestRetryOutboxStoresAnInvalidFarSideErrorBoundedTo2048Runes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -46,7 +41,7 @@ func TestRetryOutboxStoresAnInvalidFarSideErrorBoundedTo2048Runes(t *testing.T) 
 	nextAt := now.Add(5 * time.Minute)
 
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.RetryOutbox(ctx, tx, id, leased.LeaseToken, nextAt, lastErr)
+		return records.RetryOutbox(ctx, tx, id, leased.LeaseToken, nextAt, lastErr, nil)
 	}); err != nil {
 		t.Fatalf("RetryOutbox with the far side's error of %d bytes: %v", len(lastErr), err)
 	}

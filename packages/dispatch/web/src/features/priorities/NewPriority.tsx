@@ -1,77 +1,155 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
-import { type ReactNode, useState } from "react";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { BarActionProps } from "../../components/BarAction";
+import { PLUS_GLYPH } from "../../components/bar-look";
+import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
+import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
+import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
   surfaceBg,
-  surfaceMutedHoverBg,
   textPrimaryOnCanvas,
-  toolbarControlHeight,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
-/** Each button here, in the classes of the Issues table toolbar's own button (`Clear filters`,
- *  `IssueTableToolbar`), so each is the size of the controls it stands beside: from 1280 px up
- *  the one height of a toolbar's controls (`toolbarControlHeight`). */
-const BUTTON = `rounded-lg border px-2 py-1.5 text-sm ${toolbarControlHeight} ${borderDefault} ${surfaceMutedHoverBg}`;
+const NEW_PRIORITY_LABEL = "New priority";
 
-/**
- * The way a priority is added: a button that opens a one-line form for its title. It stands in
- * the priorities table's toolbar, and on the page alone where no priority is written yet, which
- * is the one place a fresh deployment can write its first. Drawn only for a reader who may write
- * a priority (`usePriorityWrites`); every other reader is shown nothing here. The form takes a
- * line of its own in the flex row it is drawn in.
- */
-export function NewPriority(): ReactNode {
+function noLandingPastBound(): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  window.setTimeout(() => resolve(false), ACTION_BOUND_MS);
+  return promise;
+}
+
+const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefault} ${surfaceMutedHoverBg}`;
+
+export function newPriorityActionIn(root: Element | null): HTMLElement | null {
+  return barActionOrMoreIn(root, NEW_PRIORITY_LABEL);
+}
+
+function NewPriorityForm({
+  formRef,
+  keptTitle,
+  onAdd,
+  onClose,
+}: {
+  formRef?: Ref<HTMLFormElement>;
+  keptTitle: RefObject<string>;
+  onAdd: (title: string) => void;
+  onClose: () => void;
+}): ReactNode {
+  const [title, setTitle] = useState(() => keptTitle.current);
+  return (
+    <form
+      aria-label={NEW_PRIORITY_LABEL}
+      className="flex basis-full flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const named = title.trim();
+        if (named === "") return;
+        onAdd(named);
+      }}
+      ref={formRef}
+    >
+      <input
+        aria-label="Title of the new priority"
+        className={`w-full min-w-0 flex-none rounded-lg border text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
+        maxLength={ISSUE_TITLE_MAX}
+        onChange={(event) => {
+          const typed = event.target.value;
+          keptTitle.current = typed;
+          setTitle(typed);
+        }}
+        placeholder="What the new priority is"
+        value={title}
+      />
+      <button
+        className={`${BUTTON} disabled:opacity-40 ${focusVisibleRing}`}
+        disabled={title.trim() === ""}
+        type="submit"
+      >
+        Add priority
+      </button>
+      <button className={BUTTON} onClick={onClose} type="button">
+        Cancel
+      </button>
+    </form>
+  );
+}
+
+export function useNewPriority({
+  opener,
+  formRef,
+  onAdd,
+}: {
+  opener: () => HTMLElement | null;
+  formRef?: Ref<HTMLFormElement>;
+  onAdd?: (landed: Promise<boolean>) => void;
+}): { action?: BarActionProps; form: ReactNode } {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
-  const [title, setTitle] = useState("");
-  if (!canWrite) return null;
+  const keptTitle = useRef("");
+  if (!canWrite) return { form: null };
+  const close = () => {
+    keptTitle.current = "";
+    setAdding(false);
+    const button = opener();
+    if (button !== null) landWhole(button);
+  };
+  return {
+    action: {
+      icon: PLUS_GLYPH,
+      label: NEW_PRIORITY_LABEL,
+      onPress: () => setAdding((was) => !was),
+    },
+    form: adding ? (
+      <NewPriorityForm
+        formRef={formRef}
+        keptTitle={keptTitle}
+        onAdd={(named) => {
+          const landed = add.mutateAsync({ title: named }).then(
+            () => true,
+            (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
+          );
+          close();
+          onAdd?.(landed);
+        }}
+        onClose={close}
+      />
+    ) : null,
+  };
+}
+
+export function NewPriority({
+  onAdd,
+  onGone,
+}: {
+  onAdd?: (landed: Promise<boolean>) => void;
+  onGone?: (heldFocus: boolean) => void;
+}): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const { action, form } = useNewPriority({ opener: () => opener.current, formRef, onAdd });
+  const onGoneRef = useRef(onGone);
+  onGoneRef.current = onGone;
+  useLayoutEffect(
+    () => () => {
+      const focused = document.activeElement;
+      onGoneRef.current?.(
+        focused !== null &&
+          (focused === opener.current || formRef.current?.contains(focused) === true)
+      );
+    },
+    []
+  );
+  if (action === undefined) return null;
   return (
     <>
-      <button className={BUTTON} onClick={() => setAdding((was) => !was)} type="button">
-        New priority
+      <button className={BUTTON} onClick={action.onPress} ref={opener} type="button">
+        {action.label}
       </button>
-      {adding ? (
-        <form
-          aria-label="New priority"
-          className="flex basis-full flex-wrap items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const named = title.trim();
-            if (named === "") return;
-            add.mutate({ title: named });
-            setTitle("");
-            setAdding(false);
-          }}
-        >
-          <input
-            aria-label="Title of the new priority"
-            className={`w-full min-w-0 flex-none rounded-lg border px-3 py-1.5 text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${toolbarControlHeight} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
-            maxLength={ISSUE_TITLE_MAX}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="What the new priority is"
-            value={title}
-          />
-          <button
-            className={`${BUTTON} disabled:opacity-40 ${focusVisibleRing}`}
-            disabled={title.trim() === ""}
-            type="submit"
-          >
-            Add priority
-          </button>
-          <button
-            className={BUTTON}
-            onClick={() => {
-              setAdding(false);
-              setTitle("");
-            }}
-            type="button"
-          >
-            Cancel
-          </button>
-        </form>
-      ) : null}
+      {form}
     </>
   );
 }

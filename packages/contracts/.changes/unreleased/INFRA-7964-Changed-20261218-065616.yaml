@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  MergeBotLeftOutV2's reason adds stack_not_proven: a layer of a GitHub stack, its bottom
+  included, that land mode leaves out until DISPATCH_MERGE_BOT_STACKS names its repository as one
+  whose stack merge is proven.
+time: 2026-12-18T06:56:16Z
+custom:
+  Issue: INFRA-7964

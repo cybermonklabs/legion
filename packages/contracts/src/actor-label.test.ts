@@ -9,6 +9,7 @@ import {
   shortSessionId,
 } from "./actor-label";
 import type { ActorAct } from "./dispatch-api";
+import { ActorActSchema } from "./dispatch-api-core";
 
 const titles = new Map([["abcdef1234567890", "Planner"]]);
 
@@ -47,7 +48,6 @@ test("an actor's name never carries the owner or service attribution", () => {
       titles
     )
   ).toBe("Planner");
-  // A blank live title falls back to the stamped one rather than to the short id.
   expect(
     actorName(
       { id: "abcdef1234567890", kind: "session", origin: { session_title: "Stamped" } },
@@ -97,7 +97,6 @@ test("a session a service token authenticated keeps the service account after th
       titles
     )
   ).toBe("Planner (as legion/dispatch)");
-  // Two namespaces' `default` are different identities, so they must not read alike.
   expect(
     actorLabel({
       id: "other-session",
@@ -105,7 +104,6 @@ test("a session a service token authenticated keeps the service account after th
       service: "system:serviceaccount:kube-system:default",
     })
   ).toBe("session:other-se… (as kube-system/default)");
-  // Not a Kubernetes subject: shown whole rather than guessed at.
   expect(actorLabel({ id: "0123456789abcdef", kind: "session", service: "legion-worker" })).toBe(
     "session:01234567… (as legion-worker)"
   );
@@ -113,7 +111,6 @@ test("a session a service token authenticated keeps the service account after th
 
 test("an actor's attribution is what its label adds after its name", () => {
   expect(actorAttribution({ id: "s", kind: "session", owner: "alice" })).toBe(" (for alice)");
-  // An owner wins over a service: the human the write was made for is the one named.
   expect(
     actorAttribution({
       id: "s",
@@ -138,8 +135,6 @@ test("an actor's attribution is what its label adds after its name", () => {
 
 test("a person who acted themselves is the person alone", () => {
   expect(actorActText("ana@example.com", undefined)).toBe("ana@example.com");
-  // An act that names no agent - neither the session a broker token proved nor the personal
-  // token - has no agent to show beside the person.
   expect(actorActText("ana@example.com", { scopes: ["person"] })).toBe("ana@example.com");
 });
 
@@ -156,4 +151,13 @@ test("an act made through a session names the session, and one through a token n
   expect(actorActText("ana@example.com", { token_id: "token-1", token_name: "architect" })).toBe(
     "ana@example.com, acting through token architect"
   );
+});
+
+test("a command-bar act identifies the command bar and the personal token it used", () => {
+  const act = ActorActSchema.parse({ agent: "command-bar", run: "run-1" });
+  expect(act.run).toBe("run-1");
+  expect(actorActText("ana@example.com", act)).toBe("ana@example.com, through the command bar");
+  expect(
+    actorActText("ana@example.com", { ...act, token_id: "token-1", token_name: "architect" })
+  ).toBe("ana@example.com, through the command bar with token architect");
 });

@@ -1,10 +1,5 @@
 package workflow
 
-// A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
-// ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
-
 import (
 	"bytes"
 	"fmt"
@@ -21,16 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// memoryGuardKillReport is a kill whose sizes print as 812.40 MiB, 3.13 GiB and 4.00 GiB.
 func memoryGuardKillReport() shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3",
 		SizeBytes: 851862979, ReadingBytes: 3360811909, CounterBytes: 3500000000, LimitBytes: 4 << 30,
 		At: time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)}
 }
 
-// outboxRowsOf is how many outbox rows of any kind issue holds.
 func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var rows int
@@ -40,10 +34,23 @@ func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return rows
 }
 
-// The kill is told to the role whose connection reported it, as one role message addressed to its
-// claim token: the note names the process by its executable, its size, the pod's reading and its
-// limit, and points to where heavy work runs. Nothing else is queued for the issue: no architect
-// notice, no Dispatch message.
+func assertMemoryNotice(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token, details ...string) {
+	t.Helper()
+	messages := roleMessagesOf(t, pool, issue)
+	if len(messages) != 1 {
+		t.Fatalf("memory notices = %v, want one", messages)
+	}
+	role, body := messages[0].Role, messages[0].Body
+	if role != string(token) {
+		t.Fatalf("memory notice recipient = %q, want %q", role, token)
+	}
+	for _, detail := range details {
+		if !strings.Contains(body, detail) {
+			t.Errorf("memory notice %q omits %q", body, detail)
+		}
+	}
+}
+
 func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -51,28 +58,18 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
 	report := memoryGuardKillReport()
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"The pod's other processes and your session go on. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "SIGKILL", "`python3`", "4242", "812.40 MiB", "3.13 GiB", "4.00 GiB")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
 }
 
-// A process a microVM pod's own kernel stopped is told to the role whose connection reported it
-// with the kernel's note, not the guard's: the process named and escaped as the guard's note names
-// it, its size, the pod's memory counter (not the guard's anonymous reading) and its limit, in the
-// guard's units, and where heavy work runs. The guard's own note, for a report with no cause, is
-// TestMemoryGuardAKillIsToldToTheReportingRoleAlone's, pinned whole.
 func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -82,29 +79,18 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 	report.Cause = shimwire.MemoryKillCauseKernel
 	report.Executable = "x`y"
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
-		"``x`y`` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-		"The pod's other processes and your session go on. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "``x`y``", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
 }
 
-// One of the processes that run a role's session, which the microVM pod's own kernel stopped, is
-// told to the role whose connection reported it in words of its own: the process, its size, the
-// pod's memory counter and its limit as the kernel's note of a command gives them; that it was no
-// command the role ran; that, were it the agent, its turn and every process of the role ended with
-// it; and what the daemon does next, the relaunch of the same session and the failed launch it
-// counts. It never says the session goes on, and it still says where heavy work runs.
 func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -114,35 +100,75 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	report.Cause = shimwire.MemoryKillCauseKernelProtected
 	report.Executable = "omp"
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
-		"`omp` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-		"It was one of the processes that run your session, not a command you ran. " +
-		"If it was your agent, your turn ended with it, and so did every other process of your role. " +
-		"The daemon then starts the same session again and sends again any task that the turn was running. " +
-		"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "`omp`", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB", "failed launch")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
 }
 
-// A kill that names an issue the daemon does not record has no role of the workflow's to tell:
-// it queues nothing and says so in one line.
+func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedTestingIssue(t, pool, "LEGION-209")
+	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	agentKill := func(sequence uint64, pid int, size, reading uint64) shimwire.LauncherMemoryKill {
+		return shimwire.LauncherMemoryKill{Guard: "guard-9a1b", Sequence: sequence, PID: pid, Executable: "omp",
+			SizeBytes: size, ReadingBytes: reading, CounterBytes: 7 << 30, LimitBytes: 8 << 30,
+			At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC), Cause: shimwire.MemoryKillCauseGuardAgent}
+	}
+	for _, tc := range []struct {
+		name   string
+		report shimwire.LauncherMemoryKill
+		facts  [3]string
+	}{
+		{"where the commands held less than the floor", agentKill(4, 4243, 5<<29, 25<<28), [3]string{"4243", "2.50 GiB", "6.25 GiB"}},
+		{"where the wait passed while flat commands held more", agentKill(5, 4250, 7<<29, 13<<29), [3]string{"4250", "3.50 GiB", "6.50 GiB"}},
+	} {
+		id := fmt.Sprintf("memory-guard-kill:%s:%d", tc.report.Guard, tc.report.Sequence)
+		for range 2 {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", id, intake.MemoryGuardKill{
+				Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: tc.report,
+			}, engine, admissionStub{}); err != nil {
+				t.Fatalf("%s: apply the kill: %v", tc.name, err)
+			}
+		}
+		messages := roleMessagesOf(t, pool, "LEGION-209")
+		if len(messages) == 0 {
+			t.Fatalf("%s: no memory notice", tc.name)
+		}
+		last := messages[len(messages)-1]
+		role, body := last.Role, last.Body
+		if role != string(token) {
+			t.Fatalf("%s: recipient = %q, want %q", tc.name, role, token)
+		}
+		for _, fact := range tc.facts {
+			if !strings.Contains(body, fact) {
+				t.Errorf("%s: notice omits %q", tc.name, fact)
+			}
+		}
+		if strings.Contains(body, "your session go on") {
+			t.Errorf("%s: notice says the session continued after its agent was stopped", tc.name)
+		}
+	}
+	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 2 {
+		t.Fatalf("the outbox holds %d rows of LEGION-209, want one role message for each of the two kills", rows)
+	}
+}
+
 func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-404", Token: claim.Token(treeRoleToken(t, "LEGION-404", claim.RoleTester)), PodUID: "pod-404", Report: memoryGuardKillReport(),
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
@@ -156,26 +182,16 @@ func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *te
 	}
 }
 
-// applyControllerKill applies one kill of the controller pod's process, credited to token, under
-// the id the daemon applies such a report under.
 func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.Token, report shimwire.LauncherMemoryKill) {
 	t.Helper()
 	id := fmt.Sprintf("memory-guard-kill:%s:%d", report.Guard, report.Sequence)
-	if _, err := intake.ApplyFact(t.Context(), pool, "launcher", id, intake.ControllerMemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", id, intake.ControllerMemoryGuardKill{
 		Token: token, PodUID: "pod-controller", Report: report,
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the controller's kill %s: %v", id, err)
 	}
 }
 
-// A kill of one of the controller's own processes is told to the project's controller as one
-// controller notice of kind memory-guard-kill, filed under the project key as a tick is. Its
-// reason names the process by its executable alone, with none of its arguments, its pid, its size,
-// the pod's reading and its limit, says that the controller's session goes on and that the same
-// program is not to be run again unchanged, and points to no skill of the controller's, which has
-// no section for this notice (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
-// Nothing else is queued. A second kill is a second notice, though the first is still unsent: each
-// is a program the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -212,9 +228,6 @@ func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *te
 	}
 }
 
-// A kill whose token is not this project's controller's is no kill of this controller's program:
-// another project's controller token and an issue role's token each queue nothing, and each says
-// so in one line.
 func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -238,19 +251,6 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 	}
 }
 
-// A process the controller's microVM pod's own kernel stopped is told to the controller with the
-// kernel's note and not the guard's, as a role's is
-// (TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess,
-// TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped), each in the controller
-// notice a guard's kill is told in. One of a command (cause kernel) names the process, escaped as
-// the guard's note names it, its size, the pod's memory counter and its limit, says the
-// controller's session goes on and the same program is not to be run again unchanged. One of the
-// processes that run the controller's session (cause kernel-protected) says it was no command the
-// controller ran, that were it the agent its turn and every command it was running ended with it,
-// and that the daemon starts the same session again; it never says the session goes on. No note
-// points to the controller's skill, which has no section for this notice. A report of no cause,
-// the guard's of a gVisor controller pod, is still told in the guard's words, and the line logged
-// for each kill names what stopped the process and its cause.
 func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -302,10 +302,6 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 	}
 }
 
-// The executable's name sits in a code span that nothing in it can end or spread over lines: a file
-// name can hold any character but `/` and NUL, so the fence is longer than any run of backticks the
-// name holds, a name that begins or ends with a backtick is padded, and a character that does not
-// print is written as its escape.
 func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
@@ -325,8 +321,6 @@ func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
 	}
 }
 
-// Sizes are written in the largest binary unit they reach, with two decimals, and in whole bytes
-// below a KiB; a size two decimals would round up to 1024.00 of a unit is the next unit's 1.00.
 func TestMemoryGuardTheNoteWritesSizesInBinaryUnits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

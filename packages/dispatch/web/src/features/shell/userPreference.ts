@@ -1,22 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 
-/** A name a browser keeps something under for one signed-in person: a choice they made, and the
- *  bar's recent items (`features/search/recents.ts`), which are theirs the same way. The Inbox's
- *  three are the ones that are the person's rather than the list's: how a thread's replies are
- *  ordered, how wide the reading pane is, and which bands they folded shut
- *  (`inbox.folded-groups`, one set per grouping). Its filters, sort, grouping and the switch
- *  between the Inbox and what they have dismissed out of it are in the address instead, so a
- *  link carries them. */
 export type UserPreference =
   | "inbox.folded-groups"
   | "inbox.pane-width"
   | "inbox.thread-order"
-  /** Whether this reader keeps today's issue header's Details open. */
   | "issue.details"
-  /** Which of the new issue page's Details sections this reader has closed. */
   | "issue.margin-sections"
   | "issue.page"
   | "project.board-edges"
@@ -28,17 +19,10 @@ export type UserPreference =
   | "shell.margin-width"
   | "shell.sidebar";
 
-/** Browser-only values are private to the signed-in Dispatch identity. */
 export function userPreferenceStorageKey(login: string, preference: UserPreference): string {
   return `dispatch.${preference}:${login}`;
 }
 
-/**
- * Where this browser kept the Agents page's pins before they became the person's own, held by
- * Dispatch (INFRA-812). Nothing writes it any more, so it is no `UserPreference`: the shell
- * reads it once at the first load after the change, writes each id it holds as a pin and
- * removes it. The format is the one `userPreferenceStorageKey` wrote, frozen as it was written.
- */
 export function legacyPinnedAgentsKey(login: string): string {
   return `dispatch.agents.pinned:${login}`;
 }
@@ -66,12 +50,65 @@ function preferenceValue<T>(
   return identity === "pending" ? (options?.pending ?? fallback) : (options?.failed ?? fallback);
 }
 
-/**
- * Reads a browser preference for a resolved signed-in identity. Pending and failed identity use
- * the caller's explicit fallback when one differs from `read(null)`; neither state persists.
- * `read` runs when the hook mounts and when the signed-in identity or `preference` changes, and
- * at no other time: a `read` that consults other state sees that state as it was then.
- */
+type PreferenceChange =
+  | { readonly kind: "written"; readonly value: unknown }
+  | { readonly kind: "stored"; readonly text: string | null };
+
+interface PreferenceStore {
+  change: PreferenceChange | undefined;
+  readonly listeners: Set<() => void>;
+  readonly stored: boolean;
+}
+
+const stores = new Map<string, PreferenceStore>();
+
+let mountedReaders = 0;
+
+function storeOf(key: string, stored: boolean): PreferenceStore {
+  let store = stores.get(key);
+  if (store === undefined) {
+    store = { change: undefined, listeners: new Set(), stored };
+    stores.set(key, store);
+  }
+  return store;
+}
+
+function publish(store: PreferenceStore, change: PreferenceChange): void {
+  store.change = change;
+  for (const listener of store.listeners) listener();
+}
+
+function onStorage(event: StorageEvent): void {
+  const key = event.key;
+  if (key === null) {
+    for (const store of stores.values()) {
+      if (store.stored) publish(store, { kind: "stored", text: null });
+    }
+  } else {
+    const store = stores.get(key);
+    if (store?.stored) publish(store, { kind: "stored", text: event.newValue });
+  }
+}
+
+function subscribe(key: string, stored: boolean, listener: () => void): () => void {
+  const store = storeOf(key, stored);
+  store.listeners.add(listener);
+  mountedReaders += 1;
+  if (mountedReaders === 1) window.addEventListener("storage", onStorage);
+  return () => {
+    store.listeners.delete(listener);
+    if (store.listeners.size === 0 && stores.get(key) === store) stores.delete(key);
+    mountedReaders -= 1;
+    if (mountedReaders === 0) window.removeEventListener("storage", onStorage);
+  };
+}
+
+interface Held<T> {
+  readonly change: PreferenceChange | undefined;
+  readonly key: string;
+  readonly value: T;
+}
+
 export function useUserPreference<T>(
   preference: UserPreference,
   read: (stored: string | null) => T,
@@ -86,20 +123,44 @@ export function useUserPreference<T>(
   readRef.current = read;
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const [value, setValue] = useState(() =>
-    preferenceValue(identity, login, preference, readRef.current, optionsRef.current)
+  const stored = login !== undefined;
+  const key = stored ? userPreferenceStorageKey(login, preference) : `${identity}:${preference}`;
+  const held = useRef<Held<T>>(undefined);
+  const subscribeKey = useCallback(
+    (listener: () => void) => subscribe(key, stored, listener),
+    [key, stored]
   );
-  useEffect(() => {
-    setValue(preferenceValue(identity, login, preference, readRef.current, optionsRef.current));
-  }, [identity, login, preference]);
+  const value = useSyncExternalStore(subscribeKey, () => {
+    const change = stores.get(key)?.change;
+    let current = held.current;
+    if (current === undefined || current.key !== key) {
+      const first = preferenceValue(
+        identity,
+        login,
+        preference,
+        readRef.current,
+        optionsRef.current
+      );
+      current = { change, key, value: first };
+    } else if (change !== undefined && change !== current.change) {
+      current = {
+        change,
+        key,
+        value: change.kind === "written" ? (change.value as T) : readRef.current(change.text),
+      };
+    }
+    held.current = current;
+    return current.value;
+  });
   const setAndPersist = useCallback(
     (next: T) => {
-      setValue(next);
       if (login !== undefined) {
-        window.localStorage.setItem(userPreferenceStorageKey(login, preference), write(next));
+        const text = write(next);
+        if (window.localStorage.getItem(key) !== text) window.localStorage.setItem(key, text);
       }
+      publish(storeOf(key, stored), { kind: "written", value: next });
     },
-    [login, preference, write]
+    [key, login, stored, write]
   );
   return [value, setAndPersist];
 }

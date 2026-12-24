@@ -48,11 +48,56 @@ func (m Migration) RecordedIdentity() Identity {
 	return m.Identity()
 }
 
-// acceptsText says whether checksum is the sha256 of the migration's own text or of a text one of
-// its replaces lines names: the texts a database may have applied under its version and still boot
-// with this file.
 func (m Migration) acceptsText(checksum string) bool {
 	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Checksum == checksum })
+}
+
+// AppliedChecksum is the checksum a runner records as the text it applied of the migration
+// (Recorded.Applied): AppliedAs where a store set it, else the file's own.
+func (m Migration) AppliedChecksum() string {
+	if m.AppliedAs != "" {
+		return m.AppliedAs
+	}
+	return m.Checksum
+}
+
+// EarlierTexts says which earlier text of a version a store's runner records as the one it applied
+// (Migration.AppliedAs) when its file was edited after it shipped. A comment changes no statement,
+// so a database that applied the edited file holds what one that applied the earlier text holds.
+// Recording the earlier text keeps each release whose file is that text, or names it, booting on a
+// database this runner created from empty: a release cannot name a text written after it, so it
+// refuses a row that records the edit's own text. A runner holds only the checksums its replaces
+// lines name, not those texts, so it cannot compare the statements itself: the store says which.
+type EarlierTexts struct {
+	FirstText bool
+	Versions  map[int]string
+}
+
+// RecordEarlierTexts sets AppliedAs on each migration of set as texts says. It refuses an entry of
+// texts.Versions whose version set holds no file of, and one whose checksum the file neither is nor
+// names in a replaces line, since a runner would record a text no build of the version accepts.
+func RecordEarlierTexts(set []Migration, texts EarlierTexts) error {
+	var problems []error
+	listed := make(map[int]bool, len(texts.Versions))
+	for i := range set {
+		m := &set[i]
+		checksum, ok := texts.Versions[m.Version]
+		switch {
+		case ok && !m.acceptsText(checksum):
+			problems = append(problems, fmt.Errorf("version %d is to record the applied text sha256:%s, which %s neither is nor names in a replaces line", m.Version, checksum, m.Identity()))
+		case ok:
+			m.AppliedAs = checksum
+		case texts.FirstText && len(m.Replaces) > 0:
+			m.AppliedAs = m.Replaces[0].Checksum
+		}
+		listed[m.Version] = ok
+	}
+	for version := range texts.Versions {
+		if !listed[version] {
+			problems = append(problems, fmt.Errorf("version %d is to record an earlier applied text, and the set holds no file of it", version))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 // Checksum is the sha256 of text in lower-case hex: a migration file's, as a runner records it.
@@ -61,24 +106,14 @@ func Checksum(text []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// replacesMarker opens a replaces line. Load reads every -- comment whose text, after its two
-// dashes and any space, begins with it in any case as a replaces line, so a misspelt one is
-// refused and not read as prose.
 const replacesMarker = "replaces:"
 
-// replacesForm is the one form a replaces line takes: the comment alone on its line, from the
-// line's first byte, naming a forward migration's file and its sha256 in lower-case hex. A line
-// ending is not part of it: readReplaces reads the comment without a trailing carriage return.
 var replacesForm = regexp.MustCompile(`^-- replaces: ([^\s/]+\.up\.sql) sha256:([0-9a-f]{64})$`)
 
-// isReplacesComment says whether text, from a -- on, reads as a replaces line, well formed or not.
 func isReplacesComment(text string) bool {
 	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), replacesMarker)
 }
 
-// replacesLineFor is the replaces line that declares id for a file of version, and whether Load
-// accepts it: an identity with an empty name or a checksum that is not 64 lower-case hex digits,
-// which only a row written by hand records, or that names a file of another version, has none.
 func replacesLineFor(id Identity, version int) (string, bool) {
 	line := "-- replaces: " + id.String()
 	match := replacesForm.FindStringSubmatch(line)
@@ -89,17 +124,6 @@ func replacesLineFor(id Identity, version int) (string, bool) {
 	return line, err == nil && named == version
 }
 
-// readReplaces reads the replaces lines of the forward migration name, of version version and
-// text sql: each -- comment that declares the identity of an earlier file the migration replaces
-// (Migration.Replaces). It reads the text as Postgres reads it (scanSQL), and reads a line that
-// ends in a carriage return, as a file with CRLF line endings has, without it. It refuses a line
-// that is not of replacesForm, and one that names a file of another version: a runner judges the
-// row of a version against the file of that version alone, so such a line could never match. It
-// also refuses a line that reads as a replaces line but where Postgres reads no comment of its
-// own: inside a string literal or a dollar-quoted body, or between the parts of a continued
-// string ('a' <newline> -- … <newline> 'b'), whose comments the string's token holds. Read as
-// declaring nothing, such a line would neither save the database its author meant it to nor be
-// refused when it is malformed.
 func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	if !containsFold(sql, replacesMarker) {
 		return nil, nil
@@ -113,7 +137,6 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 			return nil
 		}
 		replacesCommentStarts[token.start] = true
-		// The line is counted only for a refusal, which is the only place it is printed.
 		line := func() int { return 1 + strings.Count(sql[:token.start], "\n") }
 		match := replacesForm.FindStringSubmatch(text)
 		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
@@ -151,7 +174,6 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-// containsFold says whether s holds substr in any case, allocating nothing.
 func containsFold(s, substr string) bool {
 	for i := 0; i+len(substr) <= len(s); i++ {
 		if strings.EqualFold(s[i:i+len(substr)], substr) {
@@ -161,7 +183,6 @@ func containsFold(s, substr string) bool {
 	return false
 }
 
-// hasPrefixFold says whether s begins with prefix in any case.
 func hasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
@@ -234,8 +255,6 @@ type Recorded struct {
 	Applied  string
 }
 
-// recordedRow is the row of version whose identity columns read name, checksum and applied, nil
-// for a null.
 func recordedRow(version int, name, checksum, applied *string) Recorded {
 	row := Recorded{Version: version, Unnamed: name == nil}
 	if name != nil {
@@ -293,8 +312,6 @@ func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
 	return check.Backfills, nil
 }
 
-// judge is Reconcile's rule, read into a VersionCheck: Reconcile takes its fills and refusals, and
-// CheckVersions all of it.
 func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 	byVersion := make(map[int]*Migration, len(migrations))
 	for i := range migrations {
@@ -326,10 +343,11 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 // than any it replaces; where it is true the row's identity passes, but the text the row says the
 // runner applied is neither the file's own nor one it replaces. Its message names the version,
 // what the row records, the file and the remedies: a database that ran another branch's or an
-// earlier commit's migration, or an edited schema migration, is reset, and an intended edit that
-// changes no schema (a comment, say) declares what the row records in a replaces line, offered only
-// where the row records something a replaces line can name (replacesLineFor), since Load refuses
-// any other line. A replaces line accepts the database as it is, so on an edit that changes the
+// earlier commit's migration, or an edited schema migration, is reset, and an intended edit
+// declares what the row records in a replaces line, offered only where the row records something a
+// replaces line can name (replacesLineFor), since Load refuses any other line. A replaces line
+// accepts the database as it is, so it fits an edit that changes no schema (a comment, say), or one
+// where every later release supports both schema histories; on any other edit that changes the
 // schema it would leave that database without the edit's tables or columns.
 type Refusal struct {
 	Recorded Recorded
@@ -348,9 +366,7 @@ func (r *Refusal) Error() string {
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
 	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
-	// replacesSafe is the caution every offered replaces line carries: the line accepts the
-	// database as it is.
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say); a database that ran an edited schema migration is reset instead"
+	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
 		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",
@@ -359,8 +375,6 @@ func (r *Refusal) Error() string {
 			return head + "; no replaces line can name that text, so a reset is the one remedy"
 		}
 		if first := file.RecordedIdentity(); first == file.Identity() {
-			// The file declares nothing yet. Any line changes its text, so the identity the row
-			// records, its own until now, must come first.
 			firstLine, _ := replacesLineFor(first, version)
 			return fmt.Sprintf("%s; if this build's file is meant to accept that text (%s), add these two lines to %s, in this order: %s and %s", head, replacesSafe, file.Name, firstLine, line)
 		}
@@ -393,8 +407,6 @@ func Labelled(table string, err error) error {
 	return fmt.Errorf("read or record what %s records, none applied: %w", table, err)
 }
 
-// versionTable is what the reads and writes of a version table run on: a runner's transaction,
-// or the connection of a non-transactional migration.
 type versionTable interface {
 	Querier
 	execer
@@ -404,7 +416,8 @@ type versionTable interface {
 // the runner creates its tables in (VersionTableColumns). A table without an identity column, as
 // every runner before identities left it, reads null for that column, so its rows record no name,
 // and a table that does not exist reads as no row, so a read-only check can read any database; the
-// runners add the columns before they read (each store's migrate).
+// runners add the columns before they read (each store's migrate), and judge the rows with
+// ReconcileRecorded, which reads no column list.
 func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, error) {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -417,7 +430,11 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 			selected[i] = column
 		}
 	}
-	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version")
+	return readRecorded(ctx, q, table, selected)
+}
+
+func readRecorded(ctx context.Context, q Querier, table string, selected []string) ([]Recorded, error) {
+	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
@@ -436,24 +453,43 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 }
 
 // ReconcileRecorded is a runner's judgment of its version table table before it applies anything,
-// on q, which holds the runner's advisory lock: it reads every row (ReadRecorded), judges them
-// against migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows
-// the table recorded before the fixes, for a runner that applies its whole set in the same
-// transaction, and the fixes it wrote, for LogFixes once that transaction commits. A refusal
-// writes nothing.
+// on q, which holds the runner's advisory lock: it reads every row, judges them against
+// migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows the
+// table recorded before the fixes, and the fixes it wrote, for LogFixes once that transaction
+// commits. A refusal writes nothing.
+//
+// It reads the rows with the identity columns named (IdentityColumnNames), not through
+// ReadRecorded's read of the table's columns from information_schema.columns: each runner creates
+// the table and gives it the columns it lacks (EnsureIdentityColumns) in the same transaction
+// before it calls this, so every column it names is one the table holds, as RecheckRecorded's
+// reads name them too.
+//
+// The rows it answers have two uses. A runner that applies its whole set in the same transaction
+// reads them there. A runner that applies each migration in a transaction of its own, as
+// Dispatch's does, takes them as the versions it applies nothing for, after this transaction has
+// ended: a row answered here is one this judgment accepted under the rule the per-version
+// recheck (RecheckRecorded) applies, and no runner deletes or renames a recorded row of a version
+// in its set - the only writes are Record's insert of a version it has just applied and the fill
+// of a null name, both under the advisory lock. A row an operator deletes by hand, as a `.down`
+// file's text does, is applied again at the next boot, which is what that text promises.
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
-	recorded, err := ReadRecorded(ctx, q, table)
+	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames)
 	if err != nil {
 		return nil, nil, err
 	}
-	fixes, err := Reconcile(migrations, recorded)
+	fixes, err := reconcileRows(ctx, q, table, migrations, recorded)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := writeFixes(ctx, q, table, fixes); err != nil {
 		return nil, nil, err
 	}
 	return recorded, fixes, nil
+}
+
+func reconcileRows(ctx context.Context, q versionTable, table string, migrations []Migration, recorded []Recorded) ([]Fix, error) {
+	fixes, err := Reconcile(migrations, recorded)
+	if err != nil {
+		return nil, err
+	}
+	return fixes, writeFixes(ctx, q, table, fixes)
 }
 
 // RecheckRecorded is a runner's judgment, on q, of its version table before it applies migration,
@@ -462,36 +498,53 @@ func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrat
 // any version in between, this one or another. Where the table records migration's version, that
 // row is judged as Reconcile judges it, applied is true, and nothing else is read: the runner
 // applies nothing. Where it does not, the runner is about to apply migration, so every row is
-// judged again against migrations, the runner's whole set (ReconcileRecorded), and a refusal of
-// any of them is the error: no migration is applied while the table records a version under an
-// identity the set refuses. Either way a fix is written and answered, for LogFixes once q's
-// transaction commits. Its statements cast the version, because pgx encodes a parameter for the
-// column it finds, and Dispatch's column can be an integer until the boot that widens it.
+// read and judged again against migrations, the runner's whole set, as ReconcileRecorded judges
+// them, and a refusal of any of them is the error: no migration is applied while the table records
+// a version under an identity the set refuses. Either way a fix is written and answered, for
+// LogFixes once q's transaction commits.
+//
+// The table holds every identity column (IdentityColumnNames) by the time a runner rechecks it:
+// its first judgment added each one the table lacked, under the key, before it read the table
+// (EnsureIdentityColumns, in each store's migrate), and no runner drops a column. So both reads
+// here select the columns by name and read no list of the table's columns (VersionTableColumns),
+// a read that cost each migration about 2 ms on CI. The read of every row is the one ReadRecorded
+// sends on a table that has every identity column, so it judges every row as a read that listed
+// the columns again would: each identity column that read would find is one the first judgment
+// added and no runner has dropped since, and a column another release adds is one this release
+// selects in neither case.
+//
+// Its statements, like writeFixes' and Record's, go with QueryExecModeExec: one round trip each
+// and no named statement, so none is prepared again for each migration after the reset that ends
+// the runner's use of a pooled connection (ResetSession) has emptied its statement cache. In that
+// mode pgx sends each argument as text with no type, and Postgres takes the parameter's type
+// from the statement. Each statement casts the version to bigint, so it is a bigint whatever the
+// column is: Dispatch's column can be an integer until the boot that widens it, and Postgres
+// compares an integer with a bigint, and stores a bigint that fits in an integer column.
 func RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (applied bool, fixes []Fix, err error) {
 	var name, checksum, text *string
-	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", migration.Version).Scan(&name, &checksum, &text)
+	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, fixes, err = ReconcileRecorded(ctx, q, table, migrations)
+		var recorded []Recorded
+		if recorded, err = readRecorded(ctx, q, table, IdentityColumnNames); err != nil {
+			return false, nil, err
+		}
+		fixes, err = reconcileRows(ctx, q, table, migrations, recorded)
 		return false, fixes, err
 	}
 	if err != nil {
 		return false, nil, fmt.Errorf("read what %s records of migration %s: %w", table, migration.Name, err)
 	}
-	fixes, err = Reconcile([]Migration{migration}, []Recorded{recordedRow(migration.Version, name, checksum, text)})
-	if err != nil {
-		return true, nil, err
-	}
-	return true, fixes, writeFixes(ctx, q, table, fixes)
+	fixes, err = reconcileRows(ctx, q, table, []Migration{migration}, []Recorded{recordedRow(migration.Version, name, checksum, text)})
+	return true, fixes, err
 }
 
-// writeFixes records each fix's identity in its row of table.
 func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) error {
 	if len(fixes) == 0 {
 		return nil
 	}
 	update := "update " + pgx.Identifier{table}.Sanitize() + " set name = $2, checksum = $3 where version = $1::bigint"
 	for _, fix := range fixes {
-		if _, err := q.Exec(ctx, update, fix.Version, fix.To.Name, fix.To.Checksum); err != nil {
+		if _, err := q.Exec(ctx, update, pgx.QueryExecModeExec, fix.Version, fix.To.Name, fix.To.Checksum); err != nil {
 			return fmt.Errorf("record the identity of version %d in %s: %w", fix.Version, table, err)
 		}
 	}
@@ -499,12 +552,13 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 }
 
 // Record inserts into table on q, once the runner has applied migration, its version, the identity
-// a runner records of it (RecordedIdentity) and the checksum of the text it applied. The version
-// is cast as RecheckRecorded casts it.
+// a runner records of it (RecordedIdentity) and the checksum of the text it applied
+// (AppliedChecksum). The insert is sent as RecheckRecorded sends its statements, the version cast
+// as they cast it.
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
 	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
-		migration.Version, recorded.Name, recorded.Checksum, migration.Checksum); err != nil {
+		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum()); err != nil {
 		return fmt.Errorf("record migration %s: %w", migration.Name, err)
 	}
 	return nil
@@ -522,23 +576,14 @@ func LogFixes(table string, fixes []Fix) {
 // VersionCheck is what CheckVersions reads of a database's version table against a set, writing
 // nothing: what the runner would do with each row at its next boot (judge).
 type VersionCheck struct {
-	Table string
-	// Recorded is the number of rows the table holds.
-	Recorded int
-	// Matching is the number of rows that record what this build's runner records of their file
-	// (Migration.RecordedIdentity), the state of a database this build migrated or filled.
-	Matching int
-	// Backfills are the rows that record no name, which the next boot fills from the set's file.
+	Table     string
+	Recorded  int
+	Matching  int
 	Backfills []Fix
-	// Replaced are the rows that record another identity their file accepts, its own where it
-	// declares a first identity, or another it replaces, which the next boot leaves as they are.
-	Replaced []Recorded
-	// NoFile is each recorded version no file of the set has, which the runner leaves as it is.
-	NoFile []int
-	// Pending is each file of the set whose version the table does not record.
-	Pending []string
-	// Refusals are the rows the next boot refuses, each a *Refusal, and so the boot.
-	Refusals []error
+	Replaced  []Recorded
+	NoFile    []int
+	Pending   []string
+	Refusals  []error
 }
 
 // OK says whether the table records at least one version, holds only versions the set has files
@@ -601,8 +646,17 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	if err != nil {
 		return nil, err
 	}
-	check := judge(migrations, recorded)
+	check := CheckRecorded(migrations, recorded)
 	check.Table = table
+	return check, nil
+}
+
+// CheckRecorded is CheckVersions over recorded, rows a version table records, read already: what
+// the runner's next boot would do with each row against migrations (judge), and each file the rows
+// do not record (Pending). A recorded inventory of a database a person cannot reach from a build is
+// judged by the same code as a live one. Its Table is empty for the caller to name.
+func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
+	check := judge(migrations, recorded)
 	versions := make(map[int]bool, len(recorded))
 	for _, row := range recorded {
 		versions[row.Version] = true
@@ -612,5 +666,31 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 			check.Pending = append(check.Pending, migration.Name)
 		}
 	}
-	return check, nil
+	return check
+}
+
+// RecordedVersions reads every version versionTable records; none when the table does not exist.
+// A reader that holds a database to the migrations its binary embeds reads it so (dispatch's
+// store.UnappliedRequiredMigrations).
+func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
+	recorded := map[int]bool{}
+	var exists bool
+	if err := tx.QueryRow(ctx, "select to_regclass($1) is not null", versionTable).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("look for %s: %w", versionTable, err)
+	}
+	if !exists {
+		return recorded, nil
+	}
+	rows, err := tx.Query(ctx, "select version from "+pgx.Identifier{versionTable}.Sanitize())
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", versionTable, err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", versionTable, err)
+	}
+	for _, version := range versions {
+		recorded[version] = true
+	}
+	return recorded, nil
 }

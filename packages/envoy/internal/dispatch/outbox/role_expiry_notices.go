@@ -1,6 +1,5 @@
-// The half of the expiry pass (passKeptExpiries, role_expiry.go) that reads the listeners' expiry
-// notices and records each in outbox_role_copy_expiries; role_expiry.go keeps the events again.
-
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
@@ -19,25 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptExpiryNotices is the filter every expiry notice matches (bus.KeptExpiredSubject).
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
-// readKeptExpiries reads the expiry notices the stream holds past the outbox's cursor
-// (outbox_kept_expiry_cursor, keptExpiryStart), batchSize of them at most, in stream order, and
-// records each with the cursor's move past it in one transaction (recordKeptExpiry), so a notice
-// is recorded once however often the read is made and whichever process makes it. It reports full
-// when it read a whole batch, so the holder reads again at once, and failed when a read or a
-// record failed: the cursor stands before that notice, and the next read takes it up again.
-//
-// Only the publisher hold's holder records a notice: each record's transaction reads the hold's
-// row and writes nothing - no expiry, no record, no cursor move - while instance does not hold it
-// (errNotTheHolder), and a pass past the hold's deadline reads nothing. So a process the hold has
-// left cannot record an expiry the holder's own pass is about to keep again.
-func readKeptExpiries(ctx context.Context, deps Deps, hold fence, instance uuid.UUID, stream *keptStreamRead) (full, failed bool) {
-	if deps.KeptLanes == nil || ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance, stream := o.deps, o.instance, &o.keptStream
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
@@ -71,21 +61,6 @@ func readKeptExpiries(ctx context.Context, deps Deps, hold fence, instance uuid.
 	return true, false
 }
 
-// keptExpiryStart is the sequence the notices' read goes on past, and whether the read proceeds
-// this pass; failed reports a read or a write that failed, and the holder backs off.
-//
-// The cursor's sequence counts in one stream, whose identity (bus.StreamIDMetadataKey) the cursor
-// names beside it. A stream created again, as a hub moved without its stream's snapshot is,
-// numbers its notices from its own first message, below a cursor of the stream before it, where a
-// read from the cursor would find none of them and say nothing. So the read compares the cursor's
-// identity with the stream's (keptStreamRead), and a cursor that names another stream is set back
-// to the start of this one, with one Error line: the notices are read from the first the stream
-// holds, and a notice recorded already is a repeat that records nothing (recordExpiry). The
-// identity is taken again before the compare when it differs from the cursor's, so a cursor is
-// never set back on an identity this process took before the stream was created again. The set
-// back is fenced on the publisher hold and on the cursor's own values: a process the hold has
-// left, or one that read a cursor another write has moved since, writes nothing and does not
-// read, and the next pass reads the cursor as it stands then.
 func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
 	var cursor int64
 	var cursorStream string
@@ -125,22 +100,11 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 	return 0, true, false
 }
 
-// keptStreamRead is the stream's identity as the expiry notices' read last took it
-// (keptExpiryStart), and when. The identity changes only when the stream is created again, so a
-// holder takes it once every keptExpiryReadEvery rather than on every pass: the pass after each
-// scan would otherwise send a stream info each time, which the stream's leader answers. A pass
-// that reads with an identity taken before the stream was created again records the notices it
-// finds under that identity, and the next take sets the cursor back, so those notices are read
-// again as repeats and the ones below the old cursor are read for the first time.
 type keptStreamRead struct {
 	id string
 	at time.Time
 }
 
-// refresh takes the stream's identity from reader when force is set, when none was taken, or when
-// the last take is keptExpiryReadEvery old. A stream that carries no identity is an error
-// (bus.ErrNoStreamID): no notice is read until the stream has one, which every start of a
-// program that keeps the stream gives it.
 func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
 	if !force && !r.at.IsZero() && time.Since(r.at) < keptExpiryReadEvery {
 		return nil
@@ -153,30 +117,24 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// recordKeptExpiry records the expiry notice stored, and moves the cursor past it in the stream
-// whose identity is streamID, in one holder transaction (inHolderTransaction, recordExpiry) under
-// recordTimeout, which publishes the role.undelivered event that record appended, if any, once it
-// has committed, and writes nothing and answers errNotTheHolder while the publisher hold is not
-// instance's.
-//
-// A notice is passed over with one Error line, and only the cursor moves, when it names no copy
-// this outbox kept for a role: its body does not decode; it names no source event; its role is no
-// role name (roles.Valid); it was stored on another role's expiry subject than the one its role
-// names; the stream holds something else than that event's copy at the sequence the notice names
-// (noticedCopy); or the event it names was never routed to that role - the event's own
-// destinations, and its comment's fallback rows, do not name the role's topic - which an event the
-// log does not hold is not either. No read of such a notice will ever name one. Only a NATS user
-// on the listener's grant can store a notice at all, so this guards the role that becomes a
-// subject (bus.KeptRoleSubject) and is written into a posted message, and the event whose delivery
-// to the role a notice reopens or ends, not a door. The notice's own attempt decides nothing
-// (recordExpiry).
 func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	var notice bus.KeptCopyExpiry
 	decodeErr := json.Unmarshal(stored.Data, &notice)
-	eventID, parseErr := strconv.ParseInt(notice.SourceEventID, 10, 64)
-	refusal := errors.Join(decodeErr, parseErr)
+	kind := notice.CopyKind()
+	var post listenerwire.DispatchPost
+	var eventID int64
+	var kindErr error
+	switch kind {
+	case bus.KeptCopyDispatchDelivery:
+		post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
+	case bus.KeptCopyOutbox:
+		eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
+	default:
+		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
+	}
+	refusal := errors.Join(decodeErr, kindErr)
 	switch {
 	case refusal != nil:
 	case !roles.Valid(notice.Role):
@@ -184,7 +142,6 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
-		// Read before the transaction, which holds no lock across a read of NATS.
 		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice)
 		if err != nil {
 			return err
@@ -193,31 +150,36 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 			refusal = errors.New(reason)
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (*model.Event, error) {
-		var appended *model.Event
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+		var appended []model.Event
 		if refusal == nil {
-			routed, err := routedToRole(ctx, tx, eventID, notice.Role)
-			if err != nil {
-				return nil, err
-			}
-			if !routed {
-				refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
+			switch kind {
+			case bus.KeptCopyDispatchDelivery:
+				receipts, held, err := settleKeptDelivery(ctx, deps, tx, post, notice)
+				if err != nil {
+					return nil, err
+				}
+				if !held {
+					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
+				}
+				appended = receipts
+			case bus.KeptCopyOutbox:
+				routed, err := routedToRole(ctx, tx, eventID, notice.Role)
+				if err != nil {
+					return nil, err
+				}
+				if !routed {
+					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
+				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice)); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if refusal != nil {
-			slog.Error("dispatch outbox: an expiry notice names no copy this outbox kept for a role; it is passed over",
+			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
 				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
-		} else {
-			var err error
-			if appended, err = recordExpiry(ctx, deps, tx, eventID, notice); err != nil {
-				return nil, err
-			}
 		}
-		// The cursor names the identity keptExpiryStart read it under, which set back a cursor of
-		// another stream before this notice was read, so the two differ here only when another
-		// holder wrote the row since: the row then takes this notice's sequence and this pass's
-		// identity, and a pass that reads another identity sets it back again.
 		if _, err := tx.Exec(ctx, `
 			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
 			on conflict (id) do update set
@@ -231,39 +193,142 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	})
 }
 
-// noticedCopy reads the copy notice names back from reader, at the sequence it names on its role's
-// kept lane (laneCopyAt), and answers why that is not the copy of the notice's event a listener
-// drops at the end of its hour, or "" when it may be. A listener stores a copy's notice after it
-// reads the copy, and it notices only a copy Dispatch's outbox kept, which decodes
-// (cmd/listener, isOutboxCopy), so:
-//
-//   - the copy's sequence is below the notice's own (stored);
-//   - a message the lane holds there is the notice's copy only when it decodes and is Dispatch's
-//     copy of the notice's event under the notice's dedupe key (copyOfEvent). One no read can
-//     decode, or another copy, is no copy the outbox kept for that event, and the notice is
-//     passed over: no row is written, so nothing is kept again and nothing is recorded
-//     undelivered;
-//   - a lane that holds nothing there lost the copy to the stream's retention only when the
-//     sequence is below the first message the stream still holds. The stream removes its messages
-//     oldest first by its age alone: it discards new messages at its byte limit
-//     (nats.DiscardNew), so that limit removes none. This assumes the stream has no per-subject
-//     limit (MaxMsgsPerSubject), which this repository's programs never set and which would remove
-//     a subject's older messages mid-stream. That copy is gone, and the expiry pass ends its
-//     pair over it (readExpiredCopy, copy_gone). A sequence at or past that first message where
-//     the lane holds nothing - a message of another subject stands there, or none does - is one no
-//     copy of the lane's expired at, and the notice is passed over.
-//
-// A failed read is returned, and the notice is read again on the next pass.
+type keptDeliveryAttempts struct {
+	owner       model.Event
+	receiptType string
+	fail        func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
+}
+
+type settledAttempt struct {
+	attempt int
+	payload any
+}
+
+func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+	if post.Kind == listenerwire.DispatchPostComment {
+		return keptCommentAttempts(ctx, tx, post, target)
+	}
+	return keptMessageAttempts(ctx, tx, post, target)
+}
+
+func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+	var owner model.Event
+	var askID *string
+	err := tx.QueryRow(ctx, `
+		select issue_key, artifact_id::text, ask_id::text from comments
+		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return keptDeliveryAttempts{}, false, nil
+	}
+	if err != nil {
+		return keptDeliveryAttempts{}, false, err
+	}
+	return keptDeliveryAttempts{
+		owner:       owner,
+		receiptType: "comment.delivery",
+		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
+			rows, err := tx.Query(ctx, `
+				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
+				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
+				returning attempt, delivery, duplicate
+			`, post.ID, target, envelopeID, failure)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
+				payload := model.CommentDeliveryEventPayload{
+					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+				}
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
+				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
+			})
+		},
+	}, true, nil
+}
+
+func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+	var issueKey *string
+	err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return keptDeliveryAttempts{}, false, nil
+	}
+	if err != nil {
+		return keptDeliveryAttempts{}, false, err
+	}
+	owner := model.Event{IssueKey: issueKey}
+	if issueKey == nil {
+		owner.Payload = model.MessageDeliveryEventPayload{Target: target}
+	}
+	return keptDeliveryAttempts{
+		owner:       owner,
+		receiptType: "message.delivery",
+		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
+			rows, err := tx.Query(ctx, `
+				update message_deliveries set state = 'failed', error = $3, envelope_id = null
+				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
+				returning attempt, delivery, duplicate
+			`, post.ID, envelopeID, failure)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
+				payload := model.MessageDeliveryEventPayload{
+					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+				}
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
+				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
+			})
+		},
+	}, true, nil
+}
+
+func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
+	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
+	if err != nil || !held {
+		return nil, false, err
+	}
+	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+		return nil, false, err
+	}
+	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
+	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
+		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+	}
+	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
+	if err != nil {
+		return nil, false, err
+	}
+	var receipts []model.Event
+	for _, one := range settled {
+		receipt := attempts.owner
+		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
+		appended, err := deps.Broker.Append(ctx, tx, receipt)
+		if err != nil {
+			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
+		}
+		receipts = append(receipts, appended)
+	}
+	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
+		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
+		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(receipts))
+	return receipts, true, nil
+}
+
 func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, notice bus.KeptCopyExpiry) (string, error) {
 	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
 	}
-	held, err := laneCopyAt(ctx, reader, notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey)
+	held, err := laneCopyAt(ctx, reader, notice.Role, notice.Sequence, notice.CopyKind(), notice.SourceEventID, notice.DedupeKey)
 	if err != nil {
 		return "", err
 	}
 	switch held.state {
 	case laneCopyOfEvent:
+		if held.item.EventID != notice.EventID {
+			return fmt.Sprintf("role %s's kept lane holds at sequence %d event %s's copy under dedupe key %s as envelope %q, not the notice's envelope %q",
+				notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.EventID, notice.EventID), nil
+		}
 		return "", nil
 	case laneCopyUndecodable:
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d a message no read can decode, which is no copy Dispatch's outbox kept: %v",
@@ -285,35 +350,22 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
-// laneCopyState is what a role's kept lane holds at one stream sequence, read against the copy of
-// one event under one dedupe key (laneCopyAt).
 type laneCopyState int
 
 const (
-	// laneCopyNone: the lane holds no message at that sequence.
 	laneCopyNone laneCopyState = iota
-	// laneCopyUndecodable: the lane holds a message there that no read can decode.
 	laneCopyUndecodable
-	// laneCopyOther: the lane holds a decoded message there that is not the event's copy under
-	// the dedupe key.
 	laneCopyOther
-	// laneCopyOfEvent: the lane holds Dispatch's copy of the event under the dedupe key there.
 	laneCopyOfEvent
 )
 
-// laneCopy is what laneCopyAt read: its state, the message's envelope where it decodes, and why it
-// does not decode where it does not.
 type laneCopy struct {
 	state     laneCopyState
 	item      contracts.Envelope
 	decodeErr error
 }
 
-// laneCopyAt reads what role's kept lane holds at seq, against Dispatch's copy of the event whose
-// id is eventID under dedupeKey (copyOfEvent). It is the one read of the copy at a sequence that
-// the notice's record (noticedCopy) and the keep it owes (readExpiredCopy) both make, so both judge
-// a copy by one rule. A failed read is returned.
-func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, eventID, dedupeKey string) (laneCopy, error) {
+func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
 	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
 		return laneCopy{state: laneCopyNone}, nil
@@ -325,22 +377,16 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		return laneCopy{state: laneCopyUndecodable, decodeErr: err}, nil
 	}
-	if !copyOfEvent(item, eventID, dedupeKey) {
+	if !copyOfEvent(item, want, sourceEventID, dedupeKey) {
 		return laneCopy{state: laneCopyOther, item: item}, nil
 	}
 	return laneCopy{state: laneCopyOfEvent, item: item}, nil
 }
 
-// copyOfEvent reports whether item is Dispatch's copy of the event whose id is sourceEventID under
-// dedupeKey: what the outbox kept for that event (eventEnvelope), and what a notice of it names.
-func copyOfEvent(item contracts.Envelope, sourceEventID, dedupeKey string) bool {
-	return item.Source == "dispatch" && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
+func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
+	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
-// routedToRole reports, in tx, whether the outbox ever routed eventID to role: the role's topic is
-// one of the event's own destinations (published_destinations, where a batch records the role
-// route its keep reached), or a fallback row of the event's comment names it
-// (comment_fallback_copies, whose role topic rows hold the route's copy).
 func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (bool, error) {
 	var routed bool
 	err := tx.QueryRow(ctx, `
@@ -350,29 +396,6 @@ func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (b
 	return routed, err
 }
 
-// recordExpiry records, in tx, that the copy notice names expired: one outbox_role_copy_expiries
-// row, keyed by the event, the role and the attempt, so a repeated notice reopens the event's
-// delivery to that role once.
-//
-// The row's attempt is the pair's next one: one more than the pair's rows. A copy of attempt n+1
-// is kept only from row n (keepExpiredCopiesAgain), so a pair's rows run 1 to n with no gap, and
-// the copy whose expiry this is - the latest keep, or a takeover's copy of a forward, kept under a
-// key of its own - is the next to end. The notice carries the copy's own attempt
-// (bus.KeptCopyAttempt), which the notice's design names; it is logged here and decides nothing.
-//
-// A notice of a copy already recorded, by its stream sequence on the role's kept lane, is that
-// copy's repeat - another listener's store of the notice, outside the stream's duplicate window -
-// and records nothing. A notice of an event already recorded undelivered to the role records
-// nothing: the outbox has stopped for that pair.
-//
-// A row whose attempt is below maxRoleKeeps owes a keep of the next attempt, which
-// keepExpiredCopiesAgain makes. A row at the bound is written settled undelivered, every earlier
-// row of the pair still owed a keep is settled undelivered with it - two copies of one event, the
-// copy kept again and a takeover's copy of it, can reach the bound in one read, and the earlier one
-// must keep nothing more - and the event's role.undelivered record is appended on its own owner in
-// the same transaction (endRoleDelivery), which the caller publishes once it has committed. The
-// pass that keeps owed rows runs after this read in the same process (passKeptExpiries), and only
-// in the hold's holder, so no keep of a row this settles is in flight while it does.
 func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry) (*model.Event, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
@@ -405,8 +428,6 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		// Another process recorded this attempt first, in a transaction this one's read did not
-		// see: that record stands, and this notice is its repeat.
 		return nil, nil
 	}
 	if !undelivered {

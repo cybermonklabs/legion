@@ -7,11 +7,6 @@ import type {
 import fixtureJson from "../__fixtures__/ask-census.json";
 import type { CensusAsk, CensusEvent } from "../ask-census.ts";
 
-/** The recorded asks and events of the three approval rounds LEGION-470 measured, from before
- * #1671 (when an approval request began following its document's versions). Each issue's asks are
- * its approval requests and the decision blocks in each round's document, and its events are the
- * approval asks' events and the in-window events of those blocks, each reduced to the fields the
- * census reads. They are Dispatch's JSON, whose literal fields a JSON import widens to `string`. */
 export const recordedRounds = fixtureJson as unknown as {
   readonly issues: ReadonlyArray<{
     readonly key: string;
@@ -22,8 +17,6 @@ export const recordedRounds = fixtureJson as unknown as {
   }>;
 };
 
-/** The events an approval round is read from, as contracts' `DispatchEvent` types them, so the
- * type checker holds every test event to the shape Dispatch records. */
 export type ApprovalHistoryEvent = Extract<
   DispatchEvent,
   {
@@ -42,9 +35,6 @@ export const ISSUE = "TEST-1";
 export const ARTIFACT = "artifact-1";
 export const ASK = "approval-1";
 
-// Every actor below goes into a frame's payload, and a frame states the kind it carries rather
-// than the plain string the route's own read of an actor allows, so each literal states its kind
-// and `satisfies Actor` holds the rest of it to the shape an actor has.
 const agent = { kind: "session", id: "session-a" } as const satisfies Actor;
 const human = { kind: "user", id: "alice" } as const satisfies Actor;
 const SUMMARY = "Proposes a nightly export.";
@@ -53,7 +43,6 @@ const OPTIONS: AskOption[] = [
   { label: "Request changes", description: "Say what must change before it can be approved." },
 ];
 
-/** When the event numbered `seq` was recorded: one minute after 10:00 per number. */
 export function recordedAt(seq: number): string {
   return new Date(Date.UTC(2026, 9, 1, 10, seq)).toISOString();
 }
@@ -62,8 +51,6 @@ function question(version: number, summary: string): string {
   return `Approve spec.md (version ${version})? ${summary}`;
 }
 
-/** The approval ask an `ask.*` event carries since #1671: `version` is the document version it
- * names, `requestedVersion` the version last handed to the human. */
 export function approvalAsk(version: number, requestedVersion: number, summary = SUMMARY) {
   return {
     id: ASK,
@@ -82,10 +69,6 @@ export function approvalAsk(version: number, requestedVersion: number, summary =
     opened_event_id: 1,
     created_at: recordedAt(1),
     edited_at: null,
-    // The person this ask waits on, who handed it there and when: null on an ask nobody has
-    // handed on, which is what these fixtures are. An empty asked_of waits on the issue's
-    // assignee, else, on an issue nobody holds, on the project's default assignee, and every ask
-    // read carries all three.
     asked_of: null,
     asked_of_by: null,
     asked_of_at: null,
@@ -94,10 +77,6 @@ export function approvalAsk(version: number, requestedVersion: number, summary =
       name: "spec.md",
       version,
       requested_version: requestedVersion,
-      // The frame carries the list the request names, one entry per document it covers, and the
-      // four fields above repeat its first entry (model.AskApproval): a request covering this
-      // document alone names that document alone. Only the route's read of an approval leaves
-      // the list nilable.
       documents: [
         { artifact_id: ARTIFACT, name: "spec.md", version, requested_version: requestedVersion },
       ],
@@ -105,8 +84,6 @@ export function approvalAsk(version: number, requestedVersion: number, summary =
   } satisfies Ask;
 }
 
-/** The fields of the event numbered `seq` beside its type and payload: written by `actor`, on the
- * issue the request is on. */
 export function recorded(seq: number, actor: ApprovalHistoryEvent["actor"]) {
   return {
     id: seq,
@@ -119,7 +96,6 @@ export function recorded(seq: number, actor: ApprovalHistoryEvent["actor"]) {
   };
 }
 
-/** The agent's first request, at `version`. */
 export function opened(seq: number, version: number): ApprovalHistoryEvent {
   return {
     ...recorded(seq, agent),
@@ -132,8 +108,6 @@ export function opened(seq: number, version: number): ApprovalHistoryEvent {
   };
 }
 
-/** A rewording: a new document version moves the request to `version` (left waiting on the
- * agent while `requestedVersion` is below it), or a request with a new `summary` rewrites it. */
 export function edited(
   seq: number,
   version: number,
@@ -158,7 +132,6 @@ export function edited(
   };
 }
 
-/** The agent hands the request back to the human at `version`. */
 export function handedBack(seq: number, version: number, summary = SUMMARY): ApprovalHistoryEvent {
   return {
     ...recorded(seq, agent),
@@ -167,8 +140,6 @@ export function handedBack(seq: number, version: number, summary = SUMMARY): App
   };
 }
 
-/** A reply in `ask`'s thread, the approval request's unless named: a human's hands the turn to the
- * agent; a session's, by default, to the human. */
 export function reply(
   seq: number,
   author: "human" | "agent",
@@ -187,7 +158,6 @@ export function reply(
       body: author === "human" ? "Why nightly?" : "The export runs off-peak.",
       anchor: null,
       reply_to: null,
-      // Both are set only on a reply that names a comment, or a block of one; this is a root.
       reply_block: null,
       answers: null,
       ask_id: ask.id,
@@ -208,7 +178,6 @@ export function reply(
   };
 }
 
-/** A session starts following the request: activity on it that is no turn of anyone's. */
 export function followed(seq: number): ApprovalHistoryEvent {
   return {
     ...recorded(seq, agent),
@@ -217,7 +186,6 @@ export function followed(seq: number): ApprovalHistoryEvent {
   };
 }
 
-/** The human approves `version` from the request: its `ask.answered` and `artifact.approved`. */
 export function approved(seq: number, version: number): ApprovalHistoryEvent[] {
   const answered = { user: human.id, selected: ["Approve"], text: null, at: recordedAt(seq) };
   return [
@@ -241,8 +209,6 @@ export function approved(seq: number, version: number): ApprovalHistoryEvent[] {
   ];
 }
 
-/** The decision block `block` in `artifact` (the request's document unless named), as the ask
- * Dispatch indexed from it. */
 export function blockAsk(block: string, artifact = ARTIFACT) {
   return {
     id: `block-ask-${block}`,
@@ -272,7 +238,6 @@ export function blockAsk(block: string, artifact = ARTIFACT) {
   } satisfies Ask;
 }
 
-/** The human answers the decision block `block` in the request's document. */
 export function blockAnswered(seq: number, block: string): ApprovalHistoryEvent {
   const answered = { user: human.id, selected: ["Nightly"], text: null, at: recordedAt(seq) };
   return {

@@ -1,19 +1,10 @@
-// handlers_metadata.go: GET /.well-known/oauth-authorization-server — the broker's RFC 8414
-// authorization server metadata, the one document a client reads before it holds any credential
-// to learn where this broker's endpoints are and which grants it serves. It is public for that
-// reason, and it describes only this broker as it is configured: a deployment that serves no
-// device grant (BROKER_MACHINE_LOGIN_URL unset) names neither the device code nor the device
-// authorization endpoint, and one told about no Google issuer names no Google subject token
-// type.
 package api
 
 import "net/http"
 
-// The paths of the routes the metadata document names, each the pattern of a row in routes()
-// (routes_table.go, which must spell the pattern itself: the broker's generated reference reads
-// those rows as source). metadata_paths_test.go checks every one of these against that table, so
-// the document can never name an endpoint this broker does not mount, and Register reads
-// deviceAuthorizationPath to leave that row off a broker with no device grant.
+// The metadata document advertises these paths. The route table spells them out
+// because the generated reference reads its patterns from source.
+// Register uses deviceAuthorizationPath to omit that route when no device grant is configured.
 const (
 	metadataPath            = "/.well-known/oauth-authorization-server"
 	deviceAuthorizationPath = "/v1/oauth/device_authorization"
@@ -59,6 +50,13 @@ type authorizationServerMetadata struct {
 	// 8414 makes the member optional with a default of the authorization code and implicit
 	// grants, neither of which this broker has, so leaving it out would say something untrue.
 	GrantTypesSupported []string `json:"grant_types_supported"`
+	// The scopes a device login may ask for (RFC 8414's scopes_supported, which lets a server
+	// name some of its scopes and not others): machine, and dispatch beside it while the broker
+	// serves a Dispatch sign-in (BROKER_DISPATCH_SIGNIN=on), read from the provider
+	// (oauth.Provider.DeviceScopes). Absent from a broker that serves no device grant. A caller
+	// tells from it whether the broker serves a Dispatch sign-in before it asks for one, as
+	// Dispatch does for its pages (cipher.Client.Capabilities, the capability dispatch_sign_in).
+	ScopesSupported []string `json:"scopes_supported,omitempty"`
 	// The response types this broker supports, which is none: it has no authorization endpoint
 	// at all, since nobody signs in to it through a browser to get a token — a person's part in
 	// a machine login is typing a code, and every other caller presents an identity it already
@@ -98,6 +96,7 @@ func (s *server) authorizationServerMetadata(w http.ResponseWriter, _ *http.Requ
 	}
 	if s.deps.OAuth.DeviceGrant() {
 		document.DeviceAuthorizationEndpoint = s.deps.PublicURL + deviceAuthorizationPath
+		document.ScopesSupported = s.deps.OAuth.DeviceScopes()
 	}
 	writeJSON(w, http.StatusOK, document)
 }

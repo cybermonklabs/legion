@@ -1,121 +1,263 @@
-// Package storetest gives each Postgres-backed broker test a migrated schema of its own on the
-// BROKER_TEST_DATABASE_URL server, dropped when the test ends. Every broker package's tests run
-// against one server at once, and the poller's passes act on every row of their tables, so tests
-// that shared tables would act on each other's rows; with a schema per test no test can see
-// another's rows, in its own package, a sibling package, or a concurrent run of either.
-//
-// The schemas of one test binary are made in a database of that binary's own
-// (testdb.ProcessDatabaseOn), which Main drops after the binary's tests. Every migration takes the
-// broker's advisory lock (store.go's lockAndPin), and Postgres holds an advisory lock for the
-// whole database: with every package's schemas in one database, each migration, a broker's at
-// its boot among them, waited for the migrations of every other package of the run and of every
-// other run on the server. In a database of the binary's own it waits only for its own binary's
-// tests. So a package that uses URL or Open runs its tests through Main.
-//
-// It also writes the rows only a database writer other than the broker could (Exec,
-// ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
-// authentication refuses. It is an ordinary package rather than a _test.go file so every broker
-// package can import it.
 package storetest
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
-// DatabaseURLEnv names the Postgres server the broker's tests run against.
 const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
-// serverURL is the DatabaseURLEnv server every schema and database here is made on, skipping t
-// when the variable is unset: a run with no server is skipped rather than failed, which is the
-// contract URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it,
-// waits until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is
-// two minutes in a pool and no bound through pgx.Connect.
 func serverURL(t testing.TB) string {
+	t.Helper()
+	return testdb.WithConnectDeadline(t, rawServerURL(t))
+}
+
+func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
-	return testdb.WithConnectDeadline(t, raw)
+	return raw
 }
 
-// randomName mints the name of the schema one test gets of its own. It is random rather than
-// derived from t.Name() because two concurrent runs of one test - this package's tests and a
-// sibling package's, against the one server - would otherwise mint the same name and act on each
-// other's rows.
-func randomName(t testing.TB) string {
-	t.Helper()
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatalf("random schema name: %v", err)
-	}
-	return "broker_test_" + hex.EncodeToString(suffix[:])
-}
+var openAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
+	return testdb.OpenAdminPool(os.Getenv(DatabaseURLEnv))
+})
 
-// URL creates a fresh schema in the test binary's own database on the DatabaseURLEnv server
-// (testdb.ProcessDatabaseOn: the package comment says why), migrates it, drops it when t ends, and
-// returns a connection string whose connections use that schema. params are extra connection
-// parameters as key=value (e.g. "pool_max_conns=2"). It skips t when DatabaseURLEnv is unset, and
-// fails it when the package's TestMain does not run its tests through Main. The server's login
-// needs CREATEDB.
-func URL(t testing.TB, params ...string) string {
+func adminPool(t testing.TB) *testdb.AdminPool {
 	t.Helper()
-	raw := testdb.ProcessDatabaseOn(t, serverURL(t), "broker_test_binary")
-	ctx := context.Background()
-	schema := randomName(t)
-	admin(t, raw, "create schema "+schema)
-	t.Cleanup(func() { admin(t, raw, "drop schema "+schema+" cascade") })
-
-	parsed, err := url.Parse(raw)
+	rawServerURL(t)
+	pool, err := openAdminPool()
 	if err != nil {
-		t.Fatalf("parse %s: %v", DatabaseURLEnv, err)
+		t.Fatalf("open the broker test admin pool: %v", err)
 	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	for _, param := range params {
-		values, err := url.ParseQuery(param)
+	return pool
+}
+
+const testSchema = "broker_test"
+
+var templates sync.Map
+
+const templateLockKey = "envoy broker storetest template"
+
+const lockDatabase = "postgres"
+
+func template(t testing.TB, raw string) string {
+	t.Helper()
+	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) {
+		began := time.Now()
+		name, err := makeTemplate(raw)
 		if err != nil {
-			t.Fatalf("connection parameter %q: %v", param, err)
+			return "", err
 		}
-		for key := range values {
-			query.Set(key, values.Get(key))
+		return name, testservicetiming.Template(time.Since(began), testdb.Endpoint(raw))
+	}))
+	name, err := entry.(func() (string, error))()
+	if err != nil {
+		t.Fatalf("broker test template database: %v", err)
+	}
+	return name
+}
+
+func loginKey(login string) string {
+	sum := sha256.Sum256([]byte(login))
+	return hex.EncodeToString(sum[:6])
+}
+
+func makeTemplate(raw string) (string, error) {
+	digest, err := store.MigrationsDigest()
+	if err != nil {
+		return "", err
+	}
+	server, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
+	}
+	ctx := context.Background()
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
+	if err != nil {
+		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
+	}
+	defer conn.Close(ctx)
+	var login string
+	if err := conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
+		return "", fmt.Errorf("read the login of the template's server: %w", err)
+	}
+	key := loginKey(login)
+	name := "broker_template_" + digest[:16] + "_" + key
+	builds := "broker_template_build_" + key
+	find := func() (string, error) {
+		var exists bool
+		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&exists); err != nil {
+			return "", fmt.Errorf("look for the template: %w", err)
+		}
+		if !exists {
+			return "", nil
+		}
+		return name, nil
+	}
+	if found, err := find(); err != nil || found != "" {
+		return found, err
+	}
+	if err := takeTemplateLock(conn); err != nil {
+		return "", err
+	}
+	if found, err := find(); err != nil || found != "" {
+		return found, err
+	}
+	drop := func(database string) error {
+		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+		return err
+	}
+	if err := drop(name); err != nil {
+		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
+	}
+	rows, err := conn.Query(ctx, `select datname from pg_database
+		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1)`, builds+"_")
+	if err != nil {
+		return "", fmt.Errorf("list unfinished template builds: %w", err)
+	}
+	leftovers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("list unfinished template builds: %w", err)
+	}
+	for _, leftover := range leftovers {
+		if err := testdb.Drop(ctx, conn, leftover); err != nil {
+			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
-	parsed.RawQuery = query.Encode()
-	dsn := parsed.String()
-
-	st, err := store.Open(ctx, dsn)
+	build, err := testdb.NewDatabaseName(builds)
 	if err != nil {
-		t.Fatalf("open test schema: %v", err)
+		return "", err
+	}
+	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+		return "", fmt.Errorf("create the template build: %w", err)
+	}
+	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
+		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
+	}
+	if err := migrateTemplate(ctx, server, build); err != nil {
+		return "", err
+	}
+	for _, statement := range []string{
+		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
+		"alter database " + build + " with allow_connections false",
+		"alter database " + build + " rename to " + name,
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
+		}
+	}
+	return name, nil
+}
+
+func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
+	detail := "no detail"
+	var postgres *pgconn.PgError
+	if errors.As(failure, &postgres) && postgres.Detail != "" {
+		detail = "detail: " + postgres.Detail
+	}
+	rows, err := conn.Query(ctx, `select format('%s (login %s)', coalesce(backend_type, 'type not visible'), coalesce(usename, '<none>'))
+		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() order by pid`, build)
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	backends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	if len(backends) == 0 {
+		return detail + "; backends still in the build: none"
+	}
+	return detail + "; backends still in the build: " + strings.Join(backends, ", ")
+}
+
+var templateLockWait = fmt.Sprintf("the template lock (session advisory lock hashtext('%s') on the server's %s database)", templateLockKey, lockDatabase)
+
+func takeTemplateLock(conn *pgx.Conn) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	taken := make(chan error, 1)
+	go func() {
+		_, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", templateLockKey)
+		taken <- err
+	}()
+	err, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
+	if gaveUp != nil {
+		cancel()
+		<-taken
+		return gaveUp
+	}
+	if err != nil {
+		return fmt.Errorf("take the template lock: %w", err)
+	}
+	return nil
+}
+
+func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
+	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
+	if err != nil {
+		return fmt.Errorf("connect to the template build: %w", err)
+	}
+	_, err = conn.Exec(ctx, "create schema "+testSchema)
+	conn.Close(ctx)
+	if err != nil {
+		return fmt.Errorf("create the template's schema: %w", err)
+	}
+	st, err := store.Open(ctx, testdb.DatabaseURL(*server, build, "search_path="+testSchema))
+	if err != nil {
+		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
 	if err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate test schema: %v", err)
+		return fmt.Errorf("migrate the template build: %w", err)
 	}
-	return dsn
+	return nil
 }
 
-// Open is store.Open on a fresh URL(t, params...), closed when t ends.
+func URL(t testing.TB, params ...string) string {
+	t.Helper()
+	raw := serverURL(t)
+	set := []string{"search_path=" + testSchema}
+	for _, param := range params {
+		if _, err := url.ParseQuery(param); err != nil {
+			t.Fatalf("connection parameter %q: %v", param, err)
+		}
+		set = append(set, param)
+	}
+	name := template(t, raw)
+	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
+}
+
 func Open(t testing.TB, params ...string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), URL(t, params...))
+	st, err := store.Open(testwait.Context(t), URL(t, params...))
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
@@ -123,20 +265,6 @@ func Open(t testing.TB, params ...string) *store.Store {
 	return st
 }
 
-// Main runs the package's tests and then drops the database URL made their schemas in. A package
-// whose tests call URL or Open uses it as its TestMain:
-// func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }.
-func Main(m *testing.M) int { return testdb.Main(m) }
-
-// Run is Main for a package whose TestMain also runs another harness's Main, or runs its tests
-// more than once (testdb.Run).
-func Run(run func() int) int { return testdb.Run(run) }
-
-// RepeatableReadByDefault opens a second pool on st's database whose connections begin every
-// transaction at REPEATABLE READ unless it names a level (default_transaction_isolation), closed
-// when t ends. A transaction that asks for READ COMMITTED by name reads alike on either pool, so a
-// test that runs the code under test on this one fails once the name is taken away, which on the
-// server's own default, READ COMMITTED, it would not.
 func RepeatableReadByDefault(t testing.TB, st *store.Store) *pgxpool.Pool {
 	t.Helper()
 	config := st.Pool.Config()
@@ -153,67 +281,15 @@ func RepeatableReadByDefault(t testing.TB, st *store.Store) *pgxpool.Pool {
 	return pool
 }
 
-// PerPodLoginSchema applies by hand the one statement the release after this one migrates:
-// dropping launcher_credentials_live_subject, 0015's one-live-credential-per-subject index,
-// which migration 0029 deliberately leaves in place so that a roll of the broker serves the
-// previous generation and this one against one database (0029's own comment). Until it is
-// dropped a subject holds one live credential whatever its pod, which is what this release
-// ships; a test that drives the per-pod machine login calls this first, so it runs against the
-// schema the next release leaves, which enroll.Service.IssueTokenLoginTx reads for itself.
-func PerPodLoginSchema(t testing.TB, st *store.Store) {
-	t.Helper()
-	if _, err := st.Pool.Exec(context.Background(), `drop index if exists launcher_credentials_live_subject`); err != nil {
-		t.Fatalf("drop launcher_credentials_live_subject: %v", err)
-	}
-}
-
-// DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
-// ends, and returns its DSN. URL remains the right helper for everything else: a schema is
-// cheaper than a database and isolates rows just as well. A test needs a database of its own
-// only when what it exercises is per-database rather than per-schema, and two things are.
-// LISTEN/NOTIFY is one: a channel name is a database-wide identifier, so every schema on one
-// server hears every other's notifications on the one channel constant a feature listens to, and
-// a test on a schema would hear a sibling test's sends. The broker's advisory locks are the
-// other: an advisory lock's key is database-wide, so two processes migrating their own schemas of
-// one database still serialize on Migrate's lock, and a test that holds Migrate's lock or a
-// serving beat's lock (enroll's servingLock) while it waits holds up every other test's broker on
-// that database for as long.
-//
-// The DSN is unmigrated because some callers need it so: a LISTEN/NOTIFY test, which reads no
-// table at all, and a test that starts two broker processes against a database neither has
-// migrated yet, which is the race those two processes are there to settle. A caller that wants
-// tables runs store.Migrate on it itself.
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, serverURL(t), "broker_test")
+	return adminPool(t).DatabaseOn(t, "", "broker_test")
 }
 
-func admin(t testing.TB, databaseURL, statement string) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect to %s: %v", DatabaseURLEnv, err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
-// Querier is what AwaitLockWaiters and LockWaitersBehind read through: a pool, or a connection of
-// its own when the pool's connections may all be waiting.
 type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// AwaitLockWaiters waits until n backends wait on a lock behind holder's backend and answers their
-// pids. It waits through testwait.Until, so its one bound is the test binary's deadline less
-// testwait's margin, and a wait that gives up prints the waiters it read last. A backend counts
-// when it waits on a lock (wait_event_type 'Lock') that holder's backend holds, or that a backend
-// already counted holds or is ahead of it in the queue for: a second waiter for one row waits on
-// the first waiter's tuple lock, and pg_blocking_pids names only that first waiter, never the
-// holder. Waiters behind other holders, in other tests on the same server, never count.
 func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 	t.Helper()
 	pid := holder.Conn().PgConn().PID()
@@ -228,18 +304,19 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 	return pids
 }
 
-// LockWaitersBehind is every backend that waits on a lock behind pid's backend, read once and in
-// pid order: one waiting on a lock pid's backend holds, or on one a backend already counted holds
-// or is ahead of it for, as AwaitLockWaiters counts them. It is the read AwaitLockWaiters polls,
-// for a test whose other way out is the waiter returning, which AwaitLockWaiters would fail after
-// ten seconds with no waiter.
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
+	ctx := t.Context()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var waiting []int32
-	if err := q.QueryRow(context.Background(), `with recursive waiting(pid) as (
-			select pid from pg_stat_activity where wait_event_type = 'Lock' and $1 = any(pg_blocking_pids(pid))
+	if err := q.QueryRow(ctx, `with recursive waiting(pid) as (
+			select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
 			union
-			select a.pid from pg_stat_activity a, waiting w where a.wait_event_type = 'Lock' and w.pid = any(pg_blocking_pids(a.pid))
+			select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))
 		)
 		select coalesce(array_agg(pid order by pid), '{}') from waiting`, int32(pid)).Scan(&waiting); err != nil {
 		t.Fatalf("read the backends waiting behind %d: %v", pid, err)
@@ -247,8 +324,6 @@ func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	return waiting
 }
 
-// Exec is a tamper that runs statements as a writer other than the broker would: $1 is the
-// record id wherever a statement names it, and an update must change exactly one row.
 func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID string) {
 	return func(t testing.TB, st *store.Store, recordID string) {
 		t.Helper()
@@ -268,11 +343,14 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 	}
 }
 
-// ForgeRequestSignature writes a copy of record recordID whose embedded request object carries an
-// altered signature, under the id its own body hashes to (the append-only trigger refuses updates,
-// not inserts), with an approved event by the record's own approver, and returns the copy's id.
-// Every link of that chain but the requester's signature holds, so only the request object's
-// re-verification can refuse it.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
+	}
+}
+
 func ForgeRequestSignature(t testing.TB, st *store.Store, recordID string) string {
 	t.Helper()
 	body, kind := readRecord(t, st, recordID)
@@ -290,11 +368,6 @@ func ForgeRequestSignature(t testing.TB, st *store.Store, recordID string) strin
 	return insertApprovedCopy(t, st, recordID, body, kind)
 }
 
-// CopyAsOtherKind writes a copy of record recordID under the other record kind ('agent_secret'
-// for a 'launcher_credential' record, and the reverse), its body differing only in an expiry one
-// second later so it hashes to an id of its own, with an approved event by the record's own
-// approver, and returns the copy's id. Every link of that chain holds but the kind, so only a
-// chain verifier's scope to its own kind can refuse it.
 func CopyAsOtherKind(t testing.TB, st *store.Store, recordID string) string {
 	t.Helper()
 	body, kind := readRecord(t, st, recordID)
@@ -319,8 +392,6 @@ func readRecord(t testing.TB, st *store.Store, recordID string) (record.Body, st
 	return body, kind
 }
 
-// insertApprovedCopy writes body as a record of kind under the id it hashes to, its other columns
-// copied from recordID, with an approved event by the body's approver, and returns the copy's id.
 func insertApprovedCopy(t testing.TB, st *store.Store, recordID string, body record.Body, kind string) string {
 	t.Helper()
 	ctx := context.Background()

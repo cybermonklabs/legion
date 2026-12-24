@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_test.go
-//
-// When a command needs no trust bundle: the machine's system trust bundle already trusts every
-// root the proxy's release carries, every client family shows in the command's environment that
-// it reads that store, and no trust variable, wgetrc or certificate directory the command has
-// lacks a root. Then nothing is written and no trust variable is set. Otherwise prepareAirlock
-// writes the bundle and every trust variable names it. The roots here are made for each test and
-// are public certificates, so these tests print what they compare.
 package main
 
 import (
@@ -20,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// proxyTestRoot is a self-signed certificate authority made for one test, in the proxy root's
-// shape, as the PEM a release carries.
 func proxyTestRoot(t *testing.T, name string) string {
 	t.Helper()
 	authority, err := proxyrulestest.NewAuthority(name)
@@ -31,7 +21,6 @@ func proxyTestRoot(t *testing.T, name string) string {
 	return string(authority.CertificatePEM())
 }
 
-// proxyTestPool answers a certificate pool that holds the roots given, standing for a system store.
 func proxyTestPool(t *testing.T, roots ...string) func() *x509.CertPool {
 	t.Helper()
 	pool := x509.NewCertPool()
@@ -43,10 +32,6 @@ func proxyTestPool(t *testing.T, roots ...string) func() *x509.CertPool {
 	return func() *x509.CertPool { return pool }
 }
 
-// proxyStoreFileSettingNames and proxyStoreSettingNames are the nine settings with which a pod
-// image and a launcher session make each client family that does not read the system store by
-// default read it: the eight bundle variables, each naming the system bundle, then uv's switch.
-// Written out here rather than taken from airlock.go, so a name dropped there fails a row here.
 var (
 	proxyStoreFileSettingNames = []string{
 		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
@@ -55,9 +40,6 @@ var (
 	proxyStoreSettingNames = append(slices.Clone(proxyStoreFileSettingNames), "UV_SYSTEM_CERTS")
 )
 
-// proxyStoreSettings is a command environment with the nine settings, each file setting naming
-// file, and a home and a system wgetrc of the test's own that hold no wget setting, so no startup
-// file of the machine running the test is read.
 func proxyStoreSettings(t *testing.T, file string) []string {
 	t.Helper()
 	environ := []string{"HOME=" + t.TempDir(), "SYSTEM_WGETRC=" + writeLoginFile(t, "system-wgetrc", "")}
@@ -67,21 +49,16 @@ func proxyStoreSettings(t *testing.T, file string) []string {
 	return append(environ, "UV_SYSTEM_CERTS=1")
 }
 
-// withoutSetting is environ less every entry for key.
 func withoutSetting(environ []string, key string) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(e string) bool { return strings.HasPrefix(e, key+"=") })
 }
 
-// withSettings is environ with more entries after it, which win over its own as execve reads them.
 func withSettings(environ []string, more ...string) []string {
 	return append(slices.Clone(environ), more...)
 }
 
-// TestProxyRootsTrustedOnlyWhenTheStoreHoldsEveryRoot: the store must trust each root the release
-// carries. While the proxy's root changes, a release carries two, the old root and the new, so a
-// store that holds one of the two still gets the bundle. A release with no root that parses is no
-// root the store trusts.
 func TestProxyRootsTrustedOnlyWhenTheStoreHoldsEveryRoot(t *testing.T) {
+	t.Parallel()
 	newRoot, oldRoot := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test old authority")
 	settings := proxyStoreSettings(t, writeLoginFile(t, "settings.pem", oldRoot+newRoot))
 	for _, row := range []struct {
@@ -108,17 +85,8 @@ func TestProxyRootsTrustedOnlyWhenTheStoreHoldsEveryRoot(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedOnlyWhereEveryClientReadsTheStore: Node, Python requests and httpx, uv,
-// git, the AWS CLI, gcloud and gRPC's C core each read their own roots, not the system store,
-// unless a setting points them at it. A command without one of those settings, a shell started
-// before a launcher set them or a runtime that passes on only some variables, keeps the bundle,
-// which reaches each of those clients; with all nine the command needs none. Node counts only
-// through NODE_EXTRA_CA_CERTS naming a file that holds every root, which every Node from v7.3
-// reads: NODE_USE_SYSTEM_CA exists only from v24.6.0 and v22.19.0, so it proves nothing about the
-// Node a command runs. An empty GIT_SSL_CAINFO is a setting git reads, as an empty CA file that
-// fails every HTTPS request. UV_SYSTEM_CERTS is on as uv reads it: 1, t, true, y, yes or on in
-// any case (uv 0.13.5).
 func TestProxyRootsTrustedOnlyWhereEveryClientReadsTheStore(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	file := writeLoginFile(t, "system.pem", root)
@@ -157,16 +125,8 @@ func TestProxyRootsTrustedOnlyWhereEveryClientReadsTheStore(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedLeavesGitsConfigToGitSSLCAInfo: git reads GIT_SSL_CAINFO after every
-// configuration level, an http.sslCAInfo in a gitconfig or a URL-scoped one included (measured
-// with git 2.47.3: an empty http.sslCAInfo fails every HTTPS request, and GIT_SSL_CAINFO naming
-// the system bundle beside it lets them verify; on Debian's build an http.sslCAInfo that lacks the
-// root still verifies, through the CA directory /etc/ssl/certs curl reads beside it). So the
-// decision needs GIT_SSL_CAINFO and reads no git configuration: with it unset, a gitconfig whose
-// http.sslCAInfo is empty or lacks the root gets the bundle, as any command without it does; with
-// it naming a file that holds the root, git never reads that gitconfig's value, and the bundle is
-// skipped.
 func TestProxyRootsTrustedLeavesGitsConfigToGitSSLCAInfo(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -189,12 +149,8 @@ func TestProxyRootsTrustedLeavesGitsConfigToGitSSLCAInfo(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedCountsNoRelativePath: a relative path is resolved from the directory of
-// whoever reads it, and the command may read it from a directory other than the one it starts in
-// (`git -C ../x`, `sh -c 'cd sub && curl'`). So a relative path never counts toward the skip,
-// whatever this process finds under it: a trust variable, WGETRC, SYSTEM_WGETRC, a HOME whose
-// .wgetrc wget would read, or a wgetrc's ca_directory.
 func TestProxyRootsTrustedCountsNoRelativePath(t *testing.T) {
+	// Not parallel: t.Chdir; swaps systemWgetrcFile
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -215,9 +171,6 @@ func TestProxyRootsTrustedCountsNoRelativePath(t *testing.T) {
 	if !proxyRootsTrusted(withSettings(settings, "CURL_CA_BUNDLE="+filepath.Join(start, "certs/ca.pem")), root, store) {
 		t.Fatalf("control: CURL_CA_BUNDLE naming the same file by its absolute path: proxyRootsTrusted = false, want true")
 	}
-	// A relative SYSTEM_WGETRC or HOME that names nothing here is one wget may find from the
-	// command's own directory, so it counts no more than one that names a file here. The built-in
-	// system wgetrc it would otherwise fall back to is the test's own, with no setting.
 	old := systemWgetrcFile
 	systemWgetrcFile = writeLoginFile(t, "etc-wgetrc", "tries = 3\n")
 	t.Cleanup(func() { systemWgetrcFile = old })
@@ -240,14 +193,8 @@ func TestProxyRootsTrustedCountsNoRelativePath(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas: a trust variable the command already
-// has sets its client's roots, and with no bundle the command keeps it as it is. So a file it
-// names that lacks a root takes the proxy away from that client, and the bundle is still written.
-// NODE_EXTRA_CA_CERTS too: it is the one way the root reaches a Node that does not read the
-// system store. A file that cannot be read cannot show that it holds the root, and an empty
-// GIT_SSL_CAINFO is the empty CA file git then reads, which fails every HTTPS request. Any
-// SSL_CERT_DIR at all gets the bundle (the rows at the end say why).
 func TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	without := writeLoginFile(t, "private.pem", other)
@@ -269,18 +216,10 @@ func TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas(t *testing.T) {
 	if proxyRootsTrusted(withSettings(settings, "GIT_SSL_CAINFO="), root, store) {
 		t.Errorf("an empty GIT_SSL_CAINFO, which git reads as an empty CA file: proxyRootsTrusted = true, want false")
 	}
-	// The last entry wins, as execve reads it.
 	if proxyRootsTrusted(withSettings(settings, "CURL_CA_BUNDLE="+with, "CURL_CA_BUNDLE="+without), root, store) {
 		t.Errorf("CURL_CA_BUNDLE set twice, the last naming a file without the root: proxyRootsTrusted = true, want false")
 	}
 
-	// SSL_CERT_DIR names a certificate directory that Node's system store (NODE_USE_SYSTEM_CA), uv
-	// (UV_SYSTEM_CERTS) and httpx read in place of the system's, and with no bundle the command
-	// keeps it. They do not read it alike: Node v24 takes the whole value as one path (a ':' list
-	// is one directory that is not there) and an empty value as set, and httpx, through OpenSSL's
-	// capath, finds a root only under its subject-hash name. No reading of the directories answers
-	// for all three, so any SSL_CERT_DIR entry, even an empty one, gets the bundle, whose
-	// SSL_CERT_FILE and NODE_EXTRA_CA_CERTS reach each of them.
 	dirWithout := filepath.Dir(without)
 	dirWith := filepath.Dir(writeLoginFile(t, "root.pem", root))
 	for _, row := range []struct {
@@ -300,13 +239,8 @@ func TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedReadsTheWgetrcTheCommandHas: wget reads no trust variable, only its
-// startup files, and with no bundle the command keeps them. A ca_directory there replaces the
-// system store, so the last one, the one wget reads, must hold every root, and an empty one loads
-// no directory and no system store at all; a ca_certificate adds to the store's trust and takes
-// nothing away; and a wgetrc or a directory this process cannot read is one it cannot vouch for.
-// wget ignores case, '_' and '-' in a command's name, and skips a line that opens with '#'.
 func TestProxyRootsTrustedReadsTheWgetrcTheCommandHas(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -351,6 +285,8 @@ func TestProxyRootsTrustedReadsTheWgetrcTheCommandHas(t *testing.T) {
 // SYSTEM_WGETRC names when that file is there and the one built in (Debian's /etc/wgetrc)
 // otherwise, and then the user's: the file WGETRC names, or ~/.wgetrc when WGETRC is unset or
 // empty. A later ca_directory wins over an earlier one (measured with wget 1.25.0 and 1.21.4).
+//
+//nolint:paralleltest // swaps systemWgetrcFile
 func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
@@ -379,7 +315,6 @@ func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
 		}
 	}
 
-	// The built-in system wgetrc, read when SYSTEM_WGETRC is unset or names no file.
 	old := systemWgetrcFile
 	systemWgetrcFile = writeLoginFile(t, "etc-wgetrc", "ca_directory =\n")
 	t.Cleanup(func() { systemWgetrcFile = old })
@@ -394,10 +329,8 @@ func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
 	}
 }
 
-// TestHomeWgetrcIsTheFileWgetReads: wget's user startup file, where WGETRC names none, is
-// $HOME/.wgetrc when HOME is set, even empty (wget joins the two with '/', so an empty HOME reads
-// /.wgetrc), and the password database's home only when HOME is unset.
 func TestHomeWgetrcIsTheFileWgetReads(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		environ []string
@@ -418,12 +351,8 @@ func TestHomeWgetrcIsTheFileWgetReads(t *testing.T) {
 	}
 }
 
-// TestProxyRootsTrustedReadsACertificateDirectoryInBounds: wget's ca_directory is read for its
-// regular files alone, a symbolic link to one among them as Debian's /etc/ssl/certs holds, each up
-// to proxyCertFileMaxBytes, and a directory of more than proxyCertDirMaxFiles entries, or more than
-// proxyCertDirMaxBytes in all, is one this cannot vouch for. A subdirectory adds nothing, and a
-// file over the bound is skipped.
 func TestProxyRootsTrustedReadsACertificateDirectoryInBounds(t *testing.T) {
+	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -468,9 +397,6 @@ func TestProxyRootsTrustedReadsACertificateDirectoryInBounds(t *testing.T) {
 		t.Errorf("a directory of more than %d entries, one holding the root: proxyRootsTrusted = true, want false", proxyCertDirMaxFiles)
 	}
 
-	// Under both bounds above, a directory of files just under proxyCertFileMaxBytes each still
-	// adds up: past proxyCertDirMaxBytes in all, the directory is one this cannot vouch for, in
-	// whichever order it lists the file that holds the root.
 	heavy := t.TempDir()
 	write(heavy, "root.pem", root)
 	filler := strings.Repeat("#", proxyCertFileMaxBytes-1) + "\n"
@@ -482,9 +408,6 @@ func TestProxyRootsTrustedReadsACertificateDirectoryInBounds(t *testing.T) {
 	}
 }
 
-// useSystemTrustFiles points systemTrustFiles, the system bundles prepareAirlock reads the store
-// from, at paths until the test ends. A test that calls it swaps a package variable, so neither it
-// nor its subtests run in parallel.
 func useSystemTrustFiles(t *testing.T, paths ...string) {
 	t.Helper()
 	old := systemTrustFiles
@@ -502,6 +425,8 @@ func useSystemTrustFiles(t *testing.T, paths ...string) {
 // variable and WGETRC at it. The store is the first of the system bundles that exists, as git and
 // wget read it: a missing one is passed over, and one that is there but cannot be read is a store
 // that trusts nothing, not a reason to read the next.
+//
+//nolint:paralleltest // swaps systemTrustFiles (useSystemTrustFiles)
 func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *testing.T) {
 	newRoot, oldRoot, private := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test old authority"), proxyTestRoot(t, "test private authority")
 	withoutRoot := writeLoginFile(t, "private.pem", private)
@@ -512,13 +437,13 @@ func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *tes
 	wgetrcEmptyDir := writeLoginFile(t, "wgetrc", "ca_directory =\n")
 	homeEmptyDir := filepath.Dir(writeLoginFile(t, ".wgetrc", "ca_directory =\n"))
 	missing := filepath.Join(t.TempDir(), "not-there.crt")
-	unreadable := t.TempDir() // a directory: there, and not a file any client reads
+	unreadable := t.TempDir()
 	type row struct {
 		name       string
-		before     []string // system bundles listed ahead of the one holding store
+		before     []string
 		store      []string
 		release    string
-		unset      string // a setting the command does not carry
+		unset      string
 		environ    []string
 		wantBundle bool
 	}
@@ -536,8 +461,6 @@ func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *tes
 		{name: "the command's ~/.wgetrc has an empty ca_directory and WGETRC is unset", store: []string{newRoot}, release: newRoot, environ: []string{"HOME=" + homeEmptyDir}, wantBundle: true},
 		{name: "the first system bundle is missing and the next holds the root", before: []string{missing}, store: []string{newRoot}, release: newRoot},
 		{name: "the first system bundle is there and cannot be read", before: []string{unreadable}, store: []string{newRoot}, release: newRoot, wantBundle: true},
-		// SSL_CERT_DIR, which Node reads as one path and httpx by hash link alone: any value gets
-		// the bundle, whose NODE_EXTRA_CA_CERTS and SSL_CERT_FILE reach both.
 		{name: "the command's SSL_CERT_DIR names an empty directory", store: []string{newRoot}, release: newRoot, environ: []string{"SSL_CERT_DIR=" + t.TempDir()}, wantBundle: true},
 		{name: "the command's SSL_CERT_DIR names a directory without the root", store: []string{newRoot}, release: newRoot, environ: []string{"SSL_CERT_DIR=" + dirWithout}, wantBundle: true},
 		{name: "the command's SSL_CERT_DIR names a directory that holds the root as root.pem, with no hash link", store: []string{newRoot}, release: newRoot, environ: []string{"SSL_CERT_DIR=" + dirWith}, wantBundle: true},
@@ -566,7 +489,7 @@ func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *tes
 			if err != nil {
 				t.Fatalf("prepareAirlock: %v", err)
 			}
-			vars, err := airlockVars(environ, release, files)
+			vars, err := airlockVars(environ, releasedOf(t, environ, nil, release), release, files)
 			if err != nil {
 				t.Fatalf("airlockVars: %v", err)
 			}

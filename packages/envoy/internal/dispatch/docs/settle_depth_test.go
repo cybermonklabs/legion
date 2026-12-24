@@ -9,37 +9,33 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// A crafted client can write a tree outside the schema through the room's CRDT without passing
-// through pmdoc.Update: one deeper than the depth bound, or a mark nested past what ygo's text
-// writers take, which a server whose bound did not count the map ygo stores a mark as could also
-// have stored. Settlement skips that tree as it does every tree outside the schema: it writes no
-// version, does not fail the live room, and never hands ygo the value to write again. Its
-// pending-settlement row and unsettled state stay, because a later repair or restart must still
-// settle the document rather than forget it.
 func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
-		write func(t *testing.T, doc *crdt.Doc, transact func(func(*crdt.Transaction))) error
+		write func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) error
 	}{
-		{"a tree over the depth bound", func(t *testing.T, doc *crdt.Doc, transact func(func(*crdt.Transaction))) error {
+		{"a tree over the depth bound", func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) error {
 			fragment := doc.GetXmlFragment(fragmentName)
 			transact(func(txn *crdt.Transaction) {
-				docstest.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "a")
+				crafted.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "a")
 			})
 			return nil
 		}},
-		{"a mark nested past the bound", func(t *testing.T, doc *crdt.Doc, _ func(func(*crdt.Transaction))) error {
+		{"a mark nested past the bound", func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) error {
 			peer := crdt.New()
 			if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 				return err
 			}
-			return crdt.ApplyUpdateV1(doc, docstest.NestedLinkUpdate(t, peer, crafted.NestedValue(100)), "peer")
+			update, err := crafted.NestedLinkUpdate(peer, crafted.NestedValue(100))
+			if err != nil {
+				return err
+			}
+			return crdt.ApplyUpdateV1(doc, update, "peer")
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -47,11 +43,9 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 
-			// An update applied straight to the room, as a peer's is, goes through no transact of
-			// Apply's, which then reports no changes of its own.
 			var writeErr error
 			if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-				writeErr = test.write(t, doc, transact)
+				writeErr = test.write(doc, transact)
 			}); (err != nil && !errors.Is(err, websocket.ErrNoChanges)) || writeErr != nil {
 				t.Fatalf("write crafted CRDT tree: %v %v", err, writeErr)
 			}
@@ -92,11 +86,6 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 	}
 }
 
-// The sweep of unrecorded marks reads the live document and then walks it again inside its
-// transaction on the room, and a peer's update can land between the two. A walk that then meets a
-// tree past the depth bound refuses it as the document outside the schema (ErrDocSchema), as every
-// read of that tree does, rather than as an internal error. Every other write that marks or unmarks
-// runs on its transaction's fork of the room (applyLive), which no peer's update reaches.
 func TestMarkWalksTellATreeDeepenedSinceTheirReadAsOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,7 +119,7 @@ func TestMarkWalksTellATreeDeepenedSinceTheirReadAsOutsideTheSchema(t *testing.T
 			service.inServiceTransaction = func(txn *crdt.Transaction) {
 				if !deepened {
 					deepened = true
-					docstest.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "deep")
+					crafted.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "deep")
 				}
 			}
 			if err := test.write(service, artifactID); !errors.Is(err, ErrDocSchema) {

@@ -15,19 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An append of more tuples and nodes than one statement binds (appendRows) is several statements
-// (appendSegments), and its rows land in the order one statement gives them: the caller's
-// relations, its attributes, and the base attributes node by node, visibility before state, at
-// the place the caller's baseAt names; every node moves onto the cause. Both writers are cut
-// mid-relations and mid-nodes, the held one with the base attributes after the caller's own
-// attributes and the one in hand with them before.
+//nolint:paralleltest // it writes appendCut, which every append of this package reads.
 func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	const cause = int64(9800001)
-	count := appendRows + 300
+	const cut = 64
+	cutAppendsAt(t, cut)
+	count := cut + 30
 
 	write := func(document string, event int64) ([]Node, []Tuple, []Tuple) {
 		nodes := make([]Node, count)
@@ -105,8 +102,9 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 				}
 			}
 			if appends < 2 {
-				t.Fatalf("the append of %d nodes and %d tuples is %d statement(s), want it cut at %d rows", count, count+2, appends, appendRows)
+				t.Fatalf("the append of %d nodes and %d tuples is %d statement(s), want it cut at %d rows", count, count+2, appends, appendCut)
 			}
+			t.Logf("the append of %d nodes and %d tuples is %d statements, cut at %d rows", count, count+2, appends, appendCut)
 			runInOneTransaction(t, database, writer.name, func(ctx context.Context, tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, queue)
 			})
@@ -142,4 +140,11 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+func cutAppendsAt(t *testing.T, rows int) {
+	t.Helper()
+	found := appendCut
+	appendCut = rows
+	t.Cleanup(func() { appendCut = found })
 }

@@ -6,48 +6,187 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
-// Dispatch's outbox reads all of them by, from the stream sequence it last read
-// (internal/dispatch/outbox, readKeptExpiries). It lies under KeptTopicPrefix, so the stream
-// carries it as one of the listener's own lanes: no consumer filter takes it, no session may
-// register an interest reaching it, the publish route refuses a topic under it, and only a NATS
-// user whose grant publishes every notification topic - a listener's - can write it
-// (natsgrant.listenerGrant).
+const KeptRoleWindowMax = 3 * time.Hour
+
+const KeptKeepForHeader = "Envoy-Keep-For"
+
+const KeptKeepKeyHeader = "Envoy-Keep-Key"
+
+type Keep struct {
+	For      time.Duration
+	Key      string
+	Since    time.Time
+	Receipts bool
+	Receipt  KeptReceipt
+}
+
+const (
+	KeptSinceHeader       = "Envoy-Keep-Since"
+	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+)
+
+type KeptReceipt struct {
+	ID, Key, Role string
+}
+
+func KeepFor(keepFor time.Duration, key string) Keep {
+	if keepFor <= 0 {
+		return Keep{}
+	}
+	return Keep{For: keepFor, Key: key}
+}
+
+func KeepOf(header nats.Header) Keep {
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
+		keep.Since = time.UnixMilli(millis)
+	}
+	if receipt := (KeptReceipt{ID: header.Get(KeptReceiptIDHeader), Key: header.Get(KeptReceiptKeyHeader),
+		Role: header.Get(KeptReceiptRoleHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
+		keep.Receipt = receipt
+	}
+	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
+		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
+	}
+	return keep
+}
+
+func (k Keep) header() nats.Header {
+	var header nats.Header
+	if k.For > 0 {
+		header = nats.Header{
+			KeptKeepForHeader: {k.For.String()},
+			KeptKeepKeyHeader: {k.Key},
+		}
+	}
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+		if header == nil {
+			header = make(nats.Header, 5)
+		}
+		if !k.Since.IsZero() {
+			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
+		}
+		if k.Receipts {
+			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.Receipt.ID != "" {
+			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
+			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
+			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+		}
+	}
+	return header
+}
+
+func ParseKeepFor(raw string) (time.Duration, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(raw)
+	if err != nil || duration < time.Minute || duration > KeptRoleWindowMax || duration%time.Minute != 0 {
+		return 0, false
+	}
+	return duration, true
+}
+
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
-// KeptExpiredSubject is the subject of role's expiry notices: one for each copy Dispatch's outbox
-// kept on role's kept lane (KeptRoleSubject) whose hour ended with no session taking it, which
-// the listener's walk stores as it drops that copy (cmd/listener/role_keep.go). The role name is
-// written into the subject as KeptRoleSubject writes it.
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
 
-// KeptExpiryMsgID is the Nats-Msg-Id of the expiry notice of the copy stored at seq on role's
-// kept lane: envoy.kept-expired.<role>.<seq>, which no other copy has. Every listener whose walk
-// drops that copy, and every walk that takes over the claim of one that did, stores the notice
-// under it, so the stream holds one notice for each copy, as a dead letter is held once.
+const PublishDedupePrefix = "publish."
+
+type KeptCopyKind uint8
+
+const (
+	KeptCopySession KeptCopyKind = iota
+	KeptCopyUnanswered
+	KeptCopyOutbox
+	KeptCopyDispatchDelivery
+	KeptCopyDispatchKept
+)
+
+func (k KeptCopyKind) IsDispatch() bool {
+	return k == KeptCopyOutbox || k == KeptCopyDispatchDelivery || k == KeptCopyDispatchKept
+}
+
+func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
+	if item.Source == "dispatch" && item.Role == "" {
+		if kind := dispatchCopyKind(item.DedupeKey, item.SourceEventID); kind.IsDispatch() {
+			return kind
+		}
+	}
+	if item.SourceSession != "" {
+		return KeptCopySession
+	}
+	return KeptCopyUnanswered
+}
+
+func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
+	kind := ClassifyKeptCopy(item)
+	if !kind.IsDispatch() && keepFor > 0 && item.Source == "dispatch" {
+		return KeptCopyDispatchKept
+	}
+	return kind
+}
+
+func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
+	_, delivers := ParseDispatchPostEventID(sourceEventID)
+	switch routeKey := strings.HasPrefix(dedupeKey, PublishDedupePrefix); {
+	case routeKey && delivers:
+		return KeptCopyDispatchDelivery
+	case !routeKey && !delivers:
+		return KeptCopyOutbox
+	}
+	return KeptCopyUnanswered
+}
+
+const dispatchPostEventIDPrefix = "dispatch-post:"
+
+func DispatchPostEventID(post listenerwire.DispatchPost) string {
+	return dispatchPostEventIDPrefix + post.Kind + ":" + post.ID
+}
+
+func ParseDispatchPostEventID(sourceEventID string) (listenerwire.DispatchPost, bool) {
+	rest, ok := strings.CutPrefix(sourceEventID, dispatchPostEventIDPrefix)
+	if !ok {
+		return listenerwire.DispatchPost{}, false
+	}
+	kind, id, ok := strings.Cut(rest, ":")
+	post := listenerwire.DispatchPost{Kind: kind, ID: id}
+	if !ok || !ValidDispatchPost(post) {
+		return listenerwire.DispatchPost{}, false
+	}
+	return post, true
+}
+
+func ValidDispatchPost(post listenerwire.DispatchPost) bool {
+	if post.Kind != listenerwire.DispatchPostComment && post.Kind != listenerwire.DispatchPostMessage {
+		return false
+	}
+	parsed, err := uuid.Parse(post.ID)
+	return err == nil && parsed.String() == post.ID
+}
+
 func KeptExpiryMsgID(role string, seq uint64) string {
 	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
 }
 
-// keptAttemptSeparator joins a kept copy's message id to its attempt (KeptAttemptMsgID).
 const keptAttemptSeparator = ":attempt:"
 
-// KeptAttemptMsgID is the Nats-Msg-Id Dispatch's outbox keeps the attempt'th copy of a role-routed
-// event under, whose dedupe key is dedupeKey, on role's kept lane. The first keep is KeptMsgID,
-// the id the listener keeps the same message under, so the two writers of the lane still store one
-// copy of it. A later keep - the outbox keeping the event again after its copy's hour ended with
-// no session taking it (internal/dispatch/outbox, keepExpiredCopiesAgain) - adds the attempt,
-// since the stream's duplicate window spans the whole retained lifetime of a message
-// (streamDuplicateWindow) and would otherwise take the new copy for the one it already holds and
-// store nothing. The copy's envelope keeps its own dedupe key, so a holder that already took an
-// earlier copy drops the later one. The listener reads the attempt back from the stored copy's id
-// (KeptCopyAttempt).
 func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 	id := KeptMsgID(dedupeKey, role)
 	if attempt <= 1 {
@@ -56,10 +195,6 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
-// KeptCopyAttempt is the attempt a copy stored on role's kept lane under msgID was kept for, whose
-// envelope's dedupe key is dedupeKey: the one KeptAttemptMsgID wrote into the id, and 1 for every
-// other id - the first keep, the listener's own keep, a takeover's copy under a key of its own, and
-// a copy an earlier outbox kept before it named attempts.
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
 	if !ok {
@@ -76,37 +211,33 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	return attempt
 }
 
-// KeptCopyExpiry is the body of an expiry notice (KeptExpiredSubject): a copy Dispatch's outbox
-// kept on Role's kept lane ended its hour with no session taking it, and a listener's walk dropped
-// it. It names the copy's envelope by its EventID and SourceEventID - the outbox's own event id,
-// which Dispatch reopens the event's delivery to the role by - the Attempt it was kept for
-// (KeptCopyAttempt), its DedupeKey, the stream Sequence it was stored at on the kept lane, which is
-// where Dispatch reads the copy back to keep it again, and the Unix-millisecond times the stream
-// stored it (KeptAt) and the walk dropped it (DroppedAt).
-//
-// It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
-// reads it: a body each spelled out for itself would decode a drifted tag as zero.
 type KeptCopyExpiry struct {
-	EventID       string `json:"event_id"`
-	SourceEventID string `json:"source_event_id"`
-	Role          string `json:"role"`
-	Attempt       int    `json:"attempt"`
-	DedupeKey     string `json:"dedupe_key"`
-	Sequence      uint64 `json:"sequence"`
-	KeptAt        int64  `json:"kept_at"`
-	DroppedAt     int64  `json:"dropped_at"`
+	EventID            string `json:"event_id"`
+	SourceEventID      string `json:"source_event_id"`
+	Role               string `json:"role"`
+	Attempt            int    `json:"attempt"`
+	DedupeKey          string `json:"dedupe_key"`
+	Sequence           uint64 `json:"sequence"`
+	KeptAt             int64  `json:"kept_at"`
+	DroppedAt          int64  `json:"dropped_at"`
+	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	KeepFor            string `json:"keep_for,omitempty"`
 }
 
-// PublishKeptCopyExpiry stores notice on its role's expiry subject (KeptExpiredSubject) under the
-// copy's own message id (KeptExpiryMsgID), within ctx's bound as every stored publish is. A
-// notice the stream already holds under that id is no error. Its refusals are those of every raw
-// stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
-// failure that wraps ErrUnacknowledged when the stream may hold the notice.
+func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
+	kind := dispatchCopyKind(n.DedupeKey, n.SourceEventID)
+	if n.KeepFor != "" && kind != KeptCopyDispatchDelivery {
+		return KeptCopyDispatchKept
+	}
+	return kind
+}
+
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }

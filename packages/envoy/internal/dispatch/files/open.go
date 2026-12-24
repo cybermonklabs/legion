@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"unicode/utf8"
 )
 
 // GCSScheme marks a setting that names a Google Cloud Storage bucket: gs://<bucket>.
@@ -33,12 +34,12 @@ func Open(ctx context.Context, setting string) (Store, error) {
 	return store, nil
 }
 
-// validGCSBucket refuses a name Cloud Storage would never give a bucket, so a typo, or a path
+// CheckGCSBucket refuses a name Cloud Storage would never give a bucket, so a typo, or a path
 // after the bucket (gs://bucket/prefix, which the store does not take), fails the boot rather
 // than the first upload: 3 to 63 characters of lowercase letters, digits, '-', '_' and '.', or up
 // to 222 when it holds dots, each dot-separated part 1 to 63 long; starting and ending with a
 // letter or digit; not an IPv4 address; not starting with "goog" or holding "google".
-func validGCSBucket(bucket string) error {
+func CheckGCSBucket(bucket string) error {
 	refuse := func(why string) error {
 		return fmt.Errorf("file store %q: %q is not a Cloud Storage bucket name: %s", GCSScheme+bucket, bucket, why)
 	}
@@ -49,7 +50,7 @@ func validGCSBucket(bucket string) error {
 	if strings.Contains(bucket, ".") {
 		limit = 222
 	}
-	if len(bucket) < 3 || len(bucket) > limit {
+	if n := utf8.RuneCountInString(bucket); n < 3 || n > limit {
 		return refuse(fmt.Sprintf("it must be 3 to %d characters long", limit))
 	}
 	for _, r := range bucket {

@@ -11,17 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drainAnswer is what one drain of a comment off the test's goroutine answered: whether it indexed
-// the comment, and the error it failed with.
 type drainAnswer struct {
 	indexed bool
 	err     error
 }
 
-// commentRows is the rows query reads of comment, each row a single text column, for a fixture
-// the test compares whole.
 func commentRows(t *testing.T, database *store.Store, what, query, comment string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), query, comment)
@@ -35,56 +32,27 @@ func commentRows(t *testing.T, database *store.Store, what, query, comment strin
 	return read
 }
 
-// A comment a pass owes an index - the block index the trigger owes the reconciliation, or an
-// index with this build's block grammar, owed a re-index by the grammar pass - is indexed under
-// the comment's owner lock, the lock an edit of the comment holds from before its first read
-// until it commits. An edit that has read the comment's block index and its references and
-// planned both therefore keeps the drain out, and the drain, let in by the commit, reads the
-// comment as the edit left it: the re-index indexes the body the edit wrote, and the
-// reconciliation finds the edit's own index and leaves the comment alone. Taking only the comment
-// row, which an edit no longer takes, a drain would read the stored body beneath that plan and
-// index it: the edit's revision would be written over the one just indexed, the block the edited
-// body dropped would stay current and keep its mention, the comment's text at that revision would
-// be whichever of the two wrote last, and the comment would cite what neither body cites.
-//
-// Both drainers run the one edit below, so each of its assertions holds for both, and each case is
-// named for the drainer a failure came from.
 func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 	t.Parallel()
 	for _, drainer := range []struct {
-		name string
-		// storedBody is the body the comment holds when the drain lists it, and editedBody the
-		// body its author edits it to under the owner lock.
+		name                   string
 		storedBody, editedBody string
-		// fixture writes the rows this drainer's case needs beyond the project, the issue, the
-		// cited CORE-2 and the comment, in the fixtures transaction, and answers the time its
-		// queue listed the comment at, the zero time where the case queues no row.
-		fixture func(t *testing.T, tx pgx.Tx, comment string, commentAt time.Time) time.Time
-		// drain runs the drainer on a connection of its own, as its pass runs it.
-		drain func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer
-		// wantIndexed is whether the drain, let in by the edit's commit, indexes the comment
-		// itself or finds the edit's index and leaves it alone.
-		wantIndexed bool
-		// wantMentions and wantRefs are the block mentions and the references the edited body
-		// leaves the comment with.
+		fixture                func(t *testing.T, tx pgx.Tx, comment string, commentAt time.Time) time.Time
+		drain                  func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer
+		wantIndexed            bool
 		wantMentions, wantRefs []string
 	}{
 		{
-			name: "the owed item blocks reconciliation",
-			// The comment an older build wrote, owed its blocks by the trigger, and the body its
-			// author edits it to: the second paragraph, with the only mention, is gone.
+			name:       "the owed item blocks reconciliation",
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-2.",
 			editedBody: "First paragraph.",
 			drain: func(ctx context.Context, database *store.Store, comment string, _ time.Time) drainAnswer {
-				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, itemBlockServer)
+				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 		},
 		{
-			name: "the grammar re-index",
-			// The comment a build older than the block grammar wrote and indexed, and the body
-			// its author edits it to: the second paragraph, with the mention of CORE-3, is gone,
-			// and the first now cites CORE-2.
+			name:       "the grammar re-index",
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-3.",
 			editedBody: "First paragraph cites dispatch://CORE-2.",
 			fixture: func(t *testing.T, tx pgx.Tx, comment string, commentAt time.Time) time.Time {
@@ -113,7 +81,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			drain: func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer {
 				indexed, err := ReindexOwed(ctx, database.Pool, Owed{
 					Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
-				}, itemBlockServer)
+				}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 			wantIndexed:  true,
@@ -156,10 +124,6 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("commit the fixtures: %v", err)
 			}
 
-			// The edit's read phase, as PATCH /api/v1/comments/{id} runs it: the comment's owner
-			// lock (api.lockedComment), then the reads and the plan of its next revision and of
-			// the references the body it writes cites, holding no transaction id and writing
-			// nothing.
 			editor, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the edit: %v", err)
@@ -172,8 +136,8 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the comment's block index: %v", err)
 			}
-			located := text.ExtractAt(drainer.editedBody, itemBlockServer)
-			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, itemBlockServer, editedAt, located, nil)
+			located := text.ExtractAt(drainer.editedBody, testOrigins)
+			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
 			if err != nil {
 				t.Fatalf("plan the edited comment's blocks: %v", err)
 			}
@@ -182,7 +146,6 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("plan the edited comment's references: %v", err)
 			}
 
-			// The drainer draining the comment, on a connection of its own.
 			drained := make(chan drainAnswer, 1)
 			go func() {
 				drained <- drainer.drain(ctx, database, comment, enqueuedAt)
@@ -207,8 +170,6 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 					revision, owedAt)
 			}
 
-			// The edit's write phase: its update, the index of the body it writes and that body's
-			// references, back to back, and the commit that lets the drain in.
 			if err := store.RunWrite(ctx, editor, func(b *store.WriteBatch) error {
 				b.Queue("edit the comment", `update comments set body = $2, edited_at = $3 where id = $1::uuid`, comment, drainer.editedBody, editedAt)
 				indexing.Queue(b)
@@ -221,21 +182,15 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("commit the edit: %v", err)
 			}
 
-			select {
-			case answer := <-drained:
-				if answer.err != nil {
-					t.Fatalf("the drain failed: %v", answer.err)
-				}
-				if answer.indexed != drainer.wantIndexed {
-					t.Fatalf("the drain answered indexed %v after the edit, want %v: it reads the comment the edit indexed, never the body the edit wrote over",
-						answer.indexed, drainer.wantIndexed)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the drain never finished after the edit released the owner lock")
+			answer = testwait.Receive(t, "the drain to finish after the edit released the owner lock", drained)
+			if answer.err != nil {
+				t.Fatalf("the drain failed: %v", answer.err)
+			}
+			if answer.indexed != drainer.wantIndexed {
+				t.Fatalf("the drain answered indexed %v after the edit, want %v: it reads the comment the edit indexed, never the body the edit wrote over",
+					answer.indexed, drainer.wantIndexed)
 			}
 
-			// What the index holds is the edited body at the edit's revision: one block, its one
-			// text row, the mentions that block holds, and the comment's own references.
 			if err := database.Pool.QueryRow(ctx, `
 				select revision, owed_at from comment_block_state where comment_id = $1::uuid
 			`, comment).Scan(&revision, &owedAt); err != nil {

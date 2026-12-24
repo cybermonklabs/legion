@@ -8,39 +8,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// heldRoleLaneBound is the longest a role route's forward waits for an unnamed mention, measured
-// from that mention's attempt's creation: two claim leases. It is written out rather than read
-// from unnamedForwardBound, so that a change which widens that bound fails the test below instead
-// of moving the test's own clock with it.
 const heldRoleLaneBound = 2 * model.DeliveryClaimLapse
 
-// A comment's role route forwards to the role's holder, and the comment names two roles whose
-// listener lookups went unanswered, so no one key stands for its mentions and the forward waits for
-// them (mentionHolds.waitsForAnUnnamedMention). Their sender is alive and its lanes are held: it
-// writes each attempt's claim again and again, so neither attempt is abandoned and neither settles
-// (agedUnnamedAttempts). While the forward waits, the holder receives nothing further of the issue:
-// the owner's later event is held behind the holder's key (planChains). That starvation ends at
-// heldRoleLaneBound after the attempts' creation and no later: just past it the holder receives the
-// later event, and once the mentions' sends settle the comment's copy reaches it, once.
-//
-// An earlier event of the issue, already published to the holder, stands before the comment, so
-// the comment's copy has an earlier event to keep after; it owes nothing more, and holds nothing.
 func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *testing.T) {
 	t.Parallel()
-	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	const routed = "routed-role-of-the-issue"
 	const first = "first-unanswered-role"
 	const second = "second-unanswered-role"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	route := "role:" + routed
 	roleTopic := contracts.RoleTopicPrefix + routed
 
 	rig := newRoleRig(t)
+	rig.database, _ = frozenDatabaseClock(t, rig.database)
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
@@ -71,10 +56,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 	seedDelivery(t, rig.database, commentID, "role:"+second, "", "resumed")
 	_, later := comment("and one more thing")
 
-	// Within the bound: the attempts are half the bound old, their claims this moment's. The scan
-	// below must read them inside 60 s, model.DeliveryClaimLapse, before their claims lapse and
-	// before the attempts reach the bound; it follows at once, millisecond work against 60 s of
-	// slack (TestMain names this bound).
 	agedUnnamedAttempts(t, rig.database, commentID, heldRoleLaneBound/2)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	if got := recv.receivedNow(t, rig.client); len(got) != 1 {
@@ -85,14 +66,11 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 		t.Fatal("the comment or the later event is published within the bound, want both waiting")
 	}
 
-	// Just past the bound, the sender still alive and its claims written again just now.
 	agedUnnamedAttempts(t, rig.database, commentID, heldRoleLaneBound+time.Second)
 	dueNow(t, rig.database, held.ID)
 	dueNow(t, rig.database, later.ID)
-	passed := time.Now()
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	waitFor(t, "the later event at the holder past the bound", func() bool { return len(recv.received()) == 2 })
-	t.Logf("the later event reached %s %v after the scan past the bound", holder, time.Since(passed))
 	if got := recv.received(); got[1].SourceEventID != fmt.Sprint(later.ID) {
 		t.Fatalf("%s was sent %+v past the bound, want the earlier comment and then the later event (%d)", holder, got, later.ID)
 	}
@@ -104,8 +82,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 		t.Fatalf("the comment holds fallback rows %v past the bound, want its forward held as a row of %s", rows, roleTopic)
 	}
 
-	// The lanes reach the sends at last; both resolve to no session and fail, so nothing of the
-	// mentions is owed and the row's copy goes.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
 	`, commentID); err != nil {
@@ -116,14 +92,13 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 	`, commentID); err != nil {
 		t.Fatalf("make the role row due: %v", err)
 	}
-	publishFallbackCopies(ctx, rig.deps(), unfenced{}, holdingProcess(t, rig.database))
+	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 	got := recv.receivedNow(t, rig.client)
 	var ids []string
 	for _, item := range got {
 		ids = append(ids, item.SourceEventID)
 	}
 	t.Logf("%s received events %v (want %d, %d, %d)", holder, ids, earlier.ID, later.ID, held.ID)
-	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 	if !slices.Equal(ids, []string{fmt.Sprint(earlier.ID), fmt.Sprint(later.ID), fmt.Sprint(held.ID)}) {
 		t.Fatalf("%s received events %v, want the earlier comment, the later event and the comment, each once", holder, ids)
 	}

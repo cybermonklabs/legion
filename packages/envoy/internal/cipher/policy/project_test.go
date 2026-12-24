@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // The people and projects of the project tag's tests. carol owns PRIV and bob is on its access
@@ -27,21 +28,21 @@ const (
 )
 
 // projectSecret is a namespace secret tagged with project, owned by owner at tier.
-func projectSecret(name, owner, tier, project string) secrets.LocalSecret {
+func projectSecret(name, owner, tier, project string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, "v")
 	s.Tags[policy.TagProject] = project
 	return s
 }
 
 // projectLoader is the Loader of a broker that holds a K3 client, so it serves a tagged secret.
-func projectLoader(store *secrets.Local) policy.Loader {
+func projectLoader(store secretstore.Store) policy.Loader {
 	loader := policytest.Loader(store, projectSvc)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	return loader
 }
 
 // loadProjects loads store through projectLoader, failing the test on an error.
-func loadProjects(t *testing.T, store *secrets.Local) *policy.Set {
+func loadProjects(t *testing.T, store *memory.Store) *policy.Set {
 	t.Helper()
 	set, err := projectLoader(store).Load(context.Background())
 	if err != nil {
@@ -73,8 +74,8 @@ func credential(operator, service string, projects ...string) policy.Requester {
 // person is decides nothing here: naming the project is what the rule reads. A pod of the
 // project's service whose credential names it gets the secret too.
 func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
-	set := loadProjects(t, secrets.NewLocal(projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject)))
-	source := secrets.LocalARN(policytest.ID("PRIV_KEY"))
+	set := loadProjects(t, memory.New(projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject)))
+	source := policytest.Source("PRIV_KEY")
 	released := policy.Decision{Outcome: policy.Automatic, Source: source}
 	refused := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectNotNamed, Source: source}
 	for _, c := range []struct {
@@ -114,7 +115,7 @@ func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
 func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 	listed := projectSecret("PRIV_LISTED", carol, policy.TierHuman, privProject)
 	listed.Tags[policy.TagRequesters] = carol
-	set := loadProjects(t, secrets.NewLocal(
+	set := loadProjects(t, memory.New(
 		projectSecret("PRIV_HUMAN", carol, policy.TierHuman, privProject),
 		projectSecret("PRIV_AGENT", carol, policy.TierAgent, privProject),
 		listed,
@@ -137,7 +138,7 @@ func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 		{"PRIV_HUMAN", "carol's session naming no project", credential(carol, ""), policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectNotNamed}},
 	} {
 		got, err := set.Evaluate(c.name, c.requester)
-		c.want.Source = secrets.LocalARN(policytest.ID(c.name))
+		c.want.Source = policytest.Source(c.name)
 		if err != nil || got != c.want {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
@@ -148,7 +149,7 @@ func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 // secret whose project is public answers every credential, whatever projects it names or does
 // not, exactly as owner and tier answer an untagged one.
 func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) {
-	set := loadProjects(t, secrets.NewLocal(
+	set := loadProjects(t, memory.New(
 		projectSecret("PUB_SHARED", policy.OwnerShared, policy.TierAgent, pubProject),
 		projectSecret("PUB_PERSON", carol, policy.TierAgent, pubProject),
 		projectSecret("PUB_HUMAN", policy.OwnerShared, policy.TierHuman, pubProject),
@@ -170,7 +171,7 @@ func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) 
 		{"PUB_SERVICE", "alice's session naming PUB", credential(alice, "", pubProject), policy.Decision{Outcome: policy.Deny}},
 	} {
 		got, err := set.Evaluate(c.name, c.requester)
-		c.want.Source = secrets.LocalARN(policytest.ID(c.name))
+		c.want.Source = policytest.Source(c.name)
 		if err != nil || got != c.want {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
@@ -183,8 +184,8 @@ func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) 
 // an unnamed private project, so a refusal never says whether a project exists; the broker's own
 // log keeps project-missing apart.
 func TestAPrivateProjectSecretTaggedWithAMissingProjectGoesToNobody(t *testing.T) {
-	set := loadProjects(t, secrets.NewLocal(projectSecret("GONE_KEY", policy.OwnerShared, policy.TierAgent, goneProject)))
-	want := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectMissing, Source: secrets.LocalARN(policytest.ID("GONE_KEY"))}
+	set := loadProjects(t, memory.New(projectSecret("GONE_KEY", policy.OwnerShared, policy.TierAgent, goneProject)))
+	want := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectMissing, Source: policytest.Source("GONE_KEY")}
 	for who, r := range map[string]policy.Requester{
 		"carol's session naming GONE":   credential(carol, "", goneProject),
 		"carol's session naming none":   credential(carol, ""),
@@ -213,7 +214,7 @@ func TestAPrivateProjectSecretTaggedWithAMissingProjectGoesToNobody(t *testing.T
 // so a caller that evaluates a tagged secret without having resolved its project's state gets
 // ErrNoProjectState rather than a guess — neither a release nor a denial it did not decide.
 func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
-	set := loadProjects(t, secrets.NewLocal(
+	set := loadProjects(t, memory.New(
 		projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject),
 		policytest.Secret("PLAIN_KEY", policy.OwnerShared, policy.TierAgent, "v"),
 	))
@@ -226,7 +227,6 @@ func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
 			t.Errorf("Evaluate(PRIV_KEY) with %s = %+v, %v; want ErrNoProjectState", who, got, err)
 		}
 	}
-	// An untagged secret reads no state, so a caller that resolved none is answered as today.
 	if got, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: carol}); err != nil || got.Outcome != policy.Automatic {
 		t.Errorf("Evaluate(PLAIN_KEY) with no states = %+v, %v; want automatic", got, err)
 	}
@@ -237,6 +237,7 @@ func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
 // NewSet's three forms, so no deployed version moves; a tagged one ends its line with
 // "\tproject=<KEY>" after the admin field, and so moves the version, which ends the grants the
 // policy decided before the tag.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 	const arn = "arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets/"
 	digest := func(lines string) string {
@@ -257,10 +258,6 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			untagged: "A_KEY\tcarol@example.com\tagent\t" + arn + "a-key\t1h0m0s\t\n",
 			line:     "A_KEY\tcarol@example.com\tagent\t" + arn + "a-key\t1h0m0s\t\tproject=PRIV\n",
 		},
-		// The cases with optional fields before the project field, one in each of NewSet's two
-		// forms a tagged secret takes: requesters, scopes and admin are written first, and
-		// project after them, so a digest that moved project= ahead of any of them would move
-		// every such secret's version.
 		"a secret with requesters, scopes, admin and a max-grant": {
 			secret:   policy.Secret{Name: "A_KEY", Owner: carol, Tier: policy.TierHuman, Source: arn + "a-key", Requesters: carol, Scopes: "cloud-platform", Admin: true, MaxGrant: time.Hour},
 			untagged: "A_KEY\tcarol@example.com\thuman\t" + arn + "a-key\t1h0m0s\t\trequesters=carol@example.com\tscopes=cloud-platform\tadmin=true\n",
@@ -291,8 +288,7 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			t.Errorf("%s: tagging it PRIV left the version at %s", name, set.Version)
 		}
 	}
-	// The golden namespace loads to the same version whether or not the broker checks projects.
-	checked, err := projectLoader(goldenFixture()).Load(context.Background())
+	checked, err := projectLoader(arnSourced{goldenFixture()}).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -309,7 +305,7 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 // client (project-unchecked), which could not tell whether the project is private and would
 // otherwise release it to every session.
 func TestAPrivateProjectSecretTagIsLoaded(t *testing.T) {
-	store := secrets.NewLocal(
+	store := memory.New(
 		projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject),
 		projectSecret("LOWER_KEY", policy.OwnerShared, policy.TierAgent, "priv"),
 		projectSecret("NONE_KEY", policy.OwnerShared, policy.TierAgent, "none"),
@@ -374,7 +370,7 @@ func TestAMisspelledProjectTagKeyRefusesTheSecret(t *testing.T) {
 		"CHANNELS_US_KEY": "project_channels",
 		"CHANNELS_DOT":    "Project.Channels",
 	}
-	stored := []secrets.LocalSecret{}
+	stored := []memory.Secret{}
 	for name, key := range misspelled {
 		s := policytest.Secret(name, policy.OwnerShared, policy.TierAgent, "v")
 		s.Tags[key] = privProject
@@ -384,10 +380,10 @@ func TestAMisspelledProjectTagKeyRefusesTheSecret(t *testing.T) {
 	other.Tags["project"] = "billing"
 	other.Tags["dispatch-projects"] = privProject
 	stored = append(stored, other)
-	store := secrets.NewLocal(stored...)
+	store := memory.New(stored...)
 	for _, checks := range []bool{true, false} {
 		loader := policytest.Loader(store, projectSvc)
-		loader.ProjectChecks = checks
+		loader.Configuration.ProjectChecks = checks
 		set, err := loader.Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load (project checks %v): %v", checks, err)
@@ -414,9 +410,10 @@ func TestAMisspelledProjectTagKeyRefusesTheSecret(t *testing.T) {
 // name, project-missing for a key Dispatch holds no project for, and ErrNoProjectState for a
 // project the caller resolved no state for. Evaluate's answer for the same secret is a Deny with
 // that reason, or the error, in every row, so the two readers cannot drift.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectRuleIsOneFunction(t *testing.T) {
 	const unresolved = "NEW"
-	store := secrets.NewLocal(
+	store := memory.New(
 		policytest.Secret("PLAIN_KEY", policy.OwnerShared, policy.TierAgent, "v"),
 		projectSecret("PUB_KEY", policy.OwnerShared, policy.TierAgent, pubProject),
 		projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject),

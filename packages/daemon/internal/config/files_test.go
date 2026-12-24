@@ -10,12 +10,10 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A set pointer is authoritative: its file's trimmed contents, or a refusal naming the pointer,
-// and the path of a file that was read (a file that could not be read is named by the pointer and
-// the system's reason alone) — never a fallback.
 func TestReadSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "ENVOY_TOKEN")
@@ -47,21 +45,12 @@ func TestReadSecretPointer(t *testing.T) {
 	}
 }
 
-// The operator bearer buys a controller capability and opens every operator route, so the file
-// holding it is held to what the open file is: a regular file only its owner can read, with a
-// token in it. A group- or other-readable copy is refused naming the path and the mode, and a FIFO
-// is refused rather than waited on: each refusal is waited for with no span of its own
-// (testwait.Receive), so a read that waits on the FIFO fails by name before the test binary's
-// deadline.
 func TestReadPrivateSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, contents string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(contents), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -105,21 +94,12 @@ func TestReadPrivateSecretPointer(t *testing.T) {
 	}
 }
 
-// ReadGroupSecretPointer holds a file to ReadPrivateSecretPointer's rule unless root owns it and the
-// reader is not root: a kubelet-mounted Secret, root's, read through the pod's fsGroup, may also be
-// read by its group, and one its group can write or others can touch at all is refused naming the
-// path, the mode and both remedies. A file the reader owns, or another non-root uid owns, keeps
-// 0600. A FIFO is refused either way rather than waited on, its refusal waited for as
-// TestReadPrivateSecretPointer waits.
 func TestReadGroupSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(" seed\n"), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(" seed\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -156,7 +136,6 @@ func TestReadGroupSecretPointer(t *testing.T) {
 		refused(t, write("own-0604", 0o604), ownerRefusal("0604"))
 		refused(t, fifo, "nats_nkey_seed_file names %s, which is not a regular file")
 	})
-	// The test's files are its own; the seams make them read as another uid's.
 	asReader := func(t *testing.T, uid int) {
 		self := readerUID
 		readerUID = func() int { return uid }
@@ -191,9 +170,7 @@ func TestReadGroupSecretPointer(t *testing.T) {
 	})
 }
 
-// The copy every pane's prompt `$(cat)`s: a heading naming the legion as the operator wrote it,
-// a blank line, and the operator's file verbatim (deployment-instructions.ts:37-46).
-func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
+func TestMaterializeInstructionsWritesTheHeadedCopy(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "instructions.md")
 	content := "Run `make check` before every push.\n\n- never force-push\n"
 	if err := os.WriteFile(source, []byte(content), 0o644); err != nil {
@@ -201,9 +178,9 @@ func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 
-	written, err := MaterializeDeploymentInstructions(source, stateDir, "sjawhar/legion")
+	written, err := ControllerConfig{InstructionsPath: source, Project: "sjawhar/legion"}.MaterializeInstructions(stateDir)
 	if err != nil {
-		t.Fatalf("MaterializeDeploymentInstructions: %v", err)
+		t.Fatalf("MaterializeInstructions: %v", err)
 	}
 	if want := filepath.Join(stateDir, "deployment-instructions.md"); written != want {
 		t.Errorf("path = %q, want %q", written, want)
@@ -217,9 +194,7 @@ func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
 	}
 }
 
-// A configured key with nothing to append is a misconfiguration, never an empty fragment
-// (deployment-instructions.ts:6-27): the refusal names the operator's path, and nothing is written.
-func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
+func TestMaterializeInstructionsRefusesAnUnusableFile(t *testing.T) {
 	dir := t.TempDir()
 	blank := filepath.Join(dir, "blank.md")
 	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
@@ -228,17 +203,25 @@ func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
 	absent := filepath.Join(dir, "absent.md")
 
 	for _, tc := range []struct {
-		name, path, want string
+		name, path string
+		unshaped   bool
+		want       string
 	}{
 		{name: "blank", path: blank, want: "instructions file " + blank + " is empty"},
 		{name: "absent", path: absent, want: "instructions file " + absent + " could not be read: "},
 		{name: "a directory", path: dir, want: "instructions file " + dir + " could not be read: "},
+		{name: "blank, written in no path's shape", path: blank, unshaped: true, want: "instructions names a file that is empty"},
+		{name: "absent, written in no path's shape", path: absent, unshaped: true, want: "instructions names a file that could not be read: it does not exist"},
+		{name: "a directory, written in no path's shape", path: dir, unshaped: true, want: "instructions names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := filepath.Join(t.TempDir(), "state")
-			_, err := MaterializeDeploymentInstructions(tc.path, stateDir, "demo")
+			_, err := ControllerConfig{InstructionsPath: tc.path, Project: "demo", instructionsUnshaped: tc.unshaped}.MaterializeInstructions(stateDir)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
+			}
+			if tc.unshaped && strings.Contains(err.Error(), dir) {
+				t.Fatalf("err = %v names the path, want the key alone", err)
 			}
 			if _, statErr := os.Stat(filepath.Join(stateDir, "deployment-instructions.md")); !os.IsNotExist(statErr) {
 				t.Errorf("a refused file still wrote the copy (stat: %v)", statErr)
@@ -247,96 +230,90 @@ func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
 	}
 }
 
-// The `memory` block's instructions are read as the deployment's are: the operator's file
-// verbatim, and a refusal naming the operator's path for a file that is missing, unreadable, or
-// blank, in the block's own words, since a configured key with nothing to append is a
-// misconfiguration, not an empty fragment.
 func TestReadMemoryInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
-	dir := t.TempDir()
-	good := filepath.Join(dir, "memory.md")
-	content := "Read the tree's memory before you plan.\n\n- write what you learned\n"
-	if err := os.WriteFile(good, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ReadMemoryInstructions(good)
+	dir := instructionsDir(t)
+	got, err := ReadMemoryInstructions(filepath.Join(dir, "memory.md"))
 	if err != nil {
 		t.Fatalf("ReadMemoryInstructions: %v", err)
 	}
-	if string(got) != content {
-		t.Errorf("contents = %q, want %q", got, content)
+	if string(got) != instructionsContent {
+		t.Errorf("contents = %q, want %q", got, instructionsContent)
 	}
-
-	blank := filepath.Join(dir, "blank.md")
-	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	absent := filepath.Join(dir, "absent.md")
 	for _, tc := range []struct {
 		name, path, want string
 	}{
-		{name: "blank", path: blank, want: "memory instructions file " + blank + " is empty"},
-		{name: "absent", path: absent, want: "memory instructions file " + absent + " could not be read: "},
-		{name: "a directory", path: dir, want: "memory instructions file " + dir + " could not be read: "},
+		{name: "blank", path: "blank.md", want: "memory instructions file blank.md is empty"},
+		{name: "absent", path: "absent.md", want: "memory instructions file absent.md could not be read: "},
+		{name: "a directory", path: "sub", want: "memory instructions file sub could not be read: "},
+		{name: "blank, at a path of no path's shape", path: filepath.Join(dir, "blank.md"), want: "memory instructions names a file that is empty"},
+		{name: "absent, at a path of no path's shape", path: filepath.Join(dir, "absent.md"), want: "memory instructions names a file that could not be read: it does not exist"},
+		{name: "a directory, at a path of no path's shape", path: dir, want: "memory instructions names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReadMemoryInstructions(tc.path)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
 			}
+			if !pathShape(tc.path) && strings.Contains(err.Error(), dir) {
+				t.Fatalf("the refusal %q names the path, which has no path's shape", err)
+			}
 		})
 	}
 }
 
-// A declared variant's instructions are read as the deployment's are: the operator's file
-// verbatim, and a refusal naming the operator's path, with the experiment and the arm that name
-// it, for a file that is missing, unreadable, or blank, since a configured key with nothing to
-// append is a misconfiguration, not an empty fragment.
-func TestReadVariantInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
+const instructionsContent = "Read the tree's memory before you plan.\n\n- write what you learned\n"
+
+func instructionsDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	good := filepath.Join(dir, "memory.md")
-	content := "Read the tree's memory before you plan.\n\n- write what you learned\n"
-	if err := os.WriteFile(good, []byte(content), 0o644); err != nil {
+	if pathShape(dir) {
+		t.Fatalf("the test's directory %s has a path's shape, so no row names a path that has none", dir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.md"), []byte(instructionsContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadVariantInstructions("memory", "memory", good)
+	if err := os.WriteFile(filepath.Join(dir, "blank.md"), []byte("\n  \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	return dir
+}
+
+func TestReadVariantInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
+	dir := instructionsDir(t)
+	got, err := ReadVariantInstructions("memory", "memory", filepath.Join(dir, "memory.md"))
 	if err != nil {
 		t.Fatalf("ReadVariantInstructions: %v", err)
 	}
-	if string(got) != content {
-		t.Errorf("contents = %q, want %q", got, content)
+	if string(got) != instructionsContent {
+		t.Errorf("contents = %q, want %q", got, instructionsContent)
 	}
-
-	blank := filepath.Join(dir, "blank.md")
-	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	absent := filepath.Join(dir, "absent.md")
 	for _, tc := range []struct {
 		name, path, want string
 	}{
-		{name: "blank", path: blank, want: "instructions file " + blank + " of experiment memory variant memory is empty"},
-		{name: "absent", path: absent, want: "instructions file " + absent + " of experiment memory variant memory could not be read: "},
-		{name: "a directory", path: dir, want: "instructions file " + dir + " of experiment memory variant memory could not be read: "},
+		{name: "blank", path: "blank.md", want: "instructions file blank.md of experiment memory variant memory is empty"},
+		{name: "absent", path: "absent.md", want: "instructions file absent.md of experiment memory variant memory could not be read: "},
+		{name: "a directory", path: "sub", want: "instructions file sub of experiment memory variant memory could not be read: "},
+		{name: "blank, at a path of no path's shape", path: filepath.Join(dir, "blank.md"), want: "instructions of experiment memory variant memory names a file that is empty"},
+		{name: "absent, at a path of no path's shape", path: filepath.Join(dir, "absent.md"),
+			want: "instructions of experiment memory variant memory names a file that could not be read: it does not exist"},
+		{name: "a directory, at a path of no path's shape", path: dir, want: "instructions of experiment memory variant memory names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReadVariantInstructions("memory", "memory", tc.path)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
 			}
+			if !pathShape(tc.path) && strings.Contains(err.Error(), dir) {
+				t.Fatalf("the refusal %q names the path, which has no path's shape", err)
+			}
 		})
 	}
 }
 
-// The copy a launch's prompt `$(cat)`s last, one per arm the launch runs in, written as boot
-// writes it — the read with every other refusal first, then the write: a heading naming the
-// experiment, the arm and the legion as the operator wrote it, a blank line, and the operator's
-// file verbatim, under a directory of the experiment's own beside the deployment's own copy. Two
-// arms of two experiments never collide, since the directory holds the experiment's name and no
-// name may hold `/`. The `memory` block's arm keeps the copy the block had before any experiment
-// was declared: `memory-instructions.md` beside the deployment's own, headed
-// `# Memory instructions (<legion>)`, while the same arm declared under `experiments.memory` is an
-// arm of the key like any other. A file ReadVariantInstructions refuses never reaches the write,
-// so nothing is written for it.
 func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "memory.md")
 	content := "Your tree keeps a memory.\n\n- read it first\n"
@@ -349,8 +326,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadVariantInstructions: %v", err)
 	}
-	// Two arms whose flat `<experiment>-<variant>` names would be one and the same file, and the
-	// memory arm as `experiments.memory` declares it, which is no arm of the block.
 	for _, tc := range []struct{ experiment, variant string }{
 		{"memory", "memory"}, {"plan", "length-long"}, {"plan-length", "long"},
 	} {
@@ -371,7 +346,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 		}
 	}
 
-	// The block's own arm, read in the block's words as boot reads it.
 	blockContents, err := ReadMemoryInstructions(source)
 	if err != nil {
 		t.Fatalf("ReadMemoryInstructions: %v", err)
@@ -398,5 +372,31 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(refused, ExperimentsDir)); !os.IsNotExist(err) {
 		t.Errorf("a refused file still wrote the copy (stat: %v)", err)
+	}
+}
+
+func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
+	instructionsDir(t)
+	long := Variant{Name: "long"}
+	for _, tc := range []struct {
+		name, copy, want string
+		write            func() error
+	}{
+		{name: "the deployment's copy", copy: DeploymentInstructionsCopy("state"), want: "write " + DeploymentInstructionsCopy("state") + ": file exists",
+			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
+		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
+			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !pathShape(tc.copy) {
+				t.Fatalf("the copy %s has no path's shape, so the row writes at no path of a path's shape", tc.copy)
+			}
+			if err := os.MkdirAll(filepath.Join(tc.copy, "held"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.write(); err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

@@ -1,19 +1,50 @@
-import type { AgentEndEvent } from "@legion/pi-shared/pi-types";
+import type { AgentEndEvent, AgentEndMessage } from "@legion/pi-shared/pi-types";
 
-/**
- * Whether Oh My Pi goes on with the turn an `agent_end` ended, itself, so the turn has not
- * settled: the host has already scheduled a retry, the next model of its fallback chain or a
- * hook's continuation (`willContinue`). An end that waits only on a background job's result
- * (`awaitingAsyncWork`) has settled: the host reaches it only after each of its own retries and
- * continuations has declined the turn (`session/agent-session.ts:6489-6492` at the pinned tag),
- * and the job's result starts the next turn. A steered run's non-terminal end sets neither flag
- * (`AgentEndEvent`), so it reads as settled here.
- *
- * Both readers of a settled turn ask this one question, so they never disagree about what a turn
- * is: the model fallback, which would step the session down twice (`./model-fallback`), and the
- * turn-outcome report, which would count each refused step of a fallback walk as one more refused
- * turn (`./turn-outcome`).
- */
 export function turnGoesOn(event: AgentEndEvent): boolean {
   return event.willContinue === true && event.awaitingAsyncWork !== true;
+}
+
+export type RunEnd = "republished" | "own" | "no-reply";
+
+export function createRunEnds() {
+  let continuingLast: AgentEndMessage | undefined;
+  let continuingKind: "job" | "hook" | undefined;
+  const knownReplies = new WeakSet<object>();
+  let passSeen = false;
+  let passHadNoReply = false;
+
+  return {
+    started(): void {
+      continuingLast = undefined;
+      continuingKind = undefined;
+      passSeen = false;
+      passHadNoReply = false;
+    },
+    stopPassed(lastAssistantMessage: unknown): void {
+      passSeen = true;
+      passHadNoReply = lastAssistantMessage === undefined;
+    },
+    ended(event: AgentEndEvent): RunEnd {
+      const last = event.messages?.at(-1);
+      const reply = event.messages?.findLast((message) => message.role === "assistant");
+      const repeats = last !== undefined && last === continuingLast;
+      const droppedHook = continuingKind === "hook" && !passSeen && event.willContinue !== true;
+      const noReply = passSeen
+        ? passHadNoReply
+        : !turnGoesOn(event) && reply !== undefined && knownReplies.has(reply);
+      const republished = repeats && (!noReply || continuingKind === "job" || droppedHook);
+      continuingKind = undefined;
+      if (event.willContinue === true) {
+        if (event.awaitingAsyncWork === true) continuingKind = "job";
+        else if (passSeen && !passHadNoReply) continuingKind = "hook";
+      }
+      passSeen = false;
+      passHadNoReply = false;
+      for (const message of event.messages ?? []) {
+        if (message.role === "assistant") knownReplies.add(message);
+      }
+      continuingLast = event.willContinue === true ? last : undefined;
+      return republished ? "republished" : noReply ? "no-reply" : "own";
+    },
+  };
 }

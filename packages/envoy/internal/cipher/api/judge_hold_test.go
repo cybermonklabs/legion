@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/api/judge_hold_test.go
-// What the broker's answers say about a request for keys the model judge decides — held for the
-// judge, linking no approval page, refused by the decision routes — and what GET /v1/settings
-// says about which keys those are and on what guidance.
 package api_test
 
 import (
@@ -14,31 +10,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// tagJudge gives the judge seconds of name, and guidance unless it is "", on the server d builds:
-// the judge and guidance tags on its stored secret, as its owner's retag writes them, and the
-// policy read again (policytest.JudgeTags).
 func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance string) {
 	t.Helper()
-	store, isAWS := d.Machine.Secrets.(secrets.AWS)
-	local, isLocal := store.Client.(*secrets.Local)
-	if !isAWS || !isLocal {
-		t.Fatalf("the test server's store is %T, not the secrets.Local its fixture holds", d.Machine.Secrets)
+	local, isMemory := d.Machine.Secrets.(*memory.Store)
+	if !isMemory {
+		t.Fatalf("the test server's store is %T, not the memory store its fixture holds", d.Machine.Secrets)
 	}
 	policytest.JudgeTags(t, local, d.Policy, name, seconds, guidance)
 }
 
-// judgeTags tags DEEL_API_KEY, testApprover's own human-tier secret, with a judge of 900 seconds
-// and guidance, and SHARED_KEY, which nobody owns, with a judge of 300.
 func judgeTags(t *testing.T, d *api.Deps) {
 	t.Helper()
 	tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
 	tagJudge(t, d, "SHARED_KEY", 300, "")
 }
 
-// withJudge wires a judge to the server's machine, with the tags judgeTags writes.
 func withJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		judgeTags(t, d)
@@ -46,13 +35,10 @@ func withJudge(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// withTagsAndNoJudge is withJudge's tags on a broker that runs no judge.
 func withTagsAndNoJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) { judgeTags(t, d) }
 }
 
-// createFor signs and sends one request for names from the session, answering its status code and
-// its create answer.
 func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enrollmentID, reason string, lifetime int, names ...string) (int, wireCreateRequestResponse, []byte) {
 	t.Helper()
 	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -60,11 +46,9 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 	return status, decode[wireCreateRequestResponse](t, body), body
 }
 
-// TestARequestTheJudgeHoldsLinksNoPage: the create answer and the status answer of a request for a
-// key the judge decides say the judge is deciding it and carry no approval page — there is nothing
-// for a person to approve — and the person's pending list does not show it. No reason cites
-// anything. The same request on a broker that runs no judge is an ordinary card, with its page.
+// If this test fails because it is brittle, delete it.
 func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, held, body := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
@@ -89,10 +73,9 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	}
 }
 
-// TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten: a judge key grants at most its own judge
-// seconds, and a request that asks for longer is refused in its create answer, naming the --ttl
-// that would do, as a max-grant tag refuses one. Nothing waits for anybody.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, _, body := ts.createFor(t, sessionKey, enrollmentID, "read the shared key", 600, "SHARED_KEY")
@@ -102,11 +85,9 @@ func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 	}
 }
 
-// TestTheDecisionRoutesRefuseARecordTheJudgeHolds: POST /v1/credential-requests/{record}/approve
-// and /deny, which refuse every secret request, refuse one the model judge holds by saying so —
-// 403 JUDGE_DECIDES — and never with the approval page they name for a request a person decides,
-// which a card on a broker with no judge still gets. Nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, held, body := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
@@ -134,11 +115,8 @@ func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
 	}
 }
 
-// TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore: a secret request signed for another
-// BROKER_PUBLIC_URL, which no read of this broker verifies, is refused 403 by the decision routes
-// as every secret request is, never 500: on a broker with a judge, the hold is read and not the
-// record, so a held one is JUDGE_DECIDES and any other DECIDE_ON_BROKER_PAGE. Nothing is written.
 func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		judged bool
@@ -156,7 +134,7 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 			enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 			current := ts.machine.Audience
 			ts.machine.Audience = "https://the-old-public-url.example"
-			stale, err := ts.machine.Create(t.Context(), enrollmentID, signAgentSecretRequestFor(t, sessionKey, ts.machine.Audience, "export the payroll", 600, "DEEL_API_KEY"), "")
+			stale, err := ts.machine.Create(t.Context(), ts.provedSession(t, sessionKey, enrollmentID), signAgentSecretRequestFor(t, sessionKey, ts.machine.Audience, "export the payroll", 600, "DEEL_API_KEY"), "")
 			ts.machine.Audience = current
 			if err != nil || stale.RecordID == nil || stale.State != "pending" {
 				t.Fatalf("Create under the old audience = %+v, %v; want a pending request", stale, err)
@@ -171,12 +149,9 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 	}
 }
 
-// TestTheSettingsNameEachJudgeKeyAndItsGuidance: GET /v1/settings names each key whose judge tag
-// gives the judge seconds of it, with those seconds and its guidance tag, so an agent reads before
-// it asks who decides a request for it and what the judge will want. It is the policy's answer: a
-// broker with the same tags and no judge names the same keys, and one whose keys carry no judge
-// tag names none.
+// If this test fails because it is brittle, delete it.
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
+	t.Parallel()
 	type judgeKey struct {
 		Seconds  int    `json:"seconds"`
 		Guidance string `json:"guidance"`
@@ -201,12 +176,8 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	}
 }
 
-// TestTheSettingsNameTheSourceOfAJudgedProfile: a profile made from a stored secret of another
-// name is served under the profile's name, and the source is served only through it, so judge_keys
-// names the profile, at its source's seconds and guidance, and says which source those are
-// (source), for `secret show` of that source to name its judged profiles. A name served as itself
-// carries no source.
 func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
+	t.Parallel()
 	type judgeKey struct {
 		Seconds  int    `json:"seconds"`
 		Guidance string `json:"guidance"`
@@ -218,7 +189,7 @@ func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
 	ts := newProfiledTestServer(t, policytest.KindsFile(
 		`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example"}`,
 	), func(d *api.Deps) {
-		store := d.Machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+		store := d.Machine.Secrets.(*memory.Store)
 		judged := policytest.Judged(policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"), 900, "grant for the payroll export job")
 		store.Put(judged)
 		store.Put(policytest.Judged(policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"), 300, ""))

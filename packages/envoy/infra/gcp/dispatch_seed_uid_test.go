@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchSeedGrantsByUID are the NATS seed's grants by uid, each with the ServiceAccount it
-// names.
 var dispatchSeedGrantsByUID = map[string]string{
 	"example-dispatch-nats-seed-uid-accessor":          "example-dispatch",
 	"example-dispatch-listener-nats-seed-uid-accessor": "example-dispatch-listener",
 }
 
-// withServiceAccountsAnsweringNoUID makes m answer the create of each ServiceAccount accounts
-// names, or of every ServiceAccount when it names none, with the registered inputs alone: metadata
-// and no uid. That is what pulumi-kubernetes' Create answers in a preview that cannot dry-run the
-// object (a namespace the same update creates, a cluster it cannot reach, server-side apply's
-// AlreadyExists), and what no API server answers in an update.
 func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) *pulumitest.Mocks {
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -35,20 +28,14 @@ func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) 
 	return m
 }
 
-// previewDispatch previews args on m with the three providers a Dispatch program declares.
 func previewDispatch(t *testing.T, m *pulumitest.Mocks, args *gcp.DispatchArgs) error {
 	t.Helper()
 	m.Preview = true
 	return runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider)
 }
 
-// A preview that cannot dry-run the two ServiceAccounts' creates passes, with each grant by uid's
-// member unknown, on the three paths where the namespace is created in the same update: Dispatch
-// turned on after clusterOnly, the move onto existingCluster without existingNamespace, and a
-// change of namespace. A refusal of the missing uid would fail the preview there, and so
-// `pulumi up`, which previews first. The control: the same preview, with dry runs that answer a
-// uid, gives each grant its member by that uid, so the check can see a known member.
 func TestDispatchPreviewWithNoDryRunOfItsAccountsLeavesTheGrantsByUIDUnknown(t *testing.T) {
+	t.Parallel()
 	renamed := dispatchArgs()
 	renamed.Namespace = pulumi.StringRef("example-namespace")
 	for _, row := range []struct {
@@ -74,11 +61,8 @@ func TestDispatchPreviewWithNoDryRunOfItsAccountsLeavesTheGrantsByUIDUnknown(t *
 	}
 }
 
-// Over the plugin's Construct, the path a consumer's preview takes, a preview that cannot dry-run
-// the app's ServiceAccount answers serviceAccountUid unknown: neither a refusal nor "", which is
-// what clusterOnly answers for "not applied". The control: a preview whose dry run answers a uid
-// answers that uid.
 func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T) {
+	t.Parallel()
 	noDryRun := withServiceAccountsAnsweringNoUID(newMocks())
 	noDryRun.Preview = true
 	response, err := constructDispatchOnMocks(t, noDryRun, dispatchConstructBaseInputs())
@@ -97,11 +81,9 @@ func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T
 	require.Equal(t, mockServiceAccountUID("example-dispatch"), uid.AsString())
 }
 
-// In an update, a ServiceAccount the API server gave no uid fails the apply, naming the account,
-// since no grant can name it by uid. Only the app's account answers no uid here, so the refusal
-// names it and not the listener's.
 func TestDispatchRefusesAnAccountWithNoUIDInAnUpdate(t *testing.T) {
+	t.Parallel()
 	m := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch")
 	err := runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
-	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so no grant can name it by uid")
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so neither a grant by uid nor the component's output of its uid can name it")
 }

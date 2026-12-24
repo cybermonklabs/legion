@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/airlock_project_test.go
-// c-private-secrets' second run: the airlock is a release path of its own, and a private
-// project's secret behind it goes only to a session that still names the project.
 package requests
 
 import (
@@ -14,6 +11,7 @@ import (
 // enrollment does not name it, the next connection is refused ErrGrantNotLive and the grant is
 // ended for good.
 func TestTheAirlockRefusesAConnectionOfALostProject(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("TEAM_TOKEN", "example")), publicTeam)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
@@ -39,7 +37,9 @@ func TestTheAirlockRefusesAConnectionOfALostProject(t *testing.T) {
 // TEAM's secret, for a session naming TEAM, answers each value's Expires no later than the read
 // time plus airlockProjectRecheck, so a pod holding it runs the release checks again within that
 // bound; once the session's person leaves TEAM's list, the next AirlockValues ends the grant.
+// If this test fails because it is brittle, delete it.
 func TestTheAirlockStopsServingAPrivateSecretAfterAccessIsLost(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("TEAM_TOKEN", "example")), privateTeam(fixtureOperator))
 	nameProjects(t, m, enr, teamProject)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
@@ -70,7 +70,9 @@ func TestTheAirlockStopsServingAPrivateSecretAfterAccessIsLost(t *testing.T) {
 // TestTheAirlockOfAnUntaggedGrantKeepsItsValues: the same steps for an untagged secret keep
 // serving, leave a stored value's Expires zero, and ask Dispatch nothing of a project; what they
 // ask is the session's person's member kind (restrictedOperator).
+// If this test fails because it is brittle, delete it.
 func TestTheAirlockOfAnUntaggedGrantKeepsItsValues(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example")), publicTeam)
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")

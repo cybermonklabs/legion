@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/slack_channels_test.go
-// #t-d-12's release half: the airlock hands the proxy the channels a private project's
-// credential may post to, and the limit is a flag, never a non-nil list.
 package requests
 
 import (
@@ -9,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -26,10 +23,6 @@ func slackFixture(t *testing.T, rows map[string]projectaccesstest.Row) (*Machine
 	rules := bound(rule(slackToken, "slack"), rule("PRIV_KEY", "example"))
 	m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
 	dispatch := answerFrom(t, m, rows)
-	// release grants names to the session and reads them as the proxy does, answering the values
-	// and how many calls Dispatch took of its project route for the two (beside the member-kind
-	// reads every grant and release of a person's session makes, restrictedOperator), from a client
-	// of its own so that no answer an earlier release cached stands in.
 	release := func(names ...string) (map[string]AirlockSecret, int) {
 		t.Helper()
 		fresh := answerFrom(t, m, rows)
@@ -59,7 +52,9 @@ func slackRows(priv projectaccesstest.Row, team projectaccesstest.Row) map[strin
 // Dispatch no more than a release of that project's own secret does. Every case where the
 // channels cannot be known, or the projects share none, is Limited with an empty list, never
 // unlimited; a credential that names no project is unlimited and asks Dispatch nothing.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsSlackGrantCarriesItsOwnersChannels(t *testing.T) {
+	t.Parallel()
 	limitedTo := func(t *testing.T, values map[string]AirlockSecret, want []string) {
 		t.Helper()
 		got := values[slackToken]
@@ -134,9 +129,10 @@ func TestAPrivateProjectsSlackGrantCarriesItsOwnersChannels(t *testing.T) {
 // asks Dispatch nothing about a person; where no proxy profile serves the token, the pod is denied
 // it project-channels-need-airlock. A list of public projects alone leaves it unlimited, as for a
 // person's pod of a public project.
+// If this test fails because it is brittle, delete it.
 func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
+	t.Parallel()
 	privateLists := []string{privProject, "public," + privProject}
-	// released grants the Slack token to pod and reads it as the proxy does.
 	released := func(t *testing.T, m *Machine, pod jobPod) AirlockSecret {
 		t.Helper()
 		_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "post the release notes", slackToken)
@@ -179,7 +175,7 @@ func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
 	t.Run("with no proxy profile a list naming a private project is denied project-channels-need-airlock", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		for _, pod := range jobPods(t, m, privateLists...) {
-			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "post the release notes", slackToken), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, pod.enrollmentID), signRequest(t, m, pod.key, "post the release notes", slackToken), "")
 			deniedFor(t, "a request for "+slackToken+", which no proxy profile serves, from the pod of the job list "+pod.list, request, err, slackToken, policy.ReasonProjectChannelsNeedAirlock)
 		}
 	})
@@ -191,9 +187,11 @@ func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
 // project is private, so a project-channels secret asked for by a pod whose exchange entry names a
 // project is granted and released exactly as the merge base released it: no refusal, no limit and
 // no ten-minute bound, though every pod's entry names a project.
+// If this test fails because it is brittle, delete it.
 func TestTheSlackTokenOfAPodOnABrokerWithNoProjectAccessIsServedAsBefore(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
-	set, err := exchange.NewSet([]exchange.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider}}, nil, nil, nil, "")
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}

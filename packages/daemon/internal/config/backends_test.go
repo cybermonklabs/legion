@@ -35,8 +35,6 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
-// Backends is each backend the daemon launches on once, Oh My Pi first whenever any role runs on
-// it, and only Oh My Pi when worker_backends is absent.
 func TestBackendsAreTheBackendsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
@@ -67,11 +65,14 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 			"worker_backends must be a mapping of an issue role to its backend (claude, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi, and Claude Code runs the phase workers, whose loops Legion's live proofs cover"},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 		{"the controller", "worker_backends: {controller: omp}",
 			`worker_backends names "controller", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
-		{"an unknown role", "worker_backends: {coder: claude}",
-			`worker_backends names "coder", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+		{"the sub-owner", "worker_backends: {sub-owner: omp}",
+			`worker_backends names "sub-owner", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+		{"an unknown role on claude", "worker_backends: {coder: claude}",
+			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 		{"an unknown backend", "worker_backends: {implementer: codex}",
 			`worker_backends.implementer must be one of claude, omp (got "codex")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",

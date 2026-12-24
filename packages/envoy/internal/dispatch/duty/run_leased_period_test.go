@@ -8,16 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// periodGate is Exclusive's shape over the record duty_passes holds, kept in memory: a tick runs
-// its pass unless the period it was due in is the one the last pass served, which is
-// periodServed's rule, and the period a tick falls in is the product's own boundary
-// (duty.PeriodBoundary of its due time). Every tick of a RunLeased loop carries that loop's
-// interval as its period, so the scale a record was made on never differs from the scale it is
-// read on here, and the comparison is the boundary alone. The lease is never held elsewhere -
-// one loop, one process - and the pass is recorded once it has returned, as Exclusive records it.
 type periodGate struct {
 	mu     sync.Mutex
 	served []time.Time
@@ -38,37 +32,12 @@ func (g *periodGate) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	return true
 }
 
-// periods is the period every pass so far served, in order.
 func (g *periodGate) periods() []time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]time.Time(nil), g.served...)
 }
 
-// A lone loop of a fixed cadence - the compaction, issue-ask repair and prune loops, each on
-// duty.RunLeased's ticker - must serve every period its run spans: each pass records the period
-// after the one the pass before it recorded. Here every pass takes 40% of the interval, as a
-// compaction sweep of many owed documents takes a noticeable share of its own. A loop whose next
-// tick is armed only once the pass returns is due one interval plus that pass's time after the
-// tick before, so its due times drift across the period boundaries and, about every two and a
-// half passes here, jump over a whole period that no pass serves: the period a lone process
-// loses. A loop that ticks on a ticker, its due times one interval apart while each pass takes
-// less than the interval, serves every one.
-//
-// The subject is a span - the interval between two ticks, and the period each tick is due in - so
-// the row runs on a fake clock (testing/synctest), where a pass takes exactly its 40% of the
-// interval and the ticker's ticks are exactly an interval apart. Measured on the wall clock
-// instead, what the row read was the runner: a pass descheduled past its next tick overruns the
-// interval, the ticker drops that tick (Go's runtime, time.go) and the period it would have
-// served gets no pass - which is what RunLeased promises for a pass that takes longer than the
-// interval, and is the machine's doing rather than the loop's.
-//
-// The gate is a periodGate rather than Exclusive against Postgres, because no bubbled goroutine
-// may block on a socket (ExclusiveFunc): it judges each tick by the same boundary the product
-// does, and what remains in the bubble is the loop, its ticker and the clock. Exclusive's own
-// half - that a tick is bucketed by the moment it was due and by nothing measured after it - is
-// read against a real database by TestExclusiveCountsALateTickInThePeriodItWasDueIn and
-// TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn.
 func TestRunLeasedServesEveryPeriodOfALoneLoopWhosePassesTakeTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -77,21 +46,17 @@ func TestRunLeasedServesEveryPeriodOfALoneLoopWhosePassesTakeTime(t *testing.T) 
 		const periods = 7
 
 		gate := &periodGate{}
-		ctx, stop := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		booted := time.Now()
 		go func() {
 			defer close(done)
-			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(context.Context) {
-				time.Sleep(passTime)
+			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(ctx context.Context) {
+				_ = clock.Real().Sleep(ctx, passTime)
 			})
 		}()
-		// The tick at start serves the first period and the ticker's ticks the rest, so the loop
-		// has run through every one of them half an interval past the last tick - a moment at
-		// which no tick is due, so the cancel races nothing.
-		time.Sleep((periods-1)*interval + interval/2)
-		stop()
-		<-done
+		synctest.Sleep((periods-1)*interval + interval/2)
+		stop(t, "RunLeasedUnderGate", cancel, done)
 
 		served := gate.periods()
 		first := duty.PeriodBoundary(booted, interval)

@@ -10,26 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// R19: a block reserved for its author answers a pinned read of its own address, for anyone
-// else, exactly what an address nobody holds answers. refs.Node answers such a block to another
-// person as it answers a block no current version holds, so a pinned read reaches the branch that
-// shows a removed block's recorded text, and that text is the block's own.
-//
-// Two private blocks of one public document carry recorded text at version 1: `private`, which
-// the document still holds, and `gone`, which version 2 deleted. Each address, pinned to version
-// 1 and not, is read by the second person once before either block exists, when nothing holds
-// it, and again after both are written: the two answers are the same bytes. The author reads
-// each pinned address and is answered its text, the current block as unchanged and the deleted
-// one as removed at version 2.
-//
-// No route writes an author-private node yet (TestNoReadAnswersANodeTheActingPersonMayNotSee says
-// why), so the blocks' rows and nodes are written the way that test writes its own: the rows by
-// hand, the nodes through the store's own writer.
 func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -54,9 +39,6 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	for _, address := range addresses {
 		nobody[address] = read(address, "bob")
 	}
-	// The pinned answer for an address nobody holds is the 404 of a version that did not hold the
-	// block, which needs version 1 on record: a version with no record of its blocks answers
-	// another 404, the same for every block, and would compare nothing here.
 	if answer, want := nobody[privateRef+"@v1"], `no block \"private\" in dispatch://`+refKey+` at version 1`; answer.Code != http.StatusNotFound ||
 		!strings.Contains(answer.Body.String(), want) {
 		t.Fatalf("a pinned read of an address nobody holds answers %d %s, want the 404 of a version that did not hold the block, %s",
@@ -64,10 +46,6 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	}
 
 	author := model.Actor{Kind: "user", ID: "alice"}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatalf("reserve the blocks for their author: %v", err)
-	}
 	seedExec(t, database, "the private block's row", `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'private', $2, 'paragraph', '', $3, 1, now())
@@ -82,12 +60,12 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	}
 	defer tx.Rollback(ctx)
 	madeAt := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{
-		{Kind: "block", ID: refKey + "#gone", Supertag: "block", Visibility: visibility, State: graphstore.StateGone,
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx,
+		graphstore.Node{Kind: "block", ID: refKey + "#gone", Supertag: "block", State: graphstore.StateGone,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
-		{Kind: "block", ID: refKey + "#private", Supertag: "block", Visibility: visibility, State: graphstore.StateLive,
+		graphstore.Node{Kind: "block", ID: refKey + "#private", Supertag: "block", State: graphstore.StateLive,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
-	}, nil); err != nil {
+	); err != nil {
 		t.Fatalf("write the private nodes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

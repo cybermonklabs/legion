@@ -9,30 +9,14 @@ import (
 	"time"
 )
 
-// A member of an Input that the caller did not set is its zero value, and the derivation would read
-// that value as a real one: a failure with no time as older than every approval, one with no seq as
-// the first record of its time, a run with no subject, no job or no test commit as one that counts
-// nowhere, a subject with no now as one at which no time limit ends, an approved text with no time
-// as one that makes no result suspect, a commit of the history with no files and a known tie with no
-// path as no change between two commits, a job run with no job, no commit or not ended as no run of
-// the check's job, no list of job runs or of the checks that CI refused as none, and no ties or no
-// history as a caller that knows none, with which a failure at another commit counts nowhere. Each
-// turns a state toward true or hides a failure (R7: "A pass and a failure on one such subject and one
-// procedure make the state unknown", "a later failure cancels an earlier pass"), and so do an
-// approved node under another key than its id, which Current leaves out, and a subject that is no
-// subject of R10, so Derive and deriveChecks give an error and no state, in the words that the
-// scenario reader refuses the same input with.
-// Each row: the case of TestCheckState, at c1, the head of branch b, with the row's checks added,
-// its setup, and its change of the Input. The three rows that name a test of their own are that
-// test's rows, whose input is refused here: they read unknown before.
 func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		add    []Check          // checks that the case approves and the files hold before the Input is made
-		setup  func(*checkCase) // a change of the case before the Input is made; nil for none
-		change func(in *Input)  // a change of the Input; nil for none
-		want   string           // the error; "" for none
+		add    []Check
+		setup  func(*checkCase)
+		change func(in *Input)
+		want   string
 	}{
 		{name: "control: the case as it is"},
 		{name: "a result with no at", change: func(in *Input) { in.Results[0].At = time.Time{} },
@@ -78,9 +62,9 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 				Leg: "", At: checkStateRun, Seq: 3, FaultAuthor: "author-b", TestAuthors: []string{"author-a"}})
 		}, want: "specgraph: result 3: it sets no test_commit, the commit of the test that ran"},
 		{name: "TestCheckState, item 19: the failing example of a program check of production names no commit of its test",
-			setup: func(s *checkCase) { s.productionProgram("docs/x.md", "") },
+			setup: func(s *checkCase) { s.productionProgram("") },
 			want:  "specgraph: result 4: it sets no test_commit, the commit of the test that ran"},
-		{name: "TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt: production, the pass names no commit of its test",
+		{name: "TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest: production, the pass names no commit of its test",
 			setup: func(s *checkCase) {
 				s.programPass(checkStateProductionProgram, "", "c2")
 				s.remove(checkStateCheck.ID)
@@ -103,9 +87,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 		{name: "two results of a check at one at and one seq", change: func(in *Input) {
 			in.Results[1].At, in.Results[1].Seq = in.Results[0].At, in.Results[0].Seq
 		}, want: "specgraph: result 2: it has the at and the seq of result 1, so neither of the two is the later"},
-		// R7: "Of several results that count, the latest counts, and a later failure cancels an
-		// earlier pass." The order of record is at, then seq, which Dispatch numbers from 1: a result
-		// with seq 0 would sort before each result of its at, so a later failure would be hidden.
 		{name: "a result with no seq", change: func(in *Input) { in.Results[1].Seq = 0 },
 			want: "specgraph: result 2: it sets no seq"},
 		{name: "a result whose seq is below 1", change: func(in *Input) { in.Results[0].Seq = -4 },
@@ -121,25 +102,16 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 				s.Results = append(s.Results, productionPassed(checkStateProduction, "d1")...)
 				s.Results = append(s.Results, productionRun(checkStateProduction, "d1", OutcomeFail, checkStateRun))
 			}},
-		// The entry reads each approved node by its key, as Current does, so a node under another key
-		// than its own id would be left out, with its checks (R10: "Not met: one of them is false").
 		{name: "an approved node under another key than its id", change: func(in *Input) {
 			in.Approved.Nodes["x-"+checkStateCheck.ID] = in.Approved.Nodes[checkStateCheck.ID]
 			delete(in.Approved.Nodes, checkStateCheck.ID)
 		}, want: `specgraph: approved spec: node "a-restart-loses-no-message" is under the id "x-a-restart-loses-no-message"`},
-		// R22: "Dispatch refuses the approval of a change request that puts a statement under a parent
-		// that the approved spec does not hold." The derivation reads a relation only to a node of its
-		// kind, so the entry refuses, as the reader does, a relation of an approved block that names no
-		// node of the approved spec of its kind (approvedFault), and a check whose block leaves out
-		// serves, which names no statement (R6).
 		{name: "an approved parent that names no node", change: func(in *Input) {
 			approveText(in, func(s *Statement) { s.Parent = "no-such-statement" })
-		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: bad-approved-block: parent "no-such-statement" names no node of the approved spec (line 1 of its block)`},
+		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: bad-approved-document: parent "no-such-statement" names no node of the approved spec (line 1 of its document)`},
 		{name: "an approved parent that names a check", change: func(in *Input) {
 			approveText(in, func(s *Statement) { s.Parent = checkStateCheck.ID })
-		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: bad-approved-block: parent "a-restart-loses-no-message" names a check, not a statement (line 1 of its block)`},
-		// R5: "The parent and support relations taken together form no cycle, and Dispatch refuses a
-		// change that makes one."
+		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: bad-approved-document: parent "a-restart-loses-no-message" names a check, not a statement (line 1 of its document)`},
 		{name: "a loop of parents in the approved spec", change: func(in *Input) {
 			top := checkStateTop
 			top.Parent = checkStateLeaf.ID
@@ -148,7 +120,7 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 				panic(err)
 			}
 			n := in.Approved.Nodes[top.ID]
-			n.Versions = []ApprovedVersion{{Version: 1, At: checkStateApproved, Block: block}}
+			n.Versions = []ApprovedVersion{{Version: 1, At: checkStateApproved, Document: block}}
 			in.Approved.Nodes[top.ID] = n
 		}, want: "specgraph: approved spec: loop: a-stored-message-survives-a-restart -[parent]-> messages-reach-sessions -[parent]-> a-stored-message-survives-a-restart"},
 		{name: "an approved node with no id", change: func(in *Input) {
@@ -163,15 +135,13 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			want: "specgraph: subject: it sets no now"},
 		{name: "a subject with neither branch nor deploy", change: func(in *Input) { in.Subject.Branch = "" },
 			want: "specgraph: subject: it sets neither branch nor deploy; a subject sets exactly one of them"},
-		// R10: "The subject is the head of the branch that the files are read from, or the commit that
-		// production runs"; one subject is one of the two, and the head of a branch reads no graph.
 		{name: "a subject with a branch and a deploy", change: func(in *Input) { in.Subject.Deploy = "d1" },
 			want: "specgraph: subject: it sets both branch and deploy; a subject sets exactly one of them"},
 		{name: "a subject of a branch with a transaction of the graph", change: func(in *Input) { in.Subject.GraphTx = "tx1" },
 			want: "specgraph: subject: it sets graph_tx with no deploy; the commit that production runs reads the graph, and the head of a branch does not"},
 		{name: "an approved text with no time", change: func(in *Input) {
 			n := in.Approved.Nodes[checkStateLeaf.ID]
-			n.Versions = []ApprovedVersion{{Version: 1, Block: n.Versions[0].Block}}
+			n.Versions = []ApprovedVersion{{Version: 1, Document: n.Versions[0].Document}}
 			in.Approved.Nodes[checkStateLeaf.ID] = n
 		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: it has no time`},
 		{name: "an approved node with no version", change: func(in *Input) {
@@ -179,17 +149,14 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			n.Versions = nil
 			in.Approved.Nodes[checkStateCheck.ID] = n
 		}, want: `specgraph: approved node "a-restart-loses-no-message": it has no version`},
-		{name: "an approved text with no block", change: func(in *Input) {
+		{name: "an approved text with no document", change: func(in *Input) {
 			n := in.Approved.Nodes[checkStateCheck.ID]
 			n.Versions = []ApprovedVersion{{Version: 1, At: checkStateApproved}}
 			in.Approved.Nodes[checkStateCheck.ID] = n
-		}, want: `specgraph: approved node "a-restart-loses-no-message" version 1: bad-approved-block: the block holds 0 nodes, not one (line 1 of its block)`},
+		}, want: `specgraph: approved node "a-restart-loses-no-message" version 1: no-node: a spec file holds one or more nodes (line 1 of its document)`},
 		{name: "a commit of the history with no files", change: func(in *Input) {
 			in.History = &FixtureHistory{Commits: []FixtureCommit{{ID: "c1"}}}
 		}, want: `specgraph: history: commit "c1": it sets no files`},
-		// A tree with no path, or a content label of no letter and no digit, would read as a tree, or
-		// a content, that other commits share, so a failing example would count across them
-		// (deriveChecks, step 7), and a label changed to " " as a change of a file that a tie covers.
 		{name: "a commit of the history whose tree holds no path", change: func(in *Input) {
 			in.History = &FixtureHistory{Commits: []FixtureCommit{{ID: "c1", Files: map[string]string{}}}}
 		}, want: `specgraph: history: commit "c1": its files hold no path, and the tree of a commit holds at least one file`},
@@ -199,9 +166,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 		{name: "a content label of the history of no letter and no digit", change: func(in *Input) {
 			in.History = &FixtureHistory{Commits: []FixtureCommit{{ID: "c1", Files: map[string]string{"go.work": " "}}}}
 		}, want: `specgraph: history: commit "c1": the content label of "go.work" has no letter and no digit, so it names no content`},
-		// A nil value of each type that implements History, a type of the package or of the caller,
-		// would panic where a result carries, and an Input with no history gives a FixtureHistory of
-		// no commit, with which no result carries.
 		{name: "a nil *FixtureHistory", change: func(in *Input) { in.History = (*FixtureHistory)(nil) },
 			want: "specgraph: history: a nil *specgraph.FixtureHistory is no history; an Input with no history sets FixtureHistory{Commits: []FixtureCommit{}}"},
 		{name: "a nil *GitHistory", change: func(in *Input) { in.History = (*GitHistory)(nil) },
@@ -210,10 +174,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			want: "specgraph: history: a nil specgraph.historyOfTheCaller is no history; an Input with no history sets FixtureHistory{Commits: []FixtureCommit{}}"},
 		{name: "a GitHistory with no Dir", change: func(in *Input) { in.History = GitHistory{} },
 			want: "specgraph: history: a GitHistory sets no Dir, so git would read the clone of the working directory of the process"},
-		// A caller that gives no History, or no Ties, is not one that knows that it has none: with no
-		// carry a failure at another commit says nothing about the subject's, so the state could read
-		// true where the whole input reads unknown. So it states each, empty for none: the empty value
-		// that is not nil, as a file sets "commits": [] and is refused with no commits.
 		{name: "no History", change: func(in *Input) { in.History = nil },
 			want: "specgraph: it sets no History; an Input with no history sets FixtureHistory{Commits: []FixtureCommit{}}"},
 		{name: "control: a FixtureHistory of no commit", change: func(in *Input) { in.History = FixtureHistory{Commits: []FixtureCommit{}} }},
@@ -230,8 +190,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 		{name: "a known tie with no path", change: func(in *Input) { in.Ties = CommitTies{"c1": {checkStateCheck.ID: {Known: true}}} },
 			want: `specgraph: ties: commit "c1": check "a-restart-loses-no-message": specgraph: a tie holds no path`},
 		{name: "control: a tie that is not known has no path", change: func(in *Input) { in.Ties = CommitTies{"c1": {checkStateCheck.ID: {}}} }},
-		// M3: a caller that wrote the paths of a tie and left Known out would read as one with no tie
-		// (R18: "A tie that Dispatch cannot derive reads as unknown, not as none").
 		{name: "a tie that is not known and holds a path", change: func(in *Input) {
 			in.Ties = CommitTies{"c1": {checkStateCheck.ID: {Paths: in.Ties["c1"][checkStateCheck.ID].Paths}}}
 		}, want: `specgraph: ties: commit "c1": check "a-restart-loses-no-message": a tie that is not known holds no path, and a tie that holds one is known`},
@@ -243,15 +201,9 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			want: "specgraph: job run 1: it sets no job"},
 		{name: "a job run with no commit", change: func(in *Input) { in.JobRuns = []JobRun{{Job: "go-checks", Leg: "", Ended: true}} },
 			want: "specgraph: job run 1: it sets no commit"},
-		// The runs and the checks that CI refused never move a state toward true: a run of a leg that
-		// ended with no result reads unknown (R9), and so does a check that CI refused (R48). A caller
-		// that gives none of them would read as one in whose history no job ran and CI refused no
-		// check, so it gives each, empty for none. A run that has not ended is a run of its job too.
 		{name: "control: a job run that has not ended", change: func(in *Input) {
 			in.JobRuns = []JobRun{{Job: "go-checks", Leg: "", Commit: "c1", Ended: false}}
 		}},
-		// R13: a query "reads the graph at one transaction", and the runner knows the one that it
-		// tried to read, the subject's: a run that could not run names it too.
 		{name: "a run of a check of the graph that could not run and names no transaction", add: []Check{checkStateGraph}, setup: func(s *checkCase) {
 			s.Subject = Point{Commit: "c1", Deploy: "d1", GraphTx: "tx1"}
 			s.Results = append(s.Results, Result{Check: checkStateGraph.ID, Kind: ResultRun, Outcome: OutcomeCouldNotRun, At: checkStateRun})
@@ -260,17 +212,12 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			want: "specgraph: it sets no JobRuns; an Input at a commit where no job ran sets an empty list"},
 		{name: "no map of the checks that CI refused", change: func(in *Input) { in.Uncited = nil },
 			want: "specgraph: it sets no Uncited; an Input in whose history CI refused no check sets an empty map"},
-		// R48: a refusal of CI names the rule that refused the check, and a commit with no refusal
-		// has an empty map, or no key: a map that is nil, or a rule "", names nothing.
 		{name: "control: a commit of Uncited with an empty map", change: func(in *Input) { in.Uncited = map[string]map[string]string{"c2": {}} }},
 		{name: "a commit of Uncited with no map", change: func(in *Input) { in.Uncited = map[string]map[string]string{"c2": nil} },
 			want: `specgraph: uncited: commit "c2": it sets no map of the checks that CI refused there, and a commit where CI refused no check has an empty map or no key`},
 		{name: "a rule of Uncited that is empty", change: func(in *Input) {
 			in.Uncited = map[string]map[string]string{"c2": {checkStateCheck.ID: ""}}
 		}, want: `specgraph: uncited: commit "c2": check "a-restart-loses-no-message": its rule is empty, and a refusal of CI names the rule that refused the check`},
-		// A name that the library takes, as a value or as the key of a map, has a letter or a digit
-		// (nameFault), by the rule that the reader of the files reads it with: one of none names
-		// nothing, so its record would count nowhere, or under a name that no other record reads.
 		{name: "a commit of Uncited that is empty", change: func(in *Input) {
 			in.Uncited = map[string]map[string]string{"": {checkStateCheck.ID: "test-not-in-code"}}
 		}, want: `specgraph: uncited: commit "": a commit of no letter and no digit names no commit`},
@@ -313,12 +260,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			in.JobRuns = []JobRun{{Job: "go-checks", Leg: "", Commit: " ", Ended: true}}
 		},
 			want: "specgraph: job run 1: it sets a commit of no letter and no digit, which names no commit"},
-		// R12: "Each leg of a matrix reports its own result, and no leg replaces the result of
-		// another." "" is the leg of no matrix, and one job at one commit has legs or it has none: its
-		// runs and its run results there in both forms say two things that cannot both be true, and an
-		// older run result of the leg "" would answer a run of no matrix where the job had legs, at
-		// the commit of that result. A state reads no leg of a failing example, and the runs of one job
-		// at two commits can differ.
 		{name: `job runs of one job at one commit in the leg "" and in a named leg`, change: func(in *Input) {
 			in.Results[0].Leg = "linux"
 			in.JobRuns = []JobRun{{Job: "go-checks", Leg: "linux", Commit: "c1", Ended: true}, {Job: "go-checks", Leg: "", Commit: "c1", Ended: true}}
@@ -346,15 +287,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			none.Leg, none.Seq = "", 3
 			in.Results = append(in.Results, none)
 		}, want: `specgraph: result 3: it sets the leg "", and result 1 of its job "go-checks" at the commit "c1" sets the leg "linux"; one job at one commit has legs or it has none, and "" is the leg of no matrix`},
-		// The commit of a run result is decided by the text of its check that ran it
-		// (countsAtACommit): a run result of a program check of production or of the graph is a record
-		// of its job at its test_commit, where its test ran, one of an agent or a query of the code is
-		// a record of its job at its commit, as one of a program check of the code is, and one of a
-		// query or an agent of production or of the graph is a record of its job at no commit,
-		// whatever test_commit it names, since such a check reads no commit and no state reads a leg
-		// of it. Of a result whose text the entry does not hold, it reads the commit that the result
-		// names and no test_commit, since that text alone could make the test_commit the commit where
-		// its job ran.
 		{name: `a run result of a program check of production in a named leg where the runs of its job at its test_commit are of the leg ""`,
 			add: []Check{checkStateProductionProgram}, change: func(in *Input) {
 				q := checkStateProductionProgram
@@ -428,9 +360,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			in.Results = append(in.Results, Result{Check: checkStateCheck.ID, CheckDigest: "an-older-text", Kind: ResultRun, Outcome: OutcomePass,
 				Commit: "c1", Job: "go-checks", Leg: "linux", At: checkStateRun, Seq: 3})
 		}, want: `specgraph: result 3: it sets the leg "linux", and job run 1 of its job "go-checks" at the commit "c1" sets the leg ""; one job at one commit has legs or it has none, and "" is the leg of no matrix`},
-		// A run result that names no job, or no commit of its job's run, is a record of no job at one
-		// commit: the rule reads none of them. Each is of an older text, so no rule of its text asks a
-		// job or a commit of it.
 		{name: `control: run results of no job at one commit, in the leg "" and in a named leg`, change: func(in *Input) {
 			for i, leg := range []string{"", "linux"} {
 				in.Results = append(in.Results, Result{Check: checkStateCheck.ID, CheckDigest: "an-older-text", Kind: ResultRun, Outcome: OutcomePass,
@@ -449,11 +378,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 		{name: "a commit of the history whose parent names nothing", change: func(in *Input) {
 			in.History = &FixtureHistory{Commits: []FixtureCommit{{ID: "c1", Parent: " ", Files: map[string]string{"go.work": "1"}}}}
 		}, want: `specgraph: history: commit "c1": it sets a parent of no letter and no digit, which names no commit`},
-		// A member whose zero is a value is a plain value, and a caller that leaves it zero gives that
-		// value, which the entry takes: "" is the leg of no matrix, false a run that has not ended, a
-		// node that the approved spec keeps, and a statement whose checks decide all of it. The run of
-		// the case is of the leg "" (checkRun). A file that leaves one of them out is refused by its
-		// reader (TestScenarioRefusals, TestAnApprovedNodeSetsRemovedAndPartlyChecked).
 		{name: `control: a job run that sets no leg and no ended, a run of no matrix that has not ended`, change: func(in *Input) {
 			in.JobRuns = []JobRun{{Job: "go-checks", Commit: "c1"}}
 		}},
@@ -462,8 +386,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 				in.Approved.Nodes[id] = ApprovedNode{ID: n.ID, Versions: n.Versions}
 			}
 		}},
-		// M1: a path of a tree of the history is a repository path, by the rule of NewTie
-		// (isRepoPath): no tie covers "./go.work", so a failing example would count across a change there.
 		{name: "a path of the history that starts with ./", change: func(in *Input) { in.History = historyWithPath("./go.work") },
 			want: `specgraph: history: commit "c1": the path "./go.work" is no repository path, whose parts "/" separates and none of which is empty, "." or ".."`},
 		{name: "a path of the history that starts with /", change: func(in *Input) { in.History = historyWithPath("/go.work") },
@@ -513,8 +435,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 	}
 }
 
-// approveText makes the leaf of TestCheckState, with change, the one approved text of its node in
-// in, as the approval of its base wrote it.
 func approveText(in *Input, change func(s *Statement)) {
 	leaf := checkStateLeaf
 	change(&leaf)
@@ -523,30 +443,10 @@ func approveText(in *Input, change func(s *Statement)) {
 		panic(err)
 	}
 	n := in.Approved.Nodes[leaf.ID]
-	n.Versions = []ApprovedVersion{{Version: 1, At: checkStateApproved, Block: block}}
+	n.Versions = []ApprovedVersion{{Version: 1, At: checkStateApproved, Document: block}}
 	in.Approved.Nodes[leaf.ID] = n
 }
 
-// The entry of the derivation is the one guard of a caller that builds an Approved itself, as the
-// pilot does from the store (Current's doc): no reader is on that path. It refuses, in the words of
-// the reader, each approved spec that no approval writes, which would make a statement read met
-// where the approved text holds a check that is false. Each row: wait-cycle's Input at m1, where
-// envoy-delivers-messages reads not met, with the approved blocks that the row changes; the
-// controls read a state, and each other row gives the error and no state, from Derive and from
-// deriveChecks alike. R22: "Dispatch refuses the approval of a change request that puts a statement
-// under a parent that the approved spec does not hold"; R6: a check's claim is "narrower than its
-// statement", so a check serves one statement; R5: "The parent and support relations taken
-// together form no cycle, and Dispatch refuses a change that makes one." The derivation has no loop
-// guard of its own, so this refusal is the only one: a loop of parents, a loop of supporters and a
-// loop of both are rows. A change of the approved spec is a new version of a node, so the loop
-// rule reads the newest text of each node: a loop that version 2 of a node of two versions makes
-// is refused, and one that its version 1 alone made is
-// taken (the control). The kind rule reads the newest text of each node that the approved spec
-// keeps, the text that the derivation reads, too. R15: "An interface is a component marked as an
-// interface", so envoy-to-dispatch, a component at version 1, is an interface at version 2: a
-// component whose version 1 or whose removed text is under it is taken (the controls), and one
-// whose current text is under it is refused; an older text that names no node is refused, since
-// Dispatch keeps each text that the approved spec held (R2).
 func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *testing.T) {
 	t.Parallel()
 	const survives, late = "a-message-survives-a-restart", "a-message-reaches-a-late-session"
@@ -554,23 +454,20 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 		return func(nodes map[string]ApprovedNode) {
 			n := nodes[id]
 			v := n.Versions[0]
-			v.Block = strings.Replace(v.Block, `parent="envoy-delivers-messages"`, `parent="`+parent+`"`, 1)
+			v.Document = strings.Replace(v.Document, "parent: envoy-delivers-messages\n", "parent: "+parent+"\n", 1)
 			n.Versions = []ApprovedVersion{v}
 			nodes[id] = n
 		}
 	}
-	// servesOf makes id, a statement under envoy-delivers-messages, a supporter of supported.
 	servesOf := func(id, supported string) func(nodes map[string]ApprovedNode) {
 		return func(nodes map[string]ApprovedNode) {
 			n := nodes[id]
 			v := n.Versions[0]
-			v.Block = strings.Replace(v.Block, `parent="envoy-delivers-messages"}`, `parent="envoy-delivers-messages" serves="`+supported+`"}`, 1)
+			v.Document = strings.Replace(v.Document, "parent: envoy-delivers-messages\n", "parent: envoy-delivers-messages\nserves:\n  - "+supported+"\n", 1)
 			n.Versions = []ApprovedVersion{v}
 			nodes[id] = n
 		}
 	}
-	// twoVersions gives id two approved versions at the time of its one version, the first with the
-	// parent first and the second with the parent second, where "" keeps the block as written.
 	twoVersions := func(id, first, second string) func(nodes map[string]ApprovedNode) {
 		return func(nodes map[string]ApprovedNode) {
 			n := nodes[id]
@@ -578,7 +475,7 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 				v := n.Versions[0]
 				v.Version = number
 				if parent != "" {
-					v.Block = strings.Replace(v.Block, `parent="envoy-delivers-messages"`, `parent="`+parent+`"`, 1)
+					v.Document = strings.Replace(v.Document, "parent: envoy-delivers-messages\n", "parent: "+parent+"\n", 1)
 				}
 				return v
 			}
@@ -586,10 +483,6 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 			nodes[id] = n
 		}
 	}
-	// components adds dispatch and envoy, two components, envoy-to-dispatch, a component at version 1
-	// and the interface between them at version 2, and envoy-delivery, a component under first at
-	// version 1, and under second at version 2 where second is not "", removed where it is; each
-	// version approved a day after the one before, from the approval of envoy-delivers-messages.
 	components := func(first, second string) func(nodes map[string]ApprovedNode) {
 		return func(nodes map[string]ApprovedNode) {
 			at := nodes["envoy-delivers-messages"].Versions[0].At
@@ -600,7 +493,7 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 					if err != nil {
 						panic(err)
 					}
-					n.Versions = append(n.Versions, ApprovedVersion{Version: i + 1, At: at.AddDate(0, 0, i), Block: block})
+					n.Versions = append(n.Versions, ApprovedVersion{Version: i + 1, At: at.AddDate(0, 0, i), Document: block})
 				}
 				return n
 			}
@@ -623,23 +516,23 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 	for _, row := range []struct {
 		name    string
 		changes []func(nodes map[string]ApprovedNode)
-		want    string // the error; "" for a control
+		want    string
 	}{
 		{name: "control: wait-cycle as written"},
 		{name: "control: the parent a statement that the approved spec removed", changes: []func(map[string]ApprovedNode){parentOf(survives, "old-parent")}},
 		{name: "the parent no node", changes: []func(map[string]ApprovedNode){parentOf(survives, "no-such-statement")},
-			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-block: parent "no-such-statement" names no node of the approved spec (line 1 of its block)`},
+			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "no-such-statement" names no node of the approved spec (line 1 of its document)`},
 		{name: "the parent the check of the statement", changes: []func(map[string]ApprovedNode){parentOf(survives, "a-restart-keeps-the-message")},
-			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-block: parent "a-restart-keeps-the-message" names a check, not a statement (line 1 of its block)`},
+			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "a-restart-keeps-the-message" names a check, not a statement (line 1 of its document)`},
 		{name: "the parent a check of another statement", changes: []func(map[string]ApprovedNode){parentOf(survives, "a-late-session-gets-the-message")},
-			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-block: parent "a-late-session-gets-the-message" names a check, not a statement (line 1 of its block)`},
+			want: `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "a-late-session-gets-the-message" names a check, not a statement (line 1 of its document)`},
 		{name: "the failing check with its serves left out", changes: []func(map[string]ApprovedNode){func(nodes map[string]ApprovedNode) {
 			n := nodes["a-restart-keeps-the-message"]
 			v := n.Versions[0]
-			v.Block = strings.Replace(v.Block, ` serves="a-message-survives-a-restart"`, "", 1)
+			v.Document = strings.Replace(v.Document, "serves: a-message-survives-a-restart\n", "", 1)
 			n.Versions = []ApprovedVersion{v}
 			nodes[n.ID] = n
-		}}, want: `specgraph: approved node "a-restart-keeps-the-message" version 1: bad-approved-block: serves "" names no node of the approved spec (line 1 of its block)`},
+		}}, want: `specgraph: approved node "a-restart-keeps-the-message" version 1: bad-approved-document: serves "" names no node of the approved spec (line 1 of its document)`},
 		{name: "a statement its own parent", changes: []func(map[string]ApprovedNode){parentOf(survives, survives)},
 			want: "specgraph: approved spec: loop: a-message-survives-a-restart -[parent]-> a-message-survives-a-restart"},
 		{name: "version 2 of a statement of two versions makes it its own parent", changes: []func(map[string]ApprovedNode){twoVersions(survives, "", survives)},
@@ -652,18 +545,18 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 			changes: []func(map[string]ApprovedNode){components("envoy-to-dispatch", "")}},
 		{name: "version 2 of a component, its current text, under a component that is an interface at its version 2",
 			changes: []func(map[string]ApprovedNode){components("envoy", "envoy-to-dispatch")},
-			want:    `specgraph: approved node "envoy-delivery" version 2: bad-approved-block: parent "envoy-to-dispatch" names an interface, not a component (line 1 of its block)`},
+			want:    `specgraph: approved node "envoy-delivery" version 2: bad-approved-document: parent "envoy-to-dispatch" names an interface, not a component (line 1 of its document)`},
 		{name: "a removed component under no node", changes: []func(map[string]ApprovedNode){components("no-such-component", "")},
-			want: `specgraph: approved node "envoy-delivery" version 1: bad-approved-block: parent "no-such-component" names no node of the approved spec (line 1 of its block)`},
+			want: `specgraph: approved node "envoy-delivery" version 1: bad-approved-document: parent "no-such-component" names no node of the approved spec (line 1 of its document)`},
 		{name: "version 1 of a statement of two versions under no node, and version 2 as written",
 			changes: []func(map[string]ApprovedNode){twoVersions(survives, "no-such-statement", "")},
-			want:    `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-block: parent "no-such-statement" names no node of the approved spec (line 1 of its block)`},
+			want:    `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "no-such-statement" names no node of the approved spec (line 1 of its document)`},
 		{name: "two statements each the parent of the other", changes: []func(map[string]ApprovedNode){parentOf(survives, late), parentOf(late, survives)},
 			want: "specgraph: approved spec: loop: a-message-reaches-a-late-session -[parent]-> a-message-survives-a-restart -[parent]-> a-message-reaches-a-late-session"},
 		{name: "a statement that serves the statement under it", changes: []func(map[string]ApprovedNode){func(nodes map[string]ApprovedNode) {
 			n := nodes["envoy-delivers-messages"]
 			v := n.Versions[0]
-			v.Block = strings.Replace(v.Block, `kind="behavior"}`, `kind="behavior" serves="`+survives+`"}`, 1)
+			v.Document = strings.Replace(v.Document, "kind: behavior\n", "kind: behavior\nserves:\n  - "+survives+"\n", 1)
 			n.Versions = []ApprovedVersion{v}
 			nodes[n.ID] = n
 		}}, want: "specgraph: approved spec: loop: a-message-survives-a-restart -[parent]-> envoy-delivers-messages -[serves]-> a-message-survives-a-restart"},
@@ -681,7 +574,7 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 			in := s.Input(0)
 			nodes := map[string]ApprovedNode{"old-parent": {ID: "old-parent", Removed: true, PartlyChecked: false, Versions: []ApprovedVersion{{
 				Version: 1, At: in.Approved.Nodes["envoy-delivers-messages"].Versions[0].At,
-				Block: ":::requirement{#old-parent kind=\"behavior\"}\nEnvoy keeps each message.\n:::\n"}}}}
+				Document: "---\ntype: requirement\nid: old-parent\nkind: behavior\ntext:\n  - Envoy keeps each message.\n"}}}}
 			for id, n := range in.Approved.Nodes {
 				nodes[id] = n
 			}
@@ -707,7 +600,6 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 	}
 }
 
-// derive is Derive(in), and fails the test when Derive refuses in.
 func derive(t *testing.T, in Input) State {
 	t.Helper()
 	state, err := Derive(in)
@@ -717,8 +609,6 @@ func derive(t *testing.T, in Input) State {
 	return state
 }
 
-// checkStates is the states that deriveChecks gives for in, and fails the test when deriveChecks
-// refuses in.
 func checkStates(t *testing.T, in Input) []CheckState {
 	t.Helper()
 	_, states, err := deriveChecks(in)
@@ -728,19 +618,14 @@ func checkStates(t *testing.T, in Input) []CheckState {
 	return states
 }
 
-// historyOfTheCaller is a History of a type that a caller of the library defines.
 type historyOfTheCaller func(from, to string) ([]string, bool, error)
 
 func (h historyOfTheCaller) Changed(from, to string) ([]string, bool, error) { return h(from, to) }
 
-// historyWithPath is a history of the one commit c1, whose tree holds go.work and path.
 func historyWithPath(path string) *FixtureHistory {
 	return &FixtureHistory{Commits: []FixtureCommit{{ID: "c1", Files: map[string]string{"go.work": "1", path: "1"}}}}
 }
 
-// A refusal names one fault in each run, whatever the order in which Go gives the keys of a map: of
-// two faults of one file, the least place, by commit and then by path or by check. Each scenario is
-// read 20 times, since each range over a map gives its keys in another order.
 func TestARefusalNamesTheLeastPlaceOfTwoFaults(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, file, content, want string }{

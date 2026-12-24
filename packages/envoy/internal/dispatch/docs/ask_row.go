@@ -8,16 +8,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// AskColumns selects one ask row, aliased a, in the order ScanAsk reads it.
 const AskColumns = `a.id::text, a.issue_key, a.artifact_id::text, a.block_id, a.block_artifact_id::text, a.author, a.question, a.options, a.multiple, a.urgency,
 		a.anchor, a.state, a.answer, a.resolution, a.created_at, a.edited_at, a.kind, a.approval, a.asked_of, a.asked_of_by, a.asked_of_at`
 
-// ScanAsk decodes one AskColumns row. extra receives, in order, any columns the query
-// selects after AskColumns.
+type UndecodableAskError struct {
+	AskID, Value string
+	Err          error
+}
+
+func (e *UndecodableAskError) Error() string {
+	return fmt.Sprintf("ask %s: decode its %s: %v", e.AskID, e.Value, e.Err)
+}
+
+func (e *UndecodableAskError) Unwrap() error { return e.Err }
+
 func ScanAsk(row pgx.Row, extra ...any) (model.Ask, error) {
 	var ask model.Ask
 	var author, options, anchor, answer, resolution, approval []byte
@@ -30,116 +39,97 @@ func ScanAsk(row pgx.Row, extra ...any) (model.Ask, error) {
 		return model.Ask{}, err
 	}
 	if err := json.Unmarshal(author, &ask.Author); err != nil {
-		return model.Ask{}, fmt.Errorf("decode ask author: %w", err)
+		return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "author", Err: err}
 	}
 	if err := json.Unmarshal(options, &ask.Options); err != nil {
-		return model.Ask{}, fmt.Errorf("decode ask options: %w", err)
+		return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "options", Err: err}
 	}
 	if len(anchor) > 0 {
 		var value model.Anchor
 		if err := model.DecodeAnchor(anchor, &value); err != nil {
-			return model.Ask{}, fmt.Errorf("decode ask anchor: %w", err)
+			return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "anchor", Err: err}
 		}
 		ask.Anchor = &value
 	}
 	if len(answer) > 0 {
 		var value model.AskAnswer
 		if err := json.Unmarshal(answer, &value); err != nil {
-			return model.Ask{}, fmt.Errorf("decode ask answer: %w", err)
+			return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "answer", Err: err}
 		}
 		ask.Answer = &value
 	}
 	if len(resolution) > 0 {
 		var value model.AskResolution
 		if err := json.Unmarshal(resolution, &value); err != nil {
-			return model.Ask{}, fmt.Errorf("decode ask resolution: %w", err)
+			return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "resolution", Err: err}
 		}
 		ask.Resolution = &value
 	}
 	if len(approval) > 0 {
 		var value model.AskApproval
 		if err := json.Unmarshal(approval, &value); err != nil {
-			return model.Ask{}, fmt.Errorf("decode ask approval: %w", err)
+			return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "approval", Err: err}
 		}
-		// Every stored approval carries its documents list: the migration backfilled it and the
-		// asks_normalize_approval_documents trigger writes it for a row a release that knows
-		// only the four lead fields inserts during a rolling deploy.
 		ask.Approval = &value
 	}
 	ask.EditedAt = askTimestamp(editedAt)
 	return ask, nil
 }
 
-// WriteAskResolution closes an open ask the caller has locked as retracted, resolved or
-// declined: it records the kind, the person's reason and who closed it on the row, and returns
-// the ask as it now stands. A decline (model.AskResolutionDeclined) is the one kind that carries
-// words of Dispatch's own, so this function writes model.DeclineDispatchWords under that kind and
-// leaves DispatchWords empty under every other: no caller can put the words elsewhere. It is the
-// one place that says what resolving an ask stores; each caller writes a block ask's own state
-// and appends the ask.resolved event its path owns. The resolution is decided here and its
-// update is a write (write): queued on ctx's ledger when the caller joined one, so it runs in
-// the transaction's write phase in the order the caller made it.
-func WriteAskResolution(ctx context.Context, tx pgx.Tx, ask model.Ask, kind, reason string, actor model.Actor) (model.Ask, error) {
-	resolved, encoded, err := askResolution(ask, kind, reason, actor)
+func WriteAskResolution(ctx context.Context, tx pgx.Tx, ask model.Ask, kind, reason string, actor model.Actor, held *graphstore.Uncaused) (model.Ask, error) {
+	return WriteAskResolutionAt(ctx, tx, ask, kind, reason, actor, time.Now(), held)
+}
+
+func WriteAskResolutionAt(ctx context.Context, tx pgx.Tx, ask model.Ask, kind, reason string, actor model.Actor, at time.Time, held *graphstore.Uncaused) (model.Ask, error) {
+	settled, ask, err := PlanAskResolution(ctx, tx, ask, kind, reason, actor, at, held)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		queueAskResolution(b, "", ask.ID, encoded)
-		return nil
-	}); err != nil {
-		return model.Ask{}, err
+	if err := write(ctx, tx, settled.Queue); err != nil {
+		return model.Ask{}, fmt.Errorf("write ask resolution: %w", err)
 	}
-	return resolved, nil
+	return ask, nil
 }
 
-// askResolution is ask as WriteAskResolution leaves it, with the resolution as the row stores it,
-// decided before anything is written so a writer that queues the update knows the row it leaves.
-func askResolution(ask model.Ask, kind, reason string, actor model.Actor) (model.Ask, []byte, error) {
-	resolution := model.AskResolution{Kind: kind, Reason: reason, Actor: actor, At: time.Now().UTC()}
+func PlanAskResolution(ctx context.Context, tx pgx.Tx, ask model.Ask, kind, reason string, actor model.Actor, at time.Time, held *graphstore.Uncaused) (asks.Settled, model.Ask, error) {
+	resolution := AskResolution(kind, reason, actor, at)
+	change := asks.Resolved(resolution)
+	change.Who, change.At, change.Held = actor, resolution.At, held
+	settled, err := planSettle(ctx, tx, ask.ID, change)
+	if err != nil {
+		return asks.Settled{}, model.Ask{}, fmt.Errorf("write ask resolution: %w", err)
+	}
+	ask.State, ask.Answer, ask.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
+	return settled, ask, nil
+}
+
+func AskResolution(kind, reason string, actor model.Actor, at time.Time) model.AskResolution {
+	resolution := model.AskResolution{Kind: kind, Reason: reason, Actor: actor, At: at.UTC()}
 	if kind == model.AskResolutionDeclined {
 		resolution.DispatchWords = model.DeclineDispatchWords
 	}
-	encoded, err := json.Marshal(resolution)
-	if err != nil {
-		return model.Ask{}, nil, fmt.Errorf("encode ask resolution: %w", err)
-	}
-	ask.State = "resolved"
-	ask.Resolution = &resolution
-	return ask, encoded, nil
+	return resolution
 }
 
-// queueAskResolution queues the write of a resolution askResolution encoded onto ask id's row, its
-// failure wrapped as within failed when within is not empty.
-func queueAskResolution(b *store.WriteBatch, within, id string, encoded []byte) {
-	what := "write ask resolution"
-	if within != "" {
-		what = within + ": " + what
-	}
-	b.Queue(what, `update asks set state = 'resolved', resolution = $2 where id = $1`, id, encoded)
-}
-
-// WriteRestoredAsks writes back open each of restored, asks an issue's close withdrew whose rows
-// its reopen restores: each row gets state open with no answer and no resolution and keeps
-// everything else. The update is a write (write), queued on ctx's ledger when the caller joined
-// one; each block ask's row is recorded as it will stand (recordAskBlock), so a read of the block
-// asks or of a copy's source later in the transaction - the reopen's write of the asks' blocks and
-// copies (WriteIssueAskStates), which classifies them by the rows - reads it open, as it would
-// once the update had run. Every restored ask is recorded too (Ledger.restored), for the reopen's
-// other reads of the asks restored: its mark of the documents whose blocks wait for it, and its
-// follow of the versions written while the issue was closed (MarkReopenOwedAskDocuments,
-// FollowClosedIssueVersions), which read an approval request and the asks' events.
-func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask) error {
+func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask, actor model.Actor, at time.Time, held []graphstore.Uncaused) error {
 	if len(restored) == 0 {
 		return nil
+	}
+	if len(held) != len(restored) {
+		return fmt.Errorf("restore %d withdrawn asks with %d held writes: one is held for each", len(restored), len(held))
 	}
 	ids := make([]string, len(restored))
 	for index, ask := range restored {
 		ids[index] = ask.ID
-	}
-	if err := writeExec(ctx, tx, "restore withdrawn ask",
-		`update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, ids); err != nil {
-		return err
+		change := asks.Reopened()
+		change.Who, change.At, change.Held = actor, at, &held[index]
+		settled, err := planSettle(ctx, tx, ask.ID, change)
+		if err != nil {
+			return fmt.Errorf("restore withdrawn ask: %w", err)
+		}
+		if err := write(ctx, tx, settled.Queue); err != nil {
+			return fmt.Errorf("restore withdrawn ask: %w", err)
+		}
 	}
 	for _, ask := range restored {
 		if ask.BlockArtifactID != nil {
@@ -152,8 +142,6 @@ func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask) err
 	return nil
 }
 
-// restoredAsksOf is the ids of the asks whose restore the ledger queueing tx's writes holds
-// (WriteRestoredAsks): none where no ledger queues them, since the restore then ran at once.
 func restoredAsksOf(ctx context.Context, tx pgx.Tx) []string {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.restored
@@ -161,7 +149,6 @@ func restoredAsksOf(ctx context.Context, tx pgx.Tx) []string {
 	return nil
 }
 
-// askTimestamp formats a nullable ask timestamp as the wire's RFC 3339 UTC text, nil for nil.
 func askTimestamp(value *time.Time) *string {
 	if value == nil {
 		return nil

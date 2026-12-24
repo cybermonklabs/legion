@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld is D5's case of a retried event. The
-// publisher records a role's holder under the first event of a batch that routed to the role
-// (deliveredGraph), and an event its record left pending is read again and resolves the role
-// again: event 10 resolves s1, event 11 resolves s2, and event 10, read again, resolves s1 again,
-// the newest of the three resolutions, which the order of resolutions does not hold back. Written
-// row by row, the retry appends the retraction of s2 under event 10 and loses the assertion of s1
-// to the repeat key, which already holds s1 under event 10, so nobody holds the role. A claim is
-// stated whole or not at all (graphstore's claimArms): the retry, whose event already stated this
-// claim, appends nothing, and the role keeps the holder the later event resolved. A session's
-// part_of the role it claimed is a claim of the same shape and is held to the same rule.
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,7 +31,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	record := func(event int64, holder, parent string, at time.Time) {
 		t.Helper()
 		claims := graphWrite{claims: []graphstore.Claim{
@@ -80,19 +70,6 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 	}
 }
 
-// TestARetriedEventLeavesTheHolderANewerEventStated is the retry
-// TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld cannot see: one whose event's first record
-// wrote no row. Event 9 resolves s1; event 10 resolves s1 again, which the role holds already, so
-// its record appends nothing, and the log holds event 9's row alone; event 11 moves the role to
-// s2; and event 10's record is written again, carrying the resolution it made, s1 as event 10's
-// batch read it before event 11's did. The log holds no row of event 10 for the retry to find, so
-// only the order of the resolutions tells it that a newer one stated the claim (graphstore's
-// claimArms): an older resolution never moves a claim a newer one stated, so the retry appends
-// nothing and the role keeps the holder event 11 resolved. The claims are made as the publisher
-// makes them, from each batch's resolution (resolvedRoleWrite), so a record that dated its claims
-// by when it is written would date the retry newest and hand the role back to s1. The publisher
-// reads that holder back (claimedARole), so a reverted one would change how the next mention is
-// recorded too.
 func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 	t.Parallel()
 	const (
@@ -106,7 +83,7 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	statedAt, retriedAt, newerAt := resolved, resolved.Add(time.Second), resolved.Add(2*time.Second)
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
@@ -120,7 +97,6 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 			rows, retried, stated)
 	}
 	recordResolution(t, deps, role, newer, second, newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != second {
@@ -140,15 +116,6 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 	}
 }
 
-// TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld is the same rule where the newer
-// resolution ended the relation rather than moved it. Event 9 resolves s1; event 10 resolves s1
-// again, which the role holds already, so its record appends nothing; event 11 reads the role
-// unclaimed, a claim with no far end, which retracts s1; and event 10's record is written again,
-// carrying the resolution it made before event 11's. The role then holds no far end, so there is
-// no current far end whose row the retry could be held back by: the newest row of each far end
-// counts whether it asserts the far end or retracts it (graphstore's claimArms), and event 11's
-// retraction of s1 is dated after the retry's resolution. The retry appends nothing, and the role
-// stays unheld, as the newer resolution left it.
 func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	t.Parallel()
 	const (
@@ -161,12 +128,11 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	statedAt, retriedAt, newerAt := resolved, resolved.Add(time.Second), resolved.Add(2*time.Second)
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
 	recordResolution(t, deps, role, newer, "", newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != "" {
@@ -185,15 +151,6 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	}
 }
 
-// TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole is the case an order of claims by
-// their events got wrong. The publisher resolves a role's holder when it publishes a batch, and
-// owners publish independently, so an event backed off is published after a later event of
-// another owner: issue Y's event 11 records s1, resolved at t1; the role moves to s2; and issue
-// X's event 10, published after its back-off, resolves s2 at t2, after t1, and its batch records
-// the claim under event 10, the first of its events that routed to the role (deliveredGraph).
-// That is the newest resolution the store is told, so it moves the role: the retraction of s1 and
-// the assertion of s2, both under event 10, although event 11's row names a later event
-// (graphstore's claimArms).
 func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -206,7 +163,7 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	firstAt := time.Now()
+	firstAt := fixtureTime
 	secondAt := firstAt.Add(time.Second)
 	recordResolution(t, deps, role, newer, first, firstAt)
 	recordResolution(t, deps, role, older, second, secondAt)
@@ -225,8 +182,6 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	}
 }
 
-// recordResolution records event released, as a batch whose one event routed to role and whose
-// resolution read holder at resolvedAt states it (resolvedRoleWrite).
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
 	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
@@ -235,11 +190,6 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 	}
 }
 
-// resolvedRoleWrite is what the publisher's record of one event states when the event routed to
-// role and the batch's resolution read holder at resolvedAt, the role unclaimed for an empty
-// holder: the resolution made into the route's forward (forwardOf) and the forward into the
-// record's facts (deliveredGraph), the role's held_by and its holder's part_of the role among
-// them. The record's other rows are dated by when it is made.
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
 	resolution := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
@@ -252,10 +202,9 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
-	return deliveredGraph([]*batchEvent{routed}, nil, time.Now())
+	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)
 }
 
-// tuplesUnder is how many rows of the log name event as their cause, whatever they are about.
 func tuplesUnder(t *testing.T, database *store.Store, event int64) int {
 	t.Helper()
 	var rows int
@@ -266,8 +215,6 @@ func tuplesUnder(t *testing.T, database *store.Store, event int64) int {
 	return rows
 }
 
-// claimTuplesUnder is the held_by tuples of one role that name event as their cause, in the
-// order the log holds them.
 func claimTuplesUnder(t *testing.T, database *store.Store, role string, event int64) []claimTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -293,17 +240,6 @@ func claimTuplesUnder(t *testing.T, database *store.Store, role string, event in
 	return claims
 }
 
-// TestAFallbackCopyThePassPublishedIsADelivery holds the fallback pass's record to R14 and R15: a
-// copy of a comment the pass published to a session's own topic, once the mention's attempt past
-// its lease failed, is a delivery, so the record appends its delivered_to tuple from the comment to
-// the session, caused by the comment.created event the copy is the envelope of, and the session's
-// node beside it. A copy the pass did not publish delivered nothing and states nothing.
-//
-// recordFallbackCopies is a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed
-// lists, and this is its lock order: one statement on a pooled connection, like recordBatch, that
-// takes no owner row and appends no event, writes the session's node row first and the tuple
-// after it. Both are held, each in a transaction of its own, and the record must queue behind the
-// node before the tuple (lockstep.RequireTheStoreLockOrder).
 func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	t.Parallel()
 	const (
@@ -315,7 +251,7 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	single := storetest.SingleConnection(t, database)
-	at := time.Now()
+	at := fixtureTime
 	node := graphstore.SessionNode(reached, graphWriter, at, created)
 	tuple := deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, reached, at, created)
 
@@ -361,7 +297,6 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 				nodes, check.session, ins, check.nodes, check.ins)
 		}
 	}
-	// A later pass that publishes the same copy again states nothing new under the repeat key.
 	if _, err := recordFallbackCopies(ctx, Deps{Store: database}, uuid.New(), records[:1]); err != nil {
 		t.Fatalf("record the copy again: %v", err)
 	}
@@ -376,8 +311,6 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	}
 }
 
-// holdStoreWrite writes nodes and tuples in hold's own transaction and leaves it uncommitted: a
-// writer's insert of the same key waits to learn whether this row commits.
 func holdStoreWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) {
 	t.Helper()
 	lockstep.Begin(t, database, hold)

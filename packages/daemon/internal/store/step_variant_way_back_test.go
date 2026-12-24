@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,53 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepVariantWayBackExtract is the copy of the way back docs/kubernetes.md gives under "Rolling
-// back the release that names the variant on each step record", which internal/textcheck's
-// TestTheStepVariantWayBackExtractIsTheGuidesBlock holds to the guide's block, byte for byte. This
-// file reads the copy beside it rather than the guide, so the guide stays out of this package's
-// CI filter: a test that read the guide would start the whole daemon Go lane on an edit of the
-// guide alone.
-const stepVariantWayBackExtract = "step_variant_way_back_extract.txt"
+const stepVariantWayBackSQL = "step_variant_way_back.sql"
 
-// stepVariantWayBack is the block the extract carries: everything under its run of `#` lines, with
-// rollingBackProject where the operator writes the key of the project that rolls back. A copy with
-// nothing under its header stops the test by name: a block this cannot find is a block it would
-// pass while running nothing.
-func stepVariantWayBack(t *testing.T) string {
-	t.Helper()
-	text, err := os.ReadFile(stepVariantWayBackExtract)
-	if err != nil {
-		t.Fatalf("read the way back of the release that names the variant on each step record: %v", err)
-	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	if body = strings.TrimSpace(body); body == "" {
-		t.Fatalf("%s carries nothing under its `#` header", stepVariantWayBackExtract)
-	}
-	return body
-}
-
-// stepVariantWayBackFor is the block as an operator who rolls project back runs it: with project's
-// key in place of rollingBackProject.
-func stepVariantWayBackFor(t *testing.T, project string) string {
-	t.Helper()
-	return strings.ReplaceAll(stepVariantWayBack(t), rollingBackProject, project)
-}
-
-// stepRecordBeforeTheVariant is record.StepRecord as the release before this one declares it, the
-// release this rollback goes back to: every field of this release's shape but StepExperiment. It
-// is a copy because that release's type is not in the tree. That release decodes a step_record row
-// strictly (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a
-// row it fails at every attempt.
 type stepRecordBeforeTheVariant struct {
 	stepRecordBeforeTheRating
 	*record.PlanRating
 }
 
-// decodedBeforeTheVariant is the error the release before's strict decode of a step_record
-// payload gives, nil where it takes the payload.
 func decodedBeforeTheVariant(payload []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -71,8 +30,6 @@ func decodedBeforeTheVariant(payload []byte) error {
 	return decoder.Decode(&value)
 }
 
-// statementsOf is block cut into its statements, each ending at a line that ends with `;`, a
-// comment above a statement kept with it.
 func statementsOf(block string) []string {
 	var statements, lines []string
 	for _, line := range strings.Split(block, "\n") {
@@ -84,18 +41,12 @@ func statementsOf(block string) []string {
 	return statements
 }
 
-// stepVariantQueued is one pending row of an issue as this release queues it, and whether an
-// attempt has met it already, so that it waits to retry.
 type stepVariantQueued struct {
 	name    string
 	payload record.OutboxPayload
 	waiting bool
 }
 
-// stepVariantWayBackRows is an issue's pending writes as this release queues them: the start and
-// the end of a step and the retro's rating, each naming the issue's variant, the end waiting to
-// retry as an older Dispatch's NOT_FOUND of the experiment route leaves it; a step record that
-// names none; a plan; and a status write.
 func stepVariantWayBackRows() []stepVariantQueued {
 	started := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	ended := started.Add(42 * time.Minute)
@@ -121,11 +72,6 @@ func stepVariantWayBackRows() []stepVariantQueued {
 	}
 }
 
-// stepVariantKeptStart is the start of a step as this release keeps it in step_starts.record
-// (record's keepStart): the start's whole write, the issue's variant in it. The roll forward of a
-// rollback of the release that records each step (store migration
-// 20261117064152_step_starts_roll_forward) copies it into a new step_record row, the record ended
-// stopped, for each run an earlier release ended while the record held it open.
 func stepVariantKeptStart() record.StepRecord {
 	started := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	return record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2, Kind: "step", Role: "implementer",
@@ -133,26 +79,13 @@ func stepVariantKeptStart() record.StepRecord {
 		StepExperiment: &record.StepExperiment{Experiment: "planning", Variant: "b"}}
 }
 
-// stepVariantStopped is the row the roll forward of a rollback of the release that records each
-// step queues from a kept start: the start, ended stopped at the moment of the rollback.
 const stepVariantStopped = `record || jsonb_build_object('ended_at', '2026-11-17T21:00:00Z'::timestamptz, 'result', 'stopped')`
 
-// The issue of the project that rolls back, and the issue of another project on the same database
-// whose daemon stays on this release.
 const (
 	stepVariantRollingBack = "LEGION-311"
 	stepVariantStaying     = "OTHER-7"
 )
 
-// stepVariantWayBackProblems runs block over stepVariantWayBackRows, queued once under each of the
-// two issues, and over stepVariantKeptStart, kept once for each, on a store of its own, as one exec
-// (the simple protocol a psql run uses), and answers each way the rows it leaves fall short. Of the
-// issue that rolls back: a row deleted, a step record the release before still refuses, a row
-// that this release's decoder reads other than as it was queued with its variant taken out, a
-// waiting row whose retry state moved, a kept start gone or read other than as it was kept with
-// its variant taken out, and a stopped end built from it that the release before refuses. Of the
-// issue that stays: a row or a kept start deleted, or read other than as it was queued or kept, its
-// variant kept, or a row whose retry state moved, since its daemon still owes Dispatch that variant.
 func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -192,14 +125,14 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	}
 	for _, issue := range issues {
 		start := stepVariantKeptStart()
-		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-			values ($1, $2, $3, $4, 1, $5, $6, 'open', $7)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept); err != nil {
+		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ($1, 1, $2, $3, $4, 1, $5, $6, 'open', $7, 0, 'legion/' || $1, $8)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept, start.Role); err != nil {
 			t.Fatalf("keep the start of %s: %v", issue, err)
 		}
 	}
 	if strings.TrimSpace(block) != "" {
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
-			t.Fatalf("run the way back %s carries: %v", stepVariantWayBackExtract, err)
+			t.Fatalf("run the way back %s carries: %v", stepVariantWayBackSQL, err)
 		}
 	}
 
@@ -249,10 +182,6 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	return problems
 }
 
-// stepVariantKeptProblems is each way the kept start of issue falls short after the way back, as
-// this release reads it (record.Postgres.StepRuns) and as the release before decodes the stopped
-// end the roll forward of a rollback builds from it (stepVariantStopped). rollsBack says whether
-// issue is of the project that rolls back.
 func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, rollsBack bool) []string {
 	var problems []string
 	var stopped []byte
@@ -267,10 +196,10 @@ func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, roll
 		}
 		want.StepExperiment = nil
 	}
-	var runs []record.IssueStepRun
+	var runs []record.Run
 	if err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		runs, err = record.NewStore().StepRuns(ctx, tx, []string{issue})
+		runs, err = record.NewStore().Runs(ctx, tx, []string{issue})
 		return err
 	}); err != nil {
 		return append(problems, fmt.Sprintf("this release's read of the kept start of %s after the way back: %v", issue, err))
@@ -286,27 +215,6 @@ func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, roll
 	return problems
 }
 
-// The way back of the release that names the variant on each step record takes the experiment and
-// the variant out of each queued step_record row of the project that rolls back, and out of each
-// start that project keeps in step_starts, and nothing else: every row stays, with its retry state,
-// each of that project's step records then takes the strict decode of the release before, and so
-// does the stopped end the roll forward of a rollback of the release that records each step builds
-// from a kept start (store migration 20261117064152_step_starts_roll_forward), and this release
-// reads each row and each kept start as it was but for its variant. Another project's daemon on
-// the same database stays on this release and still owes its variants to Dispatch, so its rows and
-// its kept starts stand as they were, variant and all. The block is the guide's, as the extract
-// beside this file copies it, run for LEGION as an operator runs it.
-//
-// The controls come first: the release before refuses each queued row that names the variant and
-// takes the one that names none, so this test sees the rows the way back exists for. Then the
-// block runs again once for each of its statements, with that statement taken out, and each such
-// run must leave a row or a kept start short: a statement this test could drop without failing is
-// one it does not check. Last, the block runs once for each statement with that statement's
-// project predicate cut out, and must strip the other project's rows or its kept start: so each
-// predicate is what keeps them.
-//
-// What this cannot show is the earlier daemon running: its binary is not here, so its decode is the
-// copy above (stepRecordBeforeTheVariant).
 func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range stepVariantWayBackRows() {
@@ -324,13 +232,13 @@ func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		}
 	}
 
-	block := stepVariantWayBackFor(t, "LEGION")
+	block := procedureSQL(t, stepVariantWayBackSQL, "LEGION")
 	if problems := stepVariantWayBackProblems(t, block); len(problems) > 0 {
 		t.Fatalf("after the way back:\n%s", strings.Join(problems, "\n"))
 	}
 	statements := statementsOf(block)
 	if len(statements) == 0 {
-		t.Fatalf("%s carries no statement ending in `;`", stepVariantWayBackExtract)
+		t.Fatalf("%s carries no statement ending in `;`", stepVariantWayBackSQL)
 	}
 	for i, statement := range statements {
 		without := strings.Join(slices.Delete(slices.Clone(statements), i, i+1), "\n")
@@ -340,12 +248,8 @@ func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		}
 	}
 
-	raw := statementsOf(stepVariantWayBack(t))
+	raw := statementsOf(procedureSQL(t, stepVariantWayBackSQL, rollingBackProject))
 	for i, statement := range raw {
-		if scoped := strings.Count(statement, projectScope); scoped != 1 {
-			t.Fatalf("the way back's statement %d scopes itself %d times to the project that rolls back (%q), want once:\n%s",
-				i+1, scoped, projectScope, statement)
-		}
 		unscoped := slices.Clone(raw)
 		unscoped[i] = strings.ReplaceAll(statement, projectScope, "")
 		if problems := stepVariantWayBackProblems(t, strings.Join(unscoped, "\n")); !slices.ContainsFunc(problems, func(problem string) bool {

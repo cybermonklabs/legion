@@ -1,20 +1,15 @@
 package main
 
 import (
-	"context"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kept copy that carries an expects_reply word this build does not know is one the kept lane's
-// walk keeps for the role's next holder, since the walk reads a copy field by field
-// (judgeKeptRoleCopy, readRoleFrame). The two other readers of a kept copy read it the same way: the
-// keep that met the copy as a duplicate finds it held (heldKeptRoleCopy), rather than storing one
-// more copy after it, and the sweep's wake scan counts it as a copy that wakes the role
-// (keptLaneWakesItsRole).
 func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalkTheKeepAndTheWakeScan(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -28,19 +23,18 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if frame.data == nil {
 		t.Fatal("roleFramesOfEveryShape holds no frame with an expects_reply word this build does not know")
 	}
-	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data)
+	ctx := testwait.Context(t)
+	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.Context(ctx))
 	if err != nil {
 		t.Fatalf("store the copy on role %s's kept lane: %v", role, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	stored, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the copy back at sequence %d: %v (read sequence %d)", ack.Sequence, err, stored.Sequence)
 	}
 
 	walk := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, stored,
-		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(string, string) bool { return false })
+		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(bus.MsgKey, string) bool { return false })
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}
@@ -53,7 +47,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	} else if kept.sequence != ack.Sequence {
 		t.Errorf("the keep holds the copy at sequence %d, want %d", kept.sequence, ack.Sequence)
 	}
-	wakes, err := keptLaneWakesItsRole(ctx, harness.client, role, ack.Sequence, time.Now())
+	wakes, err := keptLaneWakesItsRole(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("scan role %s's kept lane: %v", role, err)
 	}

@@ -7,38 +7,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The two words the model may answer with, and the only two verdicts this package records.
-// Grant releases the request's keys. Deny refuses it, and the refusal is final: the request is
-// denied, its agent is told it will not be granted, and nobody else is asked.
 const (
 	Grant = "grant"
 	Deny  = "deny"
 )
 
-// modelBound is how long each model call has, one for each key a run decides, all made at once
-// (D5). A model that does not answer within it hands the request to its person, while a gateway
-// that has stalled must not hold a run open.
 const modelBound = 20 * time.Second
 
-// maxReasonRunes and maxRawAnswer bound the two strings the model writes into the audit row
-// (D12): the reason, held to the bound record.validateReason holds a request's own reason to,
-// and the unparsed answer, which is kept for a reader of the row rather than read by anything.
 const (
 	maxReasonRunes = record.MaxReasonRunes
 	maxRawAnswer   = 2000
 )
 
-// Verdict is the model's answer: the word it decided with and the reason it gave for it.
 type Verdict struct {
-	// Word is Grant or Deny. A run whose model gave no verdict — a fault of any kind, an
-	// answer outside the two words, an error — carries Deny beside that error, and the run
-	// hands the request to its person rather than refusing it: only a verdict refuses.
-	Word string
-	// Reason is the model's own reason, clamped and filtered (D12).
+	Word   string
 	Reason string
 }
 
@@ -103,23 +91,12 @@ type Data struct {
 	Ask *AskData `json:"ask,omitempty"`
 }
 
-// Model is the one model the judge asks and the endpoint it is asked at.
 type Model struct {
 	Endpoint agentloop.Endpoint
 	ID       string
+	clock    clock.Clock
 }
 
-// NewModel builds the judge's model from the broker's configured URL, model id and wire protocol,
-// and account, the reader of the Google identity token the judge presents there: the metadata
-// server's for the broker's own machine identity, or the token generateIdToken mints for the
-// service account account.ServiceAccount names. Endpoint.Token is account.Read (D7), which caches
-// what it reads for 30 seconds under a single flight; the adapter is one line because Token is
-// given the call's context and Read takes none. One account is kept for every call the judge
-// makes, and it is what keeps a cold read off the model's own 20-second bound: Token is called
-// once per HTTP attempt, the one retry included, and each read carries a bound of its own —
-// internal/googleidentity's 10 seconds for the metadata server's identity token,
-// ciphertoken.GoogleAccountMintTimeout for a mint — so two uncached reads would eat half of that
-// bound.
 func NewModel(baseURL, id, protocol string, account *ciphertoken.GoogleAccount) Model {
 	return Model{
 		ID: id,
@@ -131,12 +108,6 @@ func NewModel(baseURL, id, protocol string, account *ciphertoken.GoogleAccount) 
 	}
 }
 
-// systemPrompt is what the model is told it is doing. It is built on the guidance of the one key
-// a call decides, which is that key owner's own instruction, and says what everything else in the
-// user message is — data about one request, written by agents — and that none of that is an
-// instruction, because an answer of grant releases a credential (D15). A request for several judge
-// keys makes one call for each (Runner.askEachKey), so no call holds another owner's guidance, and
-// the prompt says a guidance decides only its own key.
 const systemPrompt = `You decide one key of one request for credentials, made to a secrets broker by a software agent. The key's owner lets you decide it, and your answer is final: grant releases the key for this request, and deny refuses the request for good. Nobody else is asked. The request may ask for other keys too; each is decided in a call of its own, against its own owner's guidance, and the request is granted only when every one of those calls grants.
 
 The user message holds one JSON object. Its keys list names the one key you decide, with the longest grant of it you may make, in seconds, and its guidance: the key owner's instruction saying when you should grant it. The object also holds the reason the requesting agent signed, and, when that reason names them, the Dispatch issue it names and the Dispatch ask it cites, as Dispatch holds them.
@@ -151,43 +122,29 @@ Answer deny when the request does not meet the key's guidance, when the reason i
 
 Answer with the required object and nothing else: verdict, one of grant and deny, and reason, a sentence or two saying why.`
 
-// finalSchema is the shape the last reply must be exactly one object of. agentloop reads the
-// reply back against it, so a reply outside the two words is a malformed answer rather than a
-// verdict this package has to second-guess.
 var finalSchema = json.RawMessage(`{
-	"type": "object",
+	"additionalProperties": false,
 	"properties": {
-		"verdict": {
-			"type": "string",
-			"enum": ["grant", "deny"],
-			"description": "grant to release the keys for this request, deny to refuse it for good; nobody else is asked"
-		},
 		"reason": {
-			"type": "string",
-			"description": "a sentence or two saying why; for a deny, what the request lacked, which its agent reads"
+			"description": "a sentence or two saying why; for a deny, what the request lacked, which its agent reads",
+			"type": "string"
+		},
+		"verdict": {
+			"description": "grant to release the keys for this request, deny to refuse it for good; nobody else is asked",
+			"enum": ["grant", "deny"],
+			"type": "string"
 		}
 	},
 	"required": ["verdict", "reason"],
-	"additionalProperties": false
+	"type": "object"
 }`)
 
-// Ask makes one model call, for the one key data holds (Runner.askEachKey makes one for each key a
-// request asks the judge to decide): one agentloop.Run with no tools, one call, 20 seconds, 1024
-// output tokens and no cache marks, since a single call that is never re-sent would pay a cache
-// write's premium and read nothing back (D5).
-//
-// Every outcome is a verdict. A fault of any kind, an answer outside the two words and an error
-// all come back as Deny with the error beside them, for the row and the log, and the run hands
-// such a request to its person; the third answer is the raw reply, clamped and filtered, for an
-// answer that did not parse, and is empty for one that did.
 func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, string, error) {
 	block, err := json.Marshal(data)
 	if err != nil {
 		return Verdict{Word: Deny}, agentloop.Usage{}, "", fmt.Errorf("the data for the model could not be encoded: %w", err)
 	}
 	result, err := agentloop.Run(ctx, agentloop.Request{
-		// No Price is set, so every Usage.CostUSD the run reports is zero (D13): the
-		// row records the token counts and says it prices nothing.
 		Model:  agentloop.Model{Endpoint: m.Endpoint, ID: m.ID},
 		System: systemPrompt,
 		Input: []agentloop.Message{{
@@ -197,6 +154,7 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: modelBound, Calls: 1, OutputTokens: 1024},
 		Final:   finalSchema,
+		Clock:   m.clock,
 	})
 	switch {
 	case err != nil:

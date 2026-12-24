@@ -1,233 +1,240 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-
-/**
- * Every event payload is written once. Before this, each lived twice in `dispatch-api.ts` - a
- * hand-written type in one band and a tolerant zod schema in another, with nothing deriving
- * either from the other - and the two drifted: `IssueEventPayloadSchema` declared nine of the
- * type's twenty-five fields. This test is what keeps them one: a payload type may only be
- * `z.output` of the schema that carries its name, so a field added to the schema is a field of
- * the type, and a field added to the type has nowhere to go but the schema. Where a payload is
- * read two ways, the plain name is the reading a consumer of the bus applies and the exact
- * schema carries the `Written` prefix (`dispatch-api.ts` states the rule), so the type derives
- * from `WrittenXSchema` and `XSchema` is exported beside it.
- */
+import {
+  AskAnsweredEventPayloadSchema,
+  AskApprovalApprovedSchema,
+  AskApprovalSchema,
+  AskEditEventPayloadSchema,
+  AskEventPayloadSchema,
+  AskFollowerEventPayloadSchema,
+  CheckStateChangedEventPayloadSchema,
+  DocumentRetiredEventPayloadSchema,
+  MessageDeliverySchema,
+  MessageWithdrawnEventPayloadSchema,
+  WrittenAskEditEventPayloadSchema,
+  WrittenAskFollowerEventPayloadSchema,
+  WrittenMessageEventPayloadSchema,
+} from "./dispatch-api";
 
 const SOURCE = import.meta.dir;
 
-/** Every payload one `DispatchEvent` member carries, the three payload mixins, what an
- *  `issue.*` write reports it changed, and the one payload published outside the event log.
- *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
- *  member added to the union with a payload nobody listed here fails. */
-const PAYLOAD_TYPES = [
-  "ArchitectureSourceUpdatedEventPayload",
-  "ArchitectureSyncFailedEventPayload",
-  "ArchitectureSyncedEventPayload",
-  "ArtifactCreatedEventPayload",
-  "ArtifactHumanEditedEventPayload",
-  "ArtifactRemovedEventPayload",
-  "ArtifactRenamedEventPayload",
-  "ArtifactReviewEventPayload",
-  "ArtifactVersionEventPayload",
-  "AskAnsweredEventPayload",
-  "AskEditEventPayload",
-  "AskEventPayload",
-  "AskFollowerEventPayload",
-  "BlockInvalidEventPayload",
-  "BlockRepairedEventPayload",
-  "CarriedBodyPayload",
-  "CheckResultEventPayload",
-  "CheckResultRetractedEventPayload",
-  "ChildEventPayload",
-  "ChildStatusEventPayload",
-  "CommentDeliveryEventPayload",
-  "CommentEventPayload",
-  "DecisionKeptEventPayload",
-  "DeployRecordedEventPayload",
-  "DispatchServerStartedPayload",
-  "HandoffRecordedPayload",
-  "IssueClaimEventPayload",
-  "IssueDeployedEventPayload",
-  "IssueEventChanges",
-  "IssueEventPayload",
-  "IssuePullRequestAttributionEventPayload",
-  "IssueReleasedEventPayload",
-  "MessageAcceptedEventPayload",
-  "MessageDeliveryEventPayload",
-  "MessageEventPayload",
-  "PriorityUpdatedEventPayload",
-  "Project",
-  "ProjectAccessChangedEventPayload",
-  "ProjectDefaultAssigneeUpdatedEventPayload",
-  "ReferenceChangesPayload",
-  "RepoProjectUpdatedEventPayload",
-  "RoleUndeliveredEventPayload",
-  "SubscriptionRemovedEventPayload",
-  "ThreadLoginsPayload",
-  "UserAgentStateUpdatedEventPayload",
-  "UserStateUpdatedEventPayload",
-  "UserThreadStateUpdatedEventPayload",
-] as const;
+describe("check.state_changed as Go writes it", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
+      "utf8"
+    )
+  ) as { check_form: unknown; set_form: unknown };
 
-/** The five payloads no `DispatchEvent` member carries: the three mixins a payload family
- *  spreads (`ReferenceChangesPayload` and `ThreadLoginsPayload`, and `CarriedBodyPayload` on the
- *  comment and message families alone), what an `issue.*` write reports it changed
- *  (`IssueEventChanges`, carried inside `IssueEventPayload`), and the `server.started`
- *  payload, which is published on its own subject and never appended to the event log. */
-const NON_EVENT_PAYLOAD_TYPES = [
-  "CarriedBodyPayload",
-  "DispatchServerStartedPayload",
-  "IssueEventChanges",
-  "ReferenceChangesPayload",
-  "ThreadLoginsPayload",
-];
-
-/**
- * The payload field types that stay a closed list's own alias rather than `z.output` of a
- * schema: a schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is
- * what the field produces. Nine are expected, and a tenth means a list grew a schema-derived
- * type beside the alias, or a payload took a field whose values nobody closed.
- */
-const CONSTANT_LIST_TYPES = [
-  "AskTurn",
-  "AskUrgency",
-  "DeliveryAttemptState",
-  "DeliveryCapability",
-  "DispatchScope",
-  "GatedStep",
-  "IssueComponentsMode",
-  "MessageDeliveryMode",
-  "SettledDeliveryState",
-];
-
-/**
- * How many types of the contract are `z.output` of a schema: the payloads above and every shape
- * they are built from, down to the actor. Stated so a type written by hand beside a schema that
- * already describes it is a failure rather than a slow return to two spellings of one shape.
- *
- * Most rows the route table holds are named by the generated module rather than by a type here,
- * so what a schema yields is mostly what only the bus carries. Eleven are the exception, and what
- * makes them one is not a measurement taken once but `src/dispatch-api-owned.ts`, which holds
- * each of those names to the shape the document declares for it, in both directions and at
- * compile time, over the union `scripts/gen-api.ts` renders from the same list it filters the
- * aliases by. So a regeneration that moves one of the eleven reds the typecheck by that name, and
- * a twelfth is added by passing that assertion rather than by being written here.
- */
-const SCHEMA_DERIVATIONS = 67;
-
-/** The payloads whose shape the Go route table holds, so the generated module is their one
- *  definition and the split declares none of them: a `project.*` event carries the project row a
- *  project read answers with. A schema of their own here would be the second spelling this test
- *  exists to refuse. */
-const TABLE_PAYLOAD_TYPES = ["Project"];
-
-/** Every module of the split, as one text with its whitespace collapsed, so a declaration Biome
- *  wrapped over several lines reads as the one line it is. */
-const MODULES = readdirSync(SOURCE).filter(
-  (entry) =>
-    entry.startsWith("dispatch-api") &&
-    entry.endsWith(".ts") &&
-    !entry.endsWith(".test.ts") &&
-    !entry.endsWith(".generated.ts")
-);
-
-const collapsed = (entry: string): string =>
-  readFileSync(path.join(SOURCE, entry), "utf8").replace(/\s+/g, " ");
-
-const SOURCES = MODULES.map(collapsed).join("\n");
-
-const UNION_OPENS = "export type DispatchEvent =";
-const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
-
-/** The `DispatchEvent` union itself, so the payload set below is read from the members rather
- *  than from anything that merely mentions a payload. */
-function dispatchEventUnion(): string {
-  const events = collapsed("dispatch-api-events.ts");
-  const opens = events.indexOf(UNION_OPENS);
-  const closes = events.indexOf(UNION_CLOSES, opens);
-  if (opens < 0 || closes < 0) {
-    throw new Error(
-      `the DispatchEvent union no longer runs from "${UNION_OPENS}" to "${UNION_CLOSES}" in dispatch-api-events.ts`
-    );
-  }
-  return events.slice(opens, closes);
-}
-
-/** The payload set as the sources state it: every `DispatchEvent` member's payload, plus the
- *  five payloads no member carries. */
-const DERIVED_TYPES = [
-  ...new Set([
-    ...[...dispatchEventUnion().matchAll(/readonly payload: ([A-Za-z0-9_]+)/g)].map(
-      (match) => match[1] as string
-    ),
-    ...NON_EVENT_PAYLOAD_TYPES,
-  ]),
-].sort();
-
-/** Every type that is a closed list's alias, where a payload schema reads that list with
- *  `z.enum`, and every type that is in turn an alias of one of those. */
-function constantListAliases(): string[] {
-  const lists = new Set(
-    [...SOURCES.matchAll(/z\.enum\(([A-Z][A-Z0-9_]*)\)/g)].map((match) => match[1] as string)
-  );
-  const aliases = new Set<string>();
-  for (const match of SOURCES.matchAll(
-    /export type ([A-Za-z0-9_]+) = \(typeof ([A-Z][A-Z0-9_]*)\)\[number\];/g
-  )) {
-    if (lists.has(match[2] as string)) aliases.add(match[1] as string);
-  }
-  for (const match of SOURCES.matchAll(/export type ([A-Za-z0-9_]+) = ([A-Za-z0-9_]+);/g)) {
-    if (aliases.has(match[2] as string)) aliases.add(match[1] as string);
-  }
-  return [...aliases].sort();
-}
-
-describe("every event payload is z.output of its own schema", () => {
-  for (const name of PAYLOAD_TYPES) {
-    test(name, () => {
-      const declarations = SOURCES.match(
-        new RegExp(String.raw`export (?:type|interface) ${name}\b`, "g")
-      );
-      if (TABLE_PAYLOAD_TYPES.includes(name)) {
-        expect(declarations, `${name} is the route table's, declared nowhere here`).toBe(null);
-        expect(
-          collapsed("dispatch-api-events.ts"),
-          `${name} is imported from the generated module`
-        ).toMatch(
-          new RegExp(
-            String.raw`import type \{[^}]*\b${name}\b[^}]*\} from "\./dispatch-api\.generated";`
-          )
-        );
-        return;
-      }
-      expect(declarations, `${name} is declared once`).toHaveLength(1);
-      const derivation = String.raw`export type ${name} = z\.output< ?typeof (Written)?${name}Schema ?>;`;
-      const derived = SOURCES.match(new RegExp(derivation));
-      expect(derived, `${name} is z.output of ${name}Schema or of Written${name}Schema`).not.toBe(
-        null
-      );
-      // A `Written` prefix says the payload is read two ways, so the plain name is the reading a
-      // consumer of the bus applies and must be exported beside it.
-      if (derived?.[1] !== undefined) {
-        expect(SOURCES, `${name}Schema is the bus reading of Written${name}Schema`).toMatch(
-          new RegExp(`export const ${name}Schema[ =]`)
-        );
-      }
+  for (const form of ["check_form", "set_form"] as const) {
+    test(`the schema reads the ${form} as Go wrote it`, () => {
+      const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
     });
   }
 
-  test("the payload set is the one the DispatchEvent union carries", () => {
-    const listed: string[] = [...PAYLOAD_TYPES];
-    expect(listed).toEqual(DERIVED_TYPES);
+  test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";
+    for (const head of ["a".repeat(40), sha256]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        true
+      );
+    }
+    for (const head of [
+      "",
+      "abc",
+      "A".repeat(40),
+      sha256.toUpperCase(),
+      "a".repeat(41),
+      sha256.slice(0, 63),
+      `${sha256}a`,
+    ]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        false
+      );
+    }
   });
+});
 
-  test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
-    expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
-  });
+describe("an ask event reads the same with and without the document of its question map", () => {
+  const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
+  const opened = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 12,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    thread_logins: ["alice"],
+  };
+  const answered = {
+    ...opened,
+    state: "answered",
+    answer: { user: "alice", selected: ["Ship"], text: "Ship it.", at: "2026-11-29T10:00:00Z" },
+  };
+  const edited = {
+    ...opened,
+    edited_at: "2026-11-29T09:30:00Z",
+    previous: { question: "Ship?", options: [{ label: "Ship" }], multiple: false, urgency: "med" },
+    edited_by: { kind: "session", id: "session-asker" },
+  };
+  const follower = {
+    ask_id: "ask-1",
+    session_id: "session-follower",
+    by: { kind: "user", id: "alice" },
+  };
+  const readers = [
+    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "ask.answered's written schema",
+      schema: AskAnsweredEventPayloadSchema,
+      payload: answered,
+    },
+    { name: "ask.answered's bus reading", schema: AskEventPayloadSchema, payload: answered },
+    {
+      name: "ask.edited's written schema",
+      schema: WrittenAskEditEventPayloadSchema,
+      payload: edited,
+    },
+    { name: "ask.edited's bus reading", schema: AskEditEventPayloadSchema, payload: edited },
+    {
+      name: "ask.follower_added's written schema",
+      schema: WrittenAskFollowerEventPayloadSchema,
+      payload: follower,
+    },
+    {
+      name: "ask.follower_added's bus reading",
+      schema: AskFollowerEventPayloadSchema,
+      payload: follower,
+    },
+  ] as const;
 
-  test(`the contract derives ${SCHEMA_DERIVATIONS} types from a schema`, () => {
-    const derived = SOURCES.match(/export type [A-Za-z0-9_]+ = z\.output</g) ?? [];
-    expect(derived).toHaveLength(SCHEMA_DERIVATIONS);
-  });
+  for (const reader of readers) {
+    test(`${reader.name} keeps scope_artifact_id and reads a payload without it as before`, () => {
+      const scoped = reader.schema.safeParse({ ...reader.payload, scope_artifact_id: scope });
+      expect(scoped.error).toBeUndefined();
+      expect(scoped.data).toMatchObject({ scope_artifact_id: scope });
+      const unscoped = reader.schema.safeParse(reader.payload);
+      expect(unscoped.error).toBeUndefined();
+      expect(unscoped.data).not.toHaveProperty("scope_artifact_id");
+      const { scope_artifact_id: _, ...rest } = scoped.data as Record<string, unknown>;
+      expect(rest).toEqual(unscoped.data as Record<string, unknown>);
+    });
+  }
+});
+
+test("message rows and written events accept deliveries with or without withdrawn_at", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const delivery = {
+    message_id: id,
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    state: "queued",
+    envelope_id: null,
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  } as const;
+  for (const mark of [{}, { withdrawn_at: null }, { withdrawn_at: "2026-12-01T00:00:01Z" }]) {
+    const shape = { ...delivery, ...mark };
+    expect(MessageDeliverySchema.parse(shape)).toEqual(shape);
+    expect(
+      WrittenMessageEventPayloadSchema.parse({
+        id,
+        issue_key: null,
+        author: { kind: "user", id: "alice" },
+        target: "session:ses_one",
+        in_reply_to: null,
+        deliveries: [shape],
+        created_at: delivery.created_at,
+      }).deliveries
+    ).toEqual([shape]);
+  }
+  const receipt = {
+    message_id: id,
+    attempt: 1,
+    session_id: "ses_one",
+    target: "session:ses_one",
+    turn_id: "turn-1",
+  };
+  expect(MessageWithdrawnEventPayloadSchema.parse(receipt)).toEqual(receipt);
+  expect(
+    MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
+  ).toBe(false);
+});
+
+test("a retired document's superseded approval accepts a carried version, null and older events", () => {
+  const superseded = {
+    review_id: "review-1",
+    approved_version: 3,
+    approved_by: { kind: "user", id: "alice" },
+    kind: "person",
+  } as const;
+  const payload = {
+    artifact_id: "document-1",
+    ref_key: "dispatch://DSP-1/artifact/decisions-md",
+    name: "decisions.md",
+    reason: "The spec now holds these decisions.",
+    superseded_approval: superseded,
+    versions_through: 3,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...payload, superseded_approval: { ...superseded, ...carry } };
+    expect(DocumentRetiredEventPayloadSchema.parse(shape)).toEqual(shape);
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(
+      DocumentRetiredEventPayloadSchema.safeParse({
+        ...payload,
+        superseded_approval: { ...superseded, carries_version },
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("an approval request accepts a carried version, null and older approvals", () => {
+  const approved = {
+    version: 3,
+    at: "2026-12-10T00:00:00Z",
+    by: { kind: "user", id: "alice" },
+  } as const;
+  const approval = {
+    artifact_id: "document-1",
+    name: "spec.md",
+    version: 4,
+    requested_version: 4,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...approved, ...carry };
+    expect(AskApprovalApprovedSchema.parse(shape)).toEqual(shape);
+    expect(AskApprovalSchema.parse({ ...approval, approved: shape })).toEqual({
+      ...approval,
+      approved: shape,
+    });
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(AskApprovalApprovedSchema.safeParse({ ...approved, carries_version }).success).toBe(
+      false
+    );
+    expect(
+      AskApprovalSchema.safeParse({ ...approval, approved: { ...approved, carries_version } })
+        .success
+    ).toBe(false);
+  }
 });

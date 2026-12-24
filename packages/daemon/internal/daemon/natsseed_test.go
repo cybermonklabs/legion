@@ -15,13 +15,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// lookup is os.LookupEnv over exactly values, whatever the shell running the test set.
 func lookup(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -29,14 +29,11 @@ func lookup(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// The workflow's own NATS connection authenticates as the seed the daemon resolved from
-// nats_nkey_seed_file — the seed every pane receives — so a daemon boots against a server whose one
-// user is that seed's nkey, and without it the same server refuses the daemon's boot.
 func TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		t.Fatal(err)
@@ -72,16 +69,12 @@ func TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved(t *testing.T) {
 	})
 }
 
-// The workflow's connection authenticates as the daemon's own seed when it has one, over the pane
-// seed every pane receives, and logs that user once, by public key and whether it is the pane user:
-// a server whose one user is the daemon seed's admits a daemon configured with both seeds, and
-// refuses one configured with the pane seed alone, which it then connects as.
 func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
 	daemonSeed, daemonUser := testnkeys.User(t)
 	paneSeed, paneUser := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, daemonUser)
+	url := testnats.StartNkeyAuthorizedInProcess(t, daemonUser)
 	user, err := nkeys.FromSeed([]byte(daemonSeed))
 	if err != nil {
 		t.Fatal(err)
@@ -135,8 +128,6 @@ func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 	})
 }
 
-// chooseNATSConnection picks the daemon seed, else the pane seed, else none, and its one line says
-// which user that is and whether it is the pane user, the daemon seed naming the pane user included.
 func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 	t.Parallel()
 	daemonSeed, daemonUser := testnkeys.User(t)
@@ -151,8 +142,15 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 		{"neither", "", "", "", "", `user="" paneUser=false seed=none`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			nc, err := chooseNATSConnection(tc.daemon, tc.pane, tc.paneUser)
-			// Named, never printed: a failure message is no place for a seed.
+			daemonEnvironment := map[string]string{}
+			if tc.daemon != "" {
+				daemonEnvironment[natsauth.DaemonSeedVariable] = tc.daemon
+			}
+			credential, err := natsauth.DaemonCredential("", "", nil, tc.pane, lookup(daemonEnvironment))
+			if err != nil {
+				t.Fatalf("DaemonCredential of the row's seeds: %v", err)
+			}
+			nc, err := chooseNATSConnection(credential, tc.paneUser)
 			name := map[string]string{daemonSeed: "the daemon seed", paneSeed: "the pane seed", "": "none"}
 			if err != nil || nc.seed != tc.seed {
 				t.Fatalf("chooseNATSConnection = %s, %v; want %s", name[nc.seed], err, name[tc.seed])
@@ -165,11 +163,37 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 			}
 		})
 	}
+	file := tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+	for _, tc := range []struct {
+		name, pane, paneUser string
+	}{
+		{"the service token", "", ""},
+		{"the service token beside the pane seed", paneSeed, paneUser},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credential, err := natsauth.DaemonCredential("", file, nil, tc.pane, lookup(nil))
+			if err != nil {
+				t.Fatalf("DaemonCredential of nats_daemon_service_token_file: %v", err)
+			}
+			nc, err := chooseNATSConnection(credential, tc.paneUser)
+			name := map[string]string{daemonSeed: "the daemon seed", paneSeed: "the pane seed", "": "none"}
+			if err != nil || nc.seed != "" {
+				t.Fatalf("chooseNATSConnection = %s, %v; want no seed beside the service token", name[nc.seed], err)
+			}
+			if presented, _, account := nc.credential.ServiceToken(); nc.credential.Source() != natsauth.SourceServiceToken || presented != file || account != tokenAccount {
+				t.Fatalf("chooseNATSConnection's credential = %q from %q naming %q; want the service token from %q naming %q",
+					nc.credential.Source(), presented, account, file, tokenAccount)
+			}
+			var out bytes.Buffer
+			nc.log(slog.New(slog.NewTextHandler(&out, nil)))
+			want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + " paneUser=false seed=service-token\n"
+			if !strings.HasSuffix(out.String(), want) || strings.Count(out.String(), "\n") != 1 {
+				t.Errorf("log = %q, want one line ending %q", out.String(), want)
+			}
+		})
+	}
 }
 
-// The daemon's own seed reaches no launch: with both seeds configured, a root's and a worker's
-// launch carry the pane seed as NATS_NKEY_SEED and nothing of the daemon seed, in no secret, no
-// variable, and no other field of the spec.
 func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 	t.Parallel()
 	daemonSeed, paneSeed := testnkeys.UserSeed(t), testnkeys.UserSeed(t)
@@ -188,7 +212,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			cfg.NatsDaemonNkeySeedFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
@@ -199,6 +223,37 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 				}
 				if dump := fmt.Sprintf("%#v", spec); strings.Contains(dump, daemonSeed) || strings.Contains(dump, "NATS_DAEMON") {
 					t.Errorf("the %s launch carries the daemon seed or its name: %s", kind, dump)
+				}
+			}
+		})
+	}
+	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
+	file := tokenFile(t, token)
+	for _, tc := range []struct {
+		name    string
+		key     string
+		environ []string
+	}{
+		{"nats_daemon_service_token_file", file, nil},
+		{"NATS_DAEMON_SERVICE_TOKEN_FILE", "", []string{"NATS_DAEMON_SERVICE_TOKEN_FILE=" + file}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed)
+			cfg.NatsDaemonServiceTokenFile = tc.key
+			rt := fake.NewRuntime()
+			o := fakeRuntime(rt, &built{})
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
+			d := startDaemon(t, cfg, o)
+
+			root := lastLaunch(t, rt, d.spawn(architect()))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
+				if got := spec.Secrets["NATS_NKEY_SEED"]; got != paneSeed {
+					t.Errorf("the %s launch's NATS_NKEY_SEED secret is %q, want the pane seed", kind, got)
+				}
+				if dump := fmt.Sprintf("%#v", spec); strings.Contains(dump, token) || strings.Contains(dump, file) || strings.Contains(dump, "NATS_DAEMON_SERVICE") {
+					t.Errorf("the %s launch carries the daemon's service token, its file or its name: %s", kind, dump)
 				}
 			}
 		})

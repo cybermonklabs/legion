@@ -1,67 +1,131 @@
 package bus
 
-import "time"
+import (
+	"reflect"
+	"runtime"
+	"testing"
+	"time"
 
-// WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
-// (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
-// the wait looks at its context, so a test outside the package can tell a publish is inside that
-// wait, or act at the moment the wait ends. It is compiled into the package's tests only; no
-// production connect can set it.
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+)
+
+// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
+// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
+// the package that holds a span past the moment such a send is woken at the latest.
+const ReconnectRecheck = reconnectRecheck
+
+// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
+// RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
+// initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
+// package that moves a client's clock (WithClock) past each of them; ConnectRetryWait is
+// connectRetryWait, the wait after each failed dial of a connect, for one that moves a dial clock
+// (WithDialClock) past it.
+const (
+	PublishBound         = publishBound
+	ConnectRetryWait     = connectRetryWait
+	RecoveryFirstBackoff = recoveryFirstBackoff
+	RecoveryMaxBackoff   = recoveryMaxBackoff
+)
+
+// RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
+// expression so a rename updates every test outside the package that matches it in a goroutine
+// dump's "created by" line.
+var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
+
+// CallbackLinesWriterName is the runtime symbol name of (*callbackLines).writeHeld, the goroutine a
+// connection's writer of its callbacks' lines runs while it holds a line, derived as
+// RunEventWorkName is.
+var CallbackLinesWriterName = runtime.FuncForPC(reflect.ValueOf((*callbackLines).writeHeld).Pointer()).Name()
+
+func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	standJustBefore(t, fake, end, what)
+}
+
+func RequireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	requireArmed(t, fake, end, what)
+}
+
+func RequireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	requireNothingYet(t, ch, what)
+}
+
+func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
+	t.Helper()
+	return endsOnlyAt(t, fake, end, what, ended)
+}
+
+func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
+	t.Helper()
+	return callOnDialClock(t, dialClock, what, call)
+}
+
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
+
+func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
+	return movedAtTheGiveUp(t, fake)
+}
+
 func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }
 
-// WithBeforeRequestFlush runs before on the goroutine that flushes a Request's publish, right
-// before that flush begins, so a test outside the package can have the connection lost by the time
-// the flush starts - the interleaving in which nats.go answers the flush with nothing, having
-// cleared its pending flushes as the connection turned reconnecting. The wait for the request's
-// answer runs beside that goroutine and is not held by the hook. It is compiled into the package's
-// tests only; no production connect can set it.
+func (c *Client) ReconnectWorkDone() bool {
+	c.reconnectQueueMu.Lock()
+	defer c.reconnectQueueMu.Unlock()
+	return !c.reconnectRunning && len(c.reconnectQueue) == 0
+}
+
+// RequestOutcomeForTest gives the external window tests the production reply classifier.
+var RequestOutcomeForTest = requestOutcome
+
+// ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
+var ExpectedStreamMismatch = expectedStreamMismatch
+
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
 }
 
-// WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription
-// (sendCore), after the bind and right before the flush that waits for the server's answer, so a
-// test can replace the connection's session while the send is open. It is compiled into the
-// package's tests only; no production connect can set it.
+func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeRequestWait = before })
+}
+
+func BeforeReportEndsLife(conn *nats.Conn, before func()) {
+	lifeOf(conn).reportTaken.Store(&before)
+}
+
 func WithBeforeCoreSendFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeCoreSendFlush = before })
 }
 
-// WithAfterCoreSendFlush runs after on the goroutine of a send of the core subscription
-// (sendCore), right after the flush returns and before the server's answer is read, so a test can
-// drop the connection between the answer's arrival and its read. It is compiled into the package's
-// tests only; no production connect can set it.
 func WithAfterCoreSendFlush(after func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterCoreSendFlush = after })
 }
 
-// WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
-// in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
-// returns beside it, when not nil, runs once the Request has settled a flush that returned before
-// its timeout fired, on the Request's own goroutine: a test that fires the timeout from it has the
-// Request settle the flush first, every time. A Request whose timeout fires while its flush has
-// not returned waits for the flush, which its deadline still bounds, so a test that fires the
-// timeout at once and gives the Request a long deadline has the flush's verdict in the answer
-// however late the scheduler runs the flush. It is compiled into the package's tests only; no
-// production connect can set it.
+func WithSignalledRecordRead(read func(found error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
+}
+
 func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
 }
 
-// WithClosedHook runs hook at the start of the client's handling of each close of a connection it
-// dialled (onClosed), before the recovery the close starts, so a test can hold that work and catch
-// a caller that returned before it ran. It is compiled into the package's tests only; no
-// production connect can set it.
 func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
 }
 
-// WithCloseSettleBound has the close of a failed start wait for its callbacks and its recovery for
-// up to bound (closeSettled), in place of failedStartCloseBound, so a test that holds that close
-// (WithClosedHook) decides when it ends, not the production bound. It is compiled into the
-// package's tests only; no production connect can set it.
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
+}
+
+func HookCoverage(c *Client) (events, covered uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connEvents, c.hookedEvents
 }

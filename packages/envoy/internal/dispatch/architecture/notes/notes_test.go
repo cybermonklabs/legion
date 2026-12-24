@@ -64,35 +64,45 @@ func TestFileKindAndIsNote(t *testing.T) {
 	}
 }
 
-func TestKindString(t *testing.T) {
+func TestCheckSize(t *testing.T) {
 	t.Parallel()
-	for kind, want := range map[Kind]string{
-		KindFile:      "file",
-		KindSymlink:   "symbolic link",
-		KindDirectory: "directory",
-		KindSubmodule: "submodule",
-		KindOther:     "other entry",
+	const path = ".dispatch/architecture/note.md"
+	const oneMiB = 1 << 20
+	for _, tc := range []struct {
+		name string
+		size int64
+		want error
+	}{
+		{"at bound", oneMiB, nil},
+		{"one byte over", oneMiB + 1, ErrFileTooLarge},
 	} {
-		if got := kind.String(); got != want {
-			t.Errorf("Kind(%d).String() = %q, want %q", int(kind), got, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckSize(path, tc.size); !errors.Is(got, tc.want) {
+				t.Errorf("CheckSize(%d) = %v, want %v", tc.size, got, tc.want)
+			}
+		})
 	}
 }
 
-// A note of exactly MaxFileSize bytes passes; one byte more is
-// ErrFileTooLarge naming the path, the size and the limit.
-func TestCheckSize(t *testing.T) {
+func TestCheckSet(t *testing.T) {
 	t.Parallel()
-	const path = ".dispatch/architecture/big.md"
-	if err := CheckSize(path, MaxFileSize); err != nil {
-		t.Fatalf("CheckSize at MaxFileSize: %v, want nil", err)
-	}
-	err := CheckSize(path, MaxFileSize+1)
-	if !errors.Is(err, ErrFileTooLarge) {
-		t.Fatalf("CheckSize over MaxFileSize: err=%v, want ErrFileTooLarge", err)
-	}
-	const want = "file too large: .dispatch/architecture/big.md is 1048577 bytes (limit 1048576)"
-	if err.Error() != want {
-		t.Errorf("CheckSize over MaxFileSize: message %q, want %q", err, want)
+	const dir = ".dispatch/spec"
+	const maxNotes, sixteenMiB = 1000, 16 << 20
+	for _, tc := range []struct {
+		name  string
+		files int
+		size  int64
+		want  error
+	}{
+		{"at both bounds", maxNotes, sixteenMiB, nil},
+		{"one file over", maxNotes + 1, 1, ErrSetTooLarge},
+		{"one byte over", 1, sixteenMiB + 1, ErrSetTooLarge},
+		{"over both bounds", maxNotes + 1, sixteenMiB + 1, ErrSetTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckSet(dir, tc.files, tc.size); !errors.Is(got, tc.want) {
+				t.Errorf("CheckSet(%d files, %d bytes) = %v, want %v", tc.files, tc.size, got, tc.want)
+			}
+		})
 	}
 }

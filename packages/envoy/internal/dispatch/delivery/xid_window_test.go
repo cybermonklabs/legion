@@ -2,45 +2,34 @@
 
 package delivery
 
-// The delivery timeline's own write transactions under storetest's xid rig (INFRA-636, plan test
-// T1). A timeline pass runs no HTTP route, so the test below runs the pass itself under a marked
-// context (storetest.MarkXid) on a traced pool and judges the transaction it ran exactly as the
-// API's xid window tests judge a route's: from the statement that gave the transaction its xid to
-// its COMMIT, holding no more statements than the measurement declares (storetest.XidShape), and
-// in a build that judges a window's time, keeping D6's bound on its gaps.
-
 import (
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// A production run has shipped a merged pull request, so the pass records its issue's
-// issue.deployed and marks the row, each pull request in a transaction of its own
-// (recordDeployedEvent). That transaction writes its row inline, so its window holds three
-// statements: the row's marking update, the batch appending issue.deployed (the issue owner's
-// lock, which this transaction already holds, the issue's row and the insert), and the COMMIT
-// ending them. Everything that comes before the first of them holds no transaction id - the
-// shipped rows with the run that shipped each of them, read by the pass itself outside any
-// transaction (listUnrecordedShipped), and the issue's owner lock, which the append would
-// otherwise be the first to take and which is advisory (store.LockOwner).
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
 	settings := seedDeliverySettings(t, ctx, traced)
 	seedDeployedIssues(t, ctx, traced)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, traced, "acme/widgets", 601, merged, deployedIssue)
 	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, traced, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 
 	var written int
 	report := tracer.Measure(t, traced, func() {
 		var err error
-		written, err = RecordDeployedEvents(storetest.MarkXid(ctx), traced, settings, broker)
+		written, err = RecordDeployedEvents(xidwindowtest.MarkXid(ctx), traced, settings, broker)
 		if err != nil {
 			t.Errorf("RecordDeployedEvents: %v", err)
 		}
@@ -49,40 +38,76 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the pass wrote %d issue.deployed events, want 1", written)
 	}
 	requireDeployedEvent(t, ctx, traced, deployedIssue, "acme/widgets", 601, 910, "2024-01-01T02:10:00Z")
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(3,
-		"the pull request's marking update, the batch appending issue.deployed and the COMMIT ending them"))
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
+		"the batch appending issue.deployed, the pull request's marking update and the COMMIT ending them"))
 }
 
-// A head write moves a pull request from one issue to another, so it records the move on both
-// issues (UpsertPullRequestHead, appendAttributionChange): the webhook intake's write, the
-// reconcile's refresh and the results read's read-through all make it. Its window opens at the
-// row's own lock, which headIssueBefore takes to read the issue the row held, and holds database
-// statements only: that locked read, the row's upsert, the lock of both issues' owners in lock-key
-// order (events.Broker.LockOwners), one batch per issue appending its
-// issue.pull_request_attribution_changed, and the COMMIT ending them.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
 	left := seedHeadIssue(t, ctx, traced, 76)
 	reached := seedHeadIssue(t, ctx, traced, 77)
 	broker := events.NewBroker()
-	// The row is credited to the issue it leaves first, so the measured write is a move. The
-	// database is this test's own clone (deliveryTestPool), so the first write creates the row and
-	// records no move on the issue the measured one reaches.
 	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(176, &left, sourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
 
 	report := tracer.Measure(t, traced, func() {
-		if err := UpsertPullRequestHead(storetest.MarkXid(ctx), traced, broker, attributedHeadRow(176, &reached, sourceBranch)); err != nil {
+		if err := UpsertPullRequestHead(xidwindowtest.MarkXid(ctx), traced, broker, attributedHeadRow(176, &reached, sourceBranch)); err != nil {
 			t.Errorf("move the head to %s: %v", reached, err)
 		}
 	})
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(6,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
 		"the row's locked read of the issue it held, the row's upsert, the lock of both issues' owners, "+
-			"the batch appending issue.pull_request_attribution_changed on each of the two issues and the COMMIT ending them"))
+			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
+			"the write of the delivery row's issue, and the COMMIT"))
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
+func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	tracer := xidwindowtest.NewXidTracer()
+	traced := storetest.Traced(t, pool, tracer, nil)
+	left := seedHeadIssue(t, ctx, traced, 78)
+	reached := seedHeadIssue(t, ctx, traced, 79)
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(178, &left, sourceTitleBody)); err != nil {
+		t.Fatalf("store the head attributed to %s: %v", left, err)
+	}
+	moved := attributedHeadRow(178, &reached, sourceBranch)
+	claimed := time.Now()
+	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed, false); err != nil {
+		t.Fatalf("hold the head's commit: %v", err)
+	}
+
+	const delivery = "xid-window-delivery"
+	report := tracer.Measure(t, traced, func() {
+		if err := UpsertPullRequestHead(withDeliveryID(xidwindowtest.MarkXid(ctx), delivery), traced, broker, moved); err != nil {
+			t.Errorf("move the head to %s: %v", reached, err)
+		}
+	})
+	if recorded := attributionEvents(t, ctx, traced, reached); len(recorded) != 1 || recorded[0].Payload.From == nil || *recorded[0].Payload.From != left {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, recorded)
+	}
+	if applied, err := effectClaimed(withDeliveryID(ctx, delivery), traced, effectPullRequestHead); err != nil || !applied {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the delivery's head effect claimed = %v, %v; want true", applied, err)
+	}
+	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
+	}
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
+		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
+			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
+			"the attribution's claim, the lock of both issues' owners, one batch appending both "+
+			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
+			"the write of the delivery row's issue, and the COMMIT"))
 }

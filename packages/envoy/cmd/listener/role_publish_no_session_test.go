@@ -11,21 +11,19 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// noSessionPublish is a publish to role's topic that names no source session, as Legion's hook
-// work-backs and a script that publishes over the HTTP API with no session send it.
 func noSessionPublish(role, message string) string {
 	return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"` + message + `"}`
 }
 
-// requireDeliveredTo fails unless the publish was answered 200 naming holder with no kept field,
-// the holder's stand-in was forwarded the answered event once, and nothing was kept for role.
 func requireDeliveredTo(t *testing.T, d *listenerDeps, frames <-chan contracts.Envelope, role, holder, body string) {
 	t.Helper()
 	recorder, answer := publishToRole(t, d, role, body)
@@ -33,51 +31,46 @@ func requireDeliveredTo(t *testing.T, d *listenerDeps, frames <-chan contracts.E
 		t.Fatalf("the publish with no source session answered %d %s, want 200 naming the live holder %s with nothing kept",
 			recorder.Code, recorder.Body.String(), holder)
 	}
-	if frame := expectFrames(t, frames, 1, 250*time.Millisecond)[0]; frame.EventID != answer.EventID {
+	if frame := expectFrames(t, frames, 1)[0]; frame.EventID != answer.EventID {
 		t.Fatalf("the holder was forwarded event %s, want the answered %s", frame.EventID, answer.EventID)
 	}
+	if count := storedForwards(t, d.client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("the stream holds %d messages on %s's agent subject, want the one forward of the publish", count, holder)
+	}
+	noFurtherFrame(t, d.client.Conn, holder, frames)
 	assertNothingKept(t, d.client, role)
 }
 
-// A role a live session holds is delivered a publish that names no source session exactly as one
-// that names a session: 200 naming the holder, the forward on its agent subject, nothing kept.
 func TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered(t *testing.T) {
-	d, _ := keptRoleDeps(t)
+	t.Parallel()
+	d, _, _ := heldSessionKeptRoleDeps(t)
 	const role, holder = "no-session-held", "ses_no_session_held"
 	claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
 	frames := startStandIn(t, testnats.URL(t), holder)
 	requireDeliveredTo(t, d, frames, role, holder, noSessionPublish(role, "for the live holder"))
 }
 
-// A publish that names no source session, to a role no live session holds, is refused 404 and
-// nothing is kept. A kept copy that no session takes within its hour is dropped with a dead letter
-// to the publish's source session, and this publish names none, so its sender would never learn
-// that the message it was told was kept had expired. The 404 carries the reason the role's
-// resolution found (unclaimed, or holder_lapsed with the holder and its state), which Envoy's
-// clients and the Legion daemon already read as "nothing was kept", and its error names the role
-// and says why nothing was kept. The refusal's exception goes out as a keep: false refusal's does,
-// and a lapsed holder's claim stands.
 func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		role   string
-		holder string
-		// register leaves the holder's record as the row needs it.
-		register func(t *testing.T, d *listenerDeps, holder string)
+		name     string
+		role     string
+		holder   string
+		register func(t *testing.T, d *listenerDeps, held *clocktest.Fake, holder string)
 		reason   roles.State
 		state    session.State
 	}{
 		{
 			name:     "nobody claims the role",
 			role:     "no-session-unclaimed",
-			register: func(*testing.T, *listenerDeps, string) {},
+			register: func(*testing.T, *listenerDeps, *clocktest.Fake, string) {},
 			reason:   roles.Unclaimed,
 		},
 		{
 			name:     "the holder is gone",
 			role:     "no-session-gone",
 			holder:   "ses_no_session_gone",
-			register: func(*testing.T, *listenerDeps, string) {},
+			register: func(*testing.T, *listenerDeps, *clocktest.Fake, string) {},
 			reason:   roles.Lapsed,
 			state:    session.Gone,
 		},
@@ -85,19 +78,20 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			name:   "the holder is unresponsive",
 			role:   "no-session-unresponsive",
 			holder: "ses_no_session_unresponsive",
-			register: func(t *testing.T, d *listenerDeps, holder string) {
+			register: func(t *testing.T, d *listenerDeps, held *clocktest.Fake, holder string) {
 				t.Helper()
-				storeSessionHeartbeat(t, d.client, holder, time.Now().Add(-(session.LiveWindow + time.Minute)))
+				storeSessionHeartbeat(t, d.client, holder, held.Now().Add(-(session.LiveWindow + time.Minute)))
 			},
 			reason: roles.Lapsed,
 			state:  session.Unresponsive,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, client := keptRoleDeps(t)
-			tc.register(t, d, tc.holder)
+			t.Parallel()
+			d, client, held := heldSessionKeptRoleDeps(t)
+			tc.register(t, d, held, tc.holder)
 			if tc.holder != "" {
-				if _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+				if _, _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for %s: %v", tc.role, tc.holder, err)
 				}
 			}
@@ -124,7 +118,7 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			if strings.Contains(recorder.Body.String(), `"kept"`) {
 				t.Fatalf("the refusal %s carries a kept field, want none", recorder.Body.String())
 			}
-			message, err := probe.NextMsg(5 * time.Second)
+			message, err := probe.NextMsgWithContext(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("the refusal raised no exception: %v", err)
 			}
@@ -143,10 +137,92 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 	}
 }
 
-// A publish that names a source session, to a role no live session holds, is still kept for the
-// role's next live holder and answered 202: the dead letter of a copy that expires reaches that
-// session.
+func TestAPublishWithNoSourceSessionKeepsForTheNextHolderWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const (
+		role    = "no-session-unclaimed"
+		holder  = "ses_no_session_next_holder"
+		message = "keep this for the next holder"
+	)
+	yes, no := true, false
+	for _, tc := range []struct {
+		name       string
+		role       string
+		handoff    *bool
+		wantStatus int
+	}{
+		{name: "unclaimed", role: role, wantStatus: http.StatusAccepted},
+		{name: "stopped agent with handoff omitted", role: finishedLegionRole, wantStatus: http.StatusAccepted},
+		{name: "stopped agent with handoff true", role: finishedLegionRole, handoff: &yes, wantStatus: http.StatusOK},
+		{name: "stopped agent with handoff false", role: finishedLegionRole, handoff: &no, wantStatus: http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, client := keptRoleDeps(t)
+			d.keepRoleWithoutSourceSession = true
+			if tc.role == finishedLegionRole {
+				withFinishedHandoff(t, d)
+			}
+			body, err := json.Marshal(listenerwire.PublishRequest{
+				Topic: contracts.RoleTopicPrefix + tc.role,
+				MessageBody: listenerwire.MessageBody{
+					Source: "agent", Message: message, Handoff: tc.handoff,
+				},
+			})
+			if err != nil {
+				t.Fatalf("encode publish: %v", err)
+			}
+			recorder, _ := publishThrough(d, string(body))
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("publish with no source session answered %d %s, want %d",
+					recorder.Code, recorder.Body.String(), tc.wantStatus)
+			}
+			var answer listenerwire.PublishResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode publish answer: %v", err)
+			}
+			if tc.wantStatus == http.StatusOK {
+				count, data := handoffs(t, client, finishedRoleSession)
+				if answer.Kept || answer.Recipient != finishedRoleSession || count != 1 {
+					t.Fatalf("publish answered %s and stored %d hand-offs, want one hand-off to %s and nothing kept",
+						recorder.Body.String(), count, finishedRoleSession)
+				}
+				if wire := decodeHandoff(t, data); wire.TargetSession != finishedRoleSession || wire.RoleToken != tc.role {
+					t.Fatalf("stored hand-off targets %s for role %s, want %s for role %s",
+						wire.TargetSession, wire.RoleToken, finishedRoleSession, tc.role)
+				}
+				assertNothingKept(t, client, tc.role)
+				return
+			}
+			if tc.role == finishedLegionRole {
+				if count, _ := handoffs(t, client, finishedRoleSession); count != 0 {
+					t.Fatalf("the stream holds %d hand-offs for %s, want none", count, finishedRoleSession)
+				}
+			}
+			if !answer.Kept || answer.KeptReason != roles.Unclaimed || answer.Recipient != "" {
+				t.Fatalf("publish answered %s, want kept for an unclaimed role with no hand-off recipient", recorder.Body.String())
+			}
+			kept, stored, ok := readKeptRoleCopy(t, client, tc.role)
+			if !ok || kept.EventID != answer.EventID || kept.SourceSession != "" || kept.PayloadSummary != message {
+				t.Fatalf("kept copy = %+v (found: %t), want answered event %s with the message and no source session",
+					kept, ok, answer.EventID)
+			}
+			if want := stored.Add(time.Hour).UnixMilli(); answer.KeptUntil != want {
+				t.Fatalf("kept_until = %d, want %d (one hour from storage)", answer.KeptUntil, want)
+			}
+
+			frames := startStandIn(t, testnats.URL(t), holder)
+			claimRole(t, d, holder, tc.role)
+			frame := expectFrames(t, frames, 1)[0]
+			if frame.EventID != kept.EventID || frame.PayloadSummary != message || frame.KeptAt == nil || *frame.KeptAt != stored.UnixMilli() {
+				t.Fatalf("next holder received %+v, want event %s kept at %s", frame, kept.EventID, stored)
+			}
+		})
+	}
+}
+
 func TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "no-session-control-kept"
 	recorder, answer := publishToRole(t, d, role,
@@ -159,10 +235,6 @@ func TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept(t *testing
 	}
 }
 
-// claimlessRoleKV is a copy of the role bucket that has not applied role's claim, as a replica a
-// direct get reaches can be: a direct get of role answers nats.ErrKeyNotFound, and every other call
-// goes to the bucket. The leader's read of a key (store.Registry.RoleClaimFromLeader) is a stream
-// message get on the bucket's own connection, not a call on this handle, so it answers the claim.
 type claimlessRoleKV struct {
 	natsgo.KeyValue
 	role string
@@ -175,17 +247,11 @@ func (kv claimlessRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// "No live holder" is never read from a copy for a publish that names no source session: the
-// refusal turns on it, and a copy that has not applied the newest claim or registration would
-// refuse a message a live holder can take. The role's claim and its holder's registration are read
-// from the leader of each bucket's stream, as the listener's other reads that act on an absence
-// read them (store.Registry.ReadLaneHolders, session.SessionRegistry.RefreshFromLeader). Each row
-// puts a copy behind that says the role has no live holder while the leader names one, and the
-// publish is delivered to that holder. Control, in each row: the copy is behind for the row (a
-// direct get answers no claim, or no registration).
 func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehind(t *testing.T) {
+	t.Parallel()
 	t.Run("the role bucket's copy holds no claim", func(t *testing.T) {
-		d, _ := keptRoleDeps(t)
+		t.Parallel()
+		d, _, _ := heldSessionKeptRoleDeps(t)
 		const role, holder = "no-session-claim-behind", "ses_no_session_claim_behind"
 		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
 		frames := startStandIn(t, testnats.URL(t), holder)
@@ -199,18 +265,16 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 	})
 
 	t.Run("the session bucket's copy holds no registration", func(t *testing.T) {
-		d, _ := keptRoleDeps(t)
+		t.Parallel()
+		d, _, held := heldSessionKeptRoleDeps(t)
 		const role, holder = "no-session-session-behind", "ses_no_session_session_behind"
-		// The cache stops following the bucket, so it never holds the registration below, and the
-		// holder is read from the bucket: by a direct get, which the copy behind answers, or from
-		// the stream's leader.
 		d.sessions.StopWatch()
-		storeSessionHeartbeat(t, d.client, holder, time.Now())
-		if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		storeSessionHeartbeat(t, d.client, holder, held.Now())
+		if _, _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 		frames := startStandIn(t, testnats.URL(t), holder)
-		swapSessionBucket(t, d.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+		swapSessionBucket(t, d.consumers, d.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 			return laggingFollowerBucket{KeyValue: kv, gets: &atomic.Int64{}}
 		})
 		if _, state := d.sessions.Lookup(holder); state == session.Live {
@@ -223,15 +287,8 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 	})
 }
 
-// The holder of a publish that names no source session is never judged from the session cache:
-// a cached registration live when it is looked up can pass its live deadline before the
-// resolution judges it, which would refuse the send as holder_lapsed though the leader holds a
-// fresh registration. The cache keeps a registration one millisecond inside its live window, the
-// leader holds a fresh one, and the clock moves two milliseconds between the cache's look and the
-// resolution's judgement. The resolution reads the holder from the leader and finds it live.
-// Controls: the cache reads the old registration live before the clock moves, and the leader's
-// registration is live at the resolution's time.
 func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
+	t.Parallel()
 	var armed atomic.Bool
 	var reads atomic.Int64
 	start := time.Now().Truncate(time.Millisecond)
@@ -253,13 +310,15 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 	if entry, state := harness.sessions.Lookup(holder); entry.UpdatedAt != cachedAt.UnixMilli() || state != session.Live {
 		t.Fatalf("UNKNOWN: the cache holds %+v in state %s, not the old registration live, so the row tests nothing", entry, state)
 	}
+	bounds := clocktest.New(time.Now())
+	ctx := testwait.Context(t)
 	armed.Store(true)
-	result, err := roles.ResolveHolder(context.Background(), leaderRoleClaims{harness.registry}, leaderHolderSessions{harness.sessions}, role)
+	result, err := roles.ResolveHolder(ctx, leaderRoleClaims{harness.registry}, leaderHolderSessions{harness.sessions, bounds}, role)
 	armed.Store(false)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", role, err)
 	}
-	leader, err := bucketSessionEntry(context.Background(), harness.sessions, holder, roleHolderReadTimeout)
+	leader, err := bucketSessionEntry(ctx, bounds, harness.sessions, holder, roleHolderReadTimeout)
 	if err != nil {
 		t.Fatalf("read %s from the leader: %v", holder, err)
 	}

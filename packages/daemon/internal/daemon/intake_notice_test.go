@@ -15,12 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Each give-up counts itself in the project's intake-gave-up notice (record.Postgres.RecordUndecodable
-// here), and the outbox executor publishes that row as it publishes every controller notice: on the
-// controller topic of the daemon's own project, under the row's own key, with the count of the
-// give-ups it took and the id, consumer and subject of each. The two give-ups come from two of the
-// project's consumers, so the row they join is the project's, not one consumer's.
-func TestTheIntakeGaveUpNoticeReachesTheControllerTopic(t *testing.T) {
+func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -30,8 +25,6 @@ func TestTheIntakeGaveUpNoticeReachesTheControllerTopic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A registered controller, as `legion controller start` and its session's registration leave
-	// the row: with none, a give-up counts itself in no notice.
 	if _, err := pool.Exec(ctx, `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at)
 		values ($1, $2, 1, 'ses-controller', $3, now())`, token, []byte("capability"), []byte("secret")); err != nil {
 		t.Fatalf("register %s's controller: %v", project, err)
@@ -59,11 +52,12 @@ func TestTheIntakeGaveUpNoticeReachesTheControllerTopic(t *testing.T) {
 	if given[0].NoticeID == 0 || given[1].NoticeID != given[0].NoticeID {
 		t.Fatalf("the give-ups were counted in notices %d and %d, want one notice for both", given[0].NoticeID, given[1].NoticeID)
 	}
+	key := rowKey(t, pool, given[0].NoticeID)
 
 	publisher := &outboxPublisher{}
+	publisher.holds(legionController, "ses-controller")
 	runner := &outbox{pool: pool, records: records, notices: publisher, project: token, dispatchProject: project, log: quietLogger(),
-		// Past the minute the notice waits for the give-ups after its first to join it.
-		now: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }}
+		now: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
@@ -73,14 +67,14 @@ func TestTheIntakeGaveUpNoticeReachesTheControllerTopic(t *testing.T) {
 		t.Fatalf("the outbox published %+v, want the one notice", published)
 	}
 	got := published[0]
-	if want := "notifications.legion." + token + ".controller"; got.topic != want || got.topic != notify.ControllerTopic(token) {
-		t.Errorf("the notice went to %s, want the controller topic of the daemon's own project, %s", got.topic, want)
+	if want := notify.RoleTopicPrefix + string(claim.ControllerToken(token)); got.topic != want || got.topic != controllerRoleTopic {
+		t.Errorf("the notice went to %s, want the role topic of the daemon's own project's controller, %s", got.topic, want)
 	}
 	if want := "intake-gave-up on " + project; got.message != want {
 		t.Errorf("the notice's summary is %q, want %q", got.message, want)
 	}
-	if want := record.OutboxKey(given[0].NoticeID); got.key != want {
-		t.Errorf("the notice was published under key %q, want its row's own, %q", got.key, want)
+	if got.key != key {
+		t.Errorf("the notice was published under key %q, want its row's own, %q", got.key, key)
 	}
 	want := record.Notice{Kind: record.IntakeGaveUpNotice, Count: 2, GiveUps: []record.NoticeGiveUp{
 		{ID: given[0].ID, Consumer: given[0].Consumer, Subject: given[0].Subject},

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A listener that receives SIGTERM while its start is still binding the machine's durable, as a
+    replacement does while the old task of a rolling deploy holds it, begins its ordered shutdown at
+    once. Before, when the server had not answered the bind's current request, the stop waited for
+    that request's own wait, 10 s, first. The listener still logs `received signal, shutting down`
+    at INFO with `"phase":"durable bind"`, and logs the ended attempt neither as an error nor as
+    `subscribe failed, retrying`.
+
+    A SIGTERM during a self-health rebuild whose durable bind the server has not answered also
+    ends the monitor without waiting for that bind's request to time out. The shutdown no longer
+    warns `self-health monitor still running at shutdown` for that wait.
+time: 2026-12-14T21:31:26Z
+custom:
+    Issue: pr9525

@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// GrantRequest is a request to mint one short-lived grant, in one of three forms. The claim form
-// preserves the shipped route wire shape: a registered pane identifies its session, tree, issue,
-// and capability secret. The controller-session form is the session registered with the current
-// controller capability and its registration secret, with no tree and no issue (the shipped
-// controller form, credentials.ts:26-47). An empty form is the operator's and must instead carry
-// the operator bearer header.
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
@@ -26,30 +20,18 @@ type GrantRequest struct {
 	Issue     string `json:"issue"`
 }
 
-// GrantResponse is the bearer handle a pane stores in its per-command grant file.
 type GrantResponse struct {
 	GrantID   string `json:"grantId"`
 	ExpiresAt string `json:"expiresAt"`
 }
 
-// Failure is the refusal shape for the credential and workflow routes. Its stable code lets a CLI
-// distinguish an expired bearer from an unavailable grant without exposing the bearer itself.
 type Failure struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 }
 
-// refusalNoter is a writer that asks to be told the code of the refusal written through it: the
-// completion route's completionAnswer, whose log line names it (handoffComplete). writeFailure
-// tells it, since the code is in hand here and the writer would otherwise read the body back.
 type refusalNoter interface{ noteRefusal(code string) }
 
-// writeFailure is the one writer of a refusal in the Failure shape. The message passes the URL
-// rule (redact.URLCredentials): a refusal can quote a far side's error, a Dispatch or GitHub
-// transport error that names the URL it asked (dispatch_url's user name, a redirect's query), and
-// the answer goes to an agent. A refusal is an answer of the table like any other (AnswerRefusal),
-// so it goes through the shaping every answer goes through, and the request is threaded here for
-// that.
 func (s *server) writeFailure(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	if noter, ok := w.(refusalNoter); ok {
 		noter.noteRefusal(code)
@@ -57,19 +39,10 @@ func (s *server) writeFailure(w http.ResponseWriter, r *http.Request, status int
 	s.writeAnswer(w, r, AnswerRefusal, status, Failure{Code: code, Error: redact.URLCredentials(message)})
 }
 
-// refuse is the one writer of a refusal in the sentence-only shape the claim and operator routes
-// use, as writeFailure is the one writer of the coded shape, and its message passes the same URL
-// rule. The body is a claim.Refusal, so the refusal's row of shapeAnswer reads one type for every
-// sentence-only refusal, and its status rides beside it, as refuse's own argument. A refusal is an
-// answer of the table like any other (AnswerRefusal), so it goes through the shaping every answer
-// goes through, and the request is threaded here for that.
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, message string) {
 	s.writeAnswer(w, r, AnswerRefusal, status, claim.Refusal{Message: redact.URLCredentials(message)})
 }
 
-// requireFailureFields refuses the first field that is blank, by its wire name, in the Failure
-// shape every credential and workflow refusal takes. The claim and operator routes refuse with
-// their sentence alone (requireFields).
 func (s *server) requireFailureFields(w http.ResponseWriter, r *http.Request, fields ...field) bool {
 	for _, f := range fields {
 		if strings.TrimSpace(f.value) == "" {
@@ -102,8 +75,6 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// claimGrant is the claim form: the claim registered as req's session on its tree and issue,
-// proving its registration secret, mints a grant for that claim.
 func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
 	machine, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
 	if err != nil {
@@ -128,28 +99,15 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
-// claimForGrant finds the claim session, tree and issue name and authenticates it with secret, as
-// the claim form of the grants route does; the lenient identity read of an undecodable grants
-// body (grantIdentityCheck) uses it too.
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
-	claims, err := s.supervisor.Claims(ctx)
-	if err != nil {
+	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
+	if err != nil || !found {
 		return nil, false, err
 	}
-	for _, current := range claims {
-		if !current.HoldsSession(sessionID) || current.Tree != tree || current.Issue != issue {
-			continue
-		}
-		m, _, ok := s.authenticated(current.Token, secret)
-		return m, ok, nil
-	}
-	return nil, false, nil
+	m, _, ok := s.authenticated(current.Token, secret)
+	return m, ok, nil
 }
 
-// grantIdentityCheck is readBody's identity check for the grants route: the claim form
-// ({sessionId, secret, tree, issue}) or the controller form ({sessionId, secret}), told apart the
-// same way grant's own dispatch does. The operator form (neither session nor secret) has no stale
-// identity.
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id GrantRequest
 	if json.Unmarshal(body, &id) != nil {
@@ -174,24 +132,6 @@ func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body
 
 const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 
-// redeem is every route's one grant check. A grant serves each request of the command it was
-// minted for until it expires, and a claim grant only while its claim is supervised under the
-// registration that minted it; the credential routes check that again after their GitHub await. A
-// claim grant whose claim speaks another plugin contract than the daemon's is refused the
-// stale-caller 409 here, once every other check has passed: every grant-bearing route takes its
-// claim caller's staleness from this one place. A claim grant it takes notes its claim as the
-// request's requester (noteRequester), whose stream apply waits for.
-//
-// A controller grant is returned here without consulting the controller record at all (LEGION-164):
-// its own staleness is refused at mint (controllerSessionGrant -> refuseIfStaleController), grants
-// live in process memory and die with a daemon restart, and a registration that changes the
-// record's contract comes after a mint whose commit revokes every controller grant of a lower
-// generation (credential.Grants.RevokeControllersBelow), so a redeemable controller grant was
-// always minted for a controller current at the time. Refusing here on the record's contract
-// would also catch the operator-bearer grant `legion issue status`
-// redeems on this route — also Controller: true — which after migration 0042 leaves every existing
-// controllers row at plugin_contract 0 until its next registration, refusing the operator's own
-// call at the first boot on this release.
 func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, err := s.grants.Redeem(id)
 	if errors.Is(err, credential.ErrExpired) {
@@ -219,8 +159,6 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 
 const grantRevoked = "grant no longer belongs to an authenticated claim"
 
-// claimHolds says whether grant's claim is supervised and still holds the capability that minted
-// it, and the machine when it does.
 func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
 	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
@@ -229,11 +167,6 @@ func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
 	return machine, true
 }
 
-// redeemIdentityCheck is readBody's identity check for every grant-bearing route: {grantId}. A
-// claim grant that still redeems, naming a claim whose recorded contract differs, gets the 409
-// instead of the 400 every other undecodable body gets; an expired, unavailable, or revoked
-// grant, a controller grant (redeem consults no controller record for one; see redeem), or a
-// current claim's, leaves the body's own decode error standing.
 func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id struct {
 		GrantID string `json:"grantId"`

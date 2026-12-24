@@ -1,95 +1,127 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { pageInkText, pageQuietText, pageRowBorder } from "../../theme/classes";
+import { statusGlyph } from "../../components/status-glyph";
+import { pageRowBorder } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
-import { statusGlyph } from "./issue-status";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 
-/** How many entries a list of unbounded length draws before it folds behind a count that opens
- *  the rest. */
-export const FOLD_AFTER = 10;
+const LIST_PAGE = 20;
 
-/** The rows of each section that a control elsewhere on the page opens Details at
- *  (`DetailsRow`), each where it is drawn: the section opens for a request of one of them.
- *  People holds the issue's collaborators, whose place there is `DetailsPeople`. */
+export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
+
+export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
+
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
   people: ["collaborators"],
   references: [],
 };
 
-/** The issues of a list of them, each its key as a link and its title, where it has one, beside
- *  it, folded after ten behind a count that opens the rest. */
 export function IssueList({
   issues,
 }: {
   issues: readonly { readonly key: string; readonly title: string | undefined }[];
 }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const list = useRef<HTMLDivElement>(null);
-  const shown = open ? issues : issues.slice(0, FOLD_AFTER);
+  const pages = useListPages<HTMLDivElement>();
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1" ref={list}>
-      {shown.map((one) => (
+    <div className="flex w-full min-w-0 flex-col gap-1" ref={pages.list}>
+      {issues.slice(0, pages.drawn).map((one) => (
         <IssueLine issueKey={one.key} key={one.key} title={one.title} />
       ))}
-      {issues.length > FOLD_AFTER && !open ? (
-        <ShowAll
-          className="self-start"
-          count={issues.length}
-          list={list}
-          onShow={() => setOpen(true)}
-        />
-      ) : null}
+      {pages.more(issues.length)}
     </div>
   );
 }
 
-/** The count a folded list is drawn behind, which opens the rest of it. `className` places it
- *  in the list that draws it, and `list` is that list, each of its children one entry. The
- *  count goes with its press, so the focus goes on to the link of the first entry it opened,
- *  the list's entry `FOLD_AFTER`, rather than falling to the page. A count a change made
- *  elsewhere takes away, as the list falls to ten, hands nothing on: that loss is not the
- *  reader's, and the focus stays on the page's body. */
-export function ShowAll({
+export interface ListPages<E extends Element> {
+  readonly drawn: number;
+  readonly list: RefObject<E | null>;
+  readonly more: (
+    count: number,
+    entry?: (index: number) => Element | null | undefined,
+    className?: string
+  ) => ReactNode;
+}
+
+export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
+  const [drawn, setDrawn] = useState(LIST_PAGE);
+  const list = useRef<E>(null);
+  return {
+    drawn,
+    list,
+    more: (count, entry = (index) => list.current?.children[index], className = "") =>
+      count <= drawn ? null : (
+        <ShowMore
+          className={className}
+          left={count - drawn}
+          onMore={() => {
+            flushSync(() => setDrawn(drawn + LIST_PAGE));
+            focusEntry(entry(drawn));
+          }}
+        />
+      ),
+  };
+}
+
+export function groupsDrawn<G, T>(
+  groups: readonly G[],
+  entriesOf: (group: G) => readonly T[],
+  drawn: number
+): readonly { readonly entries: readonly T[]; readonly group: G }[] {
+  let left = drawn;
+  return groups.flatMap((group) => {
+    const entries = entriesOf(group).slice(0, left);
+    left -= entries.length;
+    return entries.length === 0 ? [] : [{ entries, group }];
+  });
+}
+
+function focusEntry(entry: Element | null | undefined): void {
+  if (!(entry instanceof HTMLElement)) return;
+  const control = entry.matches(ENTRY_CONTROLS)
+    ? entry
+    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
+  if (control !== null) {
+    control.focus();
+    return;
+  }
+  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
+  entry.focus();
+}
+
+function ShowMore({
   className,
-  count,
-  list,
-  onShow,
+  left,
+  onMore,
 }: {
   className: string;
-  count: number;
-  list: RefObject<HTMLElement | null>;
-  onShow: () => void;
+  left: number;
+  onMore: () => void;
 }): ReactNode {
   return (
-    <button
-      className={`${className} text-xs font-semibold underline underline-offset-[3px] ${pageInkText}`}
-      onClick={() => {
-        flushSync(onShow);
-        list.current?.children[FOLD_AFTER]?.querySelector<HTMLElement>("a[href]")?.focus();
-      }}
-      type="button"
-      {...pageChrome}
-    >
-      {/* One child, so the space before the count holds where every button is a flex box
-          (`styles.css`, below 1280 px), which drops a space between two of its children. */}
-      <span>
-        {CONTROL_LABELS.show_all} <span {...authorText}>{count}</span>
-      </span>
-    </button>
+    <div className={`w-full ${className}`}>
+      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
+        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+      </button>
+    </div>
   );
 }
 
-/** One named section of the panel's properties, open or closed by its own one control. A closed
- *  section keeps its rows on the page and hides them (`hidden`: out of view, out of the tab order
- *  and out of the accessibility tree), so what a reader sees is what the page holds, and what a
- *  row holds of its own - a draft, an open form, a refusal said in the row - is still there when
- *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). */
+export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
+  return (
+    <span>
+      {CONTROL_LABELS.show_more}
+      {" ("}
+      {count} {CONTROL_LABELS.show_more_left})
+    </span>
+  );
+}
+
 export function PropertySection({
   children,
   drawerBox,
@@ -98,19 +130,12 @@ export function PropertySection({
   sections,
 }: {
   children: ReactNode;
-  /** The drawer's `aside` the panel is placed in, which a request for a row is sent to. */
   drawerBox: HTMLElement | null;
-  /** Takes the section's heading, its own control, so a focus can be handed to it. */
   headingRef?: Ref<HTMLButtonElement>;
   name: MarginSection;
   sections: MarginSections;
 }): ReactNode {
   const open = sections.isOpen(name);
-  // A control elsewhere on the page that opens Details at one of this section's rows asks the
-  // drawer for that row before it looks for it (`useOpenDetailsAt` sends
-  // `DETAILS_ROW_REQUEST_EVENT`). A closed section opens for it as its heading opens it, so the
-  // reader's kept choice follows, and in the same task, so the row is no longer hidden when the
-  // control looks for it and its control takes the focus.
   const latest = useRef(sections);
   latest.current = sections;
   useEffect(() => {
@@ -150,25 +175,10 @@ export function PropertySection({
   );
 }
 
-/** The one text glyph of Details' rows drawn smaller than the row's text, so that it fits its
- *  14 px column (`Row`'s `w-3.5`): the page's typeface (`Dispatch Inter`, `styles.css`) draws ⊘
- *  19 px wide at the row's 14 px, to 2 px from the row's name, and 13 px wide at 9 px. Every
- *  other text glyph fits at the row's size, and each icon is drawn to the column. */
 export const SMALL_GLYPH = "⊘";
 
-/** The Status row's shape: that of a status in motion, as the prototype draws the row, which the
- *  page's one status icon draws (`StatusGlyph`). It is named through `statusGlyph`, since the
- *  character that names it is no character the page draws as text. */
 export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
 
-/**
- * One row of Details (the prototype's `.frow`): a column of 112 px with the property's shape
- * and its name, and the value beside it; a `wide` row is one column, for a property whose own
- * control names it. The shape is an icon of `details-icons.tsx` where the page's typeface does
- * not hold the character, and otherwise that character as text, one the typeface holds and that
- * no font draws as an emoji unless asked to. `row` names the row a control elsewhere opens Details
- * at (`details-rows.ts`), and `valueRef` takes the box of the row's value.
- */
 export function Row({
   children,
   glyph,
@@ -182,7 +192,6 @@ export function Row({
   glyph?: ReactNode;
   label?: ReactNode;
   row?: DetailsRow;
-  /** The row's `data-testid`, by which the page's tests and its browser tests find it. */
   testId?: string;
   valueRef?: Ref<HTMLDivElement>;
   wide?: boolean;
@@ -192,6 +201,7 @@ export function Row({
       className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${pageRowBorder}`}
+      data-details-property={typeof label === "string" ? label : (row ?? testId)}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >

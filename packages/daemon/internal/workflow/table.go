@@ -4,9 +4,9 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TriggerKind names the observation that can advance a workflow phase.
 type TriggerKind string
 
 const (
@@ -17,15 +17,15 @@ const (
 	TriggerTesterFailed        TriggerKind = "tester_failed"
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
+	TriggerStepPassed          TriggerKind = "step_passed"
+	TriggerStepFailed          TriggerKind = "step_failed"
 	TriggerRetroCompleted      TriggerKind = "retro_completed"
 	TriggerPullRequestMerged   TriggerKind = "pull_request_merged"
+	TriggerChecksPassed        TriggerKind = "checks_passed"
 	TriggerSignOff             TriggerKind = "sign_off"
 	TriggerBackward            TriggerKind = "backward"
 )
 
-// EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
-// issue's close alone (Engine.leave): a phase worker stays live from its role's first assignment
-// until its issue closes, so no row that only moves the issue between phases suspends anyone.
 type EffectKind string
 
 const (
@@ -35,41 +35,28 @@ const (
 	EffectLinger  EffectKind = "linger"
 )
 
-// Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
-// HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
-// completion never moves an issue on a pull request closed without merging, nor with none recorded.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
 	GateOpen          bool
 }
 
-// Row is one declarative workflow transition. The engine interprets its effects transactionally.
 type Row struct {
-	From    phase.Phase
-	Trigger TriggerKind
-	Guard   func(Snapshot) bool
-	To      phase.Phase
-	Effects []EffectKind
+	From      phase.Phase
+	Trigger   TriggerKind
+	Guard     func(Snapshot) bool
+	To        phase.Phase
+	FromPlace record.TaskPlace
+	ToPlace   record.TaskPlace
+	Effects   []EffectKind
 }
 
 func allow(Snapshot) bool { return true }
 
-// hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
-// a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
 
-// Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
-// (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an
-// issue's line, row for row (TestAWalkWithNoPlanRowsMovesByTodaysTable).
 var Table = TableOf(phase.Order)
 
-// stepRows are the rows each phase of a line carries on its own role's trigger, in the table's
-// order: the step's move on to the next phase of the line (to ""), whichever phase the line puts
-// there, and the two returns, the tester's fail and a review's request for changes, to
-// implementing. A phase the line does not hold carries none of them. Retro's move on is to
-// merging, the phase after it in every line.
 var stepRows = []struct {
 	from    phase.Phase
 	trigger TriggerKind
@@ -83,41 +70,90 @@ var stepRows = []struct {
 	{phase.Reviewing, TriggerReviewApproved, allow, ""},
 	{phase.Accepting, TriggerSignOff, allow, ""},
 	{phase.Reviewing, TriggerReviewRejected, allow, phase.Implementing},
+	{phase.Step, TriggerStepPassed, allow, ""},
+	{phase.Step, TriggerStepFailed, allow, phase.Implementing},
 	{phase.Retro, TriggerRetroCompleted, allow, ""},
 }
 
-// TableOf is the complete transition table of an issue whose task walks line: the phases of its
-// steps in the task's order, which holds implementing, then retro and merging (plan.Line of a plan
-// plan.Validate took). Rows, not switch-case scheduling, define every phase change. Its rows, in
-// this order: the gate's opening, out of admitted into the first phase of the line; each phase's
-// rows on its role's trigger (stepRows); the merge, out of merging into done; and a backward row
-// from each phase of the line to each phase before it in the line (backwardRows). A head that
-// conflicts with its base moves no phase (merge_forward.go). A row into accepting starts nobody,
-// because accepting's role is the tree's architect; every other row into a phase of the line
-// starts its role. No row carries a status of its own: every status a row writes is its target
-// phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
-	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], Effects: effectsInto(line[0])}}
+	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
+		Effects: effectsInto(line[0])}}
 	for _, step := range stepRows {
-		at := slices.Index(line, step.from)
-		if at < 0 {
-			continue
+		for at, from := range line {
+			if from != step.from {
+				continue
+			}
+			if step.to == "" && at+1 == len(line) {
+				here := placeAt(line, at)
+				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: phase.Done, FromPlace: here,
+					ToPlace: here, Effects: []EffectKind{EffectNotice}})
+				continue
+			}
+			next := at + 1
+			if step.to != "" {
+				if next = slices.Index(line[:at], step.to); next < 0 {
+					continue
+				}
+			}
+			to := line[next]
+			rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: to, FromPlace: placeAt(line, at),
+				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
 		}
-		to := step.to
-		if to == "" {
-			to = line[at+1]
-		}
-		rows = append(rows, Row{From: step.from, Trigger: step.trigger, Guard: step.guard, To: to, Effects: effectsInto(to)})
 	}
-	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
-	// GitHub's merge of the pull request as the phase's own terminating fact.
-	rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done,
-		Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+	if slices.Contains(line, phase.Merging) {
+		merge := record.TaskPlace{Kind: record.PlaceMerge}
+		rows = append(rows,
+			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Verifying,
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
+			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+	}
 	return append(rows, backwardRows(line)...)
 }
 
-// effectsInto is what a row into to does beyond the move: it starts to's role and tells the
-// architect, except into accepting, whose role is the architect, which no row starts.
+func StoredTableOf(line []phase.Phase) []Row {
+	table := TableOf(line)
+	type move struct {
+		from, to record.TaskPlace
+		trigger  TriggerKind
+	}
+	held := make(map[move]bool, len(table))
+	for _, row := range table {
+		held[move{row.FromPlace, row.ToPlace, row.Trigger}] = true
+	}
+	rows := table
+	for at, from := range line {
+		fromPlace := placeAt(line, at)
+		if fromPlace.Kind != record.PlaceStep {
+			continue
+		}
+		for _, step := range stepRows {
+			if step.from != from || step.to == "" {
+				continue
+			}
+			for back := range at {
+				to := placeAt(line, back)
+				if held[move{fromPlace, to, step.trigger}] {
+					continue
+				}
+				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: line[back], FromPlace: fromPlace,
+					ToPlace: to, Effects: effectsInto(line[back])})
+			}
+		}
+	}
+	return rows
+}
+
+func placeAt(line []phase.Phase, at int) record.TaskPlace {
+	switch line[at] {
+	case phase.Retro:
+		return record.TaskPlace{Kind: record.PlaceRetro}
+	case phase.Merging:
+		return record.TaskPlace{Kind: record.PlaceMerge}
+	}
+	return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}
+}
+
 func effectsInto(to phase.Phase) []EffectKind {
 	if to == phase.Accepting {
 		return []EffectKind{EffectNotice}
@@ -125,58 +161,34 @@ func effectsInto(to phase.Phase) []EffectKind {
 	return []EffectKind{EffectStart, EffectNotice}
 }
 
-// backwardRows is the edge from every phase of line back to each phase of line before it, by the
-// line's own order: each phase of the line paired with every phase before it in the line, in that
-// order. A line in today's order (a subsequence of phase.Order) so gets the pairs of
-// phase.BackwardPairs whose two phases it holds, in that list's order, and TableOf(phase.Order)
-// stays Table row for row; a line in another order goes back by its own order, so the line
-// `implementing reviewing testing` moves back from testing to reviewing, and not from reviewing to
-// testing, which is its move on (TestBackwardRowsOfEachLineAreItsOwnPairs). Like every other row,
-// each writes the status of the phase it enters, so a move back into planning writes in_progress,
-// the status an issue shows while Legion works it, rather than leaving Dispatch showing the phase
-// the issue left. No phase of a line waits for a merge somebody else makes, so no pair is carried
-// by a row above instead (dispatch://INFRA-714).
 func backwardRows(line []phase.Phase) []Row {
 	rows := make([]Row, 0, len(line)*(len(line)-1)/2)
 	for at, from := range line {
-		for _, to := range line[:at] {
-			rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to,
-				Effects: []EffectKind{EffectStart, EffectNotice}})
+		for back, to := range line[:at] {
+			rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to, FromPlace: placeAt(line, at),
+				ToPlace: placeAt(line, back), Effects: []EffectKind{EffectStart, EffectNotice}})
 		}
 	}
 	return rows
 }
 
-// PhaseStatus is the Dispatch status an issue standing in to shows: what a row that moves an issue
-// into to writes, and what the status repair writes for an issue whose status is not its phase's.
-// An issue in planning or implementing is in_progress, which is where a child first shows that
-// Legion works it, and merging keeps the retro that the phase before it wrote. The phases where an
-// issue waits rather than works have no status of their own: the issue keeps the one it already
-// shows, which is what the empty status does, since no write is enqueued for one (Engine.status).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
 
-// phaseStatus holds an entry for every phase of phase.All, which TestEveryPhaseHasAStatusEntry
-// holds it to. A phase missing from it would write no status at all, which is a wrong status
-// shown for as long as the issue stands there, not a failure anything would report.
 var phaseStatus = map[phase.Phase]string{
-	// The issue waits before its first phase, and a status written here would take a root waiting
-	// in the admission line out of that line.
-	phase.Admitted: "",
-	// The root keeps the status of the phase it waits in.
-	phase.AwaitingPerson: "",
-	// A parent waiting on its open children shows in_progress, as a child first shows that Legion
-	// works it: it holds no slot, but its work is under way, not stopped (dispatch://INFRA-3320 R11).
+	phase.Admitted:         "",
+	phase.AwaitingPerson:   "",
 	phase.AwaitingChildren: "in_progress",
 	phase.Planning:         "in_progress",
 	phase.Implementing:     "in_progress",
 	phase.Testing:          "testing",
 	phase.Reviewing:        "needs_review",
+	phase.Step:             "in_progress",
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
+	phase.Verifying:        "testing",
 	phase.Done:             "done",
-	// The issue waits on an unfinished Dispatch issue and runs nothing.
-	phase.Held: "",
+	phase.Held:             "",
 }

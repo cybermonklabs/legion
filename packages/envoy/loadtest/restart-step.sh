@@ -40,6 +40,12 @@
 # One run at a time per LOADTEST_ROOT: this script takes the root's lock (common.sh) and the
 # run-step.sh it starts inherits it. A failure of this script ends that step, so the root is free
 # for the next run instead of being held by a step that measures on alone.
+#
+# LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS (common.sh, CPU pinning) are checked before the
+# lock, as run-series.sh checks them: a list taskset refuses, two lists that overlap, a generator
+# list too wide for the pod's CPU quota and `auto` without the server list are refused before
+# anything starts, and the generator's list is settled once (check_cpu_lists) and exported, so the
+# step's run-step.sh and this script's own stack.sh calls inside the window take it as given.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -81,6 +87,7 @@ for seconds in warm_at kill_at down; do
   [[ ${!seconds} =~ ^[0-9]+$ ]] || die "--${seconds//_/-} is a whole number of seconds, not '${!seconds}'"
 done
 ((warm_at < kill_at)) || die "--warm-at ($warm_at s) must come before --kill-at ($kill_at s)"
+check_cpu_lists
 
 lock_root "$ROOT"
 out=$(realpath -m -- "$out")
@@ -89,28 +96,24 @@ LOGS=$ROOT/logs
 no_resume=false
 if [ "${LOADTEST_NO_RESUME:-}" = 1 ]; then no_resume=true; fi
 
-# backlog PER OVER OUT [ID-BASE]: publish PER envelopes to each session over OVER, as the stack's
-# own loadgen, and keep the summary in OUT.
 backlog() {
   local args=(-sessions "$sessions" -per "$1" -over "$2" -out "$3")
   if [ $# -ge 4 ]; then args+=(-id-base "$4"); fi
   "$stack" loadgen backlog "${args[@]}" >/dev/null
 }
 
-# sleep_until SECONDS: wait for that Unix time; a time already past waits not at all.
 sleep_until() {
   local left=$(($1 - $(date +%s)))
   if ((left > 0)); then sleep "$left"; fi
 }
 
-# kill_and_restart: SIGKILL the stack's listener, keep it down, start it again with the same
-# binary, arguments and environment, and write restart.json.
 kill_and_restart() {
-  local pidf=$RUN/listener.pid pid port token envs cmd
+  local pidf=$RUN/listener.pid pid port token envs cmd pin
   pid=$(cat -- "$pidf")
   [ -r "/proc/$pid/environ" ] || die "the stack's listener (pid $pid) is not running; nothing to restart"
   mapfile -d '' envs <"/proc/$pid/environ"
   mapfile -d '' cmd <"/proc/$pid/cmdline"
+  mapfile -t pin < <(pin_words "${LOADTEST_SERVER_CPUS:-}")
   port=$(jq -er .ports.listener "$ROOT/stack.json")
   token=$(jq -er .listener_token "$ROOT/stack.json")
   local kill_ns first_ns restart_ns ready_ns attempts=0 new up
@@ -124,11 +127,9 @@ kill_and_restart() {
     attempts=$((attempts + 1))
     restart_ns=$(date +%s%N)
     rm -f -- "$pidf"
-    # stack.sh spawn's own start, so the pidfile names the listener and the lock (descriptor 9) is
-    # not inherited.
     # shellcheck disable=SC2016
     setsid -f env -i "${envs[@]}" /bin/sh -c 'echo "$$" >"$0.tmp" && mv -f -- "$0.tmp" "$0" && exec "$@"' \
-      "$pidf" "${cmd[@]}" >>"$LOGS/listener.out" 2>&1 </dev/null 9>&-
+      "$pidf" "${pin[@]}" "${cmd[@]}" >>"$LOGS/listener.out" 2>&1 </dev/null 9>&-
     until [ -s "$pidf" ]; do sleep 0.02; done
     new=$(cat -- "$pidf")
     up=false
@@ -151,9 +152,6 @@ kill_and_restart() {
     >"$out/restart.json"
 }
 
-# end_step: on a failure of this script, end the step that is still running, so that it frees the
-# root's lock instead of measuring on alone. SIGTERM goes to `loadgen run`, not to run-step.sh, so
-# the step renders its tables, stops Dispatch and releases the lock as it does for any failed run.
 end_step() {
   local rc=$?
   if ((rc != 0)) && [ -n "${step:-}" ] && kill -0 "$step" 2>/dev/null; then
@@ -170,12 +168,9 @@ rc=0
 step=$!
 trap end_step EXIT
 
-# The window opens once the sessions have registered; meta.json carries its start from then on.
-until jq -e '.window_start | type == "string" and (startswith("0001") | not)' "$out/meta.json" >/dev/null 2>&1; do
-  kill -0 "$step" 2>/dev/null || die "the step ended before its window opened; see $out/run.log"
-  sleep 1
-done
-window_start=$(date -d "$(jq -er .window_start "$out/meta.json")" +%s)
+window=$(wait_for_window "$out" "$step") ||
+  die "the step ended before its window opened (above); see $(not_run_record "$out")"
+window_start=$(date -d "$window" +%s)
 note "window starts $(date -u -d "@$window_start" +%FT%TZ); kill at $(date -u -d "@$((window_start + kill_at))" +%FT%TZ)"
 
 if $no_resume; then
@@ -194,7 +189,6 @@ backlog "$backlog_per" "$backlog_over" "$out/backlog.json"
 wait "$restart" || die "the listener was not restarted (above); the step is still running, see $out/run.log"
 wait "$step" || rc=$?
 if ((rc != 0)); then
-  # The step fails by design: the sampler sees the listener exit. Any other failure is this run's.
   [ -f "$out/summary.json" ] || die "the step exited $rc before it wrote summary.json; see $out/run.log"
   jq -e '[(.stack_exits // [])[].name] | length > 0 and all(. == "listener")' "$out/summary.json" >/dev/null ||
     die "the step exited $rc for something other than the listener this script killed: stack_exits $(jq -c '.stack_exits // []' "$out/summary.json"); see $out/run.log"

@@ -112,15 +112,12 @@ MAPPING = re.compile(r"^[0-9a-f]+-[0-9a-f]+ ")
 PACK = "/objects/pack/"
 INTERVAL = 0.1
 TAIL = 400
-# The pod's cgroup memory charge: cgroup v1's file, then cgroup v2's.
+
 CGROUP_FILES = ("/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory.current")
 CGROUP_FIGURES = ("cgroup_baseline_kib", "cgroup_peak_kib", "cgroup_peak_less_baseline_kib", "cgroup_at_largest_sample_kib")
-# How long a sample waits for every thread of the tree to reach its SIGSTOP, how often it looks,
-# and how many times it lists the tree for a process forked while the rest was being stopped.
 STOP_BOUND = 0.05
 STOP_POLL = 0.001
 STOP_ROUNDS = 3
-# The processes stop_tree stopped and resume has not continued yet.
 STOPPED = []
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -246,8 +243,8 @@ def stop_tree(root, spared):
         sent = []
         for pid in new:
             if state(f"/proc/{pid}/stat") in ("T", "t"):
-                continue  # something else stopped it, and only that continues it
-            STOPPED.append(pid)  # before the signal: a handler that runs between them continues it
+                continue
+            STOPPED.append(pid)
             try:
                 os.kill(pid, signal.SIGSTOP)
             except OSError:
@@ -356,7 +353,7 @@ def sample(pids):
                         totals["anon"] += kib
                         own["anon"] += kib
         except (OSError, IndexError, ValueError):
-            # The process ended while it was read; what it held is gone from this instant.
+
             continue
         per_pid[pid] = own
     totals["files"] = len(per_file)
@@ -443,16 +440,16 @@ def main():
     streams = {}
     if not opts["inherit"]:
         streams = {"stdout": open(out_file, "wb"), "stderr": open(err_file, "wb")}
-    # A stop of the tree must always be undone: on these signals and at exit as well as after each
-    # read. A signal that was ignored when this started stays ignored, as it was before.
+
+
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(signum) is not signal.SIG_IGN:
             signal.signal(signum, leave)
     atexit.register(resume)
-    # The tree's process group must never become orphaned while it runs (the docstring says why):
-    # this process leads it, its own parent outside it, and is the tree's child subreaper, so an
-    # orphan of the tree is reparented inside the group, and that orphan leaving the group counts
-    # nothing. A session leader cannot lead a new group, so there GNU time leads one instead.
+
+
+
+
     session_leader = os.getsid(0) == os.getpid()
     if not session_leader:
         if os.getpgrp() != os.getpid():
@@ -477,8 +474,8 @@ def main():
     peaks = {"pack": 0, "anon": 0, "other": 0}
     file_mappings = {}
     file_sizes = {}
-    # Each process of the tree, by pid and the name its cmdline gave it then (an exec renames it),
-    # with its own split at the sample where its own total was largest.
+
+
     processes = {}
     while proc.poll() is None:
         daemon_pids = [] if opts["daemon"] is None else tree(opts["daemon"])

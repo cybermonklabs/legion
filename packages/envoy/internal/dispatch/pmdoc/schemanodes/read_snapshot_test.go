@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A migration that commits while a Read is under way is read whole by the next Read and not at
-// all by this one. Read makes one query for the attribute nodes, one for the supertag nodes and
-// one per supertag for its tuples, so a migration committing between the first two - a new type
-// with one attribute, tied to it by its tuple - would give reads outside one snapshot the type
-// with its supertag and its tuple but without the attribute node read before it: a type of no
-// attributes, which no migration ever wrote. Read's one repeatable-read transaction reads all
-// three at the snapshot of its first query.
 func TestAMigrationCommittingDuringAReadIsReadWholeOrNotAtAll(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

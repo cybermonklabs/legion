@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -17,7 +18,9 @@ import (
 // says applied false; when the read fails, the row keeps applied "unknown". A row that says applied
 // false — an approval refused before its COMMIT — is written as given, with no read. The cut is
 // testCommitCut, run after the transaction committed.
+// If this test fails because it is brittle, delete it.
 func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
+	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
 	lost := errors.New("unexpected EOF: the COMMIT's answer was lost")
 	failureRow := func(applied any, err error) map[string]any {
@@ -29,7 +32,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		m.testCommitCut = func() error { return lost }
-		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		m.testCommitCut = nil
 		if !errors.Is(err, lost) || !errors.Is(err, ErrCommitUncertain) {
 			t.Fatalf("ApplyJudgeDecision with its COMMIT's answer lost = %v; want ErrCommitUncertain wrapping the lost answer's error", err)
@@ -71,9 +74,25 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		}
 	})
 
-	// Round 6's m-b: an approval the state machine refused before its COMMIT certainly wrote
-	// nothing, so its row says applied false whatever the read would have said, and the read is
-	// not made: a failing read here would otherwise turn a known false into "unknown".
+	t.Run("the run's time ends while the read fails", func(t *testing.T) {
+		m, enr, key := newJudgeFixture(t)
+		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m.testLandedRead = func(uint32) error {
+			cancel()
+			return context.Canceled
+		}
+		_, err := m.LogJudged(ctx, *req.RecordID, judgeModel, failureRow(AppliedUnknown, lost))
+		m.testLandedRead = nil
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("LogJudged whose run ended during the read = %v; want the row's own transaction refused for the ended run (context.Canceled)", err)
+		}
+		if judged := readJudged(t, m, *req.RecordID); len(judged) != 0 {
+			t.Errorf("request.judged rows = %+v; want none: the run ended before a row could be written", judged)
+		}
+	})
+
 	t.Run("an approval refused before its commit is written as given, with no read", func(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")

@@ -1,0 +1,5 @@
+kind: Added
+body: Added `LegionReviewAssignRequest`, the body of the Go daemon's `POST /legion/v1/reviews/assign` (an architect's `assign_review`, entry 20261213110235, review-assignment), whose answer is `LegionEmptyResponse`, and the failure cause `assigned_head_moved` to `LEGION_FAILURE_CAUSES`, which a reviewer whose assigned pull request's head moved fails under; a daemon serves it only to a caller at that entry or above.
+time: 2026-12-13T11:10:06.879587630Z
+custom:
+    Issue: INFRA-9133

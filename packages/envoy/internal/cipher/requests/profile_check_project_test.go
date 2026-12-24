@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_project_test.go
-// Create's check mint before approval (profile_check.go) reads the same project facts Create
-// decides with (project_access.go): a GitHub profile of a private project's App is checked like
-// any other, and a request the project rule denies is denied, not checked.
 package requests_test
 
 import (
@@ -16,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -33,11 +30,12 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	st := storetest.Open(t)
 	app := policytest.TypeSecret("PRIV_APP_KEY", checkOperator, policy.TierHuman, policy.TypeGitHubApp, standInAppValue(t))
 	app.Tags[policy.TagProject] = privateAppProject
-	local := secrets.NewLocal(app)
+	local := memory.New(app)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
 		`{"name": "PRIV_APP_READ", "source": "PRIV_APP_KEY", "github": {"accounts": ["`+otherOwner+`"], "permissions": {"contents": "read", "metadata": "read"}}}`))
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -59,12 +57,12 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	machine := &requests.Machine{
 		Store:      st,
 		Policy:     current,
-		Secrets:    policytest.Store(local),
+		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)
@@ -77,7 +75,9 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 // as an untagged App's profile is; and a session naming no project is denied project-not-named,
 // not checked and not sent to a person. Without the facts the check could not evaluate a tagged
 // name, would skip, and the first request would spend an approval on a profile nobody can mint.
+// If this test fails because it is brittle, delete it.
 func TestTheProfileCheckBeforeApprovalReadsTheProjectFacts(t *testing.T) {
+	t.Parallel()
 	named := newPrivateProfileCheckFixture(t, privateAppProject)
 	request, err := named.create(t, "PRIV_APP_READ")
 	if !errors.Is(err, secrets.ErrMintNoInstallation) {

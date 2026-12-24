@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // mintedBlock is a proxy block of kind dpop: the capability the broker mints and holds behind it
@@ -19,6 +19,7 @@ const mintedBlock = `"proxy": {"hosts": ["dispatch.example.com"], "headers": ["A
 // secret's grant - source, tier, requesters, maxGrant, a github or a google block, an allow of its
 // own - is refused, naming that field, since it would read as a limit that holds nothing; a name
 // and the dpop block alone parse, and so does a profile behind a kind beside such fields.
+// If this test fails because it is brittle, delete it.
 func TestADPoPProfileIsANameAndAProxyBlockAlone(t *testing.T) {
 	for field, profile := range map[string]string{
 		"source":     `{"name": "TEST_MINTED_TOKEN", "source": "LEGION_IMPLEMENT_APP", ` + mintedBlock + `}`,
@@ -52,7 +53,7 @@ func TestADPoPProfileIsANameAndAProxyBlockAlone(t *testing.T) {
 // Beside another profile, that profile is still served.
 func TestADPoPProfileIsNeverServedAsASecret(t *testing.T) {
 	dpop := `{"name": "TEST_MINTED_TOKEN", ` + mintedBlock + `}`
-	for name, stored := range map[string][]secrets.LocalSecret{
+	for name, stored := range map[string][]memory.Secret{
 		"no stored secret of its name": nil,
 		"a stored secret of its name":  {policytest.Secret("TEST_MINTED_TOKEN", appOwner, policy.TierAgent, "stored-v1")},
 	} {

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn: what the approval page prints
@@ -19,7 +19,9 @@ import (
 // that nil allow; and a name behind no kind is left out. Read from another set, in which the
 // tag-only secret's tag names another kind, each name carries that set's kind, so nothing of it is
 // read from a policy other than the one given.
+// If this test fails because it is brittle, delete it.
 func TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn(t *testing.T) {
+	t.Parallel()
 	const kinds = `[` +
 		`{"name": "deel", "hosts": ["api.deel.example"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/v1/payroll/"}]}, ` +
 		`{"name": "open", "hosts": ["api.open.example", "uploads.open.example"], "ways": ["swap"]}]`
@@ -28,8 +30,8 @@ func TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn(t *testing
 		`{"name": "SEALED_READ", "allow": []}`,
 		`{"name": "WIDE_READ", "source": "WIDE_TOKEN", "proxy": "open"}`,
 	)
-	stored := func(deelKind string) *secrets.Local {
-		return secrets.NewLocal(
+	stored := func(deelKind string) *memory.Store {
+		return memory.New(
 			policytest.Proxied(policytest.Secret("DEEL_TOKEN", fixtureOperator, policy.TierHuman, "deel-v1"), deelKind),
 			policytest.Narrowed(policytest.Proxied(policytest.Secret("NARROW_READ", fixtureOperator, policy.TierHuman, "narrow-v1"), "open")),
 			policytest.Narrowed(policytest.Proxied(policytest.Secret("SEALED_READ", fixtureOperator, policy.TierHuman, "sealed-v1"), "open")),

@@ -10,7 +10,7 @@
     "attempt": 1,
     "at": "2026-11-12T10:00:00Z",
     "seq": 1,
-    "test_commit": "c1"
+    "test_commit": "m2"
   },
   {
     "check": "a-production-restart-loses-no-message",
@@ -24,7 +24,7 @@
     "seq": 2,
     "fault_author": "agent-b",
     "test_authors": ["agent-a"],
-    "test_commit": "c1"
+    "test_commit": "m2"
   },
   {
     "check": "a-production-restart-loses-no-message",
@@ -37,7 +37,7 @@
     "attempt": 2,
     "at": "2026-11-12T11:00:00Z",
     "seq": 3,
-    "test_commit": "c1"
+    "test_commit": "m2"
   },
   {
     "check": "the-graph-holds-a-delivery-of-each-message",

@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_broker_calls_test.go
-//
-// R5: no secret form asks the broker for a credential in order to sign in to the store. Each form
-// runs on each store with the fake broker behind a recorder that notes every call it is asked.
 package main
 
 import (
@@ -15,11 +11,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// recordBrokerCalls puts a recorder in front of the broker AGENT_SECRETS_URL names for the rest
-// of t, and points AGENT_SECRETS_URL at it. It answers the calls it has passed on so far, each as
-// "METHOD PATH", in order.
 func recordBrokerCalls(t *testing.T) func() []string {
 	t.Helper()
 	target, err := url.Parse(os.Getenv("AGENT_SECRETS_URL"))
@@ -46,10 +40,15 @@ func recordBrokerCalls(t *testing.T) func() []string {
 
 // TestNoSecretFormAsksTheBrokerForACredential: every secret form, on each store, asks the broker
 // for its settings and for a reread and for nothing else: no request (POST /v1/requests) and no
-// grant route, which is how a credential leaves the broker.
+// grant route, which is how a credential leaves the broker. The broker is one of this release,
+// whose settings list its declared kinds beside the store's fields.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:385).
-	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
+		rig.settings.Kinds = fakeSettingsKinds
+		startSecretBrokerWith(t, rig.settings, rig.answer)
+		store := rig.store
 		store.put(t, "HELD_TEST", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		calls := recordBrokerCalls(t)
 		for _, form := range []struct {
@@ -67,8 +66,14 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				if _, stderr, code := runSecret(form.args...); code != 0 {
-					t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
+				noRestore := form.args[0] == "restore" && !store.restores()
+				want := 0
+				if noRestore {
+					want = 1
+				}
+				if _, stderr, code := runSecretOn(t, store.stores(), form.args...); code != want ||
+					noRestore && !strings.Contains(stderr, secretstore.ErrNoRestore.Error()) {
+					t.Fatalf("exit %d, stderr %q; want %d", code, stderr, want)
 				}
 				made := calls()[before:]
 				if len(made) == 0 {

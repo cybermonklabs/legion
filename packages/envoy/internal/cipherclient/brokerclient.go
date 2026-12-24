@@ -1,33 +1,3 @@
-// Package cipherclient is this repository's one Go client of the secrets broker's RFC 8693 token
-// exchange: a machine or a person trades the platform identity it already holds for one of the
-// broker's access tokens, which Dispatch and the Envoy listener read back at the broker's
-// introspection route. `agent-secrets`, `agent-secrets-helper`, `legion controller start` and the
-// Legion daemon's own Dispatch client (NewTokenTransport) use it; the TypeScript client of
-// packages/cipher-client is its other half, and the two are held to one wire contract by the
-// corpus in testdata/wire.json, which both suites replay.
-//
-// What the exchange is: the caller presents the subject token its platform already gives it (a
-// Source), proves a key of its own with a DPoP proof (RFC 9449), and is answered an access token
-// bound to that key. The answer carries no refresh token at all — the grant issues none — so a
-// renewal is a fresh subject token traded again, which is why a Source is read at every trade
-// rather than once. A person's sign-in trades their own Google identity token with the machine's
-// as the actor token (RFC 8693 Section 2.1), which is the one request that carries two tokens.
-//
-// A caller sends only the public half of the key it proves: the proof embeds the public JWK, and
-// no code here marshals a private member onto the wire. That key is one its process makes, a
-// person's sign-in box key, or, for a role in a pod, the role's own agent-secrets key
-// (MachineKey), the key the broker holds a pod session's trade to.
-//
-// When it trades again: at the renewal moment worked out once as a token lands (renewalAt states
-// the rule) and stored on the token. Token answers the token until then, Run sleeps until then,
-// and RenewalAt answers that moment for it. The TypeScript client holds a token to the same rule,
-// and testdata/renewal.json holds both clients to it (TestRenewalCorpus).
-//
-// What it refuses to do: hand out a token it could not renew. Token answers the held token while
-// that token is live and the broker is merely unreachable, and answers the error once the broker
-// has refused the identity, the issuer has ended the person's sign-in it trades, or the held
-// token has run out, so a caller that writes only with what Token gave it never writes with no
-// identity.
 package cipherclient
 
 import (
@@ -52,84 +22,50 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 const (
-	// TokenPath is the broker's token endpoint, where every trade is posted.
-	TokenPath = "/v1/oauth/token"
-	// GrantTypeTokenExchange is RFC 8693's own grant name: what every trade at the broker's
-	// token endpoint asks for, and what Google's security token service takes for the same
-	// exchange (pool.go). The library the broker is built on spells it in a package its callers
-	// cannot import.
+	TokenPath              = "/v1/oauth/token"
 	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
 
-	// DefaultRenewBefore is how long before an access token's expiry the client trades again, so
-	// a renewal lands with the held token still good and nothing of the caller's restarts. The
-	// broker mints a machine's token for an hour or less.
-	DefaultRenewBefore = 5 * time.Minute
-	// liveMargin is how long the held token must still be good for live to answer it, so a
-	// request that presents it reaches its server and is read there before it lapses. It is a
-	// small part of RenewBefore, so a renewal loop (Run) that waits out a broker that does not
-	// answer leaves requests presenting the token in hand for nearly all of that window.
-	liveMargin = 10 * time.Second
-	// defaultRetryWait is the wait after a trade the broker did not answer or answered 5xx,
-	// doubling to maxRetryWait. The grant has no rotation window to miss, so an outage longer
-	// than one token's life is the same event as a short one: the loop keeps trading until the
-	// broker answers again.
-	defaultRetryWait = 15 * time.Second
-	maxRetryWait     = 5 * time.Minute
-	// unregisteredLogEvery is how often the renewal loop says again that the broker has no
-	// registration for this pod's session yet, after saying so at the first such refusal.
-	unregisteredLogEvery = 30 * time.Minute
-	// tradeTimeout bounds one trade, the token endpoint being one request.
-	tradeTimeout = 30 * time.Second
+	CredentialRenewBefore = 15 * time.Minute
+	SignInAskEvery        = CredentialRenewBefore / 3
+	liveMargin            = 10 * time.Second
+	defaultRetryWait      = 15 * time.Second
+	maxRetryWait          = 5 * time.Minute
+	liveRetryLeast        = time.Second
+	unregisteredLogEvery  = 30 * time.Minute
+	maxRetryAfter         = time.Minute
+	callBound             = 2 * time.Minute
+	issuerUnavailable     = "ISSUER_UNAVAILABLE"
 )
 
-// Token is one of the broker's access tokens as this client holds it.
 type Token struct {
-	// AccessToken is the token itself, presented as `Authorization: DPoP <token>` beside a
-	// proof of the key it is bound to.
-	AccessToken string
-	// TokenType is the answer's token_type, DPoP for every token this grant mints.
-	TokenType string
-	// Expiry is when the token lapses, from the answer's expires_in.
-	Expiry time.Time
-	// CredentialID is the launcher credential the trade minted for this machine or sign-in
-	// (oauthwire.ExtraCredentialID), under which sessions of this machine enrol. It is empty
-	// where the answer carries none.
-	CredentialID string
-	// CredentialExpiresAt is when that credential lapses (oauthwire.ExtraCredentialExpiresAt),
-	// zero where the answer carries none.
+	AccessToken         string
+	TokenType           string
+	Expiry              time.Time
+	CredentialID        string
 	CredentialExpiresAt time.Time
-	// renewsAt is when the client trades again for this token: renewalAt as of the moment it
-	// landed, set by read from the same now as Expiry. Token answers the token until then, Run
-	// sleeps until then, and RenewalAt answers it. It is the client's own reckoning, no member of
-	// the broker's answer, so testdata/wire.json names it nowhere.
-	renewsAt time.Time
+	Scope               string
+	ApproveRequest      *ApproveRequest
+	renewsAt            time.Time
 }
 
-// RefusedError is a trade the broker refused: a plain error naming what it said. Almost every
-// one is a refusal no retry can cure — an identity no entry lists, a sign-in a person revoked,
-// a token of the wrong audience — and the renewal loop stops on those rather than asking again
-// every quarter minute. The exceptions are an outage, a 408 or a 429 from the broker or a proxy
-// before it (oauthrefusal.Outage), its two DPoP refusals, a pod session it holds no registration
-// for yet, and a person Dispatch holds (Permanent).
+type ApproveRequest struct {
+	State           string
+	Code            string
+	ExpiresAt       time.Time
+	VerificationURI string
+}
+
 type RefusedError struct {
-	// Status is the HTTP status of the refusal.
-	Status int
-	// Code and Description are the OAuth error the broker answered.
+	Status            int
 	Code, Description string
-	// Identity names the identity the broker refused (refusedIdentity): a person's sign-in on
-	// this machine names the person, and every machine source reads "this machine's identity".
-	// Empty is a refusal of an identity no Source named.
-	Identity string
-	// answer is this same refusal as x/oauth2's own token-endpoint error, which Unwrap says
-	// why it is kept.
-	answer oauth2.RetrieveError
+	Identity          string
+	answer            oauth2.RetrieveError
 }
 
-// newRefusedError is the refusal a broker answered with an OAuth error body to a trade of
-// identity, as refusedIdentity names it.
 func newRefusedError(identity string, status int, code, description string) *RefusedError {
 	return &RefusedError{
 		Status: status, Code: code, Description: description, Identity: identity,
@@ -141,11 +77,6 @@ func newRefusedError(identity string, status int, code, description string) *Ref
 	}
 }
 
-// refusedIdentity is how a refusal of a trade of s names the identity refused. A person's sign-in
-// names the person, so a person whose own sign-in the broker refused never reads "this machine".
-// Every other source reads "this machine's identity", as a refusal always has: a machine source's
-// Describe names configured values (a token file's path, a pool's audiences and account), which a
-// refusal's text has never carried.
 func refusedIdentity(s Source) string {
 	if person, ok := s.(*PersonIdentity); ok {
 		return person.Describe()
@@ -153,18 +84,8 @@ func refusedIdentity(s Source) string {
 	return "this machine's identity"
 }
 
-// Error names the identity refused (refusedIdentity) and the broker's answer: it is PrintableText.
 func (e *RefusedError) Error() string { return e.PrintableText() }
 
-// PrintableText is this refusal's sentence, built from fixed words, the identity refused (Identity,
-// as refusedIdentity names it), and the answered OAuth error's own status, code and description
-// alone, which is what lets internal/redact print it beside a clean broker URL as it prints that
-// answer (redact.Printable). The identity is this client's own words for the source it traded,
-// held before the trade, which neither the answer nor a caller writes: a fixed phrase for every
-// machine source, and for a person's sign-in the person that sign-in's record names
-// (PersonIdentity.Describe). The code and description go in as the broker wrote them, so where
-// they, or the identity, hold a control character redact prints the answer's own quoted text
-// instead. A caller's words around this error still print nothing there.
 func (e *RefusedError) PrintableText() string {
 	identity := e.Identity
 	if identity == "" {
@@ -180,47 +101,8 @@ func (e *RefusedError) PrintableText() string {
 	return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s: %s", identity, status, e.answer.ErrorCode, e.answer.ErrorDescription)
 }
 
-// Unwrap is this refusal as the answered OAuth token-endpoint error it is, which is how every
-// caller of this package reads it. A broker failure is printed through internal/redact, whose
-// allow-list prints an error's own text only where it can prove that text carries nothing of
-// the URL the deployment configured, and an answered HTTP refusal is one of the kinds it
-// passes, with this refusal's sentence over it (PrintableText). Without this a refusal read as
-// an unplaceable failure and printed as "the request failed", losing the broker's reason — that
-// the request names no session, that no entry lists this account — which is the only part a
-// person can act on; beside a broker URL that carries a credential, whose text redact prints no
-// part of, the status on this answer is what names the refusal rather than that same "the
-// request failed".
 func (e *RefusedError) Unwrap() error { return &e.answer }
 
-// Permanent reports whether this refusal is one no retry can cure, which every refusal is but
-// five.
-//
-// An outage (oauthrefusal.Outage): a 408, a broker or a proxy before it that did not take the
-// request, and the broker's 429, whatever OAuth error either body names; no 5xx is a refusal,
-// which is read only from a 4xx. The token endpoint spends a bucket per source address, and a
-// bucket refills. A client that stopped trading on one would stop for good over a burst — its
-// own, or that of another process behind the same address — or over one request a proxy did not
-// pass on, and enrol nothing once the credential it holds lapsed, with nothing but a restart to
-// cure it.
-//
-// `invalid_dpop_proof`, which is what the broker answers a proof whose iat is outside its 60 s
-// skew window. A helper started at boot, before NTP has corrected the clock, would otherwise
-// stop trading for good and hold no launcher credential until somebody restarted it; the next
-// trade after the correction succeeds.
-//
-// `use_dpop_nonce`, which the transport already retries once with the nonce the answer carried
-// (dpop.go). One that reaches here is an answer that carried no nonce, or a nonce the broker
-// then refused in turn — a server state the next trade can find changed.
-//
-// A pod session the broker holds no registration for yet (PodSessionUnregistered): a pod's
-// trade can reach the broker before its daemon's or its session watch's registration does, and
-// a registrar can be down for minutes, so the trade that follows the registration succeeds.
-//
-// `membership_held` (oauthwire.MembershipHeld): Dispatch holds the person this credential
-// names, because Google refused their Dispatch sign-in, or no refresh has confirmed them for 24
-// hours. A hold revokes nothing, and the person's next Dispatch sign-in, or the next refresh that
-// confirms them, ends it, so the identity this client trades is served again then with no new
-// login. A client that stopped on it would need a restart after every hold.
 func (e *RefusedError) Permanent() bool {
 	switch {
 	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
@@ -230,128 +112,75 @@ func (e *RefusedError) Permanent() bool {
 	return true
 }
 
-// PodSessionUnregistered reports whether this is the broker's refusal of a pod whose session no
-// registration names yet: invalid_grant, its description beginning
-// oauthwire.PodSessionNotRegistered and a colon. The same words under another code, or anywhere
-// but at the start, are some other refusal.
 func (e *RefusedError) PodSessionUnregistered() bool {
 	return e.Code == "invalid_grant" && strings.HasPrefix(e.Description, oauthwire.PodSessionNotRegistered+":")
 }
 
-// finalRefusal reports whether err ends the identity a client trades, which no retry cures: the
-// broker refusing it for good (RefusedError.Permanent), or the issuer refusing to renew the
-// person's sign-in the client trades (ErrSignInEnded, from DeviceFlow.Refresh through
-// PersonIdentity). Token drops the token in hand on one, though it is still live, and Run stops on
-// one, as the TypeScript client's isFinalRefusal decides for both.
-func finalRefusal(err error) bool {
+func IsFinalRefusal(err error) bool {
 	var refused *RefusedError
 	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded)
 }
 
-// Config is one client: the broker it trades at, the identity it trades, and the key it proves.
+type UnavailableError struct {
+	Status           int
+	OAuthError, Code string
+	RetryAfter       time.Duration
+	text             string
+}
+
+func (e *UnavailableError) Error() string { return e.text }
+
+func (e *UnavailableError) IssuerUnavailable() bool { return e.Code == issuerUnavailable }
+
+type outageGate struct {
+	until  time.Time
+	outage *UnavailableError
+}
+
 type Config struct {
-	// BrokerURL is the broker's base URL, with or without the slashes it ends in: New drops
-	// every one of them (WithoutTrailingSlashes), and an address that is nothing but slashes
-	// counts as no broker URL at all. It is a cipheraddr.Address so that no log line or error of
-	// this client can print the credential such an address may carry.
-	BrokerURL cipheraddr.Address
-	// Key is the DPoP key this client proves, whose public half alone reaches the broker. A
-	// person's sign-in proves the box key `agent-secrets login` made, and a role in a pod its own
-	// agent-secrets key (MachineKey); every other caller proves a key it made at start.
-	Key *ecdsa.PrivateKey
-	// Subject is the identity being traded.
-	Subject Source
-	// Actor is the machine a person signed in on, presented as the actor token beside their own
-	// Google identity token. Nil for every trade a machine makes for itself.
-	Actor Source
-	// Session is the session name the minted token carries, which an entry that fixes one
-	// refuses to be told and an entry that fixes none requires.
-	Session string
-	// Projects is the projects the minted token names, sorted and each once (TradeProjects reads
-	// them from AGENT_SECRETS_PROJECTS), sent as oauthwire.FormProjects. Only a trade that acts as
-	// its person sets it, and the broker names only projects that person may see; a machine
-	// trading for itself sets none, since its entry decides its project. natsprobe's trade sets
-	// it. Nil sends no parameter at all.
-	Projects []string
-	// NoLauncherCredential declines the launcher credential this identity holds
-	// (oauthwire.FormLauncherCredential), for a caller that wants a Dispatch access token and
-	// nothing else: a trade that asks writes a launcher_credentials row and a token_login
-	// audit row, both of which an operator reads through, and nothing removes either. The zero
-	// value asks, because every caller of this package that goes on to enrol a session or read
-	// a secret — `agent-secrets`, `agent-secrets-helper`, a sign-in — could do nothing without
-	// the credential. The callers that set it enrol nothing: `legion controller start`'s one
-	// check that the controller's machine can hold a Dispatch credential at all
-	// (controller_dispatch_token.go), whose key dies with the call. A person's trade may not
-	// set it at all: a sign-in holds its credential, and the broker refuses one that declines
-	// (invalid_request, oauth.personDeclinesNothing).
+	BrokerURL            cipheraddr.Address
+	Key                  *ecdsa.PrivateKey
+	Subject              Source
+	Actor                Source
+	Session              string
+	Projects             []string
 	NoLauncherCredential bool
-	// Scope is the OAuth scope this trade asks for, sent as the form's scope: oauthwire.ScopeRead
-	// narrows the minted token to reading, on the identity the same trade would have had. Empty
-	// sends no parameter, which is every Go trade of this release: no Go caller makes a read
-	// trade, and this client sends no holder proof (oauthwire.HeaderDPoPHolder).
-	Scope string
-	// AsOf is the cut a read trade asks for (oauthwire.FormAsOf), an RFC 3339 time sent as
-	// written. Empty sends no parameter. The broker refuses a cut beside any scope but
-	// oauthwire.ScopeRead.
-	AsOf string
-	// HTTP is the client every call goes through; nil is http.DefaultClient. The DPoP proof is
-	// signed by a transport this client wraps around it, so a caller passing its own client
-	// keeps its timeout and its dialler.
-	HTTP *http.Client
-	// Log records each trade and each failed renewal: the identity, the session and the
-	// broker's refusal code, never a token. Nil logs nothing.
-	Log *slog.Logger
-	// RenewBefore overrides DefaultRenewBefore. Only a test shortens it.
-	RenewBefore time.Duration
-	// Now and After are time.Now and time.After unless a test replaces them.
-	Now   func() time.Time
-	After func(time.Duration) <-chan time.Time
+	Scope                string
+	AsOf                 string
+	ApproveRequest       bool
+	HTTP                 *http.Client
+	UserAgent            string
+	Log                  *slog.Logger
+	Now                  func() time.Time
+	After                func(time.Duration) <-chan time.Time
 }
 
-// Client trades Config's identity for the broker's access tokens and keeps one live.
 type Client struct {
-	brokerURL cipheraddr.Address
-	key       *ecdsa.PrivateKey
-	subject   Source
-	actor     Source
-	session   string
-	// projects is Config.Projects in its form spelling (oauthwire.JoinProjects), empty for none.
-	projects string
-	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
+	brokerURL            cipheraddr.Address
+	key                  *ecdsa.PrivateKey
+	subject              Source
+	actor                Source
+	session              string
+	file                 *tokenFile
+	projects             string
 	noLauncherCredential bool
-	// scope and asOf are Config.Scope and Config.AsOf, each sent only when set.
-	scope       string
-	asOf        string
-	http        *http.Client
-	log         *slog.Logger
-	renewBefore time.Duration
-	now         func() time.Time
-	after       func(time.Duration) <-chan time.Time
-	// wake carries a Wake to the renewal loop's sleep, one slot deep: the instruction is "trade
-	// now", which two of are one.
-	wake chan struct{}
+	scope                string
+	asOf                 string
+	approveRequest       bool
+	http                 *http.Client
+	userAgent            string
+	log                  *slog.Logger
+	now                  func() time.Time
+	after                func(time.Duration) <-chan time.Time
+	wake                 chan struct{}
 
-	// mu serialises the trades, and every write of held with them: one trade runs at a time, and
-	// no token is replaced by what an older trade answered.
-	mu sync.Mutex
-	// held is the token this client holds: nil before its first trade, after Drop, and after a
-	// failed trade with nothing live left. Only a holder of mu writes it, and live reads it
-	// without mu, so a request that finds a token still good here never queues behind a trade.
+	mu   sync.Mutex
 	held atomic.Pointer[Token]
+	gate atomic.Pointer[outageGate]
 }
 
-// WithoutTrailingSlashes is raw without the slashes it ends in: the one rule both halves of this
-// client read an address by, the TypeScript half's being `withoutTrailingSlashes` in
-// packages/contracts/src/trailing-slash.ts. An operator types the address by hand into a unit
-// file, a pod's environment or a shell, so an address ending in more than one slash is a typo
-// rather than a shape to refuse; dropping one slash of two would leave this half posting
-// `//v1/...` where the other half posts `/v1/...`, and a proof's htu is the URL the caller built,
-// so a path the broker's own mux then cleans no longer matches the proof and the trade is refused
-// naming the credential rather than the URL an operator could fix.
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
 
-// New is the client Config describes. It refuses a configuration that could never trade — no
-// broker, no key, no identity — rather than failing at the first call.
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
 	switch {
@@ -376,17 +205,15 @@ func New(cfg Config) (*Client, error) {
 		noLauncherCredential: cfg.NoLauncherCredential,
 		scope:                cfg.Scope,
 		asOf:                 cfg.AsOf,
+		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
+		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
-		renewBefore:          cfg.RenewBefore,
 		now:                  cfg.Now,
 		after:                cfg.After,
 	}
 	if client.http == nil {
 		client.http = http.DefaultClient
-	}
-	if client.renewBefore <= 0 {
-		client.renewBefore = DefaultRenewBefore
 	}
 	if client.now == nil {
 		client.now = time.Now
@@ -397,45 +224,101 @@ func New(cfg Config) (*Client, error) {
 	return client, nil
 }
 
-// Key is the key this client proves, whose public half the broker records: a caller that enrols
-// under the minted credential signs with it.
 func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
-// Token is a live access token: the held one until the renewal moment stored on it as it landed
-// (Token.renewsAt, as the TypeScript client holds HeldToken.renewsAt in
-// packages/cipher-client/src/token-client.ts), and otherwise a fresh trade. A trade the broker did
-// not answer, or answered with a refusal a later trade may cure (an outage, a 408 or a 429; a DPoP
-// refusal; a pod session it holds no registration for yet; a person Dispatch holds), while the
-// held token is still live answers that token, since a client that already holds an identity need
-// not stop for a broker that is merely down or busy; a refusal no retry can cure (finalRefusal: the
-// broker's RefusedError.Permanent, or a sign-in the issuer has ended, ErrSignInEnded), and a
-// failure with nothing live left, answer the error and drop the token in hand, so no caller writes
-// with no identity. Token trades once; a caller that waits for a registration to land runs Run,
-// which trades again.
+func (c *Client) Now() time.Time { return c.now() }
+
 func (c *Client) Token(ctx context.Context) (*Token, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.file != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.file.token(c.session, c.now)
+	}
+	return waitOut(ctx, c, func() (*Token, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.token(ctx)
+	})
+}
+
+func (c *Client) token(ctx context.Context) (*Token, error) {
 	held := c.held.Load()
-	if held != nil && c.now().Before(held.renewsAt) {
+	now := c.now()
+	if held != nil && now.Before(held.renewsAt) {
 		return held, nil
+	}
+	if _, outage := c.outageLeft(now); outage != nil {
+		if held != nil && now.Before(held.Expiry) {
+			return held, nil
+		}
+		c.held.Store(nil)
+		return nil, outage
 	}
 	token, err := c.tradeHeld(ctx)
 	if err == nil {
 		return token, nil
 	}
 	if held := c.held.Load(); held != nil && c.now().Before(held.Expiry) {
-		what, attrs := retriedTrade(err)
-		c.logf(ctx, what+"; the token in hand is still live", attrs...)
+		c.logRetried(ctx, err, held, "the token in hand is still live")
 		return held, nil
 	}
 	c.held.Store(nil)
 	return nil, err
 }
 
-// live is the held token while it is good for at least liveMargin more, and nil otherwise. It
-// takes no lock, so it never waits on a trade in flight: a caller holding a token inside its
-// renewal window presents it while a renewal loop (Run) trades for the next one, or waits out a
-// broker that does not answer or hangs, rather than queue behind that trade (NewTokenTransport).
+func waitOut[T any](ctx context.Context, c *Client, attempt func() (T, error)) (T, error) {
+	started := c.now()
+	end, deadlined := started.Add(callBound), false
+	if deadline, ok := ctx.Deadline(); ok {
+		end, deadlined = started.Add(time.Until(deadline)), true
+	}
+	var none T
+	for {
+		answer, err := attempt()
+		var outage *UnavailableError
+		if !errors.As(err, &outage) {
+			return answer, err
+		}
+		now := c.now()
+		left, waiting := c.outageLeft(now)
+		switch {
+		case waiting == nil:
+			return answer, err
+		case !now.Add(left).Before(end):
+			bound := "this call's deadline"
+			if !deadlined {
+				bound = fmt.Sprintf("the %s a call with no deadline tries for", callBound)
+			}
+			return none, fmt.Errorf("%w; tried for %s, and the wait of %s the broker asked for runs past %s", err, now.Sub(started), left, bound)
+		}
+		select {
+		case <-ctx.Done():
+			return none, fmt.Errorf("%w; tried for %s, until the call's context ended", err, c.now().Sub(started))
+		case <-c.after(left):
+		}
+	}
+}
+
+func (c *Client) outageLeft(now time.Time) (time.Duration, *UnavailableError) {
+	if gate := c.gate.Load(); gate != nil && now.Before(gate.until) {
+		return gate.until.Sub(now), gate.outage
+	}
+	return 0, nil
+}
+
+func (c *Client) waitOutage(ctx context.Context) bool {
+	for {
+		left, outage := c.outageLeft(c.now())
+		if outage == nil {
+			return true
+		}
+		if !c.sleep(ctx, left) {
+			return false
+		}
+	}
+}
+
 func (c *Client) live() *Token {
 	if held := c.held.Load(); held != nil && c.now().Add(liveMargin).Before(held.Expiry) {
 		return held
@@ -443,13 +326,6 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-// Drop forgets token when it is still the one this client holds, so the next Token trades afresh
-// rather than answering it again: for a caller a server has told that the token it presented is
-// no longer live, such as one the broker ended at a revoke before it lapsed (NewTokenTransport).
-// It clears the held token as the TypeScript client's drop() does
-// (packages/cipher-client/src/token-client.ts), but only while that is the token named: a trade
-// that landed since the caller was answered holds a fresh token, and dropping it would cost the
-// next caller a trade for nothing.
 func (c *Client) Drop(token *Token) {
 	if token == nil {
 		return
@@ -461,39 +337,23 @@ func (c *Client) Drop(token *Token) {
 	}
 }
 
-// Run keeps one token live until ctx ends, handing each one to onToken as it lands: the first
-// trade, and every renewal, traded at the renewal moment stored on the token in hand as it landed
-// (Token.renewsAt). It is the shape a caller with something to keep fresh takes — a credential to
-// install, a token file to rewrite — and nothing of that caller restarts across a renewal.
-//
-// It stops with a plain error on a refusal no retry can cure (finalRefusal) — the broker refusing
-// the identity for good (RefusedError.Permanent), or the issuer ending the person's sign-in it
-// trades (ErrSignInEnded) — dropping the token in hand as Token does, so a Token on this client
-// after Run returns asks again rather than answering it; and it stops when onToken fails. A
-// broker that does not answer, or answers with an outage (a 5xx, a 408 or a 429), either of its
-// DPoP refusals, that it holds no registration for this pod's session yet, or that Dispatch holds
-// the person the identity names, is retried, from defaultRetryWait doubling to maxRetryWait, for
-// as long as ctx lives: an outage past the token's own life is the same event as a short one,
-// since this grant has no rotation window to miss, a host whose clock NTP corrects after boot
-// trades again on the next pass rather than holding no credential until somebody restarts it, a
-// pod whose trade reached the broker before its registration did trades once that registration
-// lands, however long it takes, and a person whom Dispatch held is traded again after their next
-// Dispatch sign-in, or the next refresh that confirms them, with nothing restarted. A missing
-// registration is logged once, naming the session, and again every unregisteredLogEvery while it
-// lasts, rather than at every trade. A cancelled ctx is no error.
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+	if c.file != nil {
+		return errTokenFileTrade
+	}
 	wait := defaultRetryWait
-	// since is when the broker first refused this pod's session as unregistered, and logged when
-	// the loop last said so; both are zero until such a refusal, and again once a trade lands.
 	var since, logged time.Time
 	for {
+		if !c.waitOutage(ctx) {
+			return nil
+		}
 		c.mu.Lock()
 		token, err := c.tradeHeld(ctx)
+		held := c.held.Load()
 		c.mu.Unlock()
 		switch {
 		case err == nil:
 			if !since.IsZero() {
-				// The wait was said; so is its end, once, as the TypeScript client says it.
 				c.logf(ctx, "the secrets broker answered this pod's session once it was registered",
 					"session", c.session, "waited", c.now().Sub(since))
 			}
@@ -502,9 +362,6 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 			if err := onToken(ctx, token); err != nil {
 				return err
 			}
-			// The renewal comes at the moment stored on the token as it landed: one worked out
-			// again after onToken would come later, by half of onToken's time for a half-life
-			// renewal.
 			if !c.sleep(ctx, token.renewsAt.Sub(c.now())) {
 				return nil
 			}
@@ -514,24 +371,25 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		}
 		var refused *RefusedError
 		isRefusal := errors.As(err, &refused)
+		now := c.now()
+		left, _ := c.outageLeft(now)
+		step := retryStep(wait, left, held, now)
 		switch {
-		case finalRefusal(err):
+		case IsFinalRefusal(err):
 			return err
 		case isRefusal && refused.PodSessionUnregistered():
-			now := c.now()
 			if since.IsZero() {
 				since = now
 			}
 			if logged.IsZero() || now.Sub(logged) >= unregisteredLogEvery {
 				c.logf(ctx, "the secrets broker has no registration for this pod's session yet; trading again until it lands",
-					"session", c.session, "waited", now.Sub(since), "error", err.Error(), "in", wait.String())
+					"session", c.session, "waited", now.Sub(since), "error", err.Error(), "in", step.String())
 				logged = now
 			}
 		default:
-			what, attrs := retriedTrade(err)
-			c.logf(ctx, what+"; asking again", append(attrs, "in", wait.String())...)
+			c.logRetried(ctx, err, held, "asking again", "in", step.String())
 		}
-		if !c.sleep(ctx, wait) {
+		if !c.sleep(ctx, step) {
 			return nil
 		}
 		if wait *= 2; wait > maxRetryWait {
@@ -540,12 +398,6 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	}
 }
 
-// RenewalAt is the renewal moment stored on token as it landed (Token.renewsAt): when Run trades
-// again after handing token to onToken, and until when Token answers token while it holds it,
-// however long after the landing the caller asks. It reads token alone, so it never waits on a
-// trade in progress. A Token built by hand carries no stored moment, having landed through no
-// trade, so RenewalAt works one out for it by renewalAt as of now. A caller that holds an older
-// token beside the one Run handed it reads from this whether the older one outlives the wait.
 func (c *Client) RenewalAt(token *Token) time.Time {
 	if token.renewsAt.IsZero() {
 		return c.renewalAt(token, c.now())
@@ -562,28 +414,59 @@ func retriedTrade(err error) (string, []any) {
 	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
 }
 
-// renewalAt is when to trade again for token as of now: the later of RenewBefore ahead of its
-// expiry and half of what it has left, and now for a token already past its expiry. A token of at
-// least twice RenewBefore renews RenewBefore ahead of its expiry, and a shorter one at its half
-// life — a deployment that mints short tokens, or a dev stack proving a renewal in seconds. That
-// half is never later than the token's own expiry, and it is what keeps such a client from trading
-// again soon after each token lands, which would spend the broker's per-address token bucket in a
-// loop and end in a 429. The TypeScript client's BrokerTokenClient holds the same rule (renewalAt
-// in packages/cipher-client/src/token-client.ts), and testdata/renewal.json holds the two to it
-// (TestRenewalCorpus).
-func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
-	left := token.Expiry.Sub(now)
-	if left <= 0 {
-		return now
+func (c *Client) logRetried(ctx context.Context, err error, held *Token, then string, extra ...any) {
+	what, attrs := retriedTrade(err)
+	attrs = append(attrs, extra...)
+	due, named := credentialDueAt(held)
+	if !named || c.now().Before(due) {
+		c.logf(ctx, what+"; "+then, attrs...)
+		return
 	}
-	if half := now.Add(left / 2); half.After(token.Expiry.Add(-c.renewBefore)) {
-		return half
-	}
-	return token.Expiry.Add(-c.renewBefore)
+	c.logAt(ctx, slog.LevelWarn, what+"; "+then+", but the launcher credential in hand expires soon: once it has, the broker renews no machine's own session and no person's sign-in session enrolled under it, and each ends one lease later unless a later trade lands first",
+		append([]any{"credential_id", held.CredentialID, "credential_expires_at", held.CredentialExpiresAt.UTC().Format(time.RFC3339)}, attrs...)...)
 }
 
-// sleep waits d, reporting false when ctx ended first. A Wake cuts the wait short, so the
-// caller trades at once rather than at the renewal it was waiting for.
+func credentialDueAt(token *Token) (due time.Time, named bool) {
+	if token == nil || token.CredentialExpiresAt.IsZero() {
+		return time.Time{}, false
+	}
+	return token.CredentialExpiresAt.Add(-CredentialRenewBefore), true
+}
+
+func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
+	at := halfLeft(token.Expiry, now)
+	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
+		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
+			at = credential
+		}
+	}
+	return at
+}
+
+func halfLeft(end, now time.Time) time.Time {
+	if left := end.Sub(now); left > 0 {
+		return now.Add(left / 2)
+	}
+	return now
+}
+
+func renewalBy(due, end, now time.Time) time.Time {
+	if !end.After(now) {
+		return now
+	}
+	if half := halfLeft(end, now); half.After(due) {
+		return half
+	}
+	return due
+}
+
+func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
+	if held != nil && now.Before(held.Expiry) {
+		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
+	}
+	return max(wait, outage)
+}
+
 func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
@@ -598,11 +481,6 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Wake makes the renewal loop trade now rather than at the renewal it is waiting for, and is
-// how a caller that has just thrown the credential away — the broker refused a launcher proof
-// signed with it — gets another without waiting out the token's life. It never blocks: a wake
-// already waiting is the same instruction, and a client with no loop running trades at its next
-// Token anyway, so the one sent to nobody is spent by the next sleep and costs one early trade.
 func (c *Client) Wake() {
 	select {
 	case c.wake <- struct{}{}:
@@ -611,31 +489,27 @@ func (c *Client) Wake() {
 }
 
 func (c *Client) logf(ctx context.Context, message string, args ...any) {
+	c.logAt(ctx, slog.LevelInfo, message, args...)
+}
+
+func (c *Client) logAt(ctx context.Context, level slog.Level, message string, args ...any) {
 	if c.log == nil {
 		return
 	}
-	c.log.InfoContext(ctx, message, append([]any{"broker", c.brokerURL, "identity", c.subject.Describe()}, args...)...)
+	c.log.Log(ctx, level, message, append([]any{"broker", c.brokerURL, "identity", c.subject.Describe()}, args...)...)
 }
 
-// tradeHeld is trade, leaving in c.held what the trade leaves in hand: the new token when one
-// lands, and nothing on a refusal no retry can cure (finalRefusal), since the token in hand is
-// then the ended identity's; every other failure leaves the token in hand as it was. Token and
-// Run both trade through it, so the two keep one rule. The caller holds c.mu.
 func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 	token, err := c.trade(ctx)
 	switch {
 	case err == nil:
 		c.held.Store(token)
-	case finalRefusal(err):
+	case IsFinalRefusal(err):
 		c.held.Store(nil)
 	}
 	return token, err
 }
 
-// trade is one RFC 8693 exchange: the subject token this moment's Source answers, the actor
-// token where a person is signing in, the session name, whether this trade declines the launcher
-// credential its identity holds, the scope and the cut a read trade asks for, and a DPoP proof of
-// this client's key.
 func (c *Client) trade(ctx context.Context) (*Token, error) {
 	subject, subjectType, err := c.subject.Token(ctx)
 	if err != nil {
@@ -651,21 +525,18 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 		form.Set(oauthwire.FormSession, c.session)
 	}
 	if c.projects != "" {
-		// Sent only when there is a list: a trade naming none reads exactly as one written before
-		// the parameter existed.
 		form.Set(oauthwire.FormProjects, c.projects)
 	}
-	// Each sent only when set: a trade that asks for neither reads exactly as one written before
-	// the parameters existed.
 	if c.scope != "" {
 		form.Set("scope", c.scope)
 	}
 	if c.asOf != "" {
 		form.Set(oauthwire.FormAsOf, c.asOf)
 	}
+	if c.approveRequest {
+		form.Set(oauthwire.FormApprove, "true")
+	}
 	if c.noLauncherCredential {
-		// Sent only to decline: an absent parameter asks, so a broker that has never heard of
-		// this parameter answers a client that does ask exactly as it always has.
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
 	}
 	if c.actor != nil {
@@ -674,8 +545,6 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 			return nil, fmt.Errorf("read the machine this person signed in on: %w", err)
 		}
 		if actorType == oauthwire.SubjectTokenTypeGoogle {
-			// The same token under the type that says what it proves here: not who is
-			// asking, but which box the person is asking from.
 			actorType = oauthwire.ActorTokenTypeMachine
 		}
 		form.Set("actor_token", actor)
@@ -690,8 +559,6 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	return answer, nil
 }
 
-// tokenAnswer is the broker's token answer as this client reads it. Every member the contract
-// names is here and nothing else is read: the corpus holds the client to exactly this set.
 type tokenAnswer struct {
 	AccessToken         string      `json:"access_token"`
 	TokenType           string      `json:"token_type"`
@@ -700,78 +567,165 @@ type tokenAnswer struct {
 	RefreshToken        string      `json:"refresh_token"`
 	CredentialID        string      `json:"credential_id"`
 	CredentialExpiresAt string      `json:"credential_expires_at"`
-	Error               string      `json:"error"`
-	ErrorDescription    string      `json:"error_description"`
+	Scope               string      `json:"scope"`
+	ApproveRequest      *struct {
+		State           string          `json:"state"`
+		Code            string          `json:"code"`
+		ExpiresAt       json.RawMessage `json:"expires_at"`
+		VerificationURI string          `json:"verification_uri"`
+	} `json:"approve_request"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	Code             string `json:"code"`
 }
 
-// post sends one trade and reads the answer. A refusal the broker answered with an OAuth error
-// is a RefusedError; everything else — a broker that did not answer, a 5xx, an answer that is
-// not this grant's — is an error a renewal may ask about again.
-//
-// The endpoint is built from the address's Raw, since the request must reach the broker as
-// configured; every error names it as shown, cipheraddr's Call of it, and wraps a failure of the
-// request itself through the address's Error, so no error of a trade carries a user name,
-// password, query or fragment the configured address holds.
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
-	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
-	defer cancel()
-	endpoint := c.brokerURL.Raw() + TokenPath
-	shown := c.brokerURL.Call(endpoint)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	body, shown, err := c.send(ctx, form)
 	if err != nil {
-		return nil, c.brokerURL.Error(err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	base := c.http.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	// The form carries the subject token, and the actor token on a person's trade, so a
-	// redirect is refused (redirects.Refused): a broker answering 3xx, or anyone answering for
-	// it, gets the 3xx back as the non-2xx it is, and its Location is sent nothing.
-	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
-	resp, err := proofed.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
+		return nil, err
 	}
 	var answer tokenAnswer
-	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
-		// The decoder's error quotes the value it could not read, which is the answer's own
-		// text, so it prints as the address lets that text print (cipheraddr.Address.Words).
+	if err := json.Unmarshal(body, &answer); err != nil {
 		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
-	}
-	if resp.StatusCode/100 != 2 {
-		// The broker's own words are its answer's text, and a caller prints what it is
-		// handed: `legion controller start` with %w, `agent-secrets self` on stderr, and
-		// this client's own log. So they are redacted here, where the configured address
-		// is known, rather than at each of those. On a clean address the redactor prints
-		// the refusal's sentence - RefusedError is a redact.Printable over an answered
-		// OAuth error with a code and no error_uri - or, where the broker's words hold a
-		// control character, that answer's own quoted text; on one that is not clean it
-		// prints the status alone, since a broker, or anyone answering for it, can repeat
-		// the credential the address carries in the words it answers with; any other
-		// answer prints its words as the address lets them (cipheraddr.Address.Words).
-		if resp.StatusCode/100 == 4 && answer.Error != "" {
-			return nil, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
-		}
-		return nil, fmt.Errorf("the broker at %s answered HTTP %d %s", shown, resp.StatusCode, c.brokerURL.Words(answer.Error))
 	}
 	return c.read(shown, answer)
 }
 
-// read is the answer as a Token, refusing one that is not this grant's: no access token, a token
-// type that is not DPoP, no expiry, or a refresh token — the exchange issues none, and a client
-// that kept one would hold a credential this contract says is never minted. shown is the token
-// endpoint as a message may print it (cipheraddr.Address.Call), never the endpoint as built.
-//
-// The three values these messages quote are the broker's own answer, so they print as the
-// address lets them (cipheraddr.Address.Words): beside an address that is not clean, whoever
-// answers for the broker could put the credential the address carries in them.
+func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, error) {
+	endpoint := c.brokerURL.Raw() + TokenPath
+	shown := c.brokerURL.Call(endpoint)
+	if _, outage := c.outageLeft(c.now()); outage != nil {
+		return nil, shown, outage
+	}
+	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, shown, c.brokerURL.Error(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	base := c.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
+	resp, err := proofed.Do(req)
+	if err != nil {
+		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
+	}
+	var answer tokenAnswer
+	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
+		return nil, shown, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+	}
+	if resp.StatusCode/100 != 2 {
+		if resp.StatusCode/100 == 4 && answer.Error != "" {
+			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+		}
+		if resp.StatusCode/100 == 5 {
+			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
+		}
+		return nil, shown, fmt.Errorf("the broker at %s answered HTTP %d %s", shown, resp.StatusCode, c.brokerURL.Words(answer.Error))
+	}
+	return body, shown, nil
+}
+
+func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer) *UnavailableError {
+	now := c.now()
+	wait, _ := serverwait.Read(header, now)
+	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
+	words := c.brokerURL.Words(answer.Error)
+	if outage.IssuerUnavailable() {
+		outage.text = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d %s",
+			shown, refusedIdentity(c.subject), status, words)
+	} else {
+		outage.text = fmt.Sprintf("the broker at %s answered HTTP %d %s", shown, status, words)
+	}
+	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
+		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})
+	}
+	return outage
+}
+
+type AirlockGrant struct {
+	Placeholder, GrantID string
+	ExpiresAt            time.Time
+	Release              oauthwire.AirlockRelease
+}
+
+type placeholderAnswer struct {
+	AccessToken     string                    `json:"access_token"`
+	IssuedTokenType string                    `json:"issued_token_type"`
+	ExpiresIn       json.Number               `json:"expires_in"`
+	GrantID         string                    `json:"grant_id"`
+	Proxy           *oauthwire.AirlockRelease `json:"proxy"`
+}
+
+var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
+
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+
+func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
+	if c.file != nil {
+		return nil, errTokenFileTrade
+	}
+	return waitOut(ctx, c, func() (*AirlockGrant, error) { return c.placeholder(ctx) })
+}
+
+func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
+	if _, outage := c.outageLeft(c.now()); outage != nil {
+		return nil, outage
+	}
+	subject, subjectType, err := c.subject.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{
+		"grant_type":           {GrantTypeTokenExchange},
+		"client_id":            {oauthwire.ExchangeClientID},
+		"subject_token":        {subject},
+		"subject_token_type":   {subjectType},
+		"requested_token_type": {oauthwire.TokenTypeProxyPlaceholder},
+	}
+	if c.noLauncherCredential {
+		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	}
+	body, shown, err := c.send(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	var answer placeholderAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+	}
+	seconds, secondsErr := answer.ExpiresIn.Int64()
+	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
+	switch {
+	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
+		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
+		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
+		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+	case answer.Proxy.ProxyPassword != answer.AccessToken &&
+		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
+			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
+		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
+	case secondsErr != nil || seconds <= 0:
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
+		return nil, ErrPlaceholderForm
+	}
+	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
+	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
+}
+
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
@@ -792,8 +746,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		TokenType:    answer.TokenType,
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
+		Scope:        answer.Scope,
 	}
-	token.renewsAt = c.renewalAt(token, now)
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
 		if err != nil {
@@ -801,5 +755,28 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
+	if request := answer.ApproveRequest; request != nil {
+		switch request.State {
+		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
+			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
+		default:
+			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+		}
+		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
+		if request.ExpiresAt != nil {
+			var value string
+			var expires time.Time
+			err := json.Unmarshal(request.ExpiresAt, &value)
+			if err == nil {
+				expires, err = time.Parse(time.RFC3339, value)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			}
+			parsed.ExpiresAt = expires.UTC()
+		}
+		token.ApproveRequest = parsed
+	}
+	token.renewsAt = c.renewalAt(token, now)
 	return token, nil
 }

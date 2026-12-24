@@ -1,9 +1,5 @@
-// The one narration voice every docs video uses, and the call that speaks a section's text in it.
-// A section's own video imports `NARRATION_VOICE` (or runs through `walkthrough.ts`, which does)
-// rather than restating the values.
 import { writeFileSync } from "node:fs";
 
-/** ElevenLabs voice Daniel, at the settings every docs video is narrated with. */
 export const NARRATION_VOICE = {
   name: "Daniel",
   voiceId: "onwK4e9ZLuTAKqWW03F9",
@@ -18,16 +14,8 @@ export const NARRATION_VOICE = {
   },
 } as const;
 
-/** How much of the neighbouring narration ElevenLabs reads on each side, in characters. */
 export const CONTEXT_CHARS = 200;
 
-/**
- * Speaks `text` in `NARRATION_VOICE` and writes the MP3 to `out`. `previous` and `next` are the
- * neighbouring lines' text, of which ElevenLabs reads the nearest `CONTEXT_CHARS` for continuous
- * intonation across lines and cuts. The key comes from `ELEVENLABS_API_KEY`, trimmed (a stored key
- * has carried a trailing newline, which an HTTP header refuses), and no error this raises
- * carries it.
- */
 export async function narrate(
   text: string,
   out: string,
@@ -53,7 +41,6 @@ export async function narrate(
       }
     );
   } catch (error) {
-    // The error's name only: a transport error can quote the request, whose headers hold the key.
     throw new Error(
       `Could not reach ElevenLabs (${error instanceof Error ? error.name : "error"})`
     );

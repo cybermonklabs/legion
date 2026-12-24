@@ -2,25 +2,22 @@ package bus_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testInboxPrefix is the inbox prefix of this file's clients, and the one subject family their
-// user may subscribe.
 const testInboxPrefix = "_INBOX_bus_test"
 
-// A client given an inbox prefix names every inbox under it, on its own connection and on the
-// session consumers', and takes JetStream's replies there, under a user that may subscribe that
-// prefix and no other inbox. The same user's client without the prefix asks and is answered
-// nothing: its replies come under _INBOX., which the server refuses it.
 func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, testInboxPrefix+".>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -38,7 +35,6 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if inbox := client.Connection().NewInbox(); !strings.HasPrefix(inbox, testInboxPrefix+".") {
 			t.Fatalf("the connection's inbox is %q, want one under %s", inbox, testInboxPrefix)
 		}
-		// No span of its own: the answer can come late on a loaded machine with nothing wrong.
 		if err := ask(testwait.Context(t), client); err != nil {
 			t.Fatalf("JetStream's account info under the prefix: %v", err)
 		}
@@ -65,11 +61,16 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(client.Close)
-		// A window, not a wait: no answer may come under _INBOX., and 3 s is how long the row
-		// waits for one.
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
-		if err := ask(ctx, client); err == nil {
+		asked := make(chan error, 1)
+		go func() { asked <- ask(ctx, client) }()
+		testwait.Until(t, "the server to refuse the client its _INBOX. reply subscription", func() (error, bool) {
+			err := client.Connection().LastError()
+			return err, errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), "_INBOX.")
+		})
+		cancel()
+		if err := testwait.Receive(t, "the ask cancelled after the refusal to return", asked); err == nil {
 			t.Fatal("a client whose replies come under _INBOX. was answered by a server that refuses it that subscription")
 		}
 	})

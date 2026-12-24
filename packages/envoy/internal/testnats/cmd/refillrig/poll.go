@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// observation is one answer a poll got, as one line of its output. Start and End are wall-clock
-// Unix nanoseconds, comparable with the listener's log times. Sets holds, per seeded set the poll
-// knows, one character per index run-length encoded ("c:n,c:n"): '.' when the answer did not
-// list that record, its variant digit when it did, '?' when it listed it at no variant a seeded
-// record has.
 type observation struct {
 	List       string            `json:"list"`
 	Start      int64             `json:"start"`
@@ -121,19 +116,18 @@ func observe(ctx context.Context, client *http.Client, url, list string, sets []
 	case list == "metrics":
 		o.Sessions, o.Interests = sample(body, "envoy_active_sessions"), sample(body, "envoy_active_interests")
 	case resp.StatusCode == http.StatusOK:
-		// A session row is read by its title and an interest row by its topics (variantOf).
 		var rows []listedRow
 		if list == "sessions" {
 			var sessions []listenerwire.SessionInfo
 			err = json.Unmarshal(body, &sessions)
 			for _, row := range sessions {
-				rows = append(rows, listedRow{sessionID: row.SessionID, title: row.Title, topics: row.Topics})
+				rows = append(rows, listedRow{sessionID: row.SessionID, title: row.Title, dir: row.Dir})
 			}
 		} else {
 			var interests []listenerwire.InterestRow
 			err = json.Unmarshal(body, &interests)
 			for _, row := range interests {
-				rows = append(rows, listedRow{sessionID: row.SessionID, topics: row.Topics})
+				rows = append(rows, listedRow{sessionID: row.SessionID, dir: row.Dir})
 			}
 		}
 		if err != nil {
@@ -157,7 +151,7 @@ func observe(ctx context.Context, client *http.Client, url, list string, sets []
 				}
 				continue
 			}
-			chars[name][i] = variantOf(list, name, i, row.title, row.topics)
+			chars[name][i] = variantOf(list, name, i, row.title, row.dir)
 		}
 		o.Sets = map[string]string{}
 		for name, c := range chars {
@@ -174,39 +168,22 @@ func observe(ctx context.Context, client *http.Client, url, list string, sets []
 	return o
 }
 
-// listedRow is what a poll reads of one row a list answered: a session row's id, title and
-// topics, or an interest row's id and topics.
 type listedRow struct {
-	sessionID, title string
-	topics           []string
+	sessionID, title, dir string
 }
 
-// variantOf reads which variant of its record a listed row is: a session row by its title, an
-// interest row by its set's variant topic.
-func variantOf(list, name string, index int, title string, topics []string) byte {
-	if list == "sessions" {
-		rest, ok := strings.CutPrefix(title, fmt.Sprintf("refill %s %d v", name, index))
-		if ok && len(rest) == 1 && rest[0] >= '1' && rest[0] <= '9' {
-			return rest[0]
-		}
-		return '?'
+func variantOf(list, name string, index int, title, dir string) byte {
+	text, prefix := title, fmt.Sprintf("refill %s %d v", name, index)
+	if list != "sessions" {
+		text, prefix = dir, "/refill/"+name+"/v"
 	}
-	found := byte('?')
-	prefix := variantTopicPrefix(name)
-	for _, topic := range topics {
-		rest, ok := strings.CutPrefix(topic, prefix)
-		if !ok {
-			continue
-		}
-		if found != '?' || len(rest) != 1 || rest[0] < '1' || rest[0] > '9' {
-			return '?'
-		}
-		found = rest[0]
+	rest, ok := strings.CutPrefix(text, prefix)
+	if ok && len(rest) == 1 && rest[0] >= '1' && rest[0] <= '9' {
+		return rest[0]
 	}
-	return found
+	return '?'
 }
 
-// sample is the value of the metric's sample in a /metrics answer, or nil when the answer has none.
 func sample(body []byte, metric string) *int64 {
 	for line := range strings.SplitSeq(string(body), "\n") {
 		rest, ok := strings.CutPrefix(line, metric+" ")

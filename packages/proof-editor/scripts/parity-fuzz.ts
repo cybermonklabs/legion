@@ -1,43 +1,4 @@
 #!/usr/bin/env bun
-/**
- * The old-against-new fuzz for this package's markdown engine: the four patched dependencies and
- * the block-nesting bound, each read against the unpatched packages as the oracle.
- *
- *   cd packages/proof-editor && bun run parity-fuzz
- *
- * What it compares, over every document it generates and every document it reads:
- *
- * - **The four patches** (`patches/micromark@4.0.2.patch`,
- *   `patches/micromark-core-commonmark@2.0.3.patch`,
- *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
- *   `patches/mdast-util-from-markdown@2.0.3.patch`), which claim the same output in less time.
- *   The HTML micromark writes and the mdast tree mdast-util-from-markdown builds, positions
- *   included, must be identical to the unpatched packages', in plain, GFM and GFM + typed-block
- *   parses. Any difference is a defect in a patch.
- * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
- *   reading, and only for a document the document service refuses: a list or quote opener
- *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
- *   document twice, once before `boundBlockNesting()` and once after, and every document whose
- *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
- *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
- *
- * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
- * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
- *
- * The alphabet follows
- * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
- * every construct the rewritten lines meet, at several prefixes inside list items and quotes.
- *
- * Flags: `--documents <n>` how many documents the mixed family generates (default 52,000),
- * `--deep <n>` how many the deep family generates (default 8,000), `--lazy <n>` how many the
- * lazy family generates (default 12,000), `--seed <n>` the first seed,
- * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
- * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
- * dependency tree), `--keep` to leave the Go inputs on disk.
- */
 
 import {
   existsSync,
@@ -56,21 +17,13 @@ const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
 const pmdoc = join(repository, "packages", "envoy", "internal", "dispatch", "pmdoc");
 
-/** What the command line asked for. */
 interface Settings {
-  /** How many documents the mixed family generates. */
   documents: number;
-  /** How many documents the deep family generates. */
   deep: number;
-  /** How many documents the lazy family generates. */
   lazy: number;
-  /** The seed of the first generated document. */
   seed: number;
-  /** Where the unpatched packages are installed. */
   oracle: string;
-  /** `patches` stops after the patch comparison; `all` installs the bound and reads again. */
   phase: string;
-  /** Whether to leave the documents Go judged on disk. */
   keep: boolean;
 }
 
@@ -91,10 +44,6 @@ function options(): Settings {
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// The two dependency trees.
-
-/** The packages the fuzz loads, and the sources each one's patch must or must not have changed. */
 const packages = [
   {
     name: "micromark",
@@ -119,13 +68,8 @@ const packages = [
   },
 ] as const;
 
-/** Where one dependency tree keeps each package the fuzz reads, by package name. */
 type Tree = Record<string, string>;
 
-/**
- * Where each package the fuzz needs stands, resolved from `from` through the package that depends
- * on it, so the walk holds in this workspace's isolated layout and in the oracle's hoisted one.
- */
 function locate(from: string): Tree {
   const at: Tree = {};
   const resolve = (name: string, source: string): string => {
@@ -143,7 +87,6 @@ function locate(from: string): Tree {
   return at;
 }
 
-/** Whether each package of a tree carries every part of its patch, by package name. */
 function patchState(at: Tree): Record<string, boolean> {
   const state: Record<string, boolean> = {};
   for (const { name, sources } of packages) {
@@ -154,16 +97,11 @@ function patchState(at: Tree): Record<string, boolean> {
   return state;
 }
 
-/**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
- */
 function installOracle(directory: string, at: Tree): Tree {
   const dependencies: Record<string, string> = {};
   for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
     dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
   }
-  // The point of this tree: the same versions as the workspace resolves, none of them patched.
   const manifest = `${JSON.stringify(
     { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
     null,
@@ -185,21 +123,15 @@ function installOracle(directory: string, at: Tree): Tree {
   return locate(directory);
 }
 
-/** One dependency tree's reading of markdown: the HTML micromark writes and the mdast tree. */
 interface Engine {
   micromark: (value: string, options: unknown) => string;
   fromMarkdown: (value: string, options: unknown) => unknown;
-  /** GFM's micromark syntax and HTML extensions, built from this tree. */
   gfm: unknown;
   gfmHtml: unknown;
-  /** GFM's mdast extensions, one fresh set per reading: they hold state while a tree is built. */
   gfmFromMarkdown: () => unknown[];
 }
 
 async function load(at: Tree): Promise<Engine> {
-  // Dynamic, because the specifier is the point: the same four packages are loaded twice, once
-  // from this workspace and once from the unpatched tree under `$TMPDIR`, and neither path is
-  // known until the trees are located. A static import would load one of them twice.
   const { micromark } = await import(join(at.micromark, "index.js"));
   const { fromMarkdown } = await import(join(at["mdast-util-from-markdown"], "index.js"));
   const { gfm, gfmHtml } = await import(join(at["micromark-extension-gfm"], "index.js"));
@@ -207,7 +139,6 @@ async function load(at: Tree): Promise<Engine> {
   return { micromark, fromMarkdown, gfm: gfm(), gfmHtml: gfmHtml(), gfmFromMarkdown };
 }
 
-/** One way of reading a document: a named parser configuration, run against both trees. */
 interface Reading {
   name: string;
   html: (body: string) => string;
@@ -235,7 +166,6 @@ function readings(engine: Engine): Reading[] {
   ];
 }
 
-/** What a reading answers for a document, a throw read as its own answer. */
 function answer(reading: Reading, key: "html" | "tree", body: string): string {
   try {
     return reading[key](body);
@@ -244,10 +174,6 @@ function answer(reading: Reading, key: "html" | "tree", body: string): string {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The documents.
-
-/** A deterministic generator, so a reported document is the one a rerun generates. */
 function random(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -256,16 +182,9 @@ function random(seed: number): () => number {
   };
 }
 
-/** One of a table's entries, for the generators below, which draw from six of them. */
 const pick = <T>(next: () => number, from: readonly T[]): T =>
   from[Math.floor(next() * from.length)];
 
-/**
- * What a generated line holds: every construct the patched scans and the bound's starts meet
- * across lines - quotes and list markers, indentation, blank lines, lazy text, brackets and
- * images, link and footnote definitions and the calls that look them up, fenced code with both
- * fences opened and left open, HTML flow opened and left open, indented code, and a typed block.
- */
 const bodies = [
   "",
   "x",
@@ -315,7 +234,6 @@ const bodies = [
   "- [x] task",
 ] as const;
 
-/** The columns a generated line opens at: inside list items and quotes, and lazily outside them. */
 const prefixes = [
   "",
   "  ",
@@ -333,7 +251,6 @@ const prefixes = [
   "      ",
 ] as const;
 
-/** A short document of lines at mixed prefixes, one in four of them left without one. */
 function mixedDocument(seed: number): string {
   const next = random(seed);
   const lines = 1 + Math.floor(next() * (next() < 0.12 ? 60 : 10));
@@ -343,14 +260,11 @@ function mixedDocument(seed: number): string {
     if (next() < 0.3) prefix = pick(next, prefixes);
     out.push((next() < 0.25 ? "" : prefix) + pick(next, bodies));
   }
-  // A document that ends without a final line feed reads its last line differently.
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
 }
 
-/** The containers a lazy document holds its blocks in. */
 const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
 
-/** A block a lazy document closes inside its container before it opens the next paragraph. */
 const closedBlocks = [
   "a",
   "# h",
@@ -367,7 +281,6 @@ const closedBlocks = [
   "| a |\n| - |",
 ] as const;
 
-/** A line a lazy document goes on with outside its container, where micromark reads laziness. */
 const lazyLines = [
   "lazy",
   "more lazy",
@@ -386,16 +299,6 @@ const lazyLines = [
   "[",
 ] as const;
 
-/**
- * A document of blocks a container closed, then an open paragraph, then lines without the
- * container's marker.
- *
- * This is the shape that reads the lazy-line watermark of `patches/micromark@4.0.2.patch`: the
- * watermark only advances over the events of blocks that closed before the line, so a container
- * holding one paragraph never reaches it, however many lazy lines follow. A chain of closed
- * blocks before the open one does, and the setext underlines, definitions and HTML flow among
- * the lines are the constructs that rewrite a flow's events while it is still being written.
- */
 function lazyDocument(seed: number): string {
   const next = random(seed);
   const container = pick(next, containers);
@@ -413,7 +316,6 @@ function lazyDocument(seed: number): string {
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
 }
 
-/** The openers a deep document chains, and how many blocks the document service counts for each. */
 const chains = [
   { open: "> ", blocks: 1 },
   { open: ">", blocks: 1 },
@@ -424,7 +326,6 @@ const chains = [
   { open: "- > ", blocks: 3 },
 ] as const;
 
-/** What follows a chain: the lines whose continuations and lazy starts read its depth. */
 const tails = [
   "x\n",
   "x\n\ntail\n",
@@ -435,21 +336,17 @@ const tails = [
   "",
 ] as const;
 
-/** A list nested one level per line by indentation, as deep as asked. */
 const nestedByIndentation = (levels: number): string =>
   Array.from({ length: levels }, (_, level) => `${"  ".repeat(level)}- a\n`).join("");
 
-/** A document whose blocks chain up to, across and past the bound. */
 function deepDocument(seed: number): string {
   const next = random(seed);
   const chain = pick(next, chains);
-  // Levels spread around the bound, so each side of it is read on every shape.
   const levels =
     next() < 0.65
       ? Math.max(1, Math.round((86 + next() * 28) / chain.blocks))
       : 1 + Math.floor(next() * Math.ceil(120 / chain.blocks));
   if (next() < 0.25) {
-    // Nested by indentation instead, one opener per line, so the bound is reached down the page.
     const lines: string[] = [];
     for (let level = 0; level < levels; level++) {
       lines.push("  ".repeat(level) + pick(next, ["- a", "* a", "1. a", "- "]));
@@ -459,13 +356,11 @@ function deepDocument(seed: number): string {
   return chain.open.repeat(levels) + pick(next, tails);
 }
 
-/** A document the harness names, and the markdown it holds. */
 interface Document {
   label: string;
   body: string;
 }
 
-/** The CommonMark examples, downloaded into `$TMPDIR` once. */
 function specPath(): string {
   const path = join(tmpdir(), "commonmark-spec-0.31.2.json");
   if (!existsSync(path)) {
@@ -477,7 +372,6 @@ function specPath(): string {
   return path;
 }
 
-/** The superlinear shapes of sjawhar/legion#2519, each small enough for the unpatched packages. */
 function heavyShapes(): [string, string][] {
   const definitions = "[a]: /u\n[^1]: note\n\n";
   const shapes: [string, string][] = [
@@ -499,24 +393,19 @@ function heavyShapes(): [string, string][] {
     ["html-open-in-quote", `> <!-- open\n${"x\n".repeat(400)}`],
     ["indented-code-after-item", `- x\n\n${"    code\n".repeat(400)}`],
   ];
-  // Each shape again with the definitions its calls find, so the lookups the patch skips when
-  // nothing is defined do run.
   return shapes.flatMap(([name, body]): [string, string][] => [
     [name, body],
     [`${name}-defined`, definitions + body],
   ]);
 }
 
-/** Every document of the run, in a fixed order, so the two passes read the same ones. */
 function* documents(settings: Settings): Generator<Document> {
-  // 1. The CommonMark 0.31.2 examples.
   const spec = JSON.parse(readFileSync(specPath(), "utf8")) as {
     markdown: string;
     example: number;
   }[];
   for (const example of spec) yield { label: `spec#${example.example}`, body: example.markdown };
 
-  // 2. The pmdoc corpus, the documents it refuses, and the fixtures generated from the corpus.
   for (const directory of ["corpus", "corpus-errors"]) {
     const where = join(pmdoc, "testdata", directory);
     for (const file of readdirSync(where).sort()) {
@@ -530,10 +419,8 @@ function* documents(settings: Settings): Generator<Document> {
   }[];
   for (const one of fixtures) yield { label: `fixture/${one.name}`, body: one.markdown };
 
-  // 3. The shapes that cost superlinear time before the patches.
   for (const [name, body] of heavyShapes()) yield { label: `heavy/${name}`, body };
 
-  // 4. The chains that stand at each side of the bound, with each tail.
   for (const chain of chains) {
     for (let levels = 1; levels * chain.blocks <= 112; levels++) {
       for (const [index, tail] of tails.entries()) {
@@ -551,7 +438,6 @@ function* documents(settings: Settings): Generator<Document> {
     }
   }
 
-  // 5. The generated documents.
   for (let index = 0; index < settings.documents; index++) {
     const seed = settings.seed + index;
     yield { label: `mixed#${seed}`, body: mixedDocument(seed) };
@@ -566,21 +452,11 @@ function* documents(settings: Settings): Generator<Document> {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Go's verdict on what the bound changed.
-
-/** What Go answered for one document: the refusal of each of its two readers, or an empty string. */
 interface Verdict {
   parse: string;
   write: string;
 }
 
-/**
- * Whether `pmdoc.Parse` and `pmdoc.ParseForWrite` refuse each document, read from the dump
- * `TestDifferentialDump` writes - the same binary and the same two calls gen/differential.sh puts
- * every corpus document through. The dump reads one engine line per document and renders only
- * what Go read, so a null reading leaves it with Go's own two calls, which is all this asks.
- */
 function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
   const out = mkdtempSync(join(tmpdir(), "parity-fuzz-go-"));
   const corpus = join(out, "corpus.jsonl");
@@ -628,10 +504,6 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
   return verdicts;
 }
 
-// ---------------------------------------------------------------------------------------------
-// The run.
-
-/** How many documents of one family were read, and how many of them differed. */
 interface Family {
   read: number;
   differences: number;
@@ -661,7 +533,6 @@ let read = 0;
 let comparisons = 0;
 let differences = 0;
 const shown: string[] = [];
-/** One hash per document of everything the patched engine answered, for the bound's pass. */
 const unbounded: bigint[] = [];
 const counts = new Map<string, Family>();
 
@@ -704,10 +575,6 @@ for (const line of shown) console.log(`----\n${line}`);
 
 let failed = differences > 0;
 if (settings.phase !== "patches") {
-  // The bound rewrites the constructs the patched engine already holds, so it is installed only
-  // now, after every document has been read without it. Each sentinel is a document the bound
-  // must read differently, one shape of chain per way of writing one, so a wrap that reached no
-  // construct, or one that reads a line's depth from the wrong place, cannot pass unnoticed.
   const sentinels = [
     ["a chain of list markers on one line", `${"- ".repeat(101)}x\n`],
     ["a chain of quote markers on one line", `${"> ".repeat(101)}x\n`],

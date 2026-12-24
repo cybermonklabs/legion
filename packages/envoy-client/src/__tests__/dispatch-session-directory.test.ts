@@ -36,7 +36,6 @@ describe("writeAtomically", () => {
 
   test("a rename that fails throws and removes its temporary file", () => {
     const dir = root();
-    // A directory at the path: the temporary file is written, the rename over it fails.
     const target = join(dir, "taken");
     mkdirSync(target);
     expect(() => writeAtomically(target, "text")).toThrow();

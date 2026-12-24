@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -13,10 +12,12 @@ import (
 // The edge's start line names BROKER_EDGE_URL and BROKER_EDGE_MACHINE_LOGIN_URL through redact.URL:
 // a made-up user name and password, and a made-up token in the query, print in neither. A URL with
 // no credential is named as written.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeStartLineNamesNoCredentialOfItsURLs(t *testing.T) {
 	const user, secret = "madeUpEdgeUser0123", "madeUpEdgeSecret0123"
 	userinfo := user + ":" + secret + "@"
-	var logged bytes.Buffer
+	var logged markedLog
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logEdgeListening("127.0.0.1:13390", &config.Config{
 		EdgeURL:             "https://" + userinfo + "edge.example",

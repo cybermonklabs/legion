@@ -1,18 +1,3 @@
-// packages/envoy/internal/cipherclient/repeatprobe/repeatprobe.go
-//
-// Package repeatprobe writes, for the tests of a reader of external_account credentials files, the
-// X.509 credentials files that repeat a key at each level such a reader decodes: the credentials
-// file's credential_source, the source's certificate, the certificate's two ways to name its
-// certificate configuration, and the configuration's cert_configs, workload, cert_path and
-// key_path. Each repeat is spelt as the key is, in upper case, and in a Unicode case fold where
-// the key has a letter with one (ſ for s, the Kelvin sign for k), with and without a null between
-// the two, so every way Go's JSON decoder reads two keys as one is tried.
-//
-// Beside them it writes an enterprise certificate proxy's certificate configuration, whose signer
-// only creates a file to mark that it ran. A test points GOOGLE_API_CERTIFICATE_CONFIG at it, so
-// that a default certificate configuration is the proxy's too: a reader that hands one of these
-// files to Google's library, where the library then reads the proxy's configuration, starts the
-// signer.
 package repeatprobe
 
 import (
@@ -29,29 +14,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// Surface is the files every input names.
 type Surface struct {
-	// Workload is a certificate configuration that names Cert and Key; Proxy is an enterprise
-	// certificate proxy's, whose signer creates Ran when it runs.
 	Workload, Proxy, Ran string
-	// Cert and Key are a self-signed certificate and its private key, in PEM.
-	Cert, Key   string
-	dir, signer string
+	Cert, Key            string
+	dir, signer          string
 }
 
-// Input is one credentials file that repeats a key, and what it repeats.
 type Input struct {
 	Name       string
 	Credential []byte
 }
 
-// pkcs11 is the cert_configs section that makes a configuration with no workload an enterprise
-// certificate proxy's for Google's library.
 const pkcs11 = `{"module":"/nowhere","slot":1,"label":"key"}`
 
-// New writes a Surface in dir.
 func New(dir string) (Surface, error) {
 	s := Surface{
 		Workload: filepath.Join(dir, "workload_config.json"), Proxy: filepath.Join(dir, "proxy_config.json"),
@@ -82,29 +61,23 @@ func New(dir string) (Surface, error) {
 		{s.Workload, s.config(`"workload":` + s.workload()), 0o600},
 		{s.Proxy, s.config(`"pkcs11":` + pkcs11), 0o600},
 	} {
-		if err := os.WriteFile(file.path, []byte(file.content), file.mode); err != nil {
+		if err := testexec.WriteFile(file.path, []byte(file.content), file.mode); err != nil {
 			return s, err
 		}
 	}
 	return s, nil
 }
 
-// workload is the workload section that names the surface's certificate and key.
 func (s Surface) workload() string {
 	return `{"cert_path":` + strconv.Quote(s.Cert) + `,"key_path":` + strconv.Quote(s.Key) + `}`
 }
 
-// config is a certificate configuration whose cert_configs hold sections and whose signer, should
-// Google's library read it as an enterprise certificate proxy's, is the surface's.
 func (s Surface) config(sections string) string {
 	return `{"cert_configs":{` + sections + `},"libs":{"ecp":` + strconv.Quote(s.signer) + `}}`
 }
 
-// choice is a value a repeated key takes, by what it is.
 type choice struct{ what, value string }
 
-// Inputs writes every input, each a credentials file whose security token service is tokenURL and
-// whose impersonation URL is impersonationURL, and the certificate configurations they name.
 func (s Surface) Inputs(tokenURL, impersonationURL string) ([]Input, error) {
 	q := strconv.Quote
 	top := `"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/x509",` +
@@ -183,8 +156,6 @@ func (s Surface) Inputs(tokenURL, impersonationURL string) ([]Input, error) {
 	return inputs, nil
 }
 
-// repeats is every way to write key twice with values: each value, then each value again under
-// each spelling of key (spellings), with and without a null under key between the two.
 func repeats(key string, values []choice) []choice {
 	q := strconv.Quote
 	var out []choice
@@ -207,8 +178,6 @@ func repeats(key string, values []choice) []choice {
 	return out
 }
 
-// spellings are the ways Go's JSON decoder reads as key: key itself, in upper case, and with its
-// first s or k as the letter whose case folds to it (ſ, U+017F, or the Kelvin sign, U+212A).
 func spellings(key string) []string {
 	out := []string{key, strings.ToUpper(key)}
 	switch {

@@ -18,7 +18,7 @@
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
 # Run from anywhere: .github/scripts/disk_watch.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:disk_watch_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -41,7 +41,7 @@ source "$script_dir/test-lib.sh"
 # --kill-child then sends the first process a SIGKILL, and setpriv's --pdeathsig does the same to
 # the unshare when this bash itself is SIGKILLed, so every way to stop the started pid ends the
 # namespace and the samplers in it. Where the kernel refuses an unprivileged namespace, a run by
-# hand goes on without one and says so, and CI, whose job allows them first (ci-job-test.yaml),
+# hand goes on without one and says so, and CI, whose leg allows them first (ci-leg.sh prepare),
 # fails instead.
 if [ "$$" -ne 1 ]; then
   namespace=(setpriv --pdeathsig KILL unshare --user --map-root-user --mount --pid --fork --kill-child --mount-proc)
@@ -94,8 +94,6 @@ if [[ "$python" != /* || ! -x "$python" ]]; then
 fi
 ln -s "$python" "$work/bin/python3"
 
-# run_watch <arguments...>: runs the script under test with that bare PATH, leaving its merged
-# output in $out and its status in $status.
 run_watch() {
   set +e
   out=$(env -i PATH="$work/bin" HOME="$work" TMPDIR="$work" "$watch" "$@" 2>&1)
@@ -103,7 +101,6 @@ run_watch() {
   set -e
 }
 
-# field <state file> <name>: one value of the state file, or '' when it has no such name.
 field() {
   python3 -c '
 import json, sys
@@ -111,7 +108,6 @@ print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 ' "$1" "$2"
 }
 
-# alive <pid>: true/false for check.
 alive() { kill -0 "$1" 2>/dev/null && echo true || echo false; }
 
 # state_of <pid>: the state the kernel gives the process (`T` for stopped), read straight from
@@ -125,14 +121,8 @@ state_of() {
   echo "${stat%% *}"
 }
 
-# line_of <text> <regex>: the number of the first line that matches, or '' when none does. The
-# cases that read it are about the order the report prints its lines in, not their wording. It
-# is `check-release-credentials.test.sh`'s helper of the same name, over text rather than a file.
 line_of() { grep -n -m1 -- "$2" <<<"$1" | cut -d: -f1 || true; }
 
-# stamps <series file>: the second each tick of the series carries, as whole epoch seconds, one
-# to a line and in the order they were written. The cases that read it are about which seconds
-# the series holds and in what order, which is arithmetic rather than text.
 stamps() {
   python3 -c '
 import calendar, sys, time
@@ -143,9 +133,6 @@ for line in open(sys.argv[1]):
 ' "$1"
 }
 
-# The shapes the sampler writes and the report prints back: a time is RFC 3339 in UTC to the
-# second, and a tick carries three readings, each a number or the `unknown` of a reading this
-# kernel would not give.
 when_shape='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
 tick_shape="^machine: $when_shape free \([0-9][0-9]*\|unknown\) kB, available memory \([0-9][0-9]*\|unknown\) kB, load \([0-9][0-9]*\.[0-9][0-9]*\|unknown\)$"
 
@@ -212,8 +199,8 @@ echo "case: the least value falls when the watched file system fills"
 # namespaces, with the sampler started inside them and the state file outside, on $work. The one
 # write that tmpfs ever takes is the case's 64 MiB, so the least free must fall by all of it.
 # Where the kernel refuses an unprivileged mount, there is no file system only this case writes:
-# a run by hand says SKIP and counts nothing rather than measuring a shared one, and CI, whose job
-# turns Ubuntu's AppArmor restriction off first (ci-job-test.yaml), fails the case instead.
+# a run by hand says SKIP and counts nothing rather than measuring a shared one, and CI, whose leg
+# turns Ubuntu's AppArmor restriction off first (ci-leg.sh prepare), fails the case instead.
 private="$work/private"
 private_state="$work/private.json"
 private_ready="$work/private.status"
@@ -361,8 +348,6 @@ check "the sampler is gone" "$(is "$(alive "$pid")" false)"
 pid=""
 
 echo "case: report prints the series, then the three worst readings, then the disk line"
-# The sampler the case above stopped leaves its state and its series behind, so this second
-# report reads the same run and prints it in the order a person reads the log in.
 run_watch report --state "$state"
 check "exits 0" "$(is "$status" 0)"
 check "prints the ticks of the series" "$(contains "$out" "$tick_shape")"

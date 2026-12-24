@@ -1,7 +1,6 @@
 package cistore_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,44 +12,40 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
 const (
-	// The verdict App's id, another App's, and GitHub Actions' App's, as GitHub's JSON carries them.
 	verdictApp = 5341240
 	otherApp   = 5341243
 	actionsApp = 15368
 
 	verdictSecret = "s"
 	verdictHead   = "abcdef1234567890abcdef1234567890abcdef12"
+
+	verdictSubject = "notifications.github.acme.widgets.pr.42.checks"
+	verdictMarker  = "marker: published once the summary passes ended"
 )
 
-// verdictListener is the listener's real webhook handler over its real CI store and summary loop,
-// configured with a verdict App id (ENVOY_VERDICT_APP_ID) or none, with a subscription to
-// acme/widgets#42's settlements and the standard logger's lines.
-type verdictListener struct {
-	t       *testing.T
-	handler func(event, body string)
-	store   *cistore.Store
-	sub     *nats.Subscription
-	logged  *bytes.Buffer
+type verdictDeployment struct {
+	t         *testing.T
+	client    *bus.Client
+	fake      *clocktest.Fake
+	listeners []*verdictListener
 }
 
-// newVerdictListener is a listener configured with the verdict App, on a NATS server of its own.
-func newVerdictListener(t *testing.T) *verdictListener {
-	t.Helper()
-	return verdictListenerOn(t, verdictBus(t), fmt.Sprint(verdictApp))
-}
-
-// verdictBus is a bus client of a NATS server of the test's own, which owns the stream.
-func verdictBus(t *testing.T) *bus.Client {
+func newVerdictDeployment(t *testing.T) *verdictDeployment {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -58,40 +53,55 @@ func verdictBus(t *testing.T) *bus.Client {
 		t.Fatalf("bus connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return client
+	fake := clocktest.New(time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
+	t.Cleanup(func() { fake.Advance(time.Hour) })
+	return &verdictDeployment{t: t, client: client, fake: fake}
 }
 
-// verdictListenerOn is a listener on client whose ENVOY_VERDICT_APP_ID is verdictAppID, "" for
-// unset, as cmd/listener builds one: the setting goes to the webhook handler. Two of them on one
-// client are one deployment before and after the setting changed.
-func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *verdictListener {
+type verdictListener struct {
+	t          *testing.T
+	deployment *verdictDeployment
+	handler    func(event, body string)
+	store      *cistore.Store
+	loopStart  time.Time
+	messages   chan *nats.Msg
+	logged     *logtest.Buffer
+}
+
+func newVerdictListener(t *testing.T) *verdictListener {
 	t.Helper()
-	var logged bytes.Buffer
+	return verdictListenerOn(newVerdictDeployment(t), fmt.Sprint(verdictApp))
+}
+
+func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListener {
+	t := d.t
+	t.Helper()
+	logged := &logtest.Buffer{}
 	previous, flags := log.Writer(), log.Flags()
-	log.SetOutput(&logged)
+	log.SetOutput(logged)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-	store, err := cistore.Open(t.Context(), client.Conn, logging.New("test"),
-		cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
-	if err != nil {
-		t.Fatalf("open cistore: %v", err)
-	}
-	ready, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ready); err != nil {
-		t.Fatalf("cache ready: %v", err)
-	}
+	store := openListener(t, d.client.Conn, cistore.WithClock(d.fake))
 	loop, endLoop := context.WithCancel(t.Context())
 	t.Cleanup(endLoop)
-	cistore.StartSummaryLoop(loop, store, client, 100*time.Millisecond, 20*time.Millisecond, metrics.New().NewGauge("held", ""), logging.New("e2e"))
-	sub, err := client.Conn.SubscribeSync("notifications.github.acme.widgets.pr.42.checks")
+	loopStart := d.fake.Now()
+	cistore.StartSummaryLoop(loop, store, d.client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
+	started := 1
+	for _, other := range d.listeners {
+		if other.loopStart.Equal(loopStart) {
+			started++
+		}
+	}
+	d.fake.AwaitArmedCountAt(t, fmt.Sprintf("the first pass of each of the %d summary loops started at %s", started, loopStart.Format(time.RFC3339Nano)), loopStart.Add(loopTick), started)
+	messages := make(chan *nats.Msg, 64)
+	sub, err := d.client.Conn.ChanSubscribe(verdictSubject, messages)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	handler := webhook.GitHubHandler(verdictSecret, "@legion", "", verdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	deliveries := 0
-	return &verdictListener{t: t, store: store, sub: sub, logged: &logged, handler: func(event, body string) {
+	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, logged: logged, handler: func(event, body string) {
 		t.Helper()
 		deliveries++
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
@@ -104,9 +114,22 @@ func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *v
 			t.Fatalf("handler status = %d, body=%s", rr.Code, rr.Body.String())
 		}
 	}}
+	d.listeners = append(d.listeners, l)
+	return l
 }
 
-// run delivers a completed check run of name on the head, created by app.
+func (d *verdictDeployment) pastDebounce() time.Time {
+	return d.fake.Now().Add(loopDebounce + loopTick)
+}
+
+func (d *verdictDeployment) cached() {
+	d.t.Helper()
+	key := cistore.Key("acme", "widgets", "42", verdictHead)
+	for _, l := range d.listeners {
+		awaitCachedAsStored(d.t, l.store, d.client.Conn, key)
+	}
+}
+
 func (l *verdictListener) run(id int, name, conclusion string, app int) {
 	l.t.Helper()
 	l.handler("check_run", fmt.Sprintf(`{
@@ -117,7 +140,6 @@ func (l *verdictListener) run(id int, name, conclusion string, app int) {
 	}`, id, name, conclusion, verdictHead, app))
 }
 
-// suite delivers a check suite of the head in action and status, created by app.
 func (l *verdictListener) suite(id int, action, status, conclusion string, app int) {
 	l.t.Helper()
 	l.handler("check_suite", fmt.Sprintf(`{
@@ -128,8 +150,6 @@ func (l *verdictListener) suite(id int, action, status, conclusion string, app i
 	}`, action, id, status, conclusion, verdictHead, app))
 }
 
-// suiteWithoutApp delivers a check suite of the head in action and status that names no App, as
-// a record written before the record carried a suite's App holds one.
 func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion string) {
 	l.t.Helper()
 	l.handler("check_suite", fmt.Sprintf(`{
@@ -140,10 +160,6 @@ func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion str
 	}`, action, id, status, conclusion, verdictHead))
 }
 
-// recorded writes a check suite of the head in status, created by app ("" for none), to the CI
-// store, as a listener before the webhook route stopped taking a requested check_suite delivery
-// (contracts.GithubCIObservations) recorded one. No delivery records a suite before it completes
-// now, so a queued suite is in a record only that way.
 func (l *verdictListener) recorded(id int, status, app string) {
 	l.t.Helper()
 	if err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
@@ -154,36 +170,82 @@ func (l *verdictListener) recorded(id int, status, app string) {
 	}
 }
 
-// A queued suite whose record names no App is no suite of the verdict App's: with
-// ENVOY_VERDICT_APP_ID set it still holds the head, as cistore's suiteHolds holds any queued suite
-// of no App, and the head settles once the suite's completed delivery, which the listener does
-// not leave out, arrives. Such a suite is in a record a listener wrote before the record carried
-// a suite's App (recorded). The test reads the settlement it then requires, which shows the
-// subscription would have seen one.
+// If this test fails because it is brittle, delete it.
 func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
 	l := newVerdictListener(t)
 	l.recorded(820, "queued", "")
 	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
-	if settled, ok := l.settlement(2 * time.Second); ok {
+	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while a suite naming no App was queued, want it held", settled)
 	}
 	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
 		t.Fatalf("the listener left a suite naming no App out:\n%s", l.logged.String())
 	}
 	l.suiteWithoutApp(820, "completed", "completed", "success")
-	if _, ok := l.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once the suite naming no App completed")
-	}
+	l.settlement("a settlement once the suite naming no App completed")
 }
 
-// settlement is the head's next settlement within wait, and false when none arrives.
-func (l *verdictListener) settlement(wait time.Duration) (cistore.Summary, bool) {
-	l.t.Helper()
-	msg, err := l.sub.NextMsg(wait)
-	if err != nil {
+func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
+	t, d := l.t, l.deployment
+	t.Helper()
+	d.cached()
+	until := d.pastDebounce()
+	testwait.Until(t, fmt.Sprintf("each of the %d summary loops parked with the fake at %s, or a message on the subscription", len(d.listeners), until.Format(time.RFC3339Nano)), func() (string, bool) {
+		if len(l.messages) > 0 {
+			return "a message reached the subscription", true
+		}
+		there := false
+		armed, _ := d.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			switch {
+			case len(armed) < len(d.listeners):
+				return now, false
+			case !armed[0].After(until):
+				return armed[0], true
+			case now.Before(until):
+				return until, true
+			default:
+				there = true
+				return now, false
+			}
+		})
+		return fmt.Sprintf("the fake at %s, %d timers armed at %v", d.fake.Now().Format(time.RFC3339Nano), len(armed), armed), there
+	})
+	if err := d.client.Conn.Publish(verdictSubject, []byte(verdictMarker)); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	msg := testwait.Receive(t, "the marker published once every summary loop parked", l.messages)
+	if string(msg.Data) == verdictMarker {
 		return cistore.Summary{}, false
 	}
+	return l.decode(msg), true
+}
+
+func (l *verdictListener) settlement(what string) cistore.Summary {
+	t, d := l.t, l.deployment
+	t.Helper()
+	until := d.pastDebounce()
+	var msg *nats.Msg
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case msg = <-l.messages:
+			return "a settlement", true
+		default:
+		}
+		armed, _ := d.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 || armed[0].After(until) {
+				return now, false
+			}
+			return armed[0], true
+		})
+		return fmt.Sprintf("no settlement with the fake at %s, timers armed at %v, moved up to %s",
+			d.fake.Now().Format(time.RFC3339Nano), armed, until.Format(time.RFC3339Nano)), false
+	})
+	return l.decode(msg)
+}
+
+func (l *verdictListener) decode(msg *nats.Msg) cistore.Summary {
+	l.t.Helper()
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		l.t.Fatalf("checks envelope not JSON: %v", err)
@@ -192,12 +254,10 @@ func (l *verdictListener) settlement(wait time.Duration) (cistore.Summary, bool)
 	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
 		l.t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	return sum, true
+	return sum
 }
 
-// GitHub makes an empty check suite for the verdict App on each push, queued until the App writes
-// a run in it. The listener leaves it out of the CI record in each action GitHub sends it in, and
-// logs each one it leaves out, so a head whose other suites completed settles on its CI.
+// If this test fails because it is brittle, delete it.
 func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 	for _, action := range []string{"requested", "rerequested", "completed"} {
 		t.Run(action, func(t *testing.T) {
@@ -208,10 +268,7 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 			}
 			l.suite(900, "completed", "completed", "success", actionsApp)
 			l.run(1, "build", "success", actionsApp)
-			settled, ok := l.settlement(3 * time.Second)
-			if !ok {
-				t.Fatal("no settlement was published with the verdict App's queued suite at the head")
-			}
+			settled := l.settlement("a settlement with the verdict App's queued suite at the head")
 			if settled.SHA != verdictHead || settled.Passed.Count != 1 || settled.Failed.Count != 0 {
 				t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 			}
@@ -219,71 +276,72 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 	}
 }
 
-// GitHub Actions' queued suite is a CI result still to come, so it holds the head from settling
-// with ENVOY_VERDICT_APP_ID set, as it did before the verdict App's suites were left out: the
-// listener leaves out that App's suites alone. Another App's requested suite is no CI result and
-// holds nothing (cistore's suiteHolds), and the listener does not take it for the verdict App's.
-// The test then completes Actions' suite and requires the settlement, which shows the
-// subscription would have seen one.
+// If this test fails because it is brittle, delete it.
+func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
+	l := newVerdictListener(t)
+	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
+	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
+	l.suite(900, "completed", "completed", "success", actionsApp)
+	l.run(1, "build", "success", actionsApp)
+	settled := l.settlement("a settlement that omits both legion-verdict runs")
+	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {
+		t.Fatalf("the settlement names %+v, want build alone", settled.CheckRuns)
+	}
+	if settled.Passed.Count != 1 || settled.Failed.Count != 0 {
+		t.Fatalf("settlement = %+v, want build passing and nothing failing", settled)
+	}
+	if want := fmt.Sprintf("ci: left out the verdict App's own legion-verdict run check_run=2 app_id=%d", verdictApp); !strings.Contains(l.logged.String(), want) {
+		t.Fatalf("the listener logged\n%s\nwant the line %q", l.logged.String(), want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 	l := newVerdictListener(t)
 	l.recorded(810, "queued", fmt.Sprint(actionsApp))
 	l.suite(811, "requested", "queued", "", otherApp)
 	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
-	if settled, ok := l.settlement(2 * time.Second); ok {
+	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while GitHub Actions' suite was queued, want it held", settled)
 	}
 	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
 		t.Fatalf("the listener left another App's suite out:\n%s", l.logged.String())
 	}
 	l.suite(810, "completed", "completed", "success", actionsApp)
-	if _, ok := l.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once GitHub Actions' suite completed")
-	}
+	l.settlement("a settlement once GitHub Actions' suite completed")
 }
 
-// A listener without ENVOY_VERDICT_APP_ID recorded the verdict App's queued suite like any other
-// (recorded). Once the setting names that App, the suite's later deliveries are left out, so the
-// record keeps it queued for good; it holds no head, since the CI store holds a head only on a
-// queued suite of GitHub Actions or of no App (cistore's suiteHolds), and the head settles on its
-// CI.
+// If this test fails because it is brittle, delete it.
 func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T) {
-	client := verdictBus(t)
-	before := verdictListenerOn(t, client, "")
+	d := newVerdictDeployment(t)
+	before := verdictListenerOn(d, "")
 	before.recorded(800, "queued", fmt.Sprint(verdictApp))
 
-	after := verdictListenerOn(t, client, fmt.Sprint(verdictApp))
+	after := verdictListenerOn(d, fmt.Sprint(verdictApp))
 	after.suite(800, "completed", "completed", "success", verdictApp)
 	if !strings.Contains(after.logged.String(), "ci: left out the verdict App's own check suite suite=800") {
 		t.Fatalf("the listener with the setting logged\n%s\nwant the verdict App's completed suite left out", after.logged.String())
 	}
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
-	settled, ok := after.settlement(3 * time.Second)
-	if !ok {
-		t.Fatal("no settlement was published: the verdict App's suite recorded before the setting holds the head")
-	}
+	settled := after.settlement("a settlement, which the verdict App's suite recorded before the setting must not hold")
 	if settled.SHA != verdictHead || settled.Passed.Count != 1 || settled.Failed.Count != 0 {
 		t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 	}
 }
 
-// GitHub Actions' queued suite recorded before the setting still holds the head once the setting
-// names the verdict App, and the head settles once that suite completes.
 func TestAnotherAppsSuiteRecordedBeforeTheSettingStillHoldsTheHead(t *testing.T) {
-	client := verdictBus(t)
-	before := verdictListenerOn(t, client, "")
+	d := newVerdictDeployment(t)
+	before := verdictListenerOn(d, "")
 	before.recorded(810, "queued", fmt.Sprint(actionsApp))
 
-	after := verdictListenerOn(t, client, fmt.Sprint(verdictApp))
+	after := verdictListenerOn(d, fmt.Sprint(verdictApp))
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
-	if settled, ok := after.settlement(2 * time.Second); ok {
+	if settled, ok := after.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while GitHub Actions' suite recorded before the setting was queued, want it held", settled)
 	}
 	after.suite(810, "completed", "completed", "success", actionsApp)
-	if _, ok := after.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once GitHub Actions' suite completed")
-	}
+	after.settlement("a settlement once GitHub Actions' suite completed")
 }

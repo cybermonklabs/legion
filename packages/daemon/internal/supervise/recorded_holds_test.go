@@ -5,14 +5,8 @@ import (
 	"testing"
 )
 
-// A session file whose last part is `.` or `..` names no file name (RecordedHolds, review round 12
-// of #4220): its base name is not the file's, and two records ending so would hold `.` for no
-// claim, a conflict whose settle statement names `.`. The session id is still held, and a clean
-// file's names are as before.
-//
-// The control (the pull request records the run): RecordedHolds without the `.` and `..` check
-// holds the base names `..` and `.`.
 func TestASessionFileEndingInDotNamesNoFileName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file string
 		want []Hold

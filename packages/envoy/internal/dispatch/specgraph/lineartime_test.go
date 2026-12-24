@@ -11,38 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// growthStep is how many times larger the full input of a row of this file is than its small
-// input, and linearSlack how many times more CPU time one call at the full size may take than
-// growthStep calls at the small size: work whose steps grow with the input takes about as long for
-// both (0.95 to 1.9 times as measured, alone and beside burners that share its cores, with what
-// grows with the log of the input), under linearSlack = 3, and work whose steps grow with the square
-// of the input 5 to 33 times as long in the three planted controls. The bound is a ratio of two measures
-// of one machine, so a constant factor that slows each step, such as the race detector or a loaded
-// machine, cancels; a fixed limit of wall time does not, and failed under -race.
 const (
 	growthStep  = 16
 	linearSlack = 3
 )
 
-// growsLinearly fails t unless the CPU time of one call at full is at most linearSlack times the
-// CPU time of growthStep calls at full/growthStep. prepare builds the input of one call at a size,
-// untimed, and returns the call, which must not use t: it runs on a goroutine of its own that keeps
-// running when testwait.Receive gives up, and a call of t after the test ends panics.
-//
-// The two measures do the same work when the work grows with the input: the small one runs
-// growthStep calls, each over an input of its own, so it holds as much input and runs about as long
-// as the full call. A stall, a preemption or a phase of the garbage collector that another test's
-// allocations start then reaches both measures alike. One small call, a fiftieth of the full call's
-// time, could run between such phases and set a denominator that the full call could not meet: at
-// a load average near 600 the earlier form measured 64.4 times against its bound of 48. The two
-// measures are taken in turns, for up to three rounds, with the fastest of each kept, and a new
-// round runs only while the fastest full measure is over the bound. Each measure is the CPU time of
-// the thread that it runs on (cputest.OnThread), so another test that runs beside it and the
-// garbage collector's workers are left out. Each is taken with testwait.Receive, whose one bound is
-// the test binary's deadline less its margin: a slow call on a loaded machine passes, and work
-// whose steps grow with the square of the input that has not ended by then fails by this row's
-// name, not at the package's timeout. Each round ends with the full call, so what that call writes
-// is what the row reads after.
 func growsLinearly(t *testing.T, what string, full int, prepare func(size int) func()) {
 	t.Helper()
 	small := full / growthStep
@@ -75,22 +48,10 @@ func growsLinearly(t *testing.T, what string, full int, prepare func(size int) f
 	t.Log(verdict)
 }
 
-// longID is the id i of a set of ids that share their first 512 bytes, so that two of them read as
-// equal or not only past those bytes: a lookup that compares each of n ids then reads n times 512
-// bytes. Its last word holds letters beside its digits, so that it states no position (IsID).
 func longID(start string, i int) string {
 	return start + strings.Repeat("x", 512) + fmt.Sprintf("-k%05dk", i)
 }
 
-// The rules that refuse the checks and statements of the files (refusals) take each problem of
-// Validate once, so their time grows with the tree and not with its square: by the node that a
-// problem names, by the strongly connected part of a loop, and, for a problem of no check and no
-// statement, which refuses each of them, once. Each row is a tree of n problems or more over nodes
-// whose ids share their first 512 bytes, at n of 1,000 and of 16,000 (growsLinearly; under -race a
-// call at the full size takes some 15 to 40 s of CPU): a problem of each of n checks; a problem of
-// each of n terms beside n checks; and a loop of each of n/2 pairs of statements, each the parent
-// of the other. At the full size the rules must refuse each check or statement of the row, the
-// first by the row's rule.
 func TestTheRefusalsOfALargeTreeTakeTimeThatGrowsWithTheTree(t *testing.T) {
 	t.Parallel()
 	const full = 16000
@@ -122,8 +83,8 @@ func TestTheRefusalsOfALargeTreeTakeTimeThatGrowsWithTheTree(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		tree  func(n int) Tree
-		nodes func(n int) int // the checks and statements that the rules must refuse
-		rule  string          // the rule that refuses the first check or statement of the row's own
+		nodes func(n int) int
+		rule  string
 		first string
 	}{
 		{"a problem of each check", func(n int) Tree {
@@ -136,6 +97,7 @@ func TestTheRefusalsOfALargeTreeTakeTimeThatGrowsWithTheTree(t *testing.T) {
 			func(n int) int { return n }, "loop", longID("a-loop", 0)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var refused map[string]string
 			growsLinearly(t, "the refusals", full, func(n int) func() {
 				tree := row.tree(n)
@@ -148,12 +110,6 @@ func TestTheRefusalsOfALargeTreeTakeTimeThatGrowsWithTheTree(t *testing.T) {
 	}
 }
 
-// The derivation reads the tree of each commit of a FixtureHistory by its id, so its time grows
-// with the history and not with its square: the case of TestCheckState with n commits after c1,
-// at n of 1,000 and of 16,000 (growsLinearly), each with c1's tree and ties and each id sharing its
-// first 512 bytes with the others, at each a pass of C and a failing example planted on it that
-// caught its fault, so that the judge asks the history about each commit, and the subject the last;
-// at the full size the derivation must read C true from the last.
 func TestTheDerivationOverALongHistoryTakesTimeThatGrowsWithTheHistory(t *testing.T) {
 	t.Parallel()
 	const full = 16000
@@ -162,8 +118,6 @@ func TestTheDerivationOverALongHistoryTakesTimeThatGrowsWithTheHistory(t *testin
 	var last string
 	growsLinearly(t, "the derivation over a long history", full, func(n int) func() {
 		s := newCheckCase(t)
-		// The commits are added here and not by checkCase.commit, which finds the commit before each
-		// one in the list, so that the case itself is built in time that grows with the history.
 		c1 := s.history.Commits[0]
 		from := c1.ID
 		for i := range n {

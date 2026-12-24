@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/judge_boot_test.go
-// The model judge as the real binary boots it: which of the two brokers a deployment's settings
-// make, read off the one line each logs, and the fact that neither the model nor Dispatch is
-// called before a request is ever judged.
 package main
 
 import (
@@ -18,19 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// testJudgeModel is the model id every broker here is told the judge asks, as the endpoint at
-// its model URL names it, testJudgeAudience the audience of the Google identity token the
-// judge would present to that endpoint, and testJudgeAccount the service account a judge with
-// BROKER_JUDGE_MODEL_ACCOUNT would mint that token as. Nothing mints one here: a boot asks the
-// model nothing.
 const (
 	testJudgeModel    = "claude-opus-4-6"
 	testJudgeAudience = "https://model.example"
 	testJudgeAccount  = "judge-model@example-project.iam.gserviceaccount.com"
 )
 
-// countingServer is an httptest server that records how many requests reached it, so a test can
-// say "and nothing called this" about a boot rather than only about a log line.
 type countingServer struct {
 	*httptest.Server
 	calls atomic.Int64
@@ -48,10 +37,6 @@ func newCountingServer(t *testing.T, body string) *countingServer {
 	return s
 }
 
-// judgeTokenFile writes the projected ServiceAccount token the judge would present to Dispatch,
-// the file BROKER_JUDGE_DISPATCH_TOKEN_FILE names. It is read when the judge calls Dispatch and
-// never at boot, so what is in it does not matter here; that it exists is what a deployment has
-// to get right.
 func judgeTokenFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-token")
@@ -61,31 +46,24 @@ func judgeTokenFile(t *testing.T) string {
 	return path
 }
 
-// judgeBootEnv is what a broker with a judge is started with here: a database and an address of
-// its own, no secrets, and the five judge settings, its model endpoint and its Dispatch pointed
-// at model and dispatch.
 func judgeBootEnv(t *testing.T, model, dispatch *countingServer) []string {
 	t.Helper()
 	return []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + emptySecretsFile(t),
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		"BROKER_JUDGE_MODEL_URL=" + model.URL,
 		"BROKER_JUDGE_MODEL=" + testJudgeModel,
 		"BROKER_JUDGE_MODEL_AUDIENCE=" + testJudgeAudience,
 		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL,
-		"BROKER_JUDGE_DISPATCH_TOKEN_FILE=" + judgeTokenFile(t),
+		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + judgeTokenFile(t),
 	}
 }
 
-// TestTheBinaryLogsWhichJudgeItBooted drives the real binary three ways round, off one build:
-// with the five judge settings pointed at two stand-in servers, with those five and an account
-// whose identity token the judge mints, and with none of them. Each boot says in one line which
-// of the two brokers it is, and a configured one says which identity its judge presents and asks
-// no stand-in anything while booting — the model endpoint is reached on a judged request and
-// nowhere else.
 func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 
 	t.Run("configured", func(t *testing.T) {
@@ -101,9 +79,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// A Dispatch URL with a made-up user name and password, which the loader takes (an http(s)
-	// URL with a host): the line names it as redact.NotPrinted, and no line of the boot holds
-	// either part of the credential.
 	t.Run("configured with userinfo in the Dispatch URL", func(t *testing.T) {
 		const credential = "madeUpJudgeUser0123:madeUpJudgePassword0123"
 		model := newCountingServer(t, `{}`)
@@ -126,10 +101,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// The judge of a pod with no identity token of its own, which mints its account's at
-	// generateIdToken. Its line names that account, and its boot reads no access token from
-	// the metadata server: a mint, and the read that comes before it, wait for a judged
-	// request, so a metadata server that saw nothing proves IAM saw nothing either.
 	t.Run("configured with an account", func(t *testing.T) {
 		model := newCountingServer(t, `{}`)
 		dispatch := newCountingServer(t, `{"key":"INFRA-1353","title":"","status":"doing"}`)
@@ -147,15 +118,13 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// The broker every deployment runs until one is configured. It names the settings that
-	// would turn the judge on, so an operator reads which of the two this process is off the
-	// boot rather than out of a request that waited for a person.
 	t.Run("not configured", func(t *testing.T) {
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
 			"BROKER_DATABASE_URL=" + storetest.URL(t),
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-			"BROKER_FAKE_SECRETS_FILE=" + emptySecretsFile(t),
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		}})
 		record := broker.AwaitRecord(t, "model judge", nil)
 		if record["state"] != "off" {
@@ -170,12 +139,8 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 	})
 }
 
-// TestTheBinaryRefusesAJudgeAccountWithNoJudge drives the real binary with
-// BROKER_JUDGE_MODEL_ACCOUNT and none of the five: an account whose identity token no configured
-// judge would present names a judge that was never configured, so the broker refuses to start
-// naming the setting, as config.Load refuses it, before it opens the database it is given, which
-// nothing can reach.
 func TestTheBinaryRefusesAJudgeAccountWithNoJudge(t *testing.T) {
+	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=https://secrets.internal.example",

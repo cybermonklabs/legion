@@ -8,14 +8,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// firedAt is the counts hook has fired at so far, oldest first: one number for each firing, read
-// off the role messages the firings wrote (fireHook). Each hook below names one role, so each
-// firing is one row.
 func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 	t.Helper()
 	counts := []int{}
@@ -27,32 +22,10 @@ func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 	return counts
 }
 
-// clearsConflicting is the daemon's read of GitHub that judges head, the pull request's own
-// recorded head, mergeable again, which takes the conflict mark off it (workflow's
-// mergeability). A read naming another head than the record holds is dropped whole, so the head
-// is named here.
-func clearsConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head string) {
-	t.Helper()
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
-		Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable})
-}
-
-// A hook counts the moves back it selects and fires on its own multiple of them.
-//
-// Two hooks stand on the work-back event here: one over every move back, every 5, and one over
-// the reviewing-implementing move alone, every 3. The run drives moves of four kinds and reads
-// each hook's firings by the counts they fired at, after every move.
-//
-// A build that counted every move back for both hooks fires the second hook at the third move
-// back of the run, which is a tester's and two reviews, where the hook has counted two of its
-// own; a build that read the first hook of the list and stopped leaves the second hook's firings
-// missing altogether. The move made at a conflicting head fires neither hook, since it raised no
-// pair: nobody sent the work back. Every move whose hook's count is not a multiple fires nothing,
-// which is what the steps between the firings read.
 func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := workBackEngine(50,
+	engine := workBackEngine(
 		Hook{Name: "every-move", On: HookEventWorkBack, Every: 5,
 			Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 		Hook{Name: "review-loop", On: HookEventWorkBack, Moves: []string{"reviewing-implementing"}, Every: 3,
@@ -60,11 +33,8 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	seedWorkBackIssue(t, pool, headOne)
 
 	for _, step := range []struct {
-		// moved says what the step drives and what it leaves the counts at, in the failure
-		// message's own words.
-		moved string
-		drive func()
-		// everyMove and reviewLoop are the counts each hook has fired at by the end of the step.
+		moved                 string
+		drive                 func()
 		everyMove, reviewLoop []int
 	}{
 		{
@@ -91,11 +61,11 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			reviewLoop: []int{3},
 		},
 		{
-			moved: "a tester's fail at a head the record holds conflicting with its base, which raises no pair",
+			moved: "a review's request for changes while the merge request of the head is open, which raises no pair",
 			drive: func() {
 				marksConflicting(t, pool, engine, headOne)
-				testerFails(t, pool, engine, "2")
-				clearsConflicting(t, pool, engine, headOne)
+				asksMergeAfterTechnicalReview(t, pool, engine, "conflict", headOne)
+				reviewAppRequestsChanges(t, pool, engine, "conflict", headOne)
 			},
 			everyMove:  []int{5},
 			reviewLoop: []int{3},
@@ -142,8 +112,6 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 		}
 	}
 
-	// What each hook counted, read off the issue's own counts: the every-move hook's 10 is every
-	// move somebody made, and the review-loop hook's 6 is the reviews alone.
 	moves := backwardMoves(t, pool)
 	counted := 0
 	for _, count := range moves {
@@ -162,8 +130,6 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	}
 }
 
-// nonNil is counts as an empty slice rather than a nil one, so that a step that expects no firing
-// is compared against a slice of no numbers.
 func nonNil(counts []int) []int {
 	if counts == nil {
 		return []int{}
