@@ -238,7 +238,6 @@ harness_test(
         "//:dispatch_spec",
         "//tests/models:manifest.json",
     ],
-    tags = ["x86_64"],
 )
 
 # gazelle:exclude cifiles_test.go
