@@ -268,6 +268,52 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 	})
 }
 
+// A take of a batch whose earlier callback failed is still read. pgx runs no callback after a
+// failed one and drains the rest of the batch unread, but Postgres ran the takes after it. A take
+// that waits, and a scalar try that is granted, each behind a statement whose callback answers
+// pgx.ErrNoRows, observe one wait and, at the rollback, one hold, and add their take to the
+// recorder; the batch answers the callback's own error, and a callback of the caller's after the
+// take does not run.
+//
+//nolint:paralleltest // each row installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeAfterAFailedCallbackIsStillTimed(t *testing.T) {
+	pool := testPool(t, true)
+	for _, tc := range []struct {
+		name string
+		take Take
+		row  *Row
+	}{
+		{"a take that waits", LockIssueRank("AFTER"), &IssueRank},
+		{"a scalar try", TryBuildAnnounce(), &BuildAnnounce},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := instrumented(t, pool)
+			recorded := recordTakes(t)
+			tx := r.tx()
+			batch := &pgx.Batch{}
+			var locks Batch
+			batch.Queue(`select 1 where false`).QueryRow(func(row pgx.Row) error {
+				var one int
+				return row.Scan(&one)
+			})
+			locks.Queue(batch, tc.take)
+			ran := false
+			batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error { ran = true; return nil })
+			if err := locks.Send(r.ctx, tx, batch).Close(); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the batch answered %v, want its failed callback's %v", err, pgx.ErrNoRows)
+			}
+			if ran {
+				t.Error("a callback of the caller's after the failed one ran")
+			}
+			must(t, tx.Rollback(r.ctx))
+			r.counts(tc.row, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != tc.row.Name {
+				t.Errorf("the recorder took %v, want the take of %s alone", takes, tc.row.Name)
+			}
+		})
+	}
+}
+
 // A batched take whose context is cancelled while the take waits for its own lock reads no answer:
 // pgx closes the connection, so no clock of the server's arrives. Behind a statement delayed before
 // it, the take is seen waiting behind its lock's holder by its own backend, and its context is then
@@ -308,6 +354,27 @@ func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
 	}
 	if takes := recorded(); len(takes) != 0 {
 		t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
+	}
+}
+
+type sendsNothing struct{ t *testing.T }
+
+func (s sendsNothing) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	s.t.Fatal("Exec sent a try's statement")
+	return pgconn.CommandTag{}, nil
+}
+
+func (s sendsNothing) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	s.t.Fatal("Exec sent a try's batch")
+	return nil
+}
+
+// Exec refuses a try whose answer says whether it took its lock, since Exec drops that answer and
+// a granted try's hold would go unrecorded, and it sends nothing.
+func TestExecRefusesATryItCannotRead(t *testing.T) {
+	t.Parallel()
+	if _, err := TryBuildAnnounce().Exec(t.Context(), sendsNothing{t}); err == nil {
+		t.Fatal("Exec took a scalar try, whose boolean it drops")
 	}
 }
 
@@ -406,7 +473,7 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 	const delayWhy = "the delay is the measure the hold is read against: no state of the connection or of the registry marks its end, synctest.Wait does not reach a Postgres connection, and the one later action, letting the response through, is what ends it, so the response is held for the span first"
 	send := func(cold bool) (held, serverSpan time.Duration) {
 		t.Helper()
-		_, before := r.samples(&IssueRank, holdMetric)
+		holds, before := r.samples(&IssueRank, holdMetric)
 		var from, to time.Time
 		batch := &pgx.Batch{}
 		batch.Queue(`begin`)
@@ -439,7 +506,10 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 			release()
 			must(t, testwait.Receive(t, "the cold batch to end once its delayed response was let through", sent))
 		}
-		_, after := r.samples(&IssueRank, holdMetric)
+		holdsAfter, after := r.samples(&IssueRank, holdMetric)
+		if holdsAfter != holds+1 {
+			t.Fatalf("the %s batch observed %d holds of %s, want one", map[bool]string{true: "cold", false: "warm"}[cold], holdsAfter-holds, IssueRank.Name)
+		}
 		return time.Duration((after - before) * float64(time.Second)), to.Sub(from)
 	}
 	wire.armed.Store(true)

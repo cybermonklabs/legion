@@ -58,15 +58,16 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	item := QueuedTake{a}
 	fn := q.Fn
 	q.Fn = func(results pgx.BatchResults) error {
-		if fn != nil {
-			return fn(&takeResults{BatchResults: results, item: item})
+		var err error
+		switch {
+		case fn != nil && !a.sent.failing():
+			err = fn(&takeResults{BatchResults: results, item: item})
+		case t.statement.Mode == Tried && !t.owners:
+			_, err = item.try(results)
+		default:
+			_, err = item.exec(results)
 		}
-		if t.statement.Mode == Tried && !t.owners {
-			_, err := item.try(results)
-			return err
-		}
-		_, err := item.exec(results)
-		return err
+		return a.sent.read(a, err)
 	}
 	return item
 }
@@ -83,28 +84,38 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
 // behind the server's clock alone. The take's own statement answers the clock at its grant
 // (timedStatement). The takes of another part of the same write batch are another send's. A part
-// with no take goes out as it is. Close the returned results as usual.
+// with no take goes out as it is. Close the returned results as usual. pgx runs no callback after
+// one that failed and drains the rest of the part unread, but a callback that fails on a statement
+// Postgres ran, as one that finds no row does, leaves the part's later takes run and maybe granted:
+// so the part's takes are still read, timed and held to the transaction's end, the caller's later
+// callbacks do not run, and Close answers the first error.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 {
 		return sender.SendBatch(ctx, batch)
 	}
-	takes, waits, added := 0, 0, 1
+	takes, waits, added, callbacks, held := 0, 0, 1, 0, 0
 	for _, q := range batch.QueuedQueries {
-		if a := b.takes[q]; a != nil {
-			takes++
-			if a.take.waits() {
-				waits++
-				added += 3
-			} else {
-				added++
+		a := b.takes[q]
+		if a == nil {
+			if q.Fn != nil {
+				callbacks++
 			}
+			continue
+		}
+		takes++
+		held = callbacks
+		if a.take.waits() {
+			waits++
+			added += 3
+		} else {
+			added++
 		}
 	}
 	if takes == 0 {
 		return sender.SendBatch(ctx, batch)
 	}
 	p := &sentPart{ctx: ctx, takes: b.takes, attempts: make([]*attempt, 0, takes), prepares: make([]liftedPrepare, waits)}
-	batch.QueuedQueries = p.queue(batch.QueuedQueries, added)
+	batch.QueuedQueries = p.queue(batch.QueuedQueries, added+held, held)
 	return &partResults{BatchResults: sender.SendBatch(context.WithValue(ctx, batchKey{}, p), batch), part: p}
 }
 
@@ -118,12 +129,13 @@ type sentPart struct {
 	t0Read   bool
 	arm      clockArm
 	clockArg [1]any
+	failed   error
 }
 
 func (p *sentPart) client(server time.Time) time.Time { return p.at.Add(server.Sub(p.t0)) }
 
-func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuery {
-	sent := make([]*pgx.QueuedQuery, 0, len(queued)+added)
+func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx.QueuedQuery {
+	sent := make([]*pgx.QueuedQuery, 0, len(queued)+added-callbacks)
 	extra := make([]pgx.QueuedQuery, added)
 	p.clockArg[0] = &p.arm
 	extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.readT0}
@@ -133,7 +145,15 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuer
 		a := p.takes[q]
 		switch {
 		case a == nil:
-			sent = append(sent, q)
+			if callbacks == 0 || q.Fn == nil {
+				sent = append(sent, q)
+				continue
+			}
+			callbacks--
+			extra[0] = *q
+			extra[0].Fn = p.callback(q.Fn)
+			sent = append(sent, &extra[0])
+			extra = extra[1:]
 			continue
 		case a.take.waits():
 			extra[0].SQL = SaveStatementTimeout
@@ -152,6 +172,36 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuer
 		p.attempts = append(p.attempts, a)
 	}
 	return sent
+}
+
+func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResults) error {
+	return func(results pgx.BatchResults) error {
+		if p.failed != nil {
+			_, err := results.Exec()
+			return err
+		}
+		p.fail(fn(results))
+		return nil
+	}
+}
+
+func (p *sentPart) fail(err error) {
+	if p.failed == nil {
+		p.failed = err
+	}
+}
+
+func (p *sentPart) failing() bool { return p != nil && p.failed != nil }
+
+func (p *sentPart) read(a *attempt, err error) error {
+	if p == nil {
+		return err
+	}
+	p.fail(err)
+	if a == p.attempts[len(p.attempts)-1] {
+		return p.failed
+	}
+	return nil
 }
 
 type clockArm struct {
@@ -259,6 +309,9 @@ func (r *partResults) QueryRow() pgx.Row {
 
 func (r *partResults) Close() error {
 	err := r.BatchResults.Close()
+	if r.part.failed != nil {
+		err = r.part.failed
+	}
 	r.part.end(nil, err)
 	return err
 }

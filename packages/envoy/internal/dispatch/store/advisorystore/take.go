@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -492,9 +493,14 @@ func answeringGrants(statement Statement) Take {
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
 // around its wait (lockwait.go), and is timed on the server's clock as a batch's take is
-// (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed), goes out alone
-// and is timed by the client.
+// (Batch.Send); a statement of the caller's that embeds a take that is not a try (Embed) goes out
+// alone and is timed by the client. A try answers whether it took its lock, or which keys it took,
+// which Exec drops, so its hold would go unrecorded: Exec refuses it before it sends anything, and
+// it goes through Try or Query.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
+	if t.statement.Mode == Tried {
+		return pgconn.CommandTag{}, errors.New("advisorystore: a try of " + t.row.Name + " answers what it took, which Exec drops: send it through Try or Query")
+	}
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
 		tag, err := item.Exec(results)
