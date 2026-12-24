@@ -2,19 +2,6 @@ package eventline
 
 import "strings"
 
-// subjectFamilyRows is the table of subject families, beside the subjects the notification stream
-// stores: its notification subjects and the listener's own lanes. Each row is a family's name,
-// which a line writes as its subject_family, and the prefix every subject of the family begins
-// with: its stream subject without the trailing `>`. A subject belongs to the row whose prefix it
-// extends by at least one token, and no two rows' prefixes overlap. The exceptions row covers both
-// of the stream's failed-delivery subjects, an agent subject's and a team topic's. A subject under
-// no row is OtherFamily: one the deployed stream stores beyond this build's list, or a newer
-// build's subject during a roll. The CI lane notifications.ci. is on a stream of its own, so it is
-// no row either.
-//
-// The prefixes are literals, since this package imports no package of its module; internal/bus's
-// TestEveryStoredSubjectPatternHasAFamily holds them to the subjects the stream stores and each to
-// the constant that owns it.
 var subjectFamilyRows = []struct{ family, prefix string }{
 	{"agent", "notifications.agent."},
 	{"dispatch", "notifications.dispatch."},

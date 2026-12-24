@@ -102,8 +102,6 @@ func prepareStartup(build buildOptions) *startupState {
 		met:                  metrics.New(),
 	}
 	state.lines.Watch(signals, state.killAfter)
-	// Begin comes before ctx ends, so a signal that lands after a failure's cancel finds the window
-	// the failure opened rather than taking it as the stop's first cause.
 	state.cancel = func() {
 		state.lines.Begin()
 		cancelCtx()

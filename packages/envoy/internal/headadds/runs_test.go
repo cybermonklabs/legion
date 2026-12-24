@@ -27,47 +27,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runKind is one of the check's three runs of a program.
 type runKind struct {
-	label string
-	// base runs the program built at the base, else at the head.
-	base bool
-	// census gives the program censusSetting, which turns the base listener's absence producer
-	// on; the other programs read no such setting.
+	label  string
+	base   bool
 	census bool
 }
 
-// The check's three runs, in the order they run.
 var (
 	censusOn  = runKind{label: "the base with the absence census on", base: true, census: true}
 	censusOff = runKind{label: "the base with the absence census off", base: true}
 	headRun   = runKind{label: "the head with the absence census setting", census: true}
 )
 
-// censusSetting is the value that turns the base listener's absence producer on, and that the head
-// must start with and ignore.
 const censusSetting = "ENVOY_ABSENCE_CENSUS=gke,envoy-hub"
 
-// The names a run makes up, which its observations replace by their kind (names).
 const (
 	runMachine = "headadds-machine"
 	runProject = "HEADADDS"
 )
 
-// censusKeyPrefix begins every key the base's absence producer writes into the known-session
-// bucket: its clock lease and each session's state.
 const censusKeyPrefix = "census."
 
-// The census of the stream that the head's pull request removed: its consumer and its bucket,
-// neither of which any run may hold.
 const (
 	streamCensusConsumer = "envoy-stream-census"
 	streamCensusBucket   = "envoy_census"
 )
 
-// run is one run of one program: a NATS server of its own, the proxy the program's every client
-// connects through, which records each JetStream API request the program sends, and the test's own
-// connection to the server, which sets the server up and reads it past the proxy.
 type run struct {
 	kind   runKind
 	server *testnats.Server
@@ -78,8 +63,6 @@ type run struct {
 	names  names
 }
 
-// newRun starts the server and the proxy of a run of kind. sessions are the session ids its
-// traffic registers.
 func newRun(t *testing.T, kind runKind, sessions ...string) *run {
 	t.Helper()
 	server, uri := testnats.Start(t)
@@ -93,8 +76,6 @@ func newRun(t *testing.T, kind runKind, sessions ...string) *run {
 		names: names{sessions: sessions, machine: runMachine}}
 }
 
-// env is the program's environment of the run: environment, then censusSetting where the run gives
-// it.
 func (r *run) env(environment ...string) []string {
 	if r.kind.census {
 		return append(environment, censusSetting)
@@ -102,8 +83,6 @@ func (r *run) env(environment ...string) []string {
 	return environment
 }
 
-// process is a program a run started, its standard output and error kept apart, so the run reads
-// the program's lines on its standard error alone.
 type process struct {
 	name   string
 	cmd    *exec.Cmd
@@ -112,11 +91,8 @@ type process struct {
 	exited chan struct{}
 }
 
-// stopBound is how long a stop waits for a program to exit after its SIGTERM before it kills it.
 const stopBound = 30 * time.Second
 
-// startProcess starts cmd, which failures call name, stops it when the test ends if it still runs,
-// and prints both its outputs when the test has failed.
 func startProcess(t *testing.T, name string, cmd *exec.Cmd) *process {
 	t.Helper()
 	p := &process{name: name, cmd: cmd, exited: make(chan struct{})}
@@ -139,8 +115,6 @@ func startProcess(t *testing.T, name string, cmd *exec.Cmd) *process {
 	return p
 }
 
-// stop ends the program with SIGTERM, as a deploy does, kills it after stopBound, and returns once
-// it has exited.
 func (p *process) stop() {
 	select {
 	case <-p.exited:
@@ -158,7 +132,6 @@ func (p *process) stop() {
 	}
 }
 
-// running fails the test when the program has exited.
 func (p *process) running(t *testing.T) {
 	t.Helper()
 	select {
@@ -168,9 +141,6 @@ func (p *process) running(t *testing.T) {
 	}
 }
 
-// awaitHealthy waits for url to answer 200 while the program runs, and where healthy is not "", a
-// health report whose status is healthy: a program that answers 200 while it starts says there
-// whether it serves yet.
 func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 	t.Helper()
 	testwait.Until(t, p.name+" to answer 200 at "+url, func() (string, bool) {
@@ -184,9 +154,6 @@ func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 	})
 }
 
-// holdUntil holds the run until at, on the wall clock, while the program runs: the run's length,
-// the same for every run of a program, so the work the program does on timers of its own falls
-// into each run alike. It waits for no event of the program's.
 func (p *process) holdUntil(t *testing.T, at time.Time) {
 	t.Helper()
 	timer := time.NewTimer(time.Until(at))
@@ -200,8 +167,6 @@ func (p *process) holdUntil(t *testing.T, at time.Time) {
 	p.running(t)
 }
 
-// get sends GET url and answers the status and the body, status 0 for a request that drew no
-// answer.
 func get(t *testing.T, url string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
@@ -217,34 +182,17 @@ func get(t *testing.T, url string) (int, string) {
 	return response.StatusCode, string(body)
 }
 
-// observation is what one run of a program shows.
 type observation struct {
-	// series is each series name the program serves on /metrics, nil for a program that serves no
-	// /metrics (served false).
-	series []string
-	served bool
-	// made is each stream, bucket and consumer the program made (state), and held each the server
-	// holds once the traffic has run, the fixture's own among them.
-	made, held []string
-	// requests is each JetStream API request the program sent, by its subject with every made-up
-	// name replaced by its kind (names.subject), with how many times it was sent.
-	requests map[string]int
-	// sequenceGets is how many stored-message gets of the notification stream the program sent that
-	// ask by sequence alone, and directGets how many direct gets of it.
+	series                   []string
+	served                   bool
+	made, held               []string
+	requests                 map[string]int
 	sequenceGets, directGets int
-	// censusKeys is each key under censusKeyPrefix the known-session bucket holds once the traffic
-	// has run, nil where the server holds no such bucket.
-	censusKeys []string
-	// marks is each envoy.mark line on the program's standard error that carries its program's
-	// stamp.
-	marks []string
-	// took is how long the run took, from its server's start to the program's exit.
-	took time.Duration
+	censusKeys               []string
+	marks                    []string
+	took                     time.Duration
 }
 
-// observe reads, once the program has run r's traffic, what it serves at metrics ("" for none) and
-// what the server holds, stops the program, then reads the requests it sent, from its start to its
-// exit, and the marks it wrote. before is what the server held before the program started.
 func (r *run) observe(t *testing.T, program string, p *process, metrics string, before []string, started time.Time) observation {
 	t.Helper()
 	var o observation
@@ -276,8 +224,6 @@ func (r *run) observe(t *testing.T, program string, p *process, metrics string, 
 	return o
 }
 
-// seriesNames reads url's /metrics and answers each series name it serves, sorted, and whether it
-// served the route at all: a 404 is a program that serves none.
 func seriesNames(t *testing.T, url string) ([]string, bool) {
 	t.Helper()
 	status, body := get(t, url)
@@ -303,9 +249,6 @@ func seriesNames(t *testing.T, url string) ([]string, bool) {
 	return slices.Sorted(maps.Keys(names)), true
 }
 
-// state is each stream, bucket, object store and consumer the server holds, read past the proxy,
-// sorted, each by its kind and its name with every made-up name replaced (names.consumer): a
-// consumer with no durable name is ephemeral.
 func (r *run) state(t *testing.T) []string {
 	t.Helper()
 	var held []string
@@ -330,8 +273,6 @@ func (r *run) state(t *testing.T) []string {
 	return slices.Compact(held)
 }
 
-// censusKeys is each key under censusKeyPrefix the known-session bucket holds, nil where the
-// server holds no such bucket.
 func (r *run) censusKeys(t *testing.T) []string {
 	t.Helper()
 	kv, err := r.js.KeyValue(bus.KnownSessionBucket)
@@ -358,8 +299,6 @@ func (r *run) censusKeys(t *testing.T) []string {
 	return census
 }
 
-// marks is each line of stderr that is an envoy.mark line of program: its event, its program and
-// the rest of its stamp.
 func marks(stderr, program string) []string {
 	var found []string
 	for line := range strings.Lines(stderr) {
@@ -382,7 +321,6 @@ func marks(stderr, program string) []string {
 	return found
 }
 
-// without is each entry of all that is not in some, in all's order.
 func without(all, some []string) []string {
 	out := []string{}
 	for _, entry := range all {
@@ -393,14 +331,11 @@ func without(all, some []string) []string {
 	return out
 }
 
-// names is what a run made up, which its observations replace by their kind: the session ids its
-// traffic registers and the machine id its programs run as.
 type names struct {
 	sessions []string
 	machine  string
 }
 
-// token is s with each session id and the machine id in it replaced by its kind.
 func (n names) token(s string) string {
 	for _, id := range n.sessions {
 		s = strings.ReplaceAll(s, id, "<session id>")
@@ -408,14 +343,8 @@ func (n names) token(s string) string {
 	return strings.ReplaceAll(s, n.machine, "<machine id>")
 }
 
-// nameByNATS matches the names nats.go and nats-server give a consumer that its creator names
-// none: eight of the base-62 digits, or a NUID and a serial for an ordered consumer.
 var nameByNATS = regexp.MustCompile(`^([0-9A-Za-z]{8}|[0-9A-Za-z]{22}_[0-9]+)$`)
 
-// consumer is a consumer's name with every made-up part replaced: a fresh name, <logical>~<random>,
-// becomes its logical name followed by ~* (session~* for a session's), a name nats.go made becomes
-// ephemeral, and a durable keeps its name, with a session id or the machine id in it replaced
-// (token).
 func (n names) consumer(name string) string {
 	if logical, _, fresh := strings.Cut(name, "~"); fresh {
 		return n.token(logical) + "~*"
@@ -426,9 +355,6 @@ func (n names) consumer(name string) string {
 	return n.token(name)
 }
 
-// subject is a JetStream API request's subject with every made-up name replaced: the consumer it
-// names (consumer), the key of a bucket a direct get names, which becomes <key>, and a session id
-// or the machine id anywhere else (token).
 func (n names) subject(subject string) string {
 	rest, ok := strings.CutPrefix(subject, "$JS.API.")
 	if !ok {
@@ -452,8 +378,6 @@ func (n names) subject(subject string) string {
 	return "$JS.API." + strings.Join(tokens, ".")
 }
 
-// consumerToken is where the consumer's name lies among tokens, a JetStream API subject's tokens
-// after $JS.API., or -1 for a request that names none.
 func consumerToken(tokens []string) int {
 	if len(tokens) < 3 || tokens[0] != "CONSUMER" {
 		return -1
@@ -472,7 +396,6 @@ func consumerToken(tokens []string) int {
 	return at
 }
 
-// counted is requests as a failure prints them, one subject a line with its count, sorted.
 func counted(requests map[string]int) string {
 	subjects := slices.Sorted(maps.Keys(requests))
 	lines := make([]string, len(subjects))
@@ -482,7 +405,6 @@ func counted(requests map[string]int) string {
 	return strings.Join(lines, "\n")
 }
 
-// notIn is each entry of some that all does not hold, sorted.
 func notIn(some, all []string) []string {
 	missing := []string{}
 	for _, entry := range some {

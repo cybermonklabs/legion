@@ -345,8 +345,6 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 }
 
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
-	// settled is the delete Step 0 finished in an earlier round, which a round the create's
-	// conflict sends back cannot read again.
 	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
@@ -711,8 +709,6 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	return orSettled(deletion, settled), nil
 }
 
-// orSettled answers a round's own deletion, or, where the server deleted nothing in it, the open
-// delete its Step 0 finished, which no later round can read again.
 func orSettled(own, settled Deletion) Deletion {
 	if settled.Deleted && !own.Deleted {
 		return settled

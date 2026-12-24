@@ -16,6 +16,9 @@
 -- expired in bulk writes a line that names no sequence, and a durable that no program of Envoy
 -- acknowledges writes none. The sender counts as any other recipient: its own consumer delivers
 -- its message on a topic it follows.
+-- Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts` acknowledge the CI copies and
+-- receipts streams, whose sequences are not the notification stream's, so their lines name no
+-- stored message here; `dispatch-ci-notifications` reads the notification stream and counts.
 -- The window holds the messages stored in it, with every kept line of each, since a message stored
 -- just before the window's end is delivered after it.
 -- A consumer matches through the read of the message's minute, and only where it was made at or
@@ -76,6 +79,7 @@ line_recipients AS (
     FROM entries
     WHERE payload->>'event' IN ('envoy.delivery', 'envoy.durable_ack')
         AND payload->>'stream_seq' IS NOT NULL
+        AND NOT (payload->>'event' = 'envoy.durable_ack' AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts'))
 ),
 
 consumers AS (

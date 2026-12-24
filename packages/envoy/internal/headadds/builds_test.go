@@ -7,15 +7,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// baseCommit is the commit the head is compared with, LEGION_BASE_SHA, as a full commit name of
-// the checkout at root. A run without it fails: a comparison with no base proves nothing, and the
-// test does not guess which branch the pull request is stacked on.
 func baseCommit(t *testing.T, root string) string {
 	t.Helper()
 	rev := os.Getenv("LEGION_BASE_SHA")
@@ -29,7 +27,6 @@ func baseCommit(t *testing.T, root string) string {
 	return full
 }
 
-// git runs git with args in dir and answers its trimmed standard output.
 func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -42,7 +39,6 @@ func git(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// baseSource is the base's tree, sha, archived into a directory under dir.
 func baseSource(t *testing.T, root, sha, dir string) string {
 	t.Helper()
 	started := time.Now()
@@ -59,28 +55,33 @@ func baseSource(t *testing.T, root, sha, dir string) string {
 	return source
 }
 
-// baseBinary is p built from the base's tree at source, into dir.
 func baseBinary(t *testing.T, source, dir string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(dir, p.name)
+	binary := filepath.Join(dir, p.file())
 	build(t, filepath.Join(source, p.module), p.pkg, binary)
+	buildSiblings(t, filepath.Join(source, p.module), p, binary)
 	t.Logf("%s at the base: built in %s", p.name, time.Since(started).Round(time.Second))
 	return binary
 }
 
-// headBinary is p built from the checkout at root, as the head is: the working copy, with any
-// change it holds.
 func headBinary(t *testing.T, root string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(t.TempDir(), p.name)
+	binary := filepath.Join(t.TempDir(), p.file())
 	build(t, filepath.Join(root, p.module), p.pkg, binary)
+	buildSiblings(t, filepath.Join(root, p.module), p, binary)
 	t.Logf("%s at the head: built in %s", p.name, time.Since(started).Round(time.Second))
 	return binary
 }
 
-// build runs go build -trimpath of pkg in module into binary.
+func buildSiblings(t *testing.T, module string, p program, binary string) {
+	t.Helper()
+	for _, pkg := range p.siblings {
+		build(t, module, pkg, filepath.Join(filepath.Dir(binary), path.Base(pkg)))
+	}
+}
+
 func build(t *testing.T, module, pkg, binary string) {
 	t.Helper()
 	cmd := exec.Command("go", "build", "-trimpath", "-o", binary, pkg)

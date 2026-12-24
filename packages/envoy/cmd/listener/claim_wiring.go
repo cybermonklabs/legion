@@ -20,7 +20,6 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		entry.Capabilities = append([]string{}, body.Capabilities...)
 	}
 	entry.SelfSubscribed, entry.Host, entry.TmuxPlace = body.SelfSubscribed, body.Host, body.TmuxPlace
-	// Trimmed, each would hold the whole string the body decoded for as long as the entry is kept.
 	entry.MachineLabel = strings.Clone(strings.TrimSpace(body.MachineLabel))
 	entry.Plugin, entry.PluginVersion = strings.Clone(strings.TrimSpace(body.Plugin)), strings.Clone(strings.TrimSpace(body.PluginVersion))
 	entry.ClientInstanceID, entry.Projects = strings.Clone(strings.TrimSpace(body.ClientInstanceID)), projects

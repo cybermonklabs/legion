@@ -825,16 +825,6 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
-//
-// It writes the role-send line of each role route the pass settles by itself (writeRoleSend). A
-// route reached - forwarded, kept, or skipped as the echo of its holder's own event or as a role
-// name no claim can name - and one NATS refused for good are final, since the batch's record keeps
-// them and no later pass sends them again, so their lines are written whatever the event comes
-// to, a release included. Unless the pass releases the event, it also writes the line of a route
-// backed off and of one the batch leaves to a mention of its copy: one it dropped
-// (batchEvent.leftToAMention) or, for an event with delivery intents, one D4 skipped (sendState
-// skipped). A pass that releases the event writes neither, since the pass that settles it writes
-// them. A route that waits on a mention or is held back has no line.
 func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {

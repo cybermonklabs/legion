@@ -1102,8 +1102,6 @@ func TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped(
 	}
 }
 
-// heldLive is the session registry with sessionID read live while held is set, whatever its record
-// says: a session a pass passes over as live, whose lapse the row then sends while the pass runs.
 type heldLive struct {
 	sweptSessions
 	sessionID string
@@ -1118,9 +1116,6 @@ func (s heldLive) Lookup(sessionID string) (session.SessionEntry, session.State)
 	return entry, state
 }
 
-// dropRecord removes sessionID's record from the bucket as the bucket's maximum age removes one,
-// leaving its key with no message and no delete marker (a purge of the key's subject on the
-// bucket's stream), so the watcher hears nothing and every session copy still holds the row.
 func (rig *sessionConsumerRig) dropRecord(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, sessionID)}); err != nil {
@@ -1128,9 +1123,6 @@ func (rig *sessionConsumerRig) dropRecord(t *testing.T, sessionID string) {
 	}
 }
 
-// lapse ends sessionID's record as the bucket's maximum age does, with no delete (dropRecord), then
-// moves the registry's clock past it, and the session cache's prune reports the lapse to the
-// sweep (lapsed), hooked as main hooks it (startSessionConsumerSweep), which arms its next list.
 func (rig *sweepRig) lapse(t *testing.T, sessionID string) {
 	t.Helper()
 	rig.dropRecord(t, sessionID)
@@ -1141,15 +1133,12 @@ func (rig *sweepRig) lapse(t *testing.T, sessionID string) {
 	testwait.Eventually(t, "the sweep to hear the lapse of "+sessionID, func() bool { return rig.sweepArms() > armed })
 }
 
-// sweepArms is the count of causes the rig's sweep has armed (sessionConsumerSweep.arms).
 func (rig *sweepRig) sweepArms() uint64 {
 	rig.sweep.mu.Lock()
 	defer rig.sweep.mu.Unlock()
 	return rig.sweep.arms
 }
 
-// requireLapsedLines fails the row unless lines holds want lapsed end lines of sessionID, once what
-// came first has happened.
 func requireLapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want int) {
 	t.Helper()
 	if got := lines.SessionEnds(t, sessionID)[eventline.SessionEndLapsed]; got != want {
@@ -1191,8 +1180,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.sweep.pass(ctx)
 		rig.requireNoConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "once the pass deleted the consumer", 1)
-		// The cache can report one lapse twice (session.SessionRegistry.OnLapse): a delete after
-		// the second finds the consumer gone, and the passes after it list nothing of it.
 		rig.sweep.lapsed(lapsing)
 		if got := rig.deps.consumers.tryDelete(ctx, rig.deps, lapsing, nil); got != consumerDeleted {
 			t.Fatalf("the second delete of the consumer of %s came to %d, want it found gone", lapsing, got)
@@ -1234,9 +1221,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		})
 		rig.sweep.pass(ctx)
 		rig.requireConsumer(t, lapsing)
-		// The next interval, as the sweep's loop runs it: the retry by name fails again, and the
-		// pass after it lists, here for another session's lapse, as a pass of the fresh mode lists
-		// with no cause at all.
 		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 		rig.requireConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "after the pass's and the retry's failed deletes", 0)
@@ -1271,8 +1255,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The fresh mode clears the record's current once the server deleted it
-		// (consumernames.Names.Delete), and a bucket that takes no message refuses that clear.
 		consumers := rig.deps.consumers
 		consumers.consumers.SetDeleteAnswerFault(func(name string) error {
 			if name != current.Current {
@@ -1291,8 +1273,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		if _, err := js.UpdateStream(&selection.Config, natsgo.Context(ctx)); err != nil {
 			t.Fatal(err)
 		}
-		// The session registers again and ends by a delete of its record, as its delete route ends
-		// it, before any retry by name has run.
 		rig.subscribe(t, consumerRegistration(lapsing, "epoch-2"))
 		if held := consumersOf(t, admin, lapsing); len(held) != 1 {
 			t.Fatalf("UNKNOWN: after its registration again the stream holds %v of %s, want its one new current", held, lapsing)
@@ -1319,8 +1299,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		held.Store(true)
 		rig.sweep.sessions = heldLive{sweptSessions: rig.harness.sessions, sessionID: during, held: held}
 		rig.sweep.lapsed(before)
-		// The lapse of during reaches the sweep inside the pass, at its delete of before's consumer:
-		// whichever of the two the pass took first, it passed during over as live.
 		rig.deps.consumers.beforeConsumerDelete = func(sessionID string) {
 			if sessionID == before {
 				rig.sweep.lapsed(during)
@@ -1385,7 +1363,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.requireNoConsumer(t, lapsing)
 		lines.RequireSessionEnds(t, lapsing, "once the other listener's pass took the consumer",
 			map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1})
-		// The session registers again here and stops cleanly before this listener's retry by name.
 		rig.register(t, lapsing)
 		rig.deregister(t, lapsing, "")
 		rig.requireNoConsumer(t, lapsing)
@@ -1401,7 +1378,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		const lapsing = "ses_sweep_lapse_restarted"
 		rig.register(t, lapsing)
 		rig.lapse(t, lapsing)
-		// Its copy's first read finds no record of the session, so it hears no lapse of it.
 		started := newSweepRigVia(t, rig.url, rig.url, sweepRecordTTL, heldSweepClock())
 		testwait.Eventually(t, "the started listener's copy to finish its first read", started.harness.sessions.CacheReady)
 		started.sweep.pass(ctx)
@@ -1423,8 +1399,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		})
 		rig.lapse(t, lapsing)
 		other.lapse(t, lapsing)
-		// The server has removed the consumer, and the stop's delete holds its answer while each
-		// listener's pass runs, each of which then lists no consumer of the session.
 		var passed atomic.Bool
 		rig.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
 			rig.sweep.pass(ctx)
@@ -1441,8 +1415,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		lines.RequireSessionEnds(t, lapsing, "once the stop's delete had its answer",
 			map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1})
 	})
-	// stoppedRecord stops a session cleanly on rig while its consumer delete fails, so the record's
-	// delete marker stands and the consumer stays, and then has take delete that consumer.
 	stoppedRecord := func(t *testing.T, take func(ctx context.Context, rig, other *sweepRig)) {
 		rig, lines := newRig(t)
 		other := newSweepRigVia(t, rig.url, rig.url, sweepRecordTTL, heldSweepClock())

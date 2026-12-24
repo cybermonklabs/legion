@@ -143,13 +143,8 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	// Here, not in Main or at the top of start: Main serves the config check and the admin commands
-	// too, and each start that starts the Log reaches its stop below. The replica is the project,
-	// which every line the daemon logs about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
 	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease(), paneLegion, startLines.Begin)
-	// The Log's write of what it holds queued ends by the start's stop window: before the kill a
-	// SIGTERM stamped, or five seconds after a stop it did not begin.
 	startLines.StopLog()
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion start", err)
@@ -158,7 +153,6 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	return 0
 }
 
-// stopGrace is how long a pod's runtime waits after the SIGTERM that stops legiond before it kills it.
 const stopGrace = 30 * time.Second
 
 var (

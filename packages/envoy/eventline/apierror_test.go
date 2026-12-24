@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 )
 
-// natsServer is a NATS server in this process, with JetStream or without it, reached through no
-// socket, shut down when t ends.
 func natsServer(t *testing.T, jetStream bool) *server.Server {
 	t.Helper()
 	options := &server.Options{JetStream: jetStream, DontListen: true, NoLog: true, NoSigs: true}
@@ -38,7 +36,6 @@ func natsServer(t *testing.T, jetStream bool) *server.Server {
 	return srv
 }
 
-// connect is a connection to srv named for t, closed when t ends.
 func connect(t *testing.T, srv *server.Server) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect("", nats.InProcessServer(srv), nats.Name(t.Name()))

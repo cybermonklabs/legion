@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// queueGapsBinary is the build TestTheGapFilesNameEveryNumberTheFullQueueDropped runs: the
-// observation build, whose control server holds the event Log's writer on demand, with a queue of
-// one entry and no mark and no process record due within the run, so the queue takes only what
-// the run makes.
 func queueGapsBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
@@ -26,8 +22,6 @@ func queueGapsBinary(t *testing.T) string {
 	}})
 }
 
-// queueGapsWithin bounds each wait of the run for what the listener writes within milliseconds of
-// the step before it, so a line or record the run's own step lost fails the run at once.
 const queueGapsWithin = time.Minute
 
 // Each line and census record takes its number before the queue, so one the full queue drops is a
@@ -97,9 +91,6 @@ func TestTheGapFilesNameEveryNumberTheFullQueueDropped(t *testing.T) {
 
 func isEventLine(k keptLine) bool { return !k.record() }
 
-// requireGapsNameTheDropped fails unless the gap file name, read over in, names as gaps exactly the
-// numbers of the sequence that lines of kind leave out between their first and their last, of
-// which there are at least dropped, and nothing else by a number.
 func requireGapsNameTheDropped(t *testing.T, name string, in linequery.Input, lines []keptLine, kind func(keptLine) bool, number func(keptLine) uint64, dropped int) {
 	t.Helper()
 	var numbers []uint64

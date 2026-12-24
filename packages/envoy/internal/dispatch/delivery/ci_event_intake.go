@@ -448,8 +448,6 @@ func (c *CIIntake) handBack(messages []bus.CIMessage) {
 	}
 }
 
-// handBackOpen hands back messages the intake recorded open (ciOpenMessages.fetched), and settles
-// each as handed back.
 func (c *CIIntake) handBackOpen(messages []bus.CIMessage) {
 	for _, msg := range messages {
 		_ = c.nak(msg)
@@ -457,9 +455,6 @@ func (c *CIIntake) handBackOpen(messages []bus.CIMessage) {
 	}
 }
 
-// ack acknowledges msg and, once the client sent the acknowledgement, writes its envoy.durable_ack
-// line, whose outcome says what the acknowledgement ends: eventline.AckAck, or eventline.AckGiveUp
-// for a message the intake will never apply (ciAckOutcome).
 func (c *CIIntake) ack(msg bus.CIMessage, outcome eventline.AckOutcome) error {
 	if err := msg.Ack(); err != nil {
 		return err
@@ -468,8 +463,6 @@ func (c *CIIntake) ack(msg bus.CIMessage, outcome eventline.AckOutcome) error {
 	return nil
 }
 
-// nak hands msg back for the durable to deliver again at once and, once the client sent it, writes
-// its envoy.durable_ack line.
 func (c *CIIntake) nak(msg bus.CIMessage) error {
 	if err := msg.Nak(); err != nil {
 		return err
@@ -478,8 +471,6 @@ func (c *CIIntake) nak(msg bus.CIMessage) error {
 	return nil
 }
 
-// nakWithDelay hands msg back for the durable to deliver again after delay and, once the client
-// sent it, writes its envoy.durable_ack line.
 func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
 	if err := msg.NakWithDelay(delay); err != nil {
 		return err
@@ -488,9 +479,6 @@ func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
 	return nil
 }
 
-// writeAnswer writes the envoy.durable_ack line of an answer sent for msg. A bus.CIMessage does not
-// hand on its nats.Msg, only the metadata FetchCI read from it, so the line's metadata is made of
-// those fields.
 func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
 	eventline.NewDurableAck(c.durable, msg.Subject, &nats.MsgMetadata{
 		Sequence: nats.SequencePair{Stream: msg.StreamSeq, Consumer: msg.ConsumerSeq}, NumDelivered: msg.NumDelivered,
@@ -593,7 +581,6 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	}
 }
 
-// recordFetch records a fetch's messages as open (recordCIFetch).
 func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
 	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
@@ -723,15 +710,10 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	}
 }
 
-// ciAckOutcome is what the acknowledgement of a committed message ends: a give-up for a message the
-// intake will never apply, one parked poison or undecodable or refused for its subject, since the
-// replayer takes only the rows parked for a missing handler; an acknowledgement otherwise, of a
-// message applied, parked for a later build's handler to replay, or refused as a copy of one applied
-// or parked for a missing handler.
 func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
 	switch {
 	case result.Parked == cievents.ParkedPoison, result.Parked == cievents.ParkedUndecodable,
-		result.Refused == cievents.RefusedSubject:
+		result.Refused == cievents.RefusedSubject, result.Refused == cievents.RefusedReceipt:
 		return eventline.AckGiveUp
 	}
 	return eventline.AckAck
@@ -920,11 +902,6 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if !finding.coverageUnknownSince.IsZero() {
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "reason", cievents.CIReceiptWindowIncomplete,
-			"stream_epoch", checked.epoch, "coverage_unknown_since", finding.coverageUnknownSince,
-			"receipt_cutoff", checked.ruleNow.Add(-contracts.GitHubCIReceiptTTL))
 	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()

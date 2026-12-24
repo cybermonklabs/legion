@@ -93,8 +93,6 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 	})
 }
 
-// errorOf is the error of a Record or RecordSuite call, for a caller that judges the write alone
-// and not what the record decided.
 func errorOf(_ Decision, err error) error {
 	return err
 }

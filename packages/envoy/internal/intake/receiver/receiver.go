@@ -162,8 +162,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if route == delivery.Slack {
 		sender = ""
 	}
-	// A delivery whose signature checks writes one webhook line, of the result its answer gives
-	// it; kind, action and size are its line's, set once the signature checks.
 	signed, kind, action, size := false, "", "", 0
 	webhook := func(result eventline.WebhookResult) {
 		eventline.NewWebhook(eventline.WebhookRoute(route), kind, action, hook, result, size).Write()
@@ -358,8 +356,6 @@ func stringField(payload map[string]json.RawMessage, key string) string {
 	return value
 }
 
-// githubAction is a GitHub payload's action, empty where the body is no JSON object or its action
-// no string. Its decode keeps no other field of a body of up to 25 MiB.
 func githubAction(body []byte) string {
 	var payload struct {
 		Action string `json:"action"`
@@ -368,8 +364,6 @@ func githubAction(body []byte) string {
 	return payload.Action
 }
 
-// slackKind is the kind contracts.SlackKindOf names a Slack payload by, from its event's type,
-// which this decode keeps alone, so no other object of the event is decoded.
 func slackKind(payload map[string]json.RawMessage) string {
 	var event struct {
 		Type string `json:"type"`

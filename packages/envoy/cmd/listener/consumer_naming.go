@@ -17,11 +17,6 @@ import (
 
 const fixedNamingRetry = 2 * time.Second
 
-// startConsumerNaming starts the session consumers' naming mode. In the fresh mode it hooks the
-// counts of the selection steps and finished, which decides the deletes the calls finish, here,
-// before the start makes any call of consumers, so that no finished delete goes undecided: finished
-// on both clients, the session consumers' and client, whose floor reads (bus.Client.SessionReadFloor)
-// make a selection step on a handle of its own.
 func startConsumerNaming(host bool, consumers *bus.SessionConsumers, finished *finishedDeletes, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
 		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}

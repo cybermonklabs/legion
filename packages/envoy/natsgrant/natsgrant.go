@@ -117,8 +117,6 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-	// Not in listenerGrant, which Host is built on: a host's sessions share Host's user and list no
-	// consumer.
 	grant.Publish = append(grant.Publish, bus.StreamConsumerNamesSubject)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)

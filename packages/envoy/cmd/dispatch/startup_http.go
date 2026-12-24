@@ -358,8 +358,6 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 	return net.Listen("tcp", boot.ListenAddr)
 }
 
-// listen is the socket the server is served on (listenDispatch), which a test build that sets
-// serveFailureBuild closes when the process receives SIGUSR2.
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
 	if err == nil && state.serveFailure {
