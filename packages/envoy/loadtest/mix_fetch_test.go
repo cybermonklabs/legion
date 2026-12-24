@@ -215,11 +215,15 @@ type mixFetchRun struct {
 
 func runMixFetchAgainst(t *testing.T, logging *fakeLogging, extra ...string) mixFetchRun {
 	t.Helper()
+	return runMixFetchIn(t, t.TempDir(), logging, extra...)
+}
+
+func runMixFetchIn(t *testing.T, dir string, logging *fakeLogging, extra ...string) mixFetchRun {
+	t.Helper()
 	logSrv := httptest.NewServer(logging)
 	defer logSrv.Close()
 	monSrv := httptest.NewServer(fakeMonitoring())
 	defer monSrv.Close()
-	dir := t.TempDir()
 	args := []string{
 		"-from", mixTestFrom.Format(time.RFC3339), "-to", mixTestFrom.Add(24 * time.Hour).Format(time.RFC3339),
 		"-out", dir, "-view", mixTestView, "-project", "example-project", "-sessions-query", mixTestSessionsQuery,

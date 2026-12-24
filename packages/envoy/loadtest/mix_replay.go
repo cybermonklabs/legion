@@ -314,8 +314,10 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	if err != nil {
 		return nil, err
 	}
-	if in := o.schedule; in != nil && (in.doc.Hour.Before(doc.Source.From) || !in.doc.Hour.Before(doc.Source.To)) {
-		return nil, fmt.Errorf("-schedule %s: its hour %s is outside the mix's day, %s to %s", in.name, in.doc.Hour.Format(time.RFC3339), doc.Source.From.Format(time.RFC3339), doc.Source.To.Format(time.RFC3339))
+	if in := o.schedule; in != nil {
+		if err := in.checkDay(doc); err != nil {
+			return nil, err
+		}
 	}
 	if o.phaseCopies > rec.Multiple {
 		return nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k of a write goes to replica k of its item", o.phaseCopies, rec.Multiple)
@@ -345,8 +347,10 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		s.planPopulations()
 		s.planEntries()
 	}
-	if in := o.schedule; in != nil && s.hour != in.doc.Hour.Hour() {
-		return nil, fmt.Errorf("-mix-hour %s resolves to hour %02d, not the -schedule's hour %s", o.hour, s.hour, in.doc.Hour.Format(time.RFC3339))
+	if in := o.schedule; in != nil {
+		if err := in.checkHour(o.hour, s.hour); err != nil {
+			return nil, err
+		}
 	}
 	for _, text := range o.changes {
 		c, err := parseMixChange(text)

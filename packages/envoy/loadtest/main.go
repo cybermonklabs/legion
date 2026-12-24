@@ -99,6 +99,7 @@ var loadgenCommands = []struct {
 	{"replay-checksum", "Print row counts and content checksums for a replay seed", runReplayChecksum},
 	{"replay-logical-dump", "Dump replay documents and comments with IDs and timestamps masked", runReplayLogicalDump},
 	{"replay-plan", "Count what a replay or saved-mix run would send without a stack", runReplayPlanCommand},
+	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
 }
 
 func main() {

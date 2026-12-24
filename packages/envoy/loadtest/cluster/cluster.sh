@@ -343,7 +343,11 @@
 #       unchanged. Before any resource is made it checks the schedule's schema, 60 counts,
 #       60 factors and positive total, refuses a missing or malformed file, a start minute without
 #       a schedule, a window past the hour's end, --mix-hour day or a numeric hour unlike the
-#       schedule's. It applies the headless Service dispatch-pods so the sampler reaches each
+#       schedule's, and has the run's loadgen refuse what loadgen run would: schedule-check (an
+#       incomplete file, counts, factors or busiest minute that disagree, an hour outside the
+#       mix's day), then replay-plan -source mix on the copy's copy.json (also a --mix-hour peak
+#       whose busiest hour is not the schedule's). It applies the headless Service dispatch-pods
+#       so the sampler reaches each
 #       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
 #       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
@@ -600,7 +604,10 @@
 #       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
 #       replay-mix and down, in one process. The schedule and its checks are replay-mix's: only
 #       the measured run is shaped, from minute N (default 0), with no window past the source
-#       hour and no change to the pre-window. Each hub claim holds this run's writes, sized from
+#       hour and no change to the pre-window. Its loadgen checks are made before up takes the
+#       lock, with the loadgen up builds: replay-plan -source mix on --reuse-copy's copy.json, or
+#       without it schedule-check, which leaves a --mix-hour peak to the check on the new copy's
+#       record. Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
 #       volumes, below). On the pod, the claim defaults to the copy of
 #       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6
@@ -5622,6 +5629,7 @@ up_run() {
     # shellcheck disable=SC2016 # $f and $d are jq's variables
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
+  replay_mix_schedule_check "$CMD" "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]:-}"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -5986,6 +5994,26 @@ replay_mix_check_opts() {
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
 }
 
+# replay_mix_schedule_check CMD LOADGEN [COPY]: with --schedule, loadgen's own check of it against
+# the mix and the window, which replay_mix_check_opts's jq reads of the file's shape do not hold.
+# Without the copy's record it runs schedule-check; with it, replay-plan -source mix, which also
+# resolves --mix-hour peak: the mix's busiest hour counts only the routes the copy can send.
+replay_mix_schedule_check() {
+  local cmd=$1 loadgen=$2 copy=${3:-} out
+  [ -n "${OPT[schedule]:-}" ] || return 0
+  local args=(-schedule "${OPT[schedule]}" -schedule-start-minute "${OPT[schedule-start-minute]-0}"
+    -duration "${OPT[duration]}" -mix "${OPT[mix]}" -mix-hour "${OPT[mix-hour]}")
+  if [ -z "$copy" ]; then
+    out=$("$loadgen" schedule-check "${args[@]}" 2>&1 >/dev/null) ||
+      die "$cmd: loadgen schedule-check refused --schedule '${OPT[schedule]}'; nothing was started: $out"
+    return 0
+  fi
+  [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
+  out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
+    -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}" 2>&1 >/dev/null) ||
+    die "$cmd: loadgen replay-plan -source mix refused --schedule '${OPT[schedule]}' with the copy's record $copy; nothing was started: $out"
+}
+
 copy_check_opts() {
   local cmd=$1 defaults=$2 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} key flag v
   local -A base=([documents]=$BASELINE_DOCUMENTS_DEFAULT [comments]=$BASELINE_COMMENTS_DEFAULT [asks]=$BASELINE_ASKS_DEFAULT)
@@ -6086,6 +6114,7 @@ cmd_replay_mix() {
   replay_mix_validate_arms
   use_run
   require_own_issuer
+  replay_mix_schedule_check replay-mix "$LOADGEN"
   trap replay_deleted_watch_cancel EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
@@ -6658,6 +6687,12 @@ replay_mix_run() {
     die "replay-mix: reading the copy's source from $COPY_DIR/copy.json in the runner failed; nothing was started"
   if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$(state '.github_fake // empty | .latency')" ]; }; then
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
+  fi
+  if [ -n "${OPT[schedule]:-}" ]; then
+    local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
+    kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
+      die "replay-mix: reading the copy's record $COPY_DIR/copy.json from the runner failed, so loadgen cannot check --schedule against it; nothing was started"
+    replay_mix_schedule_check replay-mix "$LOADGEN" "$copy_record"
   fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"

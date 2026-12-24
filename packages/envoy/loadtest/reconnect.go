@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -196,7 +198,7 @@ type liveSockets struct {
 type liveSocket struct {
 	life   liveLife
 	close  context.CancelFunc
-	dialed func(start, end int64, status int, err error)
+	dialed func(start, end int64, status int, wrote bool, err error)
 	opened func(closed int)
 }
 
@@ -204,11 +206,48 @@ type liveLife struct {
 	subscribed, closed int64
 }
 
+type upgradeWriteMark struct{}
+
+// markUpgradeWrites wraps the connection of each dial of d whose context holds an
+// upgradeWriteMark, setting the mark once a write returns without error: the pinned gorilla
+// dialer writes the upgrade request itself and calls no httptrace WroteRequest. A wss dial's TLS
+// handshake runs below the wrapper, so its bytes do not set the mark.
+func markUpgradeWrites(d *websocket.Dialer) *websocket.Dialer {
+	tcp := &net.Dialer{}
+	tlsDialer := &tls.Dialer{NetDialer: tcp, Config: d.TLSClientConfig}
+	mark := func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			wrote, _ := ctx.Value(upgradeWriteMark{}).(*atomic.Bool)
+			if err != nil || wrote == nil {
+				return conn, err
+			}
+			return writeMarkedConn{Conn: conn, wrote: wrote}, nil
+		}
+	}
+	d.NetDialContext = mark(tcp.DialContext)
+	d.NetDialTLSContext = mark(tlsDialer.DialContext)
+	return d
+}
+
+type writeMarkedConn struct {
+	net.Conn
+	wrote *atomic.Bool
+}
+
+func (c writeMarkedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if err == nil {
+		c.wrote.Store(true)
+	}
+	return n, err
+}
+
 func (s *liveSockets) stand(ctx context.Context, wg *sync.WaitGroup) {
 	s.start(ctx, wg, &liveSocket{})
 }
 
-func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, dialed func(start, end int64, status int, err error), opened func(closed int)) {
+func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, dialed func(start, end int64, status int, wrote bool, err error), opened func(closed int)) {
 	s.start(ctx, wg, &liveSocket{dialed: dialed, opened: opened})
 }
 
@@ -321,7 +360,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			if once {
 				if ctx.Err() == nil {
 					now := time.Now().UnixNano()
-					sock.dialed(now, now, 0, err)
+					sock.dialed(now, now, 0, false, err)
 				}
 				return
 			}
@@ -329,14 +368,19 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
+		dialCtx, wrote := ctx, (*atomic.Bool)(nil)
+		if once {
+			wrote = new(atomic.Bool)
+			dialCtx = context.WithValue(ctx, upgradeWriteMark{}, wrote)
+		}
 		start := time.Now()
-		conn, resp, err := s.dialer.DialContext(ctx, s.url, header)
+		conn, resp, err := s.dialer.DialContext(dialCtx, s.url, header)
 		if once && ctx.Err() == nil {
 			status := 0
 			if resp != nil {
 				status = resp.StatusCode
 			}
-			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, err)
+			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, wrote.Load(), err)
 		}
 		if err != nil {
 			if resp != nil {

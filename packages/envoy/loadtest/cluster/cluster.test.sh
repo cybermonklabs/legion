@@ -3977,9 +3977,23 @@ split_pods
 mkdir -p "$tmp/schedule-mount/..data"
 cp "$replay_schedule_file" "$tmp/schedule-mount/..data/${replay_schedule_file##*/}"
 ln -s "..data/${replay_schedule_file##*/}" "$tmp/schedule-mount/${replay_schedule_file##*/}"
+local mounted_schedule=$tmp/schedule-mount/${replay_schedule_file##*/} refusal
+for refusal in "schedule-check|replay-mix: loadgen schedule-check refused --schedule '$mounted_schedule'; nothing was started: fake loadgen: schedule-check failed" \
+  "replay-plan|replay-mix: loadgen replay-plan -source mix refused --schedule '$mounted_schedule' with the copy's record $run_dir/tmp/replay-mix-shaped-copy.json; nothing was started: fake loadgen: replay-plan failed"; do
+  export FAKE_LOADGEN_FAIL=${refusal%%|*}
+  run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 10 --session-multiple 1 --mix-hour 22 --duration 1m --schedule "$mounted_schedule" --schedule-start-minute 59 \
+    --background-multiple 10 --phase-duration 5m --embed-pending 1500
+  unset FAKE_LOADGEN_FAIL
+  { ((RC != 0)) && grep -qF -- "${refusal#*|}" "$tmp/out"; } ||
+    fail "replay-mix went on past loadgen ${refusal%%|*}'s refusal of its schedule: exit $RC: $(tail -n 3 "$tmp/out")"
+  { [ -z "$(rline "-n $ns apply ")" ] && [ -z "$(rline "-n $ns create ")" ] && [ ! -e "$run_dir/steps/shaped" ] &&
+    ! grep -qE '^[^ ]*shaped ' "$fake/runner-starts" 2>/dev/null; } ||
+    fail "replay-mix applied, created or started something before loadgen ${refusal%%|*} refused its schedule"
+done
 run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour 22 --duration 1m \
-  --schedule "$tmp/schedule-mount/${replay_schedule_file##*/}" --schedule-start-minute 59 \
+  --schedule "$mounted_schedule" --schedule-start-minute 59 \
   --background-multiple 10 --phase-duration 5m --embed-pending 1500
 ((RC == 0)) || fail "scheduled replay-mix exited $RC: $(cat "$tmp/out")"
 local schedule_path=/work/steps/shaped/schedule/${replay_schedule_file##*/} measured phase
@@ -4002,10 +4016,14 @@ start_flags=$(((${#measured} - ${#rest}) / 24))
   problems+="the runner's schedule is not an ordinary file with the declared bytes"$'\n'
 [[ $phase != *" -schedule "* && $phase != *" -schedule-start-minute "* ]] ||
   problems+="the pre-window invocation was shaped: $phase"$'\n'
+grep -qxF -- "schedule-check -schedule $mounted_schedule -schedule-start-minute 59 -duration 1m -mix $replay_mix_file -mix-hour 22" "$fake/loadgen.log" ||
+  problems+="loadgen schedule-check did not check the run's schedule: $(grep '^schedule-check' "$fake/loadgen.log")"$'\n'
+grep -qxF -- "replay-plan -source mix -schedule $mounted_schedule -schedule-start-minute 59 -duration 1m -mix $replay_mix_file -mix-hour 22 -copy $run_dir/tmp/replay-mix-shaped-copy.json -rate-multiple 10 -session-multiple 1" "$fake/loadgen.log" ||
+  problems+="loadgen replay-plan did not check the run's schedule against the copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the scheduled replay exited $RC: $(cat "$tmp/out")"
-pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither"
+pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen schedule-check and then loadgen replay-plan -source mix on the copy's record check the schedule, and either's refusal stops it"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json for a database outside the pod; malformed or unseeded merges refused by name"
 }
 
@@ -4595,6 +4613,15 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket
 { ((RC != 0)) && grep -qF "is 6426Gi, more than the 6348Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 228Gi take 684Gi); its window of 30 + 14400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 14400) + 0 × 0) = 195014812200 B (181.6 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 228Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 4 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
+export FAKE_LOADGEN_FAIL=schedule-check
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
+unset FAKE_LOADGEN_FAIL
+{ ((RC != 0)) && grep -qF "tenfold: loadgen schedule-check refused --schedule '$replay_schedule_file'; nothing was started: fake loadgen: schedule-check failed" "$tmp/out"; } ||
+  fail "tenfold went on past its loadgen's refusal of the schedule: exit $RC: $(tail -n 3 "$tmp/out")"
+grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-minute 39 -duration 2m -mix $replay_mix_file -mix-hour peak" "$fake/loadgen.log" ||
+  fail "tenfold did not give loadgen schedule-check the run's schedule, window, mix and hour: $(grep '^schedule-check' "$fake/loadgen.log")"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold created something or took the lock before loadgen schedule-check refused its schedule"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
@@ -4637,12 +4664,16 @@ scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
   fail "tenfold lost the measured run's schedule flags: $scheduled_start"
 cmp -s "$replay_schedule_file" "$fake/runner/work/steps/tf/schedule/${replay_schedule_file##*/}" ||
   fail "tenfold did not copy the declared schedule bytes"
+grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-minute 39 -duration 2m -mix $replay_mix_file -mix-hour peak" "$fake/loadgen.log" ||
+  fail "tenfold did not have loadgen schedule-check check its schedule before up: $(grep '^schedule-check' "$fake/loadgen.log")"
+grep -qF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-start-minute 39 -duration 2m -mix $replay_mix_file -mix-hour peak -copy " "$fake/loadgen.log" ||
+  fail "tenfold did not have loadgen replay-plan check its schedule against the new copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 [ ! -s "$fake/restore-job.log" ] || fail "tenfold on a database outside the pod created the restore Job"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA .* -recovery-point $copy_recovery -build-start $copy_build_start -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply on the outside database lacks -multiple 10, -recovery-point and -build-start: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "tenfold on a database outside the pod ran loadgen pod-cpu"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --database cloudsql did not run down"
-pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; it runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step"
+pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; it runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created, loadgen schedule-check's of the schedule among them; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step, after loadgen replay-plan checked the schedule against the new copy's record"
 }
 
 part_tenfold_github_fake() {
@@ -4895,6 +4926,15 @@ for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple,
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold --reuse-copy took a phase it cannot hold to the copy's multiple: $(tail -n 3 "$tmp/out")"
   no_create || fail "tenfold created something before refusing a phase above the reused copy's multiple"
 done
+export FAKE_LOADGEN_FAIL=replay-plan
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr --schedule "$replay_schedule_file"
+unset FAKE_LOADGEN_FAIL
+{ ((RC != 0)) && grep -qF "tenfold: loadgen replay-plan -source mix refused --schedule '$replay_schedule_file' with the copy's record $reuse_file; nothing was started: fake loadgen: replay-plan failed" "$tmp/out"; } ||
+  fail "tenfold --reuse-copy went on past its loadgen's refusal of the schedule against the reused copy: exit $RC: $(tail -n 3 "$tmp/out")"
+grep -qxF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-start-minute 0 -duration 2m -mix $replay_mix_file -mix-hour peak -copy $reuse_file -rate-multiple 10 -session-multiple 1" "$fake/loadgen.log" ||
+  fail "tenfold --reuse-copy did not give loadgen replay-plan the reused copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its schedule"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" \
   --reuse-copy "$reuse_file" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
@@ -4917,7 +4957,7 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
   fail "tenfold --reuse-copy's order is not check, reuse scale, replay-mix, down (lines $check_at, $scale_at, $run_at, $down_at)"
 ! grep -qE '/work/loadgen judge( |$)' "$fake/kubectl.log" "$fake/runner-starts" 2>/dev/null ||
   fail "tenfold --reuse-copy ran loadgen judge; the judge runs in the issue pod, not in the Job"
-pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge"
+pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge; with --schedule, loadgen replay-plan checks it against the reused copy's record before up makes anything"
 }
 
 

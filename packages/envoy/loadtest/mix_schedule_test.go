@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +52,8 @@ func writeScheduleFile(t *testing.T, d mixScheduleDocument) string {
 // TestMixFetchCountsEveryMinuteOfTheSchedule: -schedule-hours counts every request line of the
 // hour by minute from one complete timestamp-only read, minutes outside every sample window
 // included, and writes the 60 counts, their total, factors and busiest minute; a page it cannot
-// read leaves no file and a non-zero exit naming the hour; without the flag the outputs are as
-// before.
+// read leaves no file, not even one an earlier run wrote, and a non-zero exit naming the hour;
+// without the flag the outputs are as before.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchCountsEveryMinuteOfTheSchedule(t *testing.T) {
@@ -104,12 +106,16 @@ func TestMixFetchCountsEveryMinuteOfTheSchedule(t *testing.T) {
 	failing := &fakeLogging{entries: logging.entries, maxPage: logging.maxPage, fail: func(filter string, page int) bool {
 		return filter == requestFilter+" "+timeFilter(hour, hour.Add(time.Hour)) && page == 3
 	}}
-	failed := runMixFetchAgainst(t, failing, "-schedule-hours", "22")
+	stale := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stale, filepath.Base(path)), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := runMixFetchIn(t, stale, failing, "-schedule-hours", "22")
 	if failed.err == nil || !strings.Contains(failed.err.Error(), "hour 2026-11-30T22:00:00Z") {
 		t.Fatalf("with page 3 of the hour unread mix-fetch returned %v, want an error naming hour 2026-11-30T22:00:00Z", failed.err)
 	}
 	if _, err := os.Stat(filepath.Join(failed.dir, filepath.Base(path))); !os.IsNotExist(err) {
-		t.Errorf("an hour with an unread page left %s (stat: %v)", filepath.Base(path), err)
+		t.Errorf("an hour with an unread page left %s, which an earlier run wrote (stat: %v)", filepath.Base(path), err)
 	}
 	if !failed.doc.Source.Complete || strings.Contains(failed.md, "schedule-") {
 		t.Errorf("an unread schedule page changed the mix (complete %t) or named a schedule in MIX-2026-11-30.md", failed.doc.Source.Complete)
@@ -259,6 +265,54 @@ func TestMixScheduleRefusesAWindowItCannotShape(t *testing.T) {
 	}
 }
 
+// TestMixScheduleCheckNeedsNoCopy: loadgen schedule-check refuses, with no copy record, a
+// schedule file whose fields disagree, a window past the hour's end, an hour outside the mix's
+// day, and -mix-hour day or another hour, by the messages replay-plan -source mix gives; it takes
+// the fixture, and -mix-hour peak, whose busiest hour needs the copy.
+func TestMixScheduleCheckNeedsNoCopy(t *testing.T) {
+	t.Parallel()
+	check := func(args ...string) (string, error) {
+		var out strings.Builder
+		err := runScheduleCheck(append([]string{"-mix", mixFixtureFile}, args...), &out)
+		return out.String(), err
+	}
+	incomplete := scheduleFixture(t).doc
+	incomplete.Source.Complete = false
+	unread := writeScheduleFile(t, incomplete)
+	later := scheduleFixture(t).doc
+	later.Hour = later.Hour.Add(24 * time.Hour)
+	outside := writeScheduleFile(t, later)
+	for name, tc := range map[string]struct {
+		args []string
+		want []string
+	}{
+		"an incomplete read":      {[]string{"-schedule", unread}, []string{unread, "source.complete"}},
+		"a window past the hour":  {[]string{"-schedule", mixScheduleFixture, "-schedule-start-minute", "50", "-duration", "11m"}, []string{"would cross the end of source minute 59", "2026-11-30T22:00:00Z"}},
+		"an hour outside the day": {[]string{"-schedule", outside}, []string{"outside the mix's day", "2026-12-01T22:00:00Z"}},
+		"-mix-hour day":           {[]string{"-schedule", mixScheduleFixture, "-mix-hour", "day"}, []string{"-mix-hour day cannot be used with -schedule"}},
+		"another hour":            {[]string{"-schedule", mixScheduleFixture, "-mix-hour", "14"}, []string{"-mix-hour 14 resolves to hour 14", "2026-11-30T22:00:00Z"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := check(tc.args...)
+			for _, want := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("got %v, want a refusal holding %q", err, want)
+				}
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"-schedule", mixScheduleFixture},
+		{"-schedule", mixScheduleFixture, "-mix-hour", "22", "-schedule-start-minute", "39", "-duration", "15m"},
+		{"-schedule", mixScheduleFixture, "-mix-hour", "peak"},
+	} {
+		if out, err := check(args...); err != nil || !strings.Contains(out, filepath.Base(mixScheduleFixture)) {
+			t.Errorf("%v: %v, printed %q; want the fixture taken", args, err, out)
+		}
+	}
+}
+
 // TestMixScheduleShapesEachSourceMinute walks, with no sleep, the rate plan runMix,
 // startLiveOpens and planMix all build: over the whole hour and from minute 39 for 15 minutes,
 // each minute offers within 5% of its factor times the mean minute at the run's multiple. The
@@ -391,11 +445,13 @@ func TestMixScheduleCountsTheRunsMinutes(t *testing.T) {
 }
 
 // TestMixScheduleCountsLiveOpensInTheirMinute: the live opens a schedule shapes land in the row
-// of their scheduled source minute, each sent once the server answers its dial.
+// of their scheduled source minute, each sent once its upgrade request was written, whether the
+// server answers it or closes without an answer; an open whose connection is refused is offered
+// and not sent.
 //
 //nolint:paralleltest // its sockets must each start before the one that replaces it, which the load of tests running beside it could delay.
 func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -413,8 +469,56 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 			}
 		}
 	}))
-	defer srv.Close()
-	url, err := liveSocketURL(srv.URL)
+	defer answering.Close()
+	unanswering, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unanswering.Close() }()
+	go func() {
+		for {
+			conn, err := unanswering.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = http.ReadRequest(bufio.NewReader(conn))
+			}()
+		}
+	}()
+	refusing, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + refusing.Addr().String()
+	if err := refusing.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, dispatch string
+		sent           bool
+	}{
+		{"opens the server answers", answering.URL, true},
+		{"opens whose upgrade the server reads and closes unanswered", "http://" + unanswering.Addr().String(), true},
+		{"opens whose connection is refused", refused, false},
+	} {
+		row, scheduled := scheduledLiveOpens(t, c.dispatch)
+		var sent int64
+		if c.sent {
+			sent = int64(scheduled)
+		}
+		if row.Minute != 59 || row.Offered != int64(scheduled) || row.Sent != sent || row.Dropped != 0 {
+			t.Errorf("%s: row %+v, want the %d scheduled opens offered and %d sent in source minute 59", c.name, row, scheduled, sent)
+		}
+	}
+}
+
+// scheduledLiveOpens runs the live opens of a window at source minute 59 against the Dispatch at
+// dispatch, and returns the window's row and the number of opens the window scheduled.
+func scheduledLiveOpens(t *testing.T, dispatch string) (mixScheduleMinute, int) {
+	t.Helper()
+	url, err := liveSocketURL(dispatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,17 +545,15 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 	}()
 	recs := newCollector[reqRec](64)
 	testwait.Receive(t, "the opens' schedule to end with the window", st.startLiveOpens(ctx, d, recs))
-	testwait.Until(t, "every scheduled open answered", func() (string, bool) {
+	testwait.Until(t, "every scheduled open dialed", func() (string, bool) {
 		n := len(recs.snapshot())
-		return fmt.Sprintf("%d of %d answered", n, scheduled), n == scheduled
+		return fmt.Sprintf("%d of %d dialed", n, scheduled), n == scheduled
 	})
 	rec := st.mix.record(recs.snapshot(), nil, nil, mixSocketCounts{})
 	if rec.Schedule == nil || len(rec.Schedule.Minutes) != 1 {
 		t.Fatalf("the record's schedule %+v, want one row", rec.Schedule)
 	}
-	if row := rec.Schedule.Minutes[0]; row.Minute != 59 || row.Offered != int64(scheduled) || row.Sent != int64(scheduled) || row.Dropped != 0 {
-		t.Errorf("row %+v, want the %d scheduled opens offered and sent in source minute 59", row, scheduled)
-	}
+	return rec.Schedule.Minutes[0], scheduled
 }
 
 // TestMixScheduleLedgerCountsByScheduledTime: an arrival counts in the source minute of its

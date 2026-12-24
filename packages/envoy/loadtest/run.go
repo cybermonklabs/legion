@@ -1316,7 +1316,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	}
 	d.sockets = &liveSockets{
 		url:    url,
-		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
+		dialer: markUpgradeWrites(&websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}),
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
 		resume: st.cfg.liveResume, stale: st.cfg.liveStale, standing: st.cfg.live,
 		head:         d.head.read,

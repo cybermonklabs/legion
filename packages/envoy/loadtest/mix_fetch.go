@@ -558,6 +558,11 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	md := renderMixMarkdown(doc, jsonName, sha256Hex(b), unparsed)
 	var unscheduled []string
 	for _, hour := range hoursToCount {
+		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
+		// An earlier run's file of this hour must not outlive a count that fails or finds no line.
+		if err := os.Remove(filepath.Join(*out, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		sched, err := captureMixSchedule(ctx, lr, *view, hour)
 		if err != nil {
 			unscheduled = append(unscheduled, fmt.Sprintf("hour %s: %v", hour.Format(time.RFC3339), err))
@@ -573,7 +578,6 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 			return err
 		}
 		sb = append(sb, '\n')
-		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
 		if err := os.WriteFile(filepath.Join(*out, name), sb, 0o644); err != nil {
 			return err
 		}

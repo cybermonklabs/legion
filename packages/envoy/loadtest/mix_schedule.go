@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -170,27 +171,100 @@ func (f *mixFlags) scheduleOptions(o mixReplayOptions, path string, duration tim
 		}
 		return o, nil
 	}
-	switch {
-	case o.scheduleStart < 0 || o.scheduleStart > 59:
-		return o, fmt.Errorf("-schedule-start-minute must be 0 to 59, not %d", o.scheduleStart)
-	case o.phaseCopies > 0:
-		return o, errors.New("-schedule cannot be used with -phase-copies: the pre-window phase is not shaped")
-	case given["mix-hour"] && o.hour == mixHourDay:
-		return o, errors.New("-mix-hour day cannot be used with -schedule: a schedule shapes one hour")
-	}
-	in, err := readMixSchedule(path)
+	in, hour, err := readMixScheduleWindow(path, o.scheduleStart, duration, o.hour, given["mix-hour"], o.phaseCopies)
 	if err != nil {
 		return o, err
 	}
-	if time.Duration(o.scheduleStart)*time.Minute+duration > time.Hour {
-		return o, fmt.Errorf("-schedule-start-minute %d with -duration %s would cross the end of source minute 59, the last of hour %s: the window must end inside the schedule's hour",
-			o.scheduleStart, duration, in.doc.Hour.Format(time.RFC3339))
-	}
-	if !given["mix-hour"] {
-		o.hour = in.doc.Hour.Format("15")
-	}
-	o.schedule = in
+	o.schedule, o.hour = in, hour
 	return o, nil
+}
+
+// readMixScheduleWindow reads the schedule at path and checks it against the run's flags that
+// need no copy record; it returns the schedule and the -mix-hour the run takes, the schedule's
+// hour when -mix-hour was not given.
+func readMixScheduleWindow(path string, start int, duration time.Duration, hour string, hourGiven bool, phaseCopies int) (*mixScheduleInput, string, error) {
+	switch {
+	case start < 0 || start > 59:
+		return nil, "", fmt.Errorf("-schedule-start-minute must be 0 to 59, not %d", start)
+	case phaseCopies > 0:
+		return nil, "", errors.New("-schedule cannot be used with -phase-copies: the pre-window phase is not shaped")
+	case hourGiven && hour == mixHourDay:
+		return nil, "", errors.New("-mix-hour day cannot be used with -schedule: a schedule shapes one hour")
+	}
+	in, err := readMixSchedule(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if time.Duration(start)*time.Minute+duration > time.Hour {
+		return nil, "", fmt.Errorf("-schedule-start-minute %d with -duration %s would cross the end of source minute 59, the last of hour %s: the window must end inside the schedule's hour",
+			start, duration, in.doc.Hour.Format(time.RFC3339))
+	}
+	if !hourGiven {
+		hour = in.doc.Hour.Format("15")
+	}
+	return in, hour, nil
+}
+
+func (in *mixScheduleInput) checkDay(doc mixDocument) error {
+	if in.doc.Hour.Before(doc.Source.From) || !in.doc.Hour.Before(doc.Source.To) {
+		return fmt.Errorf("-schedule %s: its hour %s is outside the mix's day, %s to %s", in.name, in.doc.Hour.Format(time.RFC3339), doc.Source.From.Format(time.RFC3339), doc.Source.To.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func (in *mixScheduleInput) checkHour(flag string, hour int) error {
+	if hour != in.doc.Hour.Hour() {
+		return fmt.Errorf("-mix-hour %s resolves to hour %02d, not the -schedule's hour %s", flag, hour, in.doc.Hour.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func runScheduleCheck(args []string, w io.Writer) error {
+	fs := newCommandFlagSet("schedule-check", "-schedule <file> -mix <file> [flags]",
+		"Checks a schedule against a saved-mix run's flags as loadgen run and replay-plan -source mix do, with no copy record and no stack:\n"+
+			"the file's own fields, the window from -schedule-start-minute inside the schedule's hour, that hour inside the mix's day,\n"+
+			"and -mix-hour day or an HH other than that hour. -mix-hour peak is taken unchecked: the mix's busiest hour counts only\n"+
+			"the routes the copy can send, so replay-plan -source mix with the copy's -copy checks it.")
+	schedulePath := fs.String("schedule", "", "the schedule, schedule-<day>T<HH>.json of loadgen mix-fetch -schedule-hours (required)")
+	start := fs.Int("schedule-start-minute", 0, "the source minute, 0 to 59, the measured window starts at")
+	duration := fs.Duration("duration", 180*time.Second, "the measured window; it must end inside the schedule's hour")
+	mixPath := fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required)")
+	hour := fs.String("mix-hour", "", "the run's -mix-hour: HH must be the schedule's hour, day is refused, peak is not checked (default: the schedule's hour)")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	hourGiven := false
+	fs.Visit(func(fl *flag.Flag) { hourGiven = hourGiven || fl.Name == "mix-hour" })
+	switch {
+	case *schedulePath == "":
+		return errors.New("-schedule is required")
+	case *mixPath == "":
+		return errors.New("-mix is required")
+	}
+	if hourGiven {
+		if _, err := parseMixHour(*hour); err != nil {
+			return err
+		}
+	}
+	in, runHour, err := readMixScheduleWindow(*schedulePath, *start, *duration, *hour, hourGiven, 0)
+	if err != nil {
+		return err
+	}
+	doc, _, err := readMixFile(*mixPath)
+	if err != nil {
+		return err
+	}
+	if err := in.checkDay(doc); err != nil {
+		return err
+	}
+	if h, _ := parseMixHour(runHour); h >= 0 {
+		if err := in.checkHour(runHour, h); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(w, "-schedule %s: hour %s, a window of %s from source minute %d, inside the mix's day; -mix-hour %s\n",
+		in.name, in.doc.Hour.Format(time.RFC3339), *duration, *start, runHour)
+	return err
 }
 
 func (s *mixSetup) mixRatePlan(base float64, start, winStart time.Time) []rateSegment {
