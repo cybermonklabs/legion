@@ -227,7 +227,7 @@ jobs:
         # recordings.ts), and the comparison step below refuses the committed directory.
         run: |
           # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:0d4cd9f3c0e3330b2be1493e61c7bab57369520c1db4a6e7c164fbad52f270e6
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone

@@ -1738,7 +1738,7 @@ services_up() {
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:0d4cd9f3c0e3330b2be1493e61c7bab57369520c1db4a6e7c164fbad52f270e6 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"

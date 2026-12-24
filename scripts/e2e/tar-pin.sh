@@ -12,7 +12,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:97cc88c95c16a8dfc736436eb5429186bf14ef355c7059bdd3fe6a4a4493269e
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 

@@ -119,8 +119,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-9521c4ab
-    digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+    tag: pgvector-textsearch-0d4cd9f3
+    digest: sha256:0d4cd9f3c0e3330b2be1493e61c7bab57369520c1db4a6e7c164fbad52f270e6
 
   # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
   # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
@@ -350,18 +350,18 @@ images:
   # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-048540b6
-    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+    tag: browser-3310b3bd
+    digest: sha256:3310b3bdaf7a4bd69f21a455b399dd4571912c9194ab26469dcb15b4b72b0031
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.
   # Nothing copies it. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c
   # in it, as the tar stage does.
   - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build-50cf277a
-    digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+    tag: tar-build-97cc88c9
+    digest: sha256:97cc88c95c16a8dfc736436eb5429186bf14ef355c7059bdd3fe6a4a4493269e
 
   # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
   - built: .github/runner-image/runner.Dockerfile
-    tag: runner-ebb7d26f
-    digest: sha256:ebb7d26f403cdba022146dd2e24711cc5d0996518be80a261299a3b99b230d98
+    tag: runner-2a0bf7bb
+    digest: sha256:2a0bf7bb1c223ebca9438f00b83bc084b79a8b02e981fe41295dc450db935e52

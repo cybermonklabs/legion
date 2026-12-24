@@ -28,7 +28,7 @@ import (
 // declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:0d4cd9f3c0e3330b2be1493e61c7bab57369520c1db4a6e7c164fbad52f270e6"
 
 const imageEnv = "LEGION_TEST_PG_IMAGE"
 

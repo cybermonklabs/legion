@@ -50,7 +50,7 @@ spec:
               resources: {requests: {storage: 40Gi}}
       containers:
       - name: build
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:3310b3bdaf7a4bd69f21a455b399dd4571912c9194ab26469dcb15b4b72b0031
         env:
         - {name: COMMIT, value: '@COMMIT@'}
         - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}

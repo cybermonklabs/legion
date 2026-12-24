@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:3310b3bdaf7a4bd69f21a455b399dd4571912c9194ab26469dcb15b4b72b0031
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: 56
     strategy:
@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:3310b3bdaf7a4bd69f21a455b399dd4571912c9194ab26469dcb15b4b72b0031
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: 22
     strategy:
@@ -159,7 +159,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:3310b3bdaf7a4bd69f21a455b399dd4571912c9194ab26469dcb15b4b72b0031
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
     steps:
@@ -391,7 +391,7 @@ jobs:
       - name: Pull the pinned Playwright copy
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:0d4cd9f3c0e3330b2be1493e61c7bab57369520c1db4a6e7c164fbad52f270e6
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - name: Browser-test dispatch dashboard against its baselines
