@@ -15,6 +15,9 @@ walk api.notifyFollowers	caller api.server.judgeShared	1
 walk api.notifyWatchers	api.watchRefusal 403 PROJECT_SCOPE	1
 walk api.notifyWatchers	caller api.server.handleShared	1
 walk api.notifyWatchers	caller api.server.judgeShared	1
+walk api.valuedWatchersLabel	api.labelWatchers 403 PROJECT_SCOPE	1
+walk api.valuedWatchersLabel	caller api.server.handleShared	1
+walk api.valuedWatchersLabel	caller api.server.judgeShared	1
 walk api.watchNotice.notify	api.leakedWatchRefusal 403 PROJECT_SCOPE	1
 walk api.watchNotice.notify	caller api.server.handleNotice	1
 walk api.watchNotice.notify	caller api.server.judgeNotice	1

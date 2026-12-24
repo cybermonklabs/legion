@@ -51,10 +51,12 @@ const (
 	// DropBlank is a result bound to _.
 	DropBlank
 	// DropLogged is an error bound to a local whose every other use is the test err != nil of the
-	// if statement after it, and, in its block, an argument of a log call or of a call whose one
-	// result, a log/slog Value or Attr, is itself an argument of a log call; the block returns
-	// nothing, or ends in a return of the zero value of each result, none of which can hold an
-	// error.
+	// if statement after it, and, in its block, an argument of a log call, or of a helper of
+	// loggedErrorValues (docs.LoggedError) that is itself an argument of a log call and renders
+	// the error for that line alone. The block returns nothing, or ends in a return of the zero
+	// value of each result, none of which can hold an error: such an answer carries nothing of
+	// the error, and is the same for every error, so the write and the judge that share the
+	// function answer alike.
 	DropLogged
 )
 

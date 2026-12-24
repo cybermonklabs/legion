@@ -43,8 +43,8 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
 	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
-	"api.Deps.BeforeDeliveryCommit":          "4cc24e15670dcc54",
-	"api.DepsInput.ResultsGitHubTokenSource": "1f8395f2695befd3",
+	"api.Deps.BeforeDeliveryCommit":          "a658deea79e15478",
+	"api.DepsInput.ResultsGitHubTokenSource": "e6f586ae1de6550f",
 	"ciphertoken.Options.Address":            "4e3f4c835c789660",
 	"identity.CookieIdentity.RecordRequest":  "f5b62e0c3c1065f2",
 	"outbox.Deps.Listen":                     "7bbe302eda422f29",

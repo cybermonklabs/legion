@@ -9,6 +9,7 @@ _HEAVY = [
 go_library(
     name = "capabilitycensus",
     srcs = [
+        "admission.go",
         "atcalls.go",
         "built.go",
         "capabilitycensus.go",

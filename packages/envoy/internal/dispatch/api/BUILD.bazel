@@ -296,6 +296,17 @@ go_test(
         "capability_matrix_messages_test.go",
         "capability_matrix_records_test.go",
         "capability_matrix_uploads_test.go",
+        "artifacts.go",
+        "capability_judge.go",
+        "capability_judges_asks.go",
+        "capability_judges_comments.go",
+        "capability_judges_documents.go",
+        "capability_judges_issues.go",
+        "capability_judges_messages.go",
+        "capability_judges_records.go",
+        "capability_judges_uploads.go",
+        "decode_v2.go",
+        "rule_call.go",
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep

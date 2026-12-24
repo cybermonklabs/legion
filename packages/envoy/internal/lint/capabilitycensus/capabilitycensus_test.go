@@ -521,8 +521,8 @@ func TestAnAdmissionEntryFaultsOnChangedCodeNoFunctionOrAnUnpinnedGate(t *testin
 	want := append(slices.Clone(inertReports),
 		reported(controllerFile, 11, checkStop, "api.server.gateControllerRule", "routeLayers' walk enters it, and it calls the installer "+
 			"api.server.withControllerAdmission, whose install Census.Admission holds to the routes that name a controller rule, and the entry pins no code of it"),
-		reported(controllerFile, 20, checkStop, "api.admitsController", "the entry of Census.Admission pins its code as 0123456789abcdef, and that code "+
-			"now hashes to "+inertAdmission["api.admitsController"]),
+		reported(controllerFile, 20, checkStop, "api.admitsController", "the entry of Census.Admission pins the code of api.admitsController as "+
+			"0123456789abcdef, and that code now hashes to "+inertAdmission["api.admitsController"]),
 		reported("internal/dispatch/api/census.go", 4, checkStop, "api.server.gateGone", "Census.Admission pins its code, and the program holds no such function"))
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree), want...)
