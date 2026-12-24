@@ -327,9 +327,18 @@ func holdCutScenario(t *testing.T, crossing bool, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
+		var shared *store.Store
+		if crossing && every == 2 {
+			shared = storetest.Open(t)
+			counts := cutScenarioCounts().scaled(0.15)
+			counts.projects = cutReadsCounts.projects
+			buildCutReadsCorpus(t, shared, counts, cutReadsCorpusOptions{ties: true, compact: true})
+			written := fillCutScenario(t, shared, crossing)
+			cutReadsChangeEvery(t, shared, every, written.crossingMessage)
+		}
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, rawByProject)
+				holdCutCase(t, crossing, c, rawByProject, shared)
 			})
 		}
 	})
@@ -342,8 +351,11 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int, shared *store.Store) {
+	database := shared
+	if database == nil {
+		database = storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	}
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -399,10 +411,31 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
-	cutReadsCaseChanges(t, database, c)
+	if shared != nil {
+		if c.few {
+			cutReadsFewItems(t, database, true)
+		}
+	} else {
+		cutReadsCaseChanges(t, database, c)
+	}
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		if shared != nil {
+			message := arms["message"]
+			_, run, crossed := cutWalkCrossing(message.main, message.limit)
+			owner := refs.ItemMessage.WindowOwnerKey(written.crossingMessage)
+			if !crossed || run.owners[owner] != message.limit {
+				t.Errorf("%s: main's message arm does not keep %d windows of %s in a run crossing the cap", label, message.limit, owner)
+			}
+			if !slices.ContainsFunc(pages, func(page cutRoutedPage) bool {
+				return slices.ContainsFunc(page.head.Results, func(hit displaymodel.SearchResult) bool {
+					return hit.Kind == "message" && hit.ID == written.crossingMessage
+				})
+			}) {
+				t.Errorf("%s: the routed search did not return crossing message %s", label, written.crossingMessage)
+			}
+		}
 		switch {
 		case controls && crossing:
 			message := arms["message"]
@@ -458,35 +491,45 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 }
 
-func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
+func cutScenarioCounts() asOfSyntheticCounts {
 	counts := cutReadsCounts
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
+	return counts
+}
+
+func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
+	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
-			project := readCutReadsCorpus(t, database).project
-			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
-			defer stop()
-			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
-			if crossing {
-				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
-			} else {
-				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-				written.cut = cutReadsCutNow(t, database)
-			}
-			stop()
-			recordCutScenario(t, database, written)
+			fillCutScenario(t, database, crossing)
 			return nil
 		}}
 }
 
+func fillCutScenario(t *testing.T, database *store.Store, crossing bool) cutScenarioWrites {
+	t.Helper()
+	project := readCutReadsCorpus(t, database).project
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
+	if crossing {
+		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project)
+	} else {
+		written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
+		written.cut = cutReadsCutNow(t, database)
+	}
+	stop()
+	recordCutScenario(t, database, written)
+	return written
+}
+
 type cutScenarioWrites struct {
-	cut         asof.Cut
-	documentAsk string
-	eventless   cutEventlessIssue
+	cut                          asof.Cut
+	documentAsk, crossingMessage string
+	eventless                    cutEventlessIssue
 }
 
 const cutScenarioTable = "corpus.cut_scenario"
@@ -504,7 +547,7 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 
 func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
-	named := map[string]string{cutScenarioCut: written.cut.String()}
+	named := map[string]string{cutScenarioCut: written.cut.String(), "crossing_message": written.crossingMessage}
 	for name, text := range cutScenarioTexts(&written) {
 		named[name] = *text
 	}
@@ -544,7 +587,10 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	if err != nil {
 		t.Fatalf("%s holds no cut of the scenario (%q): %v", cutScenarioTable, named[cutScenarioCut], err)
 	}
-	written := cutScenarioWrites{cut: cut}
+	written := cutScenarioWrites{cut: cut, crossingMessage: named["crossing_message"]}
+	if crossing && written.crossingMessage == "" {
+		t.Fatalf("%s holds no crossing message", cutScenarioTable)
+	}
 	for name, text := range cutScenarioTexts(&written) {
 		if named[name] == "" && (!crossing || name == "document_ask") {
 			t.Fatalf("%s holds no %s: %v", cutScenarioTable, name, named)
@@ -795,7 +841,7 @@ func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReads
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
-			cutReadsChangeEvery(t, database, every)
+			cutReadsChangeEvery(t, database, every, "")
 		}
 		for _, c := range cutReadsCasesOf(every) {
 			if c.few {
@@ -823,11 +869,12 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 	}
 }
 
-func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
+func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMessage string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
 		update public.search_text_versions set body = body || ' (then)'
-		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
+		where hashtext(id) % $1 = 0 and body not like '% (then)'
+		  and not (kind = 'message' and id = $2)`, every, keepMessage); err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
@@ -1401,7 +1448,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) (asof.Cut, string) {
 	t.Helper()
 	ctx := t.Context()
 	var issue string
@@ -1430,7 +1477,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	cut := cutReadsCutNow(t, database)
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
-	return cut
+	return cut, message.ID
 }
 
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
