@@ -207,10 +207,6 @@ def images_targets():
         tools = _PYYAML + ["tar"],
     )
 
-    # Job test-arm64: the targets job's step that verifies the attestation of a changed jj pin's
-    # archives (a fixture origin cloned with its history and no blobs, and a stand-in gh that
-    # answers with gh's captured answers under testdata/jj-pin-attestation). The script reads the
-    # manifest with ci-tools.sh, which reads YAML with PyYAML.
     tool_harness_test(
         name = "jj_pin_attestation_test",
         src = "jj-pin-attestation.test.sh",

@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# The provenance of a changed jj pin. .github/actions/install-jj fetches the jj the `jj` and
-# `jj-aarch64` rows of .github/ci-tools.yaml pin by its release download address and holds it to
-# the rows' digests, with no GitHub API read; this proves once, when a pin moves, that the new
-# archive is one that the workflow publishing its repository's releases attested, in a run on the
-# ref it publishes from (dispatch://INFRA-8091, R4).
-#
-# It verifies offline. The targets job holds no token (#10104's ci-route test refuses GH_TOKEN in
-# any step of it), and an anonymous API read from CI is held to 60 requests an hour per address,
-# which shared runners exhaust; so the attestation bundles of each pinned archive are committed
-# beside the pin, and gh holds them to the trusted root committed beside them, reading neither the
-# API nor a TUF repository, so a Sigstore outage cannot fail a valid pin change. The root is read
-# from the base commit, not the change: a change that committed its own root, with bundles signed
-# under it, would otherwise verify with no field a reviewer checks changed. So a root lands in a
-# change of its own, whose reviewer compares it with what `gh attestation trusted-root` writes. It
-# holds the keys Sigstore and GitHub published on the day it was written, and changes only when it
-# is written again.
-# --cert-identity holds the certificate's whole SubjectAlternativeName, the workflow and its ref,
-# where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with the one named
-# (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb).
-# .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
-# the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
-#
-# Usage: .github/scripts/jj-pin-attestation.sh <base commit>, the commit the run is measured
-# against (the targets job's base.txt, .github/ci-notes/ci-job-targets.md#the-comparison-base).
-# CI runs it in ci.yaml's targets job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -38,20 +13,15 @@ bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
 
-# guarded <command…>: the command, with what it writes to standard error inside a stop-commands
-# block whose token is new to this call, so the runner reads none of it as a workflow command.
 guarded() {
   local token status=0
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   echo "::stop-commands::$token" >&2
   "$@" || status=$?
-  # A line break first, so text the command left without one ends before the marker.
   printf '\n::%s::\n' "$token" >&2
   return "$status"
 }
 
-# first_line: the first line of standard input, each carriage return in it written as a space, so
-# a line quoted into an ::error:: line cannot end it and start another the runner would read.
 first_line() {
   local line=''
   IFS= read -r line || true
@@ -60,13 +30,8 @@ first_line() {
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-# The checkout holds HEAD's files and no file of an older commit, so where the base's manifest
-# differs from HEAD's, git show fetches it from origin.
 guarded git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
 
-# github_repo <row>: the <owner>/<repo> of that row's release, from the first of the row's `primary`
-# and `mirror_from` that is a GitHub release-asset address, whose tag must be `v` and the row's
-# version; the worker image's JJ_TOOL names jj by the same repository and version.
 github_repo() {
   local row=$1 version field address
   version=$(ci_tools_field "$row" version) || return 1
@@ -84,15 +49,10 @@ github_repo() {
   return 1
 }
 
-# field_of <row> <field>: that field of the row, or nothing where the row names none.
 field_of() {
   ci_tools_field "$1" "$2" 2>/dev/null || true
 }
 
-# pin_of <manifest> <row>: that row's pin in that manifest - `github:<owner>/<repo>@<version>`, the
-# binary's sha256, and the archive the row reads it from with that archive's sha256 - or nothing
-# where the manifest holds no row of that name. An archive replaced under the same release, the
-# same binary in it, is a pin that moved.
 pin_of() {
   local file=$1 row=$2 listed repo version digest primary archive
   listed=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
@@ -124,8 +84,6 @@ if [ "${#changed[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# The guard, before any read: each changed row names the workflow and the ref its attestation is
-# held to, each in the one shape gh is handed.
 missing=0
 for row in "${changed[@]}"; do
   signer=$(field_of "$row" signer_workflow)
@@ -140,7 +98,6 @@ for row in "${changed[@]}"; do
   fi
 done
 [ "$missing" -eq 0 ] || exit 1
-# The trusted root is the base's, read as the base's manifest is (the header says why).
 root=$scratch/trusted-root.jsonl
 if ! git rev-parse --verify --quiet "$base:$trusted_root" > /dev/null; then
   echo "::error::jj-pin-attestation: the base commit $base holds no trusted root at $trusted_root, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > $trusted_root" >&2
@@ -180,9 +137,6 @@ for row in "${changed[@]}"; do
     continue
   fi
   failed=1
-  # gh answers an attestation another workflow made in the words it answers one that does not
-  # verify, so a second read of the same bundle, held to the repository and the ref alone, tells
-  # them apart.
   second_status=0
   found=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$root" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
   second=$(cat "$scratch/second.err")
@@ -190,13 +144,9 @@ for row in "${changed[@]}"; do
   if [ "$second_status" -eq 0 ]; then
     made_by=$(jq -r '[.[].verificationResult.signature.certificate.subjectAlternativeName] | unique | join(", ")' <<<"$found" | first_line || true)
   fi
-  # An attestation of the identity the row holds it to that the second read finds is one the first
-  # read failed for another reason: gh's first answer says which.
   if [ "$second_status" -eq 0 ] && [[ $made_by != *"$identity"* ]]; then
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo on $ref, but another workflow made it: its identity is ${made_by:-one gh does not name}, and this row holds it to $identity" >&2
   elif grep -q 'expected SourceRepositoryRef' <<<"$second"; then
-    # gh's lines can carry the bundle's text, and a carriage return in one quoted below would end
-    # the ::error:: line and start another the runner reads as a command, so none is kept.
     mismatch=$(grep -m 1 'expected SourceRepositoryRef' <<<"$second" | first_line)
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: $mismatch" >&2
   else
