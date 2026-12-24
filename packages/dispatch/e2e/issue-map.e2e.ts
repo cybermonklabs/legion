@@ -1,5 +1,5 @@
 /** @stack real the server sends live updates after tree writes. */
-import { createIssue, patchIssue } from "./api";
+import { createIssue, createProject, patchIssue } from "./api";
 import { seedMap } from "./issue-map-seed";
 import { expect, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
@@ -20,6 +20,116 @@ function watchMap(page: Page): string[] {
   });
   return requests;
 }
+
+test("Children maps 30 issues and nine dependencies at readable size @phone", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "MAP", name: "Map" });
+  const root = await createIssue({ project: "MAP", title: "Move the workspace" });
+  const children: string[] = [];
+  for (let index = 0; index < 30; index++) {
+    const child = await createIssue({
+      force: true,
+      parent: root.key,
+      project: "MAP",
+      title: `Workspace task ${index + 1}`,
+    });
+    children.push(child.key);
+  }
+  const issueAt = (index: number) => {
+    const key = children[index];
+    if (key === undefined) throw new Error(`Missing seeded child ${index}`);
+    return key;
+  };
+  const dependencies = [
+    [0, 2],
+    [1, 2],
+    [2, 3],
+    [4, 1],
+    [5, 3],
+    [5, 6],
+    [7, 3],
+    [7, 8],
+    [8, 3],
+  ] as const;
+  const ends = new Set(dependencies.map(([, to]) => to));
+  for (const to of ends) {
+    await patchIssue(issueAt(to), {
+      blocked_by: dependencies.filter(([, end]) => end === to).map(([from]) => issueAt(from)),
+    });
+  }
+  await page.goto(`/issues/${root.key}/children`);
+  const map = childrenPanel(page).getByTestId("issue-map");
+  const viewport = map.getByRole("region", { name: "Pan issue map" });
+  await expect(viewport).toBeVisible();
+  const labels = map.locator("[data-map-label]");
+  await expect(map.locator("[data-map-child]")).toHaveCount(children.length);
+  await expect(map.locator("[data-map-dependency]")).toHaveCount(dependencies.length);
+  expect(
+    await map.locator("polyline[data-map-dependency]").evaluateAll((lines) =>
+      lines
+        .filter(
+          (line) =>
+            line instanceof SVGPolylineElement &&
+            line.getTotalLength() > 0 &&
+            getComputedStyle(line).stroke !== "none" &&
+            getComputedStyle(line).visibility === "visible"
+        )
+        .map((line) => line.getAttribute("data-map-dependency"))
+        .sort()
+    )
+  ).toEqual(dependencies.map(([from, to]) => `${issueAt(from)}:${issueAt(to)}`).sort());
+
+  const minimumLabel = () =>
+    labels.evaluateAll((elements) =>
+      Math.min(
+        ...elements.map((element) =>
+          element instanceof HTMLElement && element.offsetHeight > 0
+            ? (Number.parseFloat(getComputedStyle(element).fontSize) *
+                element.getBoundingClientRect().height) /
+              element.offsetHeight
+            : 0
+        )
+      )
+    );
+  expect(await labels.count()).toBeGreaterThanOrEqual(children.length);
+  expect(await minimumLabel()).toBeGreaterThanOrEqual(12);
+  await map.getByRole("button", { name: "Zoom in" }).click();
+  expect(await minimumLabel()).toBeGreaterThan(12);
+  const zoomOut = map.getByRole("button", { name: "Zoom out" });
+  await zoomOut.click();
+  await expect(zoomOut).toHaveAttribute("aria-disabled", "true");
+  expect(await minimumLabel()).toBeGreaterThanOrEqual(12);
+  await map.getByRole("button", { name: "Reset map view" }).click();
+
+  const phone = testInfo.project.name === "iphone";
+  const reached = await viewport.evaluate((box, pan) => {
+    const keys = new Set<string>();
+    const view = box.getBoundingClientRect();
+    const cards = box.querySelectorAll("[data-map-child]");
+    const stepX = pan ? Math.floor(box.clientWidth / 2) : box.scrollWidth;
+    const stepY = pan ? Math.floor(box.clientHeight / 2) : box.scrollHeight;
+    for (let y = 0; y < box.scrollHeight; y += stepY) {
+      for (let x = 0; x < box.scrollWidth; x += stepX) {
+        box.scrollTo(x, y);
+        for (const card of cards) {
+          const rect = card.getBoundingClientRect();
+          if (
+            rect.left >= view.left &&
+            rect.right <= view.left + box.clientWidth &&
+            rect.top >= view.top &&
+            rect.bottom <= view.top + box.clientHeight
+          ) {
+            keys.add(card.getAttribute("data-map-child") ?? "");
+          }
+        }
+      }
+    }
+    return { keys: [...keys].sort(), panned: box.scrollLeft > 0 && box.scrollTop > 0 };
+  }, phone);
+  expect(reached.keys).toEqual([...children].sort());
+  if (phone) expect(reached.panned).toBe(true);
+});
 
 // SLOW(>=2s): nine issues written through the API and read back, and two pages drawn.
 test("Children lists the same direct children without loading a map @phone", async ({ page }) => {
