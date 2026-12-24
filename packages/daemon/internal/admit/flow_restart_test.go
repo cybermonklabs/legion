@@ -14,7 +14,7 @@ func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 	for _, mode := range []string{"at the limit", "tick with room"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+			db, a, _, continued := flowReadmittedTree(t, rmMerging, true)
 			if _, err := db.Exec(t.Context(), `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
 				t.Fatal(err)
 			}
@@ -32,6 +32,10 @@ func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 			}
 			if got := openMemberFlowRun(t, db, rmRoot); got != 0 {
 				t.Fatalf("gate-first root %s: got run %d, want no run", mode, got)
+			}
+			if got := openMemberFlowRun(t, db, rmAccepting); got != continued || len(memberStarts(t, db, rmAccepting)) == 0 {
+				t.Fatalf("member with an open run while its root waits %s: got run %d and starts %v, want run %d and a worker start",
+					mode, got, memberStarts(t, db, rmAccepting), continued)
 			}
 			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(96, 1)}, nil)
 			applyFact(t, db, a, "room-on-an-event", intake.ProjectResumed{})
