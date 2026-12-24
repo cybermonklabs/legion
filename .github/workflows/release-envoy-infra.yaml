@@ -632,3 +632,123 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ env.DIGEST }}
+
+  postgres_fixture_build:
+    needs: ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          settings=$(bash bazel/tools/test-docker.sh start)
+          test -n "$settings"
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+      - name: Test PostgreSQL bootstrap and both extensions
+        run: |
+          bazel test --config=ci \
+            //bazel/images/postgres:postgres_image_test \
+            //bazel/images/postgres:postgres_image_arbitrary_user_test
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+      - name: Archive the image index
+        id: archive
+        run: |
+          target=//bazel/images/postgres:index
+          bazel test --config=ci //bazel/images/postgres:postgres_index_test
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files "$target")"
+          digest=$(jq -er '.manifests[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
+          tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/postgres-fixture.oci.tar
+          if-no-files-found: error
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
+  postgres_fixture_publish:
+    needs: [ref, postgres_fixture_build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    cache-mode: none
+    env:
+      IMAGE: ghcr.io/cybermonklabs/legion/ci
+      TAG: postgres-fixture-sha-${{ github.sha }}
+      DIGEST: ${{ needs.postgres_fixture_build.outputs.digest }}
+    outputs:
+      image: ${{ steps.published.outputs.image }}
+    steps:
+      - name: Check for the published and attested digest
+        id: attested
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          attested=false
+          if gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners; then
+            if skopeo inspect --raw "docker://$IMAGE@$DIGEST" > "$RUNNER_TEMP/existing-manifest.json"; then
+              existing=$(sha256sum < "$RUNNER_TEMP/existing-manifest.json")
+              if [ "sha256:${existing%% *}" = "$DIGEST" ]; then
+                attested=true
+              fi
+            fi
+          fi
+          printf 'attested=%s\n' "$attested" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image index
+        if: steps.attested.outputs.attested != 'true'
+        run: |
+          archive="oci-archive:$RUNNER_TEMP/oci/postgres-fixture.oci.tar"
+          skopeo inspect --raw "$archive" > "$RUNNER_TEMP/archive-manifest.json"
+          archived=$(sha256sum < "$RUNNER_TEMP/archive-manifest.json")
+          if [ "sha256:${archived%% *}" != "$DIGEST" ]; then
+            echo "::error::Archive holds sha256:${archived%% *}, expected $DIGEST"
+            exit 1
+          fi
+          skopeo copy --all --preserve-digests "$archive" "docker://$IMAGE:$TAG"
+          for ref in "$IMAGE:$TAG" "$IMAGE@$DIGEST"; do
+            skopeo inspect --raw "docker://$ref" > "$RUNNER_TEMP/pushed-manifest.json"
+            pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+            if [ "sha256:${pushed%% *}" != "$DIGEST" ]; then
+              echo "::error::$ref returned sha256:${pushed%% *}, expected $DIGEST"
+              exit 1
+            fi
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+      - name: Report the published PostgreSQL fixture
+        id: published
+        run: |
+          printf 'image=%s@%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_OUTPUT"
+          printf 'PostgreSQL fixture: `%s@%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
