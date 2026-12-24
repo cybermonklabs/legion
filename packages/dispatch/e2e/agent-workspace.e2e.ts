@@ -42,9 +42,9 @@ import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openRow as openThreadRow, recordEntry } from "./issue-page-threads";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
-import { expandedComment } from "./reference-surfaces";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -478,8 +478,9 @@ test("document and issue row agent links replace the last focused pane", async (
   const issueLink = navigation(page).getByRole("link", { name: issue.key });
   await issueLink.click();
   const tabs = page.getByRole("tablist", { name: "Issue detail" });
-  await tabs.getByRole("tab", { exact: true, name: "Conversation" }).click();
-  const nativeLink = (await expandedComment(page, comment.id)).getByRole("link", {
+  await tabs.getByRole("tab", { name: /^Threads(?: |$)/ }).click();
+  await openThreadRow(page, issue.key, comment.id);
+  const nativeLink = recordEntry(page, comment.id).getByRole("link", {
     exact: true,
     name: "Open from the comment",
   });

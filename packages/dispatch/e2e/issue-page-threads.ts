@@ -295,6 +295,7 @@ export interface ThreadsSeed {
     readonly agents: string;
     readonly agentsReply: string;
     readonly daemon: string;
+    readonly daemonReply: string;
     readonly quoting: string;
     readonly quotingReply: string;
   };
@@ -590,7 +591,7 @@ export async function seedThreads(
   ] as const;
 
   const daemonRoot = await createMessage(key, { body: "Planning started." }, as(daemon));
-  await createMessage(key, { body: "Thank you.", in_reply_to: daemonRoot.id });
+  const daemonReply = await createMessage(key, { body: "Thank you.", in_reply_to: daemonRoot.id });
   await createMessage(
     key,
     { body: "The plan is on its way.", in_reply_to: daemonRoot.id },
@@ -664,6 +665,7 @@ export async function seedThreads(
       agents: agents.id,
       agentsReply: agentsReply.id,
       daemon: daemonRoot.id,
+      daemonReply: daemonReply.id,
       first: first.id,
       firstAgentReply: firstAgentReply.id,
       firstLate,

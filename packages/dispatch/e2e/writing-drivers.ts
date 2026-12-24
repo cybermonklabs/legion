@@ -29,7 +29,6 @@ import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
-  commentField,
   expectPickerArrowWalk,
   highlightedRow,
   pickerRows,
@@ -325,23 +324,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
     extraSessions: [BROADCAST_RECIPIENT],
   },
-  "conversation-composer": {
-    drive: async (page, world) => {
-      await page.goto(`/issues/${world.host}/conversation`);
-      const field = commentField(page);
-      await walkBox(field, world);
-      await expectRow(field, "conversation-composer", "comment", () =>
-        composerSend(page, "Comment").click()
-      );
-      await expect(field).toHaveValue("");
-      await page
-        .locator(`[data-turn="message:${world.message}"]`)
-        .getByRole("button", { name: "Reply" })
-        .first()
-        .click();
-      await expectRow(field, "conversation-composer", "message-reply");
-    },
-  },
   "create-issue-spec": {
     drive: async (page, world) => {
       await page.goto("/projects/CORE");
@@ -550,23 +532,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await walkBox(field, world);
       await expectRow(field, "margin-thread-reply", "comment", () =>
         composerSend(page, "Reply", card).click()
-      );
-    },
-  },
-  "phone-thread-composer": {
-    drive: async (page, world) => {
-      await page.setViewportSize({ height: 844, width: 390 });
-      await page.goto(`/issues/${world.host}/conversation`);
-      const card = page.locator(`[data-turn="comment:${world.comment}"]`);
-      await card.getByRole("button", { name: "Expand thread" }).click();
-      const thread = page.getByRole("dialog", { name: "Thread" });
-      await expect(thread).toBeVisible();
-      await thread.getByRole("button", { exact: true, name: "Reply" }).click();
-      const field = thread.getByRole("textbox", { exact: true, name: "Comment" });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "phone-thread-composer", "comment", () =>
-        composerSend(page, "Comment", thread).click()
       );
     },
   },

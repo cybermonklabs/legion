@@ -1001,8 +1001,8 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
     await expectClosedOn("Saved by Enter");
     await page.keyboard.press("t");
     await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
-    await page.keyboard.press("c");
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+    await page.keyboard.press("t");
+    await expect(page.getByRole("tab", { name: /^Threads(?: |$)/ })).toHaveAttribute(
       "aria-selected",
       "true"
     );

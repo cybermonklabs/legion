@@ -235,7 +235,7 @@ export function OpenedRecord({
               target={messageTarget?.target ?? null}
             />
           ) : (
-            <CommentRecordDelivery issueKey={issue.key} post={post} />
+            <CommentRecordDelivery issueKey={issue.key} post={post} threadId={record.thread} />
           )
         }
         depth={depth}

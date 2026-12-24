@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import type { CommentWithTrees } from "../../../api/types";
 import { heldPress } from "../../../components/held-press";
+import { SuggestionDiff } from "../../margin/ThreadCard";
 import { type CommentAction, useCommentActionQueue } from "../../margin/useCommentActionQueue";
 import { postDeletion } from "../../refs/post-marks";
 import { pageChrome } from "../page-structure";
@@ -28,11 +29,11 @@ export function RecordCommentActions({
       ]);
     },
   });
-  if (closed || postDeletion(root) !== null) return null;
+  if (postDeletion(root) !== null) return null;
   const suggestion = root.suggestion;
   const pending = pendingActionIds.has(root.id);
   const controls: [CommentAction, string][] = [];
-  if (suggestion === null || suggestion.accepted === null) {
+  if (!closed && (suggestion === null || suggestion.accepted === null)) {
     if (suggestion !== null && !root.resolved && root.anchor?.orphaned !== true) {
       if (root.anchor !== null) controls.push(["accept", THREADS_WORDS.accept_suggestion]);
       controls.push(["reject", THREADS_WORDS.reject_suggestion]);
@@ -44,6 +45,11 @@ export function RecordCommentActions({
   }
   return (
     <div className="flex flex-wrap gap-2">
+      {suggestion === null ? null : (
+        <div className="basis-full">
+          <SuggestionDiff clamp={false} quote={root.anchor?.quote} suggestion={suggestion} />
+        </div>
+      )}
       {controls.map(([kind, label]) => (
         <button
           className={ENTRY_CONTROL}

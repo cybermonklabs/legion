@@ -195,8 +195,6 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
     expect(unreadIndex).toBeLessThan(secondIndex);
 
     expect(stateWrites).toBe(0);
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    await expect.poll(() => stateWrites, { intervals: [50, 50, 100, 200, 500] }).toBe(1);
   } finally {
     await alice.close();
   }

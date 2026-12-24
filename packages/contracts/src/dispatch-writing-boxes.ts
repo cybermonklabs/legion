@@ -71,26 +71,29 @@ const SETTINGS_REASON =
 export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   {
     box: "conversation-composer",
-    covered: true,
+    covered: false,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page no longer mounts the legacy Conversation composer.",
     write: "comment",
   },
   {
     box: "conversation-composer",
-    covered: true,
+    covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page no longer mounts the legacy Conversation composer.",
     write: "message-reply",
   },
   {
     box: "phone-thread-composer",
-    covered: true,
+    covered: false,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page opens the shared Threads reply box on phones.",
     write: "comment",
   },
   {

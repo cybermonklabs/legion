@@ -18,9 +18,11 @@ import { useKeyedWrite } from "../../writes/useKeyedWrite";
 export function CommentRecordDelivery({
   issueKey,
   post,
+  threadId,
 }: {
   readonly issueKey: string;
   readonly post: CommentWithTrees;
+  readonly threadId: string;
 }): ReactNode {
   const client = useQueryClient();
   const text = useAgentText(post);
@@ -30,7 +32,8 @@ export function CommentRecordDelivery({
     method: "POST",
     onSuccess: async () => {
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["comment", post.id] }),
+        client.invalidateQueries({ queryKey: ["comment", threadId] }),
+        client.invalidateQueries({ queryKey: ["ask", threadId] }),
         client.invalidateQueries({ queryKey: ["comments", issueKey] }),
         client.invalidateQueries({ queryKey: ["asks", issueKey] }),
       ]);
@@ -71,7 +74,12 @@ export function MessageRecordDelivery({
     label: (mode: keyof typeof MODE_LABELS) =>
       `Delivery to ${text.part(recipient)} again, as ${MODE_LABELS[mode]}`,
     method: "POST",
-    onSuccess: () => client.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+        client.invalidateQueries({ queryKey: ["issue-message", issueKey] }),
+      ]);
+    },
     write: (mode, bounds) => api.createMessageDelivery(post.id, mode, bounds),
   });
   const retryRow = answeredBy === undefined && resendable(postDeletion(post));

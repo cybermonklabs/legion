@@ -2195,7 +2195,7 @@ test("the default issue page replaces Conversation with Threads and preserves ex
         ["comment", seed.comments.postReply],
         ["comment", seed.comments.postQuote],
         ["message", seed.messages.firstAgentReply],
-        ["message", seed.messages.daemon],
+        ["message", seed.messages.daemonReply],
       ] as const) {
         await page.goto(buildIssuePath({ id, key: seed.key, kind }));
         await expect(recordEntry(page, id)).toBeFocused();
@@ -2300,6 +2300,17 @@ test("Threads preserves handoff versions, root posts and comment resolution", as
     await expect
       .poll(async () => (await getComment(suggestion.id)).comment.suggestion?.accepted)
       .toBe(false);
+
+    const accepted = await createComment(key, {
+      anchor: { artifact: "spec", quote: "counts what is new" },
+      body: "Explain the unread count.",
+      suggestion: { replace_with: "counts unread replies" },
+    });
+    await page.goto(threadsPath(key, accepted.id));
+    await openedRecord(page).getByRole("button", { name: "Accept suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(accepted.id)).comment.suggestion?.accepted)
+      .toBe(true);
 
     await setSessionSendStatus(PLANNER.id, 404);
     const target = `session:${PLANNER.id}`;
