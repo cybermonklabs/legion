@@ -159,39 +159,39 @@ type testServerOptions struct {
 	app                      *auth.AppConfig
 	githubAPIBase            string
 	resultsGitHubTokenSource githubapp.RepositoryTokenSource
-	githubOAuth *githuboauth.Client
-	settle time.Duration
-	deferBlockIndexBlocks int
-	issueSettleBudget time.Duration
-	shutdownDrainDeadline clock.Deadline
-	documentClock clock.Clock
-	oidc ServiceTokenVerifier
-	admins         []string
-	accessAccounts []ServiceSubject
-	brokerTokens func(*store.Store) *ciphertoken.Verifier
-	agentSecretsURL string
-	identity identity.Identity
-	identityCache *identity.Cache
-	identityCacheOff bool
-	envoyURL string
-	envoyTimeout time.Duration
-	persistence func(*store.Store) docs.VersionedStore
-	documentSocket bool
-	documentLogger *slog.Logger
-	logger *slog.Logger
-	agentStream agentstream.Source
-	agentPublisher   AgentPublisher
-	noAgentPublisher bool
-	embedder embed.Embedder
-	answerer Answerer
-	answerModel string
-	goingFrozenSearch *GoingFrozenSearch
-	files files.Store
-	largeFileStorage string
-	lifetime context.Context
-	clock clock.Clock
-	credentialCheck time.Duration
-	pageWaits interface {
+	githubOAuth              *githuboauth.Client
+	settle                   time.Duration
+	deferBlockIndexBlocks    int
+	issueSettleBudget        time.Duration
+	shutdownDrainDeadline    clock.Deadline
+	documentClock            clock.Clock
+	oidc                     ServiceTokenVerifier
+	admins                   []string
+	accessAccounts           []ServiceSubject
+	brokerTokens             func(*store.Store) *ciphertoken.Verifier
+	agentSecretsURL          string
+	identity                 identity.Identity
+	identityCache            *identity.Cache
+	identityCacheOff         bool
+	envoyURL                 string
+	envoyTimeout             time.Duration
+	persistence              func(*store.Store) docs.VersionedStore
+	documentSocket           bool
+	documentLogger           *slog.Logger
+	logger                   *slog.Logger
+	agentStream              agentstream.Source
+	agentPublisher           AgentPublisher
+	noAgentPublisher         bool
+	embedder                 embed.Embedder
+	answerer                 Answerer
+	answerModel              string
+	goingFrozenSearch        *GoingFrozenSearch
+	files                    files.Store
+	largeFileStorage         string
+	lifetime                 context.Context
+	clock                    clock.Clock
+	credentialCheck          time.Duration
+	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
 	takeoverWindow               time.Duration

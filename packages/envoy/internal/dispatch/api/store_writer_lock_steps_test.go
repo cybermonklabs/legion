@@ -188,7 +188,7 @@ type storeWriter struct {
 }
 
 type storeWriterRun struct {
-	made graphstore.Node
+	made     graphstore.Node
 	answered string
 	write    func() error
 }
