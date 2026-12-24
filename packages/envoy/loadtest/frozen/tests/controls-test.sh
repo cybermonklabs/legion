@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests/controls-test.sh [tools dir]: analyze/controls.sh's tests over run directories built from kept
-# logs, against <tools dir>/analyze/controls.sh (default: this script's parent):
+# logs (under $CONTROLS_LOGS, default /legion/scratch/tmp/i7290), against <tools dir>/analyze/controls.sh
+# (default: this script's parent):
 #   originals   each control's own last kept failing output (the logs its EXPECT line cites), as the
 #               Job of each of its parts: every control MATCH, exit 0;
 #   assertion   step 1's ckept-2 failing at another assertion of its test, and c-lag's notice-off at
@@ -19,7 +20,7 @@ tools=$(cd "${1:-$(dirname "$here")}" && pwd)
 T=$(mktemp -d)
 fails=()
 f() { fails+=("$*"); }
-I=/legion/scratch/tmp/i7290
+I=${CONTROLS_LOGS:-/legion/scratch/tmp/i7290}
 S1=$I/step1-m9/ctl
 P9=$I/step2-m9/page/out
 PH=$I/step2-h9/page/out
