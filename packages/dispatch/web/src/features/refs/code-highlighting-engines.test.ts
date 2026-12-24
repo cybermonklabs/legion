@@ -3,6 +3,7 @@ import { bundledLanguages } from "shiki";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { createOnigurumaEngine } from "shiki/engine/oniguruma";
+import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
 import type { CodeLanguage } from "./code-languages";
 
@@ -82,3 +83,60 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
     }
   });
 }
+
+test("the worker preserves previously loaded grammars in highlighted Markdown fences", async () => {
+  const worker = new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  const reference = await createHighlighterCore({
+    engine: createOnigurumaEngine(import("shiki/wasm")),
+    langs: [],
+    themes: themeInputs,
+  });
+  let id = 0;
+  const highlight = (language: CodeLanguage, text: string) =>
+    new Promise<Exclude<HighlightReply, { ready: true }>>((resolve) => {
+      const request: HighlightRequest = { id: ++id, language, text };
+      const answer = ({ data }: MessageEvent<HighlightReply>) => {
+        if ("ready" in data || data.id !== request.id) return;
+        worker.removeEventListener("message", answer);
+        resolve(data);
+      };
+      worker.addEventListener("message", answer);
+      worker.postMessage(request);
+    });
+  try {
+    const examples = {
+      python: 'def greet(name):\n    return f"hello {name}"',
+      rust: "fn main() { let x = 1; }",
+      sql: "SELECT 1 FROM example;",
+      bash: 'printf "%s" "$HOME"',
+    } as const;
+    for (const language of ["python", "rust", "sql", "bash"] as const) {
+      await reference.loadLanguage((await bundledLanguages[language]()).default);
+      expect(await highlight(language, examples[language])).toHaveProperty("tokens");
+    }
+    await reference.loadLanguage((await bundledLanguages.markdown()).default);
+    const text = Object.entries(examples)
+      .map(([language, code]) => `\`\`\`${language}\n${code}\n\`\`\``)
+      .join("\n\n");
+    const referenceThemes = { light: themes[0], dark: themes[1] };
+    const light = reference.getTheme(themes[0]).fg;
+    const dark = reference.getTheme(themes[1]).fg;
+    const tokens = reference
+      .codeToTokensWithThemes(text, { lang: "markdown", themes: referenceThemes })
+      .flatMap((line) =>
+        line
+          .filter((token) => token.content.length > 0)
+          .map((token) => ({
+            from: token.offset,
+            to: token.offset + token.content.length,
+            style: `--code-light:${token.variants.light.color ?? light};--code-dark:${token.variants.dark.color ?? dark}`,
+          }))
+      );
+    expect(await highlight("markdown", text)).toMatchObject({ tokens });
+  } finally {
+    worker.terminate();
+    reference.dispose();
+  }
+});

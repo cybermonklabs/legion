@@ -1,5 +1,5 @@
 import type { CodeToken } from "@legion/proof-editor";
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createHighlighterCore, type HighlighterCore, type LanguageRegistration } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
 import type { CodeLanguage } from "./code-languages";
@@ -60,6 +60,23 @@ function highlighter(language: CodeLanguage): Promise<HighlighterCore> {
   return created;
 }
 const loading = new Map<CodeLanguage, Promise<void>>();
+const registrations: LanguageRegistration[][] = [];
+const nextRegistration = new WeakMap<HighlighterCore, number>();
+
+function loadGrammar(language: CodeLanguage): Promise<void> {
+  const existing = loading.get(language);
+  if (existing !== undefined) return existing;
+  const started = grammars[language]()
+    .then(({ default: grammar }) => {
+      registrations.push(grammar);
+    })
+    .catch((error: unknown) => {
+      loading.delete(language);
+      throw error;
+    });
+  loading.set(language, started);
+  return started;
+}
 
 function reply(answer: HighlightReply): void {
   self.postMessage(answer);
@@ -68,18 +85,14 @@ function reply(answer: HighlightReply): void {
 self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
   try {
     const highlighterReady = await highlighter(data.language);
-    const load = grammars[data.language];
-    let ready = loading.get(data.language);
-    if (ready === undefined) {
-      ready = load()
-        .then((grammar) => highlighterReady.loadLanguage(grammar))
-        .catch((error: unknown) => {
-          loading.delete(data.language);
-          throw error;
-        });
-      loading.set(data.language, ready);
+    await loadGrammar(data.language);
+    // TextMate grammars can include scopes registered by an earlier request,
+    // even when that request used the other engine.
+    let next = nextRegistration.get(highlighterReady) ?? 0;
+    for (let grammar = registrations[next]; grammar !== undefined; grammar = registrations[next]) {
+      highlighterReady.loadLanguageSync(grammar);
+      nextRegistration.set(highlighterReady, ++next);
     }
-    await ready;
     const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
