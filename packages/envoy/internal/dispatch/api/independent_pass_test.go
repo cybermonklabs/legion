@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,7 +85,7 @@ func independentTestGate(t *testing.T, rig *brokerTokenRig, key, head string, nu
 	}
 }
 
-func (r workReportRig) independentTestReport(t *testing.T, task, role, session, agent, head string, number int, attests ...string) {
+func (r workReportRig) independentTestReport(t *testing.T, task, role, session, agent, head string, number int, attests ...string) string {
 	t.Helper()
 	r.sessionRequest, r.attempt = uuid.NewString(), uuid.NewString()
 	if _, err := r.database.Pool.Exec(t.Context(), `insert into work_session_requests(request_id,issue_key,task_id,role)
@@ -109,6 +110,7 @@ func (r workReportRig) independentTestReport(t *testing.T, task, role, session, 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	requireWorkEngineStatus(t, r.serve(ask.WithContext(ctx)), http.StatusOK)
+	return r.sessionRequest
 }
 
 func independentTestSettle(t *testing.T, rig *brokerTokenRig, key string) {
@@ -393,4 +395,63 @@ func TestBeforeMergeStateEventsAndResultsKeepPartAndWholeHeadsSeparate(t *testin
 		whole.PassStands.Subjects[0].Reason != "no_result" {
 		t.Errorf("whole check must read missing at final head %s: %+v", formerC, whole)
 	}
+}
+
+func TestGateRefusalsNameTheRequestsThatProducedTheDecidingEvidence(t *testing.T) {
+	t.Parallel()
+	r := newWorkReportRig(t)
+	issue, head := r.issueKey, strings.Repeat("e", 40)
+	const number = 39
+	const check = "ordinary"
+	setDefaultRepository(t, r.handler, legionProjectOf(issue), independentTestRepo)
+	uploadDocument(t, r.handler, "/api/v1/issues/"+issue, "verification.md", ciCheckBlock(check, ""))
+	independentTestHead(t, r.brokerTokenRig, issue, number, head)
+	if _, err := r.database.Pool.Exec(t.Context(), `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
+		values ($1,$2,$3,'implementation',$3)`, independentTestRepo, number, issue); err != nil {
+		t.Fatal(err)
+	}
+	r.independentTestReport(t, "implementation", "implementer", "implementation-owner", "one-author", head, number)
+	selfRequest := r.independentTestReport(t, "implementation", "tester", "second-session", "one-author", head, number, "implementation")
+	const tester = reportWorkerSession
+	if _, err := r.database.Pool.Exec(t.Context(), `update work_session_requests set role='tester' where request_id=$1`, r.sessionRequest); err != nil {
+		t.Fatal(err)
+	}
+	ordinaryFact := r.fact("running", tester)
+	ordinaryFact["role"] = "tester"
+	requireWorkEngineStatus(t, r.postFact(t, r.credential(t, legionDaemonToken), ordinaryFact), http.StatusOK)
+	body := resultBody(check, "fail", head, map[string]any{"failed": 1})
+	delete(body, "role")
+	requireWorkEngineStatus(t, r.worker.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", body), http.StatusCreated)
+	gate := NewGateReader(r.deps, nil)
+	refusals := func() reflect.Value {
+		t.Helper()
+		got, err := gate.ResultsAt(t.Context(), issue, head, independentTestRepo, "main", number, mergebot.SnapshotChecks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := reflect.ValueOf(got).FieldByName("Refusals")
+		if !field.IsValid() {
+			t.Fatalf("the gate has no private refusal attribution: %+v", got)
+		}
+		return field
+	}
+	want := func(read reflect.Value, checkID, reason, requestID, taskID, session string) {
+		t.Helper()
+		for index := range read.Len() {
+			row := read.Index(index)
+			if row.FieldByName("CheckID").String() != checkID {
+				continue
+			}
+			if row.FieldByName("Reason").String() == reason && row.FieldByName("RequestID").String() == requestID &&
+				row.FieldByName("TaskID").String() == taskID && row.FieldByName("SessionID").String() == session {
+				return
+			}
+		}
+		t.Errorf("want %q refusal %q from request %q, task %q, session %q; got %v", checkID, reason, requestID, taskID, session, read.Interface())
+	}
+	got := refusals()
+	want(got, check, "fail", r.sessionRequest, "implementation", tester)
+	want(got, "independent_pass:"+independentTestRepo+"#39", "attester_missing", selfRequest, "implementation", "second-session")
+	r.independentTestReport(t, "implementation", "tester", tester, "two-requests", head, number)
+	want(refusals(), check, "fail", "", "", "")
 }
