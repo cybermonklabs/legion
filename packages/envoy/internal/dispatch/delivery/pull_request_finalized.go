@@ -406,6 +406,11 @@ func (refresh CloseBasisRefresh) writeFinalization(ctx context.Context, tx pgx.T
 		}
 		outcome, base, mergedCommit = previous, previousBase, previousCommit
 	}
+	if outcome == "merged" && previous != "merged" {
+		if err := queueProtectedBaseReadAfterMerge(ctx, tx, repo, base); err != nil {
+			return nil, err
+		}
+	}
 	var written []model.Event
 	if previous != "" && moved {
 		ownerRevision++

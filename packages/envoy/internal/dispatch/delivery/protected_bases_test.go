@@ -4,11 +4,14 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,6 +80,89 @@ func TestProtectedBasesSeedEveryConfiguredRepositoryThroughItsInstallation(t *te
 	if err := pool.QueryRow(ctx, `select last_error is not null and retry_at is null from repository_protected_base_reads
 		where repo='acme/unreadable'`).Scan(&refused); err != nil || !refused {
 		t.Fatalf("unreadable repository was not recorded without a retry: %t (%v)", refused, err)
+	}
+}
+
+func TestMergeOutsideMergeWindowRefreshesRenamedGitHubDefault(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 624)
+	const repo = "acme/widgets"
+	fake := newFakeGitHub(t)
+	var renamed atomic.Bool
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, r *http.Request) {
+		if installationIDFromToken(r) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		branch := "master"
+		if renamed.Load() {
+			branch = "main"
+		}
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": branch})
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	checkRefresh := expectCloseBasisRefreshFor(t, issue)
+	var promotedRefreshes int
+	refresh := func(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) ([]model.Event, error) {
+		if _, err := checkRefresh(ctx, tx, key, actor); err != nil {
+			return nil, err
+		}
+		var protected bool
+		err := tx.QueryRow(ctx, `select protected_base from work_pr_finalized where repo=$1 and number=624`, repo).Scan(&protected)
+		if protected {
+			promotedRefreshes++
+		}
+		return nil, err
+	}
+	readDefault := func() {
+		t.Helper()
+		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, refresh, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertProtection := func(want []string) {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select source || ':' || base_ref from repository_protected_bases where repo=$1 order by source`, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bases, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(bases, want) {
+			t.Fatalf("protected bases = %v (%v); want %v", bases, err, want)
+		}
+	}
+	readDefault()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := PutProtectedBases(ctx, tx, broker, refresh, repo, []string{"release"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertProtection([]string{"explicit:release", "github_default:master"})
+	listener := listenConn(t, ctx, pool, ProtectedBaseReadsChannel)
+	renamed.Store(true)
+	if _, err := upsertPullRequestHead(ctx, pool, broker, refresh, PullRequestHead{
+		Repo: repo, Number: 624, State: "merged", BaseRef: "main",
+		HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: strings.Repeat("b", 40),
+		IssueKey: &issue, AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readDefault()
+	assertProtection([]string{"explicit:release", "github_default:main"})
+	if wake := notifiedBeforeMarker(t, ctx, pool, listener, ProtectedBaseReadsChannel); wake == nil {
+		t.Fatal("merge did not wake the protected-base worker")
+	}
+	var protected bool
+	err = pool.QueryRow(ctx, `select protected_base from work_pr_finalized where repo=$1 and number=624`, repo).Scan(&protected)
+	if err != nil || !protected || promotedRefreshes != 1 {
+		t.Fatalf("receipt protected=%t, close basis refreshed after promotion %d times (%v); want true and one refresh", protected, promotedRefreshes, err)
 	}
 }
 

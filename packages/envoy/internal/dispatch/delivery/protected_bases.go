@@ -187,6 +187,21 @@ const ProtectedBaseReadsChannel = "dispatch_protected_base_reads"
 
 const protectedBaseRetry = time.Minute
 
+func queueProtectedBaseReadAfterMerge(ctx context.Context, tx pgx.Tx, repo, base string) error {
+	_, err := tx.Exec(ctx, `with queued as (
+		insert into repository_protected_base_reads as r (repo,retry_at)
+		select $1,clock_timestamp()
+		where exists (select from (`+configuredRepositories+`) c where c.repo=$1)
+			and not exists (select from repository_protected_bases where repo=$1 and base_ref=$2)
+			and not exists (select from merge_window_repositories where lower(repo)=$1 and default_branch <> '')
+		on conflict (repo) do update set retry_at=excluded.retry_at
+			where r.last_error is null and r.retry_at > excluded.retry_at
+		returning repo
+	)
+	select pg_notify($3,'') from queued`, repo, base, ProtectedBaseReadsChannel)
+	return err
+}
+
 // RunProtectedBaseReads wakes on configured repository writes and at the next
 // persisted retry. There is no timer when the queue is empty.
 func RunProtectedBaseReads(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, refresh CloseBasisRefresh, wake <-chan struct{}) {
@@ -229,7 +244,7 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 		select repo from repository_protected_base_reads r where retry_at <= $2 and `+canReadProtectedBase+`
 		order by retry_at,repo limit 1 for update skip locked
 	)
-	update repository_protected_base_reads r set retry_at=$3
+	update repository_protected_base_reads r set retry_at=$3,last_error=null
 	from due where r.repo=due.repo returning r.repo,r.retry_at`, client != nil, now, now.Add(protectedBaseRetry)).
 		Scan(&repo, &claimedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
