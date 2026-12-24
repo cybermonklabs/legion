@@ -900,9 +900,9 @@ session or thumbprint and a negative generation among them; a machine the list d
 `403 PANE_REGISTRAR_NOT_LISTED`, naming it, the one `403` of the route that the Legion daemon's
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
-another caller's own, a `legion-daemon:` name, a person's pod's name, the session the machine's
-own entry fixes or the actor pilot's session (`BROKER_ACTOR_PILOT`), `400 SESSION_INVALID`, since
-a pane that traded under it would act as that caller.
+another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
+entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+since a pane that traded under it would act as that caller.
 
 A session name belongs, for good, to the machine that first registered it (the table
 `pane_session_registrars`, migration 0070). Another machine's registration of it is refused
@@ -922,16 +922,15 @@ put another key on a live registration.
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
 key. The exchange admits that trade only under a live, unreleased registration of that machine
-and session bound to that key, only while an exchange entry lists the machine, names a person,
-gives no job list and fixes a session other than the pane's, and only when the pane's session is
-not the actor pilot's. The token is that session's own, built from the entry as a registered
-pod's trade is: the entry's person and project under the named scope, and never `legion-status`,
-the `issue-create` scope or a launcher credential. So a pane holds neither the machine's token
-nor any way to mint the daemon's own session's token. Every other pane trade is refused
-`400 invalid_grant`, in one sentence that names the session alone, so a caller cannot tell an
-unregistered session from a released one, a registration bound to another key, an entry that no
-longer qualifies, the entry's own fixed session, a `legion-daemon:` name or the actor pilot's
-session.
+and session bound to that key, only while an exchange entry lists the machine, names a person and
+gives no job list, and only when no exchange entry fixes the pane's session. The token is that
+session's own, built from the entry as a registered pod's trade is: the entry's person and
+project under the named scope, and never `legion-status`, the `issue-create` scope or a launcher
+credential. So a pane holds neither the machine's token nor any way to mint the daemon's own
+session's token. Every other pane trade is refused `400 invalid_grant`, in one sentence that
+names the session alone, so a caller cannot tell an unregistered session from a released one, a
+registration bound to another key, an entry that no longer qualifies, a session an exchange
+entry fixes or a `legion-daemon:` name.
 A trade proved with a key other than the registration's also logs `broker: the token exchange
 refused a pane's trade proved with a key other than the one its registration is bound to` at
 WARN, naming the machine, the session and both thumbprints. A pane trade that asks for `read`

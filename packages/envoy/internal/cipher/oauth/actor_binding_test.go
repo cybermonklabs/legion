@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,9 @@ const (
 	pilotSession = "pilot-session"
 	pilotUID     = "actor-uid"
 	pilotOwner   = "theorem-session"
+
+	fixedAccount = "system:serviceaccount:example-ns:example-fixed"
+	fixedSession = "example-fixed-session"
 )
 
 func pilotFixture(t *testing.T) *signInFixture {
@@ -44,7 +48,8 @@ func pilotFixtureWith(t *testing.T, adjust func(*oauth.Config), accounts []kuber
 }
 
 // pilotPaneFixture lists the pilot as a pane registrar beside an ordinary daemon, as a
-// misconfigured broker would, so only the pilot fences stand between the pilot and a pane trade.
+// misconfigured broker would, so only the pilot fences stand between the pilot and a pane trade. A
+// third entry, no registrar, fixes a session of its own.
 func pilotPaneFixture(t *testing.T) *signInFixture {
 	t.Helper()
 	return pilotFixtureWith(t, func(c *oauth.Config) {
@@ -52,16 +57,21 @@ func pilotPaneFixture(t *testing.T) *signInFixture {
 			{Kind: google.Kind, Address: signInMachine},
 			{Kind: c.Exchange.Registry.Pods().Kind(), Address: daemonAccount},
 		}
-	}, []kubernetes.AccountEntry{{Account: daemonAccount, Project: project, Person: person, Session: daemonSession}})
+	}, []kubernetes.AccountEntry{
+		{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+		{Account: fixedAccount, Project: project, Person: person, Session: fixedSession},
+	})
 }
 
 // TestPilotRegistersNoPaneSession's ordinary registration takes the name the pilot was refused,
-// which a name the refusal left bound to the pilot would refuse as held.
+// which a name the refusal left bound to the pilot would refuse as held. The ordinary registrar's
+// registration of a session another entry fixes, the pilot's or another machine's, is refused
+// exchange.ErrSessionInvalid and writes no row.
 func TestPilotRegistersNoPaneSession(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
 	jkt := thumbprint(t, newKey(t))
-	pilot := google.Principal(signInMachine)
+	pilot, daemon := google.Principal(signInMachine), kubernetes.Principal(daemonAccount)
 	stored, err := f.provider.RegisterPaneSession(t.Context(), pilot, "pilot-pane", jkt, 1)
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), pilot) {
 		t.Fatalf("the pilot's pane registration = %+v, %v; want oauth.ErrMachineRefused naming %s", stored, err, pilot)
@@ -69,43 +79,62 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	if bound, err := f.store.PaneSessionRegistered(t.Context(), pilot, "pilot-pane"); err != nil || bound != "" {
 		t.Fatalf("the pilot's refused registration left a live row bound to %q (%v); want none", bound, err)
 	}
-	stored, err = f.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(daemonAccount), "pilot-pane", jkt, 1)
+	stored, err = f.provider.RegisterPaneSession(t.Context(), daemon, "pilot-pane", jkt, 1)
 	if err != nil || !stored.Applied {
 		t.Fatalf("the ordinary registrar's pane registration of the name the pilot was refused = %+v, %v; want it applied", stored, err)
+	}
+	for _, fixed := range []string{pilotSession, fixedSession} {
+		stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixed, jkt, 1)
+		if !errors.Is(err, exchange.ErrSessionInvalid) {
+			t.Errorf("the ordinary registrar's pane registration of %s, a session another entry fixes = %+v, %v; want exchange.ErrSessionInvalid", fixed, stored, err)
+		}
+		if bound, err := f.store.PaneSessionRegistered(t.Context(), daemon, fixed); err != nil || bound != "" {
+			t.Errorf("the refused registration of %s left a live row bound to %q (%v); want none", fixed, bound, err)
+		}
 	}
 }
 
 // TestPilotPaneRowTradesNothing writes the registration rows to the store directly, as a row left
-// from before the pilot was configured, or before registration refused the pilot's session, would
-// be, so the trade's own fence is the one tested. The ordinary registrar's first trade reserves the
-// pilot's session name for the pilot; that hold has lapsed by the trade under the name, so the
-// fixed claim at mint, which the hold makes, does not refuse it.
+// from before the pilot was configured, or before registration refused a session an entry fixes,
+// would be, so the trade's own fence is the one tested. The ordinary registrar's first trade
+// reserves each fixed session name for its entry; that hold has lapsed by the trade under the name,
+// so the fixed claim at mint, which the hold makes, does not refuse it. Each refused trade gets the
+// answer of a trade under a session no registration names, so a caller cannot tell them apart.
 func TestPilotPaneRowTradesNothing(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
+	daemon := kubernetes.Principal(daemonAccount)
+	var unregistered map[string]any
 	for _, row := range []struct {
 		name, machine, session string
 		trades                 bool
 	}{
-		{"ordinary registrar", kubernetes.Principal(daemonAccount), "daemon-pane", true},
+		{"ordinary registrar", daemon, "daemon-pane", true},
 		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
-		{"ordinary registrar under the pilot's session", kubernetes.Principal(daemonAccount), pilotSession, false},
+		{"ordinary registrar under the pilot's session", daemon, pilotSession, false},
+		{"ordinary registrar under another machine's fixed session", daemon, fixedSession, false},
 	} {
 		key := newKey(t)
 		if _, err := f.store.RegisterPaneSession(t.Context(), row.machine, row.session, thumbprint(t, key), 1); err != nil {
 			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
 		}
-		if row.session == pilotSession {
-			lapsed, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession)
+		if row.session == pilotSession || row.session == fixedSession {
+			lapsed, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, row.session)
 			if err != nil || lapsed.RowsAffected() != 1 {
-				t.Fatalf("%s: lapse the pilot's hold on its session name: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
+				t.Fatalf("%s: lapse the entry's hold on its session name: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
 			}
 		}
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
 		if row.trades {
 			accessTokenOf(t, status, body)
-		} else if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			_, unregistered = f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
+			continue
+		}
+		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
 			t.Fatalf("%s's pane trade = %d %v; want 400 invalid_grant and no access token", row.name, status, body)
+		}
+		if !reflect.DeepEqual(body, unregistered) {
+			t.Errorf("%s's pane trade answered %v; want the answer of a trade under a session no registration names, %v", row.name, body, unregistered)
 		}
 	}
 }

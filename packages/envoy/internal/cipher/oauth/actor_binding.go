@@ -61,14 +61,6 @@ func (p *Provider) isActorPilot(principal string) bool {
 	return pilot != nil && principal == pilot.Principal()
 }
 
-// isActorPilotSession reports whether session is the configured pilot's. Only the pilot's own
-// exchange gets a credential under it, so the pane paths refuse it to every registrar and every
-// pane, also once the pilot's hold on the name has lapsed.
-func (p *Provider) isActorPilotSession(session string) bool {
-	pilot := p.exchange.ActorPilot
-	return pilot != nil && session == pilot.Session
-}
-
 func (p *Provider) isPilotExchange(principal, tokenType string) bool {
 	return tokenType == oauthwire.SubjectTokenTypeGoogle && p.isActorPilot(principal)
 }

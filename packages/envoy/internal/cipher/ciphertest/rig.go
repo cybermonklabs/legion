@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -184,7 +183,6 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
-	actorPilot     *exchange.ActorPilot
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -197,11 +195,6 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
-}
-
-// WithActorPilot configures pilot as BROKER_ACTOR_PILOT (oauth.ExchangeConfig.ActorPilot).
-func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
-	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -658,7 +651,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
-		ActorPilot:  config.actorPilot,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
