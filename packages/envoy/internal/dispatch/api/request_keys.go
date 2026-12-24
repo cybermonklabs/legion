@@ -172,7 +172,6 @@ func keepKeyedFailure(ctx context.Context) {
 	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
 		keep.Store(true)
 	}
-	store.AttemptFrom(ctx).RecordDurable("model call a repeat must not make again")
 }
 
 type resolvedCallerKey struct{}
@@ -1092,8 +1091,12 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	case http.StatusForbidden:
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
+		code := keptRefusalCode(body)
+		if code == apicode.WriteConflict.Name() {
+			return false
+		}
 		if !keepsFailure {
-			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+			return code == contracts.CheckStatesUnsettled
 		}
 	}
 	return storedStatus(status, keepsFailure)
