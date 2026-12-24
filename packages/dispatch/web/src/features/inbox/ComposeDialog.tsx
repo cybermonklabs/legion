@@ -1,6 +1,8 @@
+import { Button, Dialog, DialogPopup } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { lastReadEnd, readsInFlight } from "../../lib/read-observation";
-import { useDialog } from "../shell/useDialog";
+import { dangerText } from "../../theme/shell-classes";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
 import type { ComposeDialogBody } from "./ComposeDialogBody";
 
 const NETWORK_QUIET_MS = 3_000;
@@ -16,6 +18,10 @@ function loadCompose(): Promise<typeof ComposeDialogBody> {
       throw error;
     });
   return pending;
+}
+
+export function warmCompose(): void {
+  void loadCompose().catch(() => undefined);
 }
 
 function observeResourceEnds(): { last: () => number; stop: () => void } {
@@ -48,9 +54,9 @@ export function useWarmCompose(): void {
         return;
       }
       resources.stop();
-      const warm = () => void loadCompose().catch(() => undefined);
-      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(warm);
-      else warm();
+      if (typeof window.requestIdleCallback === "function") {
+        idle = window.requestIdleCallback(warmCompose);
+      } else warmCompose();
     };
     if (document.readyState === "complete") settle();
     else window.addEventListener("load", settle, { once: true });
@@ -68,7 +74,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     ready === undefined ? {} : { body: ready }
   );
   const Body = view.body;
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: Body === undefined });
+  const reload = usePersonReload();
   useEffect(() => {
     if (Body !== undefined) return;
     let watching = true;
@@ -86,14 +92,13 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   }, [Body]);
   if (Body !== undefined) return <Body onClose={onClose} />;
   return (
-    <div
-      aria-label="New message"
-      aria-modal="true"
-      className="fixed inset-0 z-50 grid place-items-center bg-black/50"
-      ref={dialog.containerRef}
-      role="dialog"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div className="rounded-lg bg-surface p-4 text-ink">
+      <DialogPopup aria-label="New message" className="space-y-3">
         {view.failed ? (
           <p role="alert">
             Could not load New Message. Check your connection, then reload the page and try again.
@@ -101,15 +106,14 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         ) : (
           <p role="status">Loading New Message…</p>
         )}
-        <button onClick={onClose} type="button">
-          Close
-        </button>
-        {view.failed ? (
-          <button onClick={() => window.location.reload()} type="button">
-            Reload to retry
-          </button>
+        {reload.held ? (
+          <p className={`text-sm ${dangerText}`} role="status">
+            {UNSAVED_HOLD_WORDS}
+          </p>
         ) : null}
-      </div>
-    </div>
+        <Button onClick={onClose}>Close</Button>
+        {view.failed ? <Button onClick={reload.press}>Reload to retry</Button> : null}
+      </DialogPopup>
+    </Dialog>
   );
 }

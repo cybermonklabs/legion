@@ -32,7 +32,7 @@ import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes"
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { asUser } from "./users";
 
 const ABSENCE_MARGIN_MS = 150;
@@ -926,7 +926,7 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     const close = drawer.getByRole("button", { name: "Close" });
     await expect(close).toBeFocused();
     await expect(newMessage(drawer)).toBeVisible();
-    expect(composeAssets).toHaveLength(0);
+    await expect.poll(() => composeAssets.length).toBe(1);
 
     await page.keyboard.press("n");
     const dialog = composeDialog(page);
@@ -983,32 +983,61 @@ test("New Message warms after the Inbox's first load ends, then opens offline fo
   }
 });
 
-test("New Message reports an offline chunk failure and retries after reconnecting", async ({
+test("New Message opens offline from a drawer that was opened online", async ({
   page,
   context,
 }) => {
+  const warmed = page.waitForResponse(
+    (response) =>
+      /\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(new URL(response.url()).pathname) &&
+      response.ok()
+  );
   await openAgents(page);
   await blurFocus(page);
   await page.keyboard.press("i");
   const drawer = page.getByTestId("inbox-drawer");
   await expect(newMessage(drawer)).toBeVisible();
+  await warmed;
   await context.setOffline(true);
   try {
     await newMessage(drawer).click();
+    await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
+test("New Message that could not load offline reloads through Reload to retry", async ({
+  page,
+  context,
+}) => {
+  const compose = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
+  const held = Promise.withResolvers<Route>();
+  let seen = 0;
+  await page.route(compose, async (route) => {
+    seen += 1;
+    if (seen === 1) held.resolve(route);
+    else await route.abort("internetdisconnected");
+  });
+  await page.goto("/");
+  await expect(newMessage(page)).toBeVisible();
+  const warm = await held.promise;
+  await context.setOffline(true);
+  try {
+    await warm.abort("internetdisconnected");
+    await newMessage(page).click();
     await expect(composeDialog(page).getByRole("alert")).toContainText(
       "Could not load New Message"
     );
   } finally {
     await context.setOffline(false);
   }
+  await page.unroute(compose);
   await Promise.all([
     page.waitForEvent("load"),
     composeDialog(page).getByRole("button", { name: "Reload to retry", exact: true }).click(),
   ]);
-  await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-  await blurFocus(page);
-  await page.keyboard.press("i");
-  await newMessage(drawer).click();
+  await newMessage(page).click();
   await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
 });
 
