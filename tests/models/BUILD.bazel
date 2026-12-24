@@ -76,17 +76,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
 )
 
-# keep
-filegroup(
-    name = "revocation_model_reads",
-    testonly = True,
-    srcs = _MANIFEST_READS + [
-        "matrix-leg.sh",
-        "//packages/envoy/internal/ciphertoken:formal_model_go_srcs",
-    ],
-    visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
-)
-
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
