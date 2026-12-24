@@ -225,7 +225,7 @@ The line is emitted only after the fresh replacement gates pass, before workspac
 
 ### Completed orphan sweep
 
-`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `repositoryCachesSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `repositoryCachesSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds` and `backstopSeconds`.
 Each completed pass names every step's duration, including zero work.
 Pod-update scheduling is not part of this pass, so it has no pod-update step field.
 The twenty-minute barrier must be attributed to `orphansSeconds`.

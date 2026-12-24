@@ -372,6 +372,8 @@ type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
 	Reason               string
+	MinPluginContract    int
+	OwnerStep            *OwnerStepRun
 	ID                   string
 	Branch               string
 	Phase                phase.Phase

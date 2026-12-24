@@ -193,9 +193,6 @@ func (s *supervision) sweepOnce(ctx context.Context) bool {
 	})
 	step := time.Now()
 	s.backstopStalledTurns(ctx, claims)
-	backstop := time.Since(step).Seconds()
-	step = time.Now()
-	s.tellSilentPhaseWorkers(ctx, claims)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -203,8 +200,7 @@ func (s *supervision) sweepOnce(ctx context.Context) bool {
 	s.log.Info("supervise: orphan sweep completed",
 		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
 		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
-		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
-		"silentWorkersSeconds", completed.Sub(step).Seconds())
+		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", completed.Sub(step).Seconds())
 	return true
 }
 

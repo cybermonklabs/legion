@@ -239,7 +239,7 @@ func checkSupervision(opts Options) error {
 func configureProber(opts Options) (*Runtime, error) {
 	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
 	longestStart := opts.BootTimeout
-	if keptVolume(issuePod{}, opts.Sandbox.MicroVM) {
+	if keptVolume(issuePod{}, opts.Sandbox.MicroVM, false) {
 		longestStart = max(longestStart, keptVolumeAttachWait)
 	}
 	refuse := func(format string, args ...any) (*Runtime, error) {
