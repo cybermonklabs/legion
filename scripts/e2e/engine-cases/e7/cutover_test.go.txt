@@ -270,7 +270,7 @@ func (d e7Delivery) cancelProducer(pair e7Dependency) {
 			e.Payload.RequestID != nil && *e.Payload.RequestID == id
 	})
 	var cancelled bool
-	if err := d.dbRead.QueryRow(d.t.Context(), `select engine_cancelled_close from issues where key=$1`, pair.producer).Scan(&cancelled); err != nil ||
+	if err := d.dbRead.QueryRow(d.t.Context(), `select exists(select from engine_cancelled_closes where issue_key=$1)`, pair.producer).Scan(&cancelled); err != nil ||
 		!cancelled || d.issueState(pair.producer).Status != "done" {
 		d.t.Fatalf("cancelled producer %s lacks its durable cancellation: %t (%v)", pair.producer, cancelled, err)
 	}
