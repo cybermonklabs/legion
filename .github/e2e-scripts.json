@@ -23,6 +23,18 @@
   ],
   "hosted": [
     {
+      "script": "listener-image-web-proof.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 20,
+      "why_hosted": "The native Docker daemon can run the listener image's BuildKit web stage.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "consumer-lag-judge-fixtures.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
