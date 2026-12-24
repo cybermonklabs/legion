@@ -38,18 +38,14 @@ const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) =
     .filter(([, item]) => plainObject(item)?.get !== undefined)
     .map(([route]) => route.split("/"));
   if (routes.length === 0) {
-    throw new Error(
-      `${file.pathname} names no GET route: every read of its version would be one of no route`
-    );
+    throw new Error(`${file.pathname} names no GET route: every read would be one of no route`);
   }
   return routes;
 });
-const meRoute = "/api/v2/me";
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
 function routeOf(path: string): string | undefined {
-  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {
