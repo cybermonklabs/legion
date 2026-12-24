@@ -380,6 +380,8 @@ go_test(
     embed = [":record"],
     services = ["postgres"],
     tags = [
+        "cpu:15",
+        "resources:memory:768",
         "x86_64",
     ],  # keep
     deps = [
@@ -428,6 +430,7 @@ go_test_part(
     ],
     data = [],
     package_test_files = False,
+    tags = ["x86_64"],
 )
 
 # keep
@@ -441,4 +444,9 @@ go_test_part(
     data = [],
     package_test_files = False,
     services = ["postgres"],
+    tags = [
+        "cpu:3",
+        "resources:memory:384",
+        "x86_64",
+    ],
 )

@@ -206,7 +206,11 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
-    tags = ["x86_64"],  # keep
+    tags = [
+        "cpu:9",
+        "resources:memory:1024",
+        "x86_64",
+    ],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -270,6 +274,7 @@ go_test_part(
     ],
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
+    tags = ["x86_64"],
 )
 
 # keep

@@ -43,6 +43,10 @@ go_test(
     embed = [":ghtool"],
     race = "on",  # keep
     services = ["postgres"],
+    tags = [
+        "cpu:24",
+        "resources:memory:1536",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",

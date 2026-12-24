@@ -21,6 +21,10 @@ go_test(
         "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
+    tags = [
+        "cpu:11",
+        "resources:memory:2304",
+    ],  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
@@ -70,7 +74,8 @@ with_tools_test(
     })},
     tags = [
         "block-network",
-        "cpu:16",
+        "cpu:12",
+        "resources:memory:2048",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [

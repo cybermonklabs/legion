@@ -88,8 +88,8 @@ with_tools_test(
     env = {"MODELS_JOB_LIMIT": "6"},
     tags = [
         "block-network",
-        "cpu:16",
-        "resources:memory:20000",
+        "cpu:20",
+        "resources:memory:7680",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
@@ -129,8 +129,8 @@ with_tools_test(
     })},
     tags = [
         "block-network",
-        "cpu:16",
-        "resources:memory:4000",
+        "cpu:7",
+        "resources:memory:768",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [

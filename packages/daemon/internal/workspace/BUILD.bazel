@@ -136,7 +136,11 @@ go_test(
     ],
     embed = [":workspace"],
     shards = 4,  # keep
-    tags = ["x86_64"],
+    tags = [
+        "cpu:18",
+        "resources:memory:256",
+        "x86_64",
+    ],  # keep
     tools = [
         "git",
         "jj",

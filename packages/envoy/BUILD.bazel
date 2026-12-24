@@ -273,7 +273,11 @@ with_tools_test(
         "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
         "ENVOY_PACK_LISTENER_ARM64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_arm64)",
     },
-    tags = ["x86_64"],
+    tags = [
+        "cpu:30",
+        "resources:memory:128",
+        "x86_64",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",

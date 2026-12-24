@@ -158,7 +158,11 @@ go_test(
     ],
     embed = [":leakguard"],
     shards = 3,  # keep
-    tags = ["x86_64"],
+    tags = [
+        "cpu:28",
+        "resources:memory:2560",
+        "x86_64",
+    ],  # keep
     tools = [
         "gh",
         "git",

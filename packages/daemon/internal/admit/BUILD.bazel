@@ -55,7 +55,11 @@ go_test(
         "postgres",
     ],
     shards = 8,  # keep
-    tags = ["x86_64"],  # keep
+    tags = [
+        "cpu:9",
+        "resources:memory:3200",
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

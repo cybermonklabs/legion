@@ -1,6 +1,14 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+_MODEL_CPUS = {
+    "delivery-promise": 19,
+    "delivery-promise-restart-restore-direct-kept": 14,
+    "delivery-promise-restart-restore-topic-older-copy-kept-k0": 15,
+    "delivery-promise-restore-streams-direct-registered": 14,
+    "delivery-promise-restore-streams-topic": 14,
+}
+
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
@@ -46,7 +54,7 @@ filegroup(
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "MODELS_JOB_LIMIT": "16",
+            "MODELS_JOB_LIMIT": "16" if model == "delivery-promise" else "12",
         } | ({
             "MODELS_GO_TEST_BINARY": json.encode({
                 "binary": "$(rlocationpath :deliverypromise_test_inner)",
@@ -59,8 +67,8 @@ filegroup(
         } if model == "delivery-promise" else {}),
         tags = [
             "block-network",
-            "cpu:16",
-            "exclusive-if-local",
+            "cpu:" + str(_MODEL_CPUS.get(model, 12)),
+            "resources:memory:4096",
         ],
         test = "//bazel/sh:checkout.sh",
         tools = [
