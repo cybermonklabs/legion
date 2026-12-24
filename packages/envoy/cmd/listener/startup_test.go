@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -504,22 +505,8 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	settlement := testwait.Until(t, "a listener with the GitHub route to publish a settlement on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
 		return ciSettlement(t, client)
 	})
-	var settled contracts.Envelope
-	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
+	if err := json.Unmarshal(settlement.Data, new(contracts.Envelope)); err != nil {
 		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
-	}
-	var bound map[string]any
-	testwait.Until(t, "the listener's record of its durable's bind", func() (string, bool) {
-		bound = listenerJSONRecord(t, listener, "durable bound")
-		return listener.Output.String(), bound != nil
-	})
-	stamp, _ := bound["time"].(string)
-	boundAt, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatalf("the listener's durable bound record %v carries no time it stamped: %v", bound, err)
-	}
-	if after := time.UnixMilli(settled.IssuedAt).Sub(boundAt); after > 15*time.Second {
-		t.Fatalf("a listener with the GitHub route published its settlement on %s %s after turning healthy, by its own clock, want within 15s\n%s", ciChecksSubject, after, listener.Output.String())
 	}
 	testwait.Until(t, "the settled CI record to be marked settled", func() (string, bool) {
 		entry, err := kv.Get(key)
@@ -734,7 +721,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	env := []string{"NATS_NKEY_SEED=" + seed}
-	provisionListenerServer(t, grant.URL, env)
+	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {

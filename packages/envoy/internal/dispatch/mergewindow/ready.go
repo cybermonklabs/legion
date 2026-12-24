@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -50,8 +51,9 @@ func queuedAndRead(pr PullRequest) bool {
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
 // older head says nothing of it, and every required check except merge-window, Legion merge order,
-// merge-bot and, in check mode, the approval check must have passed there
-// (requiredChecksRefusal). Review rules or code owners not read do not hide those checks: a check
+// merge-bot unless the rules take it from an App other than the bot's own, and, in check mode, the
+// approval check must have passed there (requiredChecksRefusal). Review rules or code
+// owners not read do not hide those checks: a check
 // not read or not passed answers before them, so a pull request whose check failed holds nothing
 // as not ready rather than as not judged. A pull request
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
@@ -250,12 +252,19 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 
 func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) (string, string) {
 	for _, name := range required {
-		var stands string
+		pins := apps[name]
 		switch {
+		case name == checknames.MergeBotCheck:
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
 		case IsMergeOutputCheck(name):
 			continue
-		case len(apps[name]) != 0:
-			for _, app := range apps[name] {
+		}
+		var stands string
+		switch {
+		case len(pins) != 0:
+			for _, app := range pins {
 				if name == approvalCheck.Name && app == approvalCheck.AppID {
 					continue
 				}

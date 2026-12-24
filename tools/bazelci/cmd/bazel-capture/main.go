@@ -1,9 +1,3 @@
-// Command bazel-capture writes the fixtures of tools/bazelci/testdata from the real programs:
-// Bazel 8.9.0 on the workspace capture-ws, bazel-remote, and Playwright on the specs of
-// capture-playwright and capture-playwright-projects. Each fixture directory holds command.txt,
-// the exact commands that made it; tools/bazelci/testdata/README.md lists the capture commands.
-//
-// Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
 
 import (

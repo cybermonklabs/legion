@@ -146,7 +146,7 @@ type listUnderTest struct {
 func (l listUnderTest) row(t *testing.T, m *Machine, runtime, reason string) string {
 	t.Helper()
 	pod, key := l.enroll(t, m, runtime)
-	req, err := m.Create(t.Context(), pod, signRequest(t, m, key, reason, l.secret), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, reason, l.secret), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create(%s, %q) = %+v, %v; want it pending", l.secret, reason, req, err)
 	}
@@ -763,11 +763,11 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the pending list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
+		plain, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
 		if err != nil || plain.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
+		tagged, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
 		if err != nil || tagged.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(PRIV_HUMAN) = %+v, %v; want pending", tagged, err)
 		}
