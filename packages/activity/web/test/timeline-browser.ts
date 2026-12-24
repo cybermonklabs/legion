@@ -138,6 +138,23 @@ try {
     ["2,169.8 h", "12.3 h with unknown classification", "12.3 h with unknown classification"],
     "The title and the screen-reader text keep each effort line's full value"
   );
+  // At a desktop width where the summary wraps, no line starts with a separator: each fact that
+  // starts a line has no separator before it.
+  await browser("set", "viewport", "700", "900");
+  const summaryLines = await evaluate(`(() => {
+    const facts = [...document.querySelectorAll('.scope-summary > span:not(.window-caption)')];
+    const tops = [...new Set(facts.map((fact) => Math.round(fact.getBoundingClientRect().top)))];
+    return tops.map((top) => {
+      const first = facts.find((fact) => Math.round(fact.getBoundingClientRect().top) === top);
+      return { lines: tops.length, before: getComputedStyle(first, '::before').content };
+    });
+  })()`);
+  assert(summaryLines.length > 1, "The summary wraps at 700 px");
+  assert(
+    summaryLines.every(({ before }) => before === "none" || before === "normal"),
+    `A summary line starts with a separator: ${JSON.stringify(summaryLines)}`
+  );
+  await browser("set", "viewport", "1280", "900");
   await find("canvas");
   assert.equal(
     await evaluate(`(() => {

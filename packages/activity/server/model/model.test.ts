@@ -6,6 +6,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
 import { type Model, migrate, openModel, openReadModel, type RefreshStep } from "./index";
+import { belongingPeriods } from "./session-spans";
 
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
@@ -383,6 +384,44 @@ const walDirectory = temporaryDirectories("activity-wal", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
 
+test("claim periods count only for the generation whose writer wrote them, and a rolled-back writer's generation forces a full refresh", async () => {
+  const path = join(await walDirectory(), "claims.sqlite");
+  const model = openModel(path);
+  try {
+    // A claim-only link stored from 0 to 100, a session seen from 0 to 100, and its two claims.
+    model.db.run(`UPDATE generation SET id = 'g1', start_at = 0, end_at = 100, observed_at = 100,
+      published_at = 100, transcript_coverage_ready = 1, work_sums_generation_id = 'g1',
+      session_spans_generation_id = 'g1', membership_claims_generation_id = 'g1'`);
+    model.db.run(
+      `INSERT INTO memberships VALUES ('DEMO-1', 'h', 's', NULL, 'worker', 0, 100, '["claim"]')`
+    );
+    model.db.run("INSERT INTO session_spans VALUES ('h', 's', 0, 100)");
+    model.db.run(
+      "INSERT INTO membership_claims VALUES ('DEMO-1', 'h', 's', 10, 20), ('DEMO-1', 'h', 's', 40, NULL)"
+    );
+    const periods = () =>
+      model.db
+        .query(
+          `SELECT from_at, to_at FROM (${belongingPeriods("SELECT * FROM memberships", "issue")}) ORDER BY from_at`
+        )
+        .all();
+    expect(periods()).toEqual([
+      { from_at: 10, to_at: 20 },
+      { from_at: 40, to_at: 100 },
+    ]);
+    expect(model.hasCertifiedGeneration()).toBe(true);
+    // An earlier writer publishes the next generation: it stamps its work sums and spans but knows
+    // no claims table.
+    model.db.run(
+      "UPDATE generation SET id = 'g2', work_sums_generation_id = 'g2', session_spans_generation_id = 'g2'"
+    );
+    expect(periods()).toEqual([{ from_at: 0, to_at: 100 }]);
+    expect(model.hasCertifiedGeneration()).toBe(false);
+  } finally {
+    model.close();
+  }
+});
+
 test("a publish leaves an empty WAL, also while a reader has the file open", async () => {
   const path = join(await walDirectory(), "timeline.sqlite");
   const model = openModel(path);
@@ -448,13 +487,19 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
         expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
           issue_key: "DEMO-2",
         });
-        // The worker loads the new generation's points on its first read of it, and keeps them
-        // when an old cursor asks for the old generation.
+        // A read never loads points, so no request waits for the load: until the worker loads the
+        // new generation's points between requests, reads of it fall back to SQLite.
+        expect(warmReader.pointsBehind()).toBe(true);
+        expect(warmReader.activityPointsFor(after.id)).toBeUndefined();
+        warmReader.loadPoints();
+        expect(warmReader.pointsBehind()).toBe(false);
         const fresh = warmReader.activityPointsFor(after.id);
         expect(fresh).toBeDefined();
         expect(fresh?.get("good")?.has("old") ?? false).toBe(false);
         expect(warmReader.activityPointsFor(before.id)).toBeUndefined();
         expect(warmReader.activityPointsFor(after.id)).toBe(fresh);
+        // The writer's model does not preload, so it is never behind.
+        expect(model.pointsBehind()).toBe(false);
       } finally {
         warmReader.close();
       }

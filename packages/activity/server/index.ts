@@ -3,10 +3,10 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import { createHandler, routeRunner, warmingHandler } from "./http";
+import { createHandler, routeRunner, warmingHandler, warmingResponse } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
-import { fileResidency } from "./residency";
+import { fileResidency, residencyWatch } from "./residency";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
@@ -15,11 +15,6 @@ import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
 import { superviseWriter } from "./writer-process";
 
-// A read needs the pages it touches in the page cache, not the whole file: the kernel keeps hot
-// pages, and the all-projects day reads about 6 % of the file. So the service reads the file
-// again at once only when most of it is gone, and otherwise after a read passed its deadline.
-const evictedShare = 0.25;
-const residentShare = 0.9;
 const positiveInteger = z.coerce.number().int().positive();
 const config = z.object({
   ACTIVITY_WEB_DIST: z
@@ -77,6 +72,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   // The service listens at once and says it is warming. Reading the file in order first keeps a
   // read model on a network disk from answering each request with slow random reads.
   let progress = 0;
+  // Set when a read worker stopped before any worker loaded the read model: the start is failing,
+  // so health and data requests say so instead of "warming".
+  let startFailures = 0;
   const assets = serveAssets(web);
   const handlerOptions = {
     revision: settings.ACTIVITY_REVISION,
@@ -85,64 +83,27 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: settings.ACTIVITY_PORT,
-    fetch: warmingHandler({ ...handlerOptions, progress: () => progress }),
+    fetch: warmingHandler({
+      ...handlerOptions,
+      progress: () => progress,
+      unavailable: () =>
+        startFailures > 0
+          ? `No read worker could load the read model (${startFailures} tries). The service is starting them again.`
+          : undefined,
+    }),
   });
   let reads: Awaited<ReturnType<typeof startReadPool>> | undefined;
   let writer: Promise<void> | undefined;
-  // Reads need the file in the page cache: a cold read of the all-projects day takes longer than
-  // the request deadline. When memory pressure evicts it, the service reads it again in order and
-  // answers data requests with 503 "warming" meanwhile, never with 504.
-  let rewarm: Promise<void> | undefined;
-  let residencyWatch: Timer | undefined;
-  // Set when a re-read left the file below the threshold: the pod's memory cannot hold it. The
-  // service then serves as it is, says so in /healthz, and tries again after a doubling wait.
-  let memoryShort: { resident: number; retryAt: number; waitMs: number } | undefined;
-  function checkResidency(afterTimeout = false) {
-    if (rewarm || lifetime.signal.aborted) return;
-    const share = fileResidency(dbPath);
-    if (share === null) return;
-    if (share >= residentShare) {
-      memoryShort = undefined;
-      return;
-    }
-    if (memoryShort) memoryShort.resident = share;
-    if (share >= (afterTimeout ? residentShare : evictedShare)) return;
-    if (memoryShort && performance.now() < memoryShort.retryAt) return;
-    console.warn(
-      `Activity read model left the page cache (${Math.floor(share * 100)}% resident); reading it again`
-    );
-    const started = performance.now();
-    progress = 0;
-    rewarm = warmFile(
-      dbPath,
-      (fraction) => {
-        progress = fraction;
-      },
-      lifetime.signal
-    )
-      .then(() => {
-        const after = fileResidency(dbPath) ?? 1;
-        console.log(
-          `Activity read model read into memory again in ${Math.round(performance.now() - started)} ms (${Math.floor(after * 100)}% resident)`
-        );
-        if (after >= residentShare) {
-          memoryShort = undefined;
-          return;
-        }
-        const waitMs = Math.min((memoryShort?.waitMs ?? 5 * 60_000) * 2, 60 * 60_000);
-        memoryShort = { resident: after, retryAt: performance.now() + waitMs, waitMs };
-        console.warn(
-          `Activity read model stays ${Math.floor(after * 100)}% resident after a read: the memory limit is too small to hold it; next try in ${waitMs / 60_000} min`
-        );
-      })
-      .catch((cause: unknown) => {
-        if (!lifetime.signal.aborted)
-          console.error("Activity could not read its model again.", cause);
-      })
-      .finally(() => {
-        rewarm = undefined;
-      });
-  }
+  // Reads need the pages they touch in the page cache: a cold read of the all-projects day takes
+  // longer than the request deadline. When memory pressure evicts the file, the service reads it
+  // again in the background and keeps serving; a read of the read model that passes its deadline
+  // meanwhile answers 503 "warming", which the browser tries again, not 504.
+  const residency = residencyWatch({
+    residency: () => fileResidency(dbPath),
+    warm: (onProgress, signal) => warmFile(dbPath, onProgress, signal),
+    signal: lifetime.signal,
+  });
+  let residencyTimer: Timer | undefined;
   const ready = (async () => {
     const started = performance.now();
     // A stop during warm-up ends the read: the service is stopping, not failing to load.
@@ -171,6 +132,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
           ipc: (message) => receive(message),
         }),
       signal: lifetime.signal,
+      onLoadFailure: (failures) => {
+        startFailures = failures;
+      },
     }).catch((cause: unknown) => {
       if (lifetime.signal.aborted) return undefined;
       throw cause;
@@ -181,30 +145,37 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       ...handlerOptions,
       health: () => {
         const workers = pool.health();
-        if (workers.state !== "ready" || !memoryShort) return workers;
-        return {
-          state: "degraded",
-          resident: memoryShort.resident,
-          detail: `${Math.floor(memoryShort.resident * 100)}% of the read model is in memory; the memory limit is too small to hold it, so some reads can pass their deadline.`,
-        };
+        if (workers.state !== "ready") return workers;
+        const memory = residency.state();
+        if (memory.state === "rereading")
+          return {
+            state: "degraded",
+            rereading: memory.progress,
+            detail: `Reading the read model into memory again (${Math.floor(memory.progress * 100)}%); reads that need the rest of it wait.`,
+          };
+        if (memory.state === "short")
+          return {
+            state: "degraded",
+            resident: memory.resident,
+            detail: `${Math.floor(memory.resident * 100)}% of the read model is in memory; the memory limit is too small to hold it, so some reads can pass their deadline.`,
+          };
+        return workers;
       },
-    });
-    const warmingAgain = warmingHandler({
-      ...handlerOptions,
-      progress: () => progress,
-      serving: true,
     });
     server.reload({
       async fetch(request) {
-        if (rewarm) return warmingAgain(request);
         const response = await serving(request);
-        // A read past its deadline can be the first sign that the file left the page cache.
-        if (response.status === 504) checkResidency(true);
-        return response;
+        // A read of the read model past its deadline can be the first sign that the file left the
+        // page cache: then the browser tries again while the file is read back. A store read's
+        // 504 says nothing about the file.
+        if (response.status !== 504 || pool.waitsOnStore(request)) return response;
+        if (!residency.check(true)) return response;
+        const { progress } = residency.state() as { progress?: number };
+        return warmingResponse(progress ?? 0);
       },
     });
-    residencyWatch = setInterval(
-      () => checkResidency(),
+    residencyTimer = setInterval(
+      () => residency.check(),
       settings.ACTIVITY_RESIDENCY_CHECK_SECONDS * 1000
     );
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
@@ -228,10 +199,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   let closing: Promise<void> | undefined;
   async function close() {
     lifetime.abort();
-    clearInterval(residencyWatch);
+    clearInterval(residencyTimer);
     await server.stop(true);
     await ready.catch(() => undefined);
-    await rewarm;
+    await residency.settled();
     await Promise.all(
       [...children].map((child) => {
         child.kill("SIGKILL");
@@ -325,12 +296,14 @@ async function read(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) 
   const settings = config.parse(env);
   const store = createReader(env);
   const registry = registerSurfaces(surfaces, store);
+  const model = openReadModel(resolve(settings.ACTIVITY_DB_PATH));
   serveReads(
     registry.routes({
-      model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
+      model,
       sources: createSources(env, store),
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
-    })
+    }),
+    { behind: () => model.pointsBehind(), load: () => model.loadPoints() }
   );
 }
 

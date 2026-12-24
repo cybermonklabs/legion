@@ -416,7 +416,7 @@ test("a request whose store read the door refused answers 503 with Retry-After, 
       const answer = await ask(url);
       expect([answer.status, answer.headers.get("Retry-After"), await answer.json()]).toEqual([
         503,
-        "5",
+        "2",
         unavailable,
       ]);
     }

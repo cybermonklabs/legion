@@ -33,7 +33,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
-  When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 5`; the error's `cause` keeps the store's own failure.
+  When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
   The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.

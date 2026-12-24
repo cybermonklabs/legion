@@ -26,7 +26,8 @@ export class StoreResponseError extends Error {
 /**
  * A read the store's door refused (502, 503 or 504), or whose connection closed or was refused,
  * before any row came back, after the reader's last try. A request answers it with 503 and
- * `Retry-After`; `cause` keeps the store's own failure.
+ * `Retry-After: 2`; the browser tries three times, so it names the cause after about 6 s.
+ * `cause` keeps the store's own failure.
  */
 export class StoreUnavailableError extends HttpError {
   constructor(cause: unknown) {
@@ -34,7 +35,7 @@ export class StoreUnavailableError extends HttpError {
       503,
       "unavailable",
       "The transcript store is not available. Try again in a few seconds.",
-      5
+      2
     );
     this.cause = cause;
   }

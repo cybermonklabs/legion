@@ -658,6 +658,15 @@ export async function runSqlWorkload(read: ReadSql) {
       await Array.fromAsync(sources.memberships({ ...scope, issueKeys: ["NOT-1"] }, signal)),
       []
     );
+    // A link stored before the window enters when its session's transcript overlaps the window,
+    // from batches loaded before the observation only: `late-batch`'s transcript is in a batch
+    // loaded after every observation of this workload.
+    assert.deepEqual(
+      (await Array.fromAsync(sources.memberships({ ...scope, issueKeys: ["DEMO-6"] }, signal))).map(
+        ({ sessionId }) => sessionId
+      ),
+      ["stale-link"]
+    );
     assert(sources.changedSessions);
     assert.deepEqual(
       (await Array.fromAsync(sources.changedSessions({ ...scope, issueKeys: [] }, signal))).map(

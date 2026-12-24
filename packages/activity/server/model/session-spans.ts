@@ -104,6 +104,7 @@ export function belongingPeriods(members: string, kind: "issue" | "experiment"):
       FROM (${members}) m CROSS JOIN session_spans s ON s.host = m.host AND s.session_id = m.session_id
       LEFT JOIN membership_claims c
         ON c.issue_key = m.issue_key AND c.host = m.host AND c.session_id = m.session_id
+        AND EXISTS (SELECT 1 FROM generation g WHERE g.membership_claims_generation_id IS g.id)
       WHERE ${claimOnly}
     ) WHERE to_at > from_at`;
 }

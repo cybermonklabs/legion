@@ -140,30 +140,51 @@ export type Health =
       readWorkers: { loaded: number; expected: number };
       detail: string;
     }
-  | { state: "degraded"; resident: number; detail: string };
+  | { state: "degraded"; resident: number; detail: string }
+  | { state: "degraded"; rereading: number; detail: string };
 
 /** The readiness path. A probe sends no caller, so it answers before the caller check. */
 export const healthPath = "/healthz";
 const warmingRetrySeconds = 5;
 
+/** The answer to a data request while the read model is read into memory. */
+export function warmingResponse(progress: number): Response {
+  const percent = Math.floor(Math.min(1, Math.max(0, progress)) * 100);
+  return respond(
+    errorResult(
+      503,
+      "warming",
+      `Activity is loading its data (${percent}%). Try again in a few seconds.`
+    ),
+    { "Retry-After": String(warmingRetrySeconds) }
+  );
+}
+
 /**
- * Serves while the read model loads: assets and the preview work, data requests wait. At start,
- * `/healthz` answers 503 so that no traffic arrives; when the service reads its file again
- * (`serving`), it answers 200, because its data requests already answer 503 with Retry-After.
+ * Serves while the read model loads at start: assets and the preview work, data requests wait, and
+ * `/healthz` answers 503 so that no traffic arrives. `unavailable` names why no read worker could
+ * load the read model; then health and data requests answer 503 "unavailable" instead of
+ * "warming", so neither waits for a load that is failing.
  */
 export function warmingHandler(
-  options: HandlerOptions & { progress: () => number; serving?: true }
+  options: HandlerOptions & {
+    progress: () => number;
+    unavailable?: () => string | undefined;
+  }
 ) {
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
-    const percent = Math.floor(Math.min(1, Math.max(0, options.progress())) * 100);
-    const retry = { "Retry-After": String(warmingRetrySeconds) };
+    const progress = Math.min(1, Math.max(0, options.progress()));
+    const failing = options.unavailable?.();
     if (path === healthPath)
       return Response.json(
-        { state: "warming", progress: percent / 100 },
-        options.serving
-          ? { headers: jsonHeaders }
-          : { status: 503, headers: { ...jsonHeaders, ...retry } }
+        failing
+          ? { state: "unavailable", detail: failing }
+          : { state: "warming", progress: Math.floor(progress * 100) / 100 },
+        {
+          status: 503,
+          headers: { ...jsonHeaders, "Retry-After": String(failing ? 1 : warmingRetrySeconds) },
+        }
       );
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(","))
@@ -176,14 +197,9 @@ export function warmingHandler(
         { headers: jsonHeaders }
       );
     if (path.startsWith("/api/"))
-      return respond(
-        errorResult(
-          503,
-          "warming",
-          `Activity is loading its data (${percent}%). Try again in a few seconds.`
-        ),
-        retry
-      );
+      return failing
+        ? respond(errorResult(503, "unavailable", failing), { "Retry-After": "1" })
+        : warmingResponse(progress);
     if (request.method === "GET" && options.asset) return options.asset(request, path);
     return respond(errorResult(404, "not_found", "This request path does not exist."));
   };

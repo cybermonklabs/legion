@@ -267,15 +267,16 @@ h1 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: 4px 10px;
   margin-bottom: 11px;
   color: var(--color-text);
   font-size: 12px;
   font-weight: 600;
 }
-.scope-summary > span + span:not(.window-caption)::before {
+/* The separator ends a fact that another fact follows, so a wrapped line starts with a fact. */
+.scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
   content: "·";
-  margin-inline-end: 10px;
+  margin-inline-start: 10px;
   color: var(--color-text-muted);
 }
 .window-caption {
@@ -829,7 +830,7 @@ h1 {
     align-items: flex-start;
     gap: 3px;
   }
-  .scope-summary > span + span:not(.window-caption)::before {
+  .scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
     content: none;
   }
   /* The phone column is too narrow for the word; the cell's title and screen-reader text keep it. */

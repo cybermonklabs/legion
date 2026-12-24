@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, routeRunner } from "./http";
@@ -9,12 +9,15 @@ import { serveReads, startReadPool } from "./read-pool";
 /**
  * `gate`: a reader waits until this file exists before it loads, so a test can hold a restarted
  * worker for as long as it needs instead of racing its start.
+ * `preloadMs`: the reader says once that it has points to load, and loading them blocks it for
+ * this long, writing `preload-<pid>` when it starts.
  */
 export type FixtureConfig = {
   directory: string;
   startupMs?: number;
   database?: string;
   gate?: string;
+  preloadMs?: number;
 };
 
 const echoSchema = z.strictObject({ changeAt: z.iso.datetime() });
@@ -53,13 +56,19 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
     }),
     defineRoute({
       // Waits on the network as a transcript read does, without blocking its worker's event loop.
+      // Its file holds its start and, once it ends, its end, in epoch milliseconds.
       path: "/api/fixture/store",
       readsStore: true,
-      parameters: [{ name: "id", required: true, description: "Name of this read." }],
+      parameters: [
+        { name: "id", required: true, description: "Name of this read." },
+        { name: "ms", required: false, description: "How long the read waits; 2000 when absent." },
+      ],
       schema: z.strictObject({ pid: z.int() }),
       async handle({ url }) {
-        writeFileSync(join(directory, `store-${url.searchParams.get("id")}-${process.pid}`), "");
-        await Bun.sleep(2_000);
+        const file = join(directory, `store-${url.searchParams.get("id")}-${process.pid}`);
+        writeFileSync(file, String(Date.now()));
+        await Bun.sleep(Number(url.searchParams.get("ms") ?? 2_000));
+        appendFileSync(file, `,${Date.now()}`);
         return { pid: process.pid };
       },
     }),
@@ -135,7 +144,17 @@ if (import.meta.main) {
   if (mode === "read") {
     while (config.gate !== undefined && !existsSync(config.gate)) await Bun.sleep(10);
     block(config.startupMs ?? 0);
-    serveReads(fixtureRoutes(config));
+    let behind = config.preloadMs !== undefined;
+    serveReads(fixtureRoutes(config), {
+      behind: () => behind,
+      load() {
+        const file = join(config.directory, `preload-${process.pid}`);
+        writeFileSync(file, String(Date.now()));
+        block(config.preloadMs ?? 0);
+        appendFileSync(file, `,${Date.now()}`);
+        behind = false;
+      },
+    });
   } else {
     const pool =
       mode === "inline"

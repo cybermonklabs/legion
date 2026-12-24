@@ -72,3 +72,99 @@ export function evictFile(path: string): void {
     closeSync(fd);
   }
 }
+
+// Below this share of its pages in the page cache, a read of the read model that passes its
+// deadline starts a re-read; below the second, the periodic check starts one on its own. A read
+// needs only the pages it touches (the all-projects day reads about 6 % of the file), and the
+// kernel keeps hot pages, so a partly evicted file is no reason by itself.
+const residentShare = 0.9;
+const evictedShare = 0.25;
+const firstShortWaitMs = 10 * 60_000;
+const longestShortWaitMs = 60 * 60_000;
+
+export type ResidencyState =
+  | { state: "resident" }
+  | { state: "rereading"; progress: number }
+  | { state: "short"; resident: number };
+
+/**
+ * Keeps the read model in the page cache. `residency` reads the resident share (null where the
+ * system cannot say); `warm` reads the file in order. A re-read runs in the background while the
+ * service serves. When a re-read cannot bring the file above 90 %, the memory limit is too small:
+ * the watch reports that and waits 10 minutes, doubling to an hour, before it tries again.
+ */
+export function residencyWatch(options: {
+  residency: () => number | null;
+  warm: (onProgress: (fraction: number) => void, signal: AbortSignal) => Promise<void>;
+  signal: AbortSignal;
+}) {
+  let rereading: { done: Promise<void>; progress: number } | undefined;
+  let short: { resident: number; retryAt: number; waitMs: number } | undefined;
+
+  function reread(share: number) {
+    console.warn(
+      `Activity read model left the page cache (${Math.floor(share * 100)}% resident); reading it again`
+    );
+    const started = performance.now();
+    const current = { progress: 0, done: Promise.resolve() };
+    rereading = current;
+    current.done = options
+      .warm((fraction) => {
+        current.progress = fraction;
+      }, options.signal)
+      .then(() => {
+        const after = options.residency() ?? 1;
+        console.log(
+          `Activity read model read into memory again in ${Math.round(performance.now() - started)} ms (${Math.floor(after * 100)}% resident)`
+        );
+        if (after >= residentShare) {
+          short = undefined;
+          return;
+        }
+        const waitMs = short ? Math.min(short.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
+        short = { resident: after, retryAt: performance.now() + waitMs, waitMs };
+        console.warn(
+          `Activity read model stays ${Math.floor(after * 100)}% resident after a read: the memory limit is too small to hold it; next try in ${waitMs / 60_000} min`
+        );
+      })
+      .catch((cause: unknown) => {
+        if (!options.signal.aborted)
+          console.error("Activity could not read its model again.", cause);
+      })
+      .finally(() => {
+        rereading = undefined;
+      });
+  }
+
+  /**
+   * Reads the resident share and starts a re-read when it is needed. `afterTimeout`: a read of the
+   * read model passed its deadline. Returns true while a re-read runs, so the caller tells the
+   * browser to try again instead of answering 504.
+   */
+  function check(afterTimeout = false): boolean {
+    if (options.signal.aborted) return false;
+    if (rereading) return true;
+    const share = options.residency();
+    if (share === null) return false;
+    if (share >= residentShare) {
+      short = undefined;
+      return false;
+    }
+    if (short) short.resident = share;
+    if (share >= (afterTimeout ? residentShare : evictedShare)) return false;
+    if (short && performance.now() < short.retryAt) return false;
+    reread(share);
+    return true;
+  }
+
+  return {
+    check,
+    state(): ResidencyState {
+      if (rereading) return { state: "rereading", progress: rereading.progress };
+      if (short) return { state: "short", resident: short.resident };
+      return { state: "resident" };
+    },
+    /** The running re-read, so a stop can wait for it. */
+    settled: () => rereading?.done,
+  };
+}

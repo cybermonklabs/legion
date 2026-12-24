@@ -1571,3 +1571,16 @@ test("session pages order and continue by the same key, also when a claim starts
     model.close();
   }
 });
+
+test("only the Timeline route that waits on the transcript store says so", () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const declared = routes({ model, sources: {} as Sources })
+      .filter(({ readsStore }) => readsStore)
+      .map(({ path }) => path);
+    // The read pool keeps a worker free of store reads only for routes that declare them.
+    expect(declared).toEqual(["/api/timeline/transcript"]);
+  } finally {
+    model.close();
+  }
+});

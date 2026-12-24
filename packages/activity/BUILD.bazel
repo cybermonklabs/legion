@@ -29,6 +29,7 @@ _SOURCES = [
 ]
 
 _CONFIG = [
+    "bunfig.toml",
     "package.json",
     "tsconfig.json",
     "vite.config.ts",

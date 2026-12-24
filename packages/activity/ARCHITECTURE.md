@@ -15,21 +15,25 @@ All preview callers must be authorized for the team reader's visibility.
 The SQLite read model separates source latency from user requests.
 The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
-`ACTIVITY_READ_WORKERS` reads run at the same time; other requests wait in a queue, and the wait counts against their deadline.
-A route that waits on the transcript store (`readsStore`, such as the transcript page) gets at most `ACTIVITY_READ_WORKERS - 1` of those at once (at least one), so with the default of two a slow store leaves a worker for reads of the read model.
-At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement, and an idle loaded worker takes the next request.
+`ACTIVITY_READ_WORKERS` workers hold requests at the same time; other requests wait in a queue, and the wait counts against their deadline.
+A worker holds one read of the read model, or up to eight reads of a route that waits on the transcript store (`readsStore`, such as the transcript page), because a store read leaves its worker's event loop free.
+At most `ACTIVITY_READ_WORKERS - 1` workers (at least one) hold store reads, so with the default of two a slow store leaves a worker for reads of the read model, and two transcript pages do not wait for each other.
+At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other store reads, and an idle loaded worker takes the next request.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
 The service serves once one worker has loaded the read model.
 `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
+When workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
-Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after any read past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache.
-A read needs only the pages it touches (the all-projects day reads about 6 % of the file), and the kernel keeps hot pages, so the service reads the file in order again when less than 25 % is resident, or when a read passed its deadline and less than 90 % is resident.
-Meanwhile data requests answer 503 `warming`, and `/healthz` answers 200 `warming`, so the service stays in rotation and the browser waits.
-If the file is still below 90 % after that read, the memory limit is too small to hold it: the service then serves as it is, `/healthz` answers 200 `degraded` with the resident share, and the next read waits 10 minutes, doubling to an hour.
+Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after a read of the read model past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache (`residencyWatch` in `server/residency.ts`).
+A read needs only the pages it touches (the all-projects day reads about 6 % of the file), and the kernel keeps hot pages, so the service reads the file in order again when less than 25 % is resident, or when a read of the read model passed its deadline and less than 90 % is resident.
+The re-read runs in the background while the service serves: reads the page cache can serve answer at once, a read of the read model that passes its deadline answers 503 `warming` with `Retry-After` instead of 504, and `/healthz` answers 200 `degraded` with the re-read's progress.
+A store read's 504 says nothing about the file and starts no re-read.
+If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, and the next re-read waits 10 minutes, doubling to an hour.
+The kernel can also reclaim the file's pages for the whole node while the pod is far below its own limit, so a deployment that must never evict it puts the read model on a memory-backed volume.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in the page cache.
-Measured on the eight-day production model with two read workers: 2.8 GiB at rest, and a peak of 5.9 GiB during a publish (the WAL, the writer's temporary files and its own memory); a 6 GiB limit kept the file 100 % resident through a publish, and 4 GiB did not.
+Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
@@ -50,11 +54,13 @@ The Timeline indexes hold packed activity timestamps.
 They carry the generation ID so a rollback writer cannot leave stale indexes active.
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
 At startup each read worker loads the saved generation's compact activity timestamps before it takes a request.
-After a new generation publishes, each worker loads that generation's timestamps on its first read of it (about 0.5 s), so later reads use them too; before this, reads after a publish fell back to SQLite and the all-projects seven days took 1.2 s instead of 0.63 s.
+After a new generation publishes, an idle worker asks the pool for a turn and loads that generation's timestamps (about 0.5 s) between requests; the pool gives one worker a turn at a time, and only while another loaded worker can serve, so no request waits for the load.
+A read never loads timestamps itself: until its worker has them, it reads the activity rows from SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.
 When a claim is its only evidence for an issue, it belongs to that issue during each claim period the store records (`claim_periods`, agent-infra#19395), inside that span.
+The writer stores those periods (`membership_claims`) and stamps them with the generation; a reader uses them only for the generation whose writer wrote them, so a rolled-back writer's generation falls back to the claim row's own start and end, and the next refresh of this writer is a full one.
 The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
 A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.

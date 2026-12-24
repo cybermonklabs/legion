@@ -38,7 +38,12 @@ export interface ReadModel {
   current(): Generation | null;
   failure(): string | null;
   hasTimelineIndexes(generation: string): boolean;
+  /** The packed activity points of `generation` when loaded; reads fall back to SQLite. */
   activityPointsFor(generation: string): ActivityPointCache | undefined;
+  /** The saved generation's points could be loaded and are not: a worker loads them when idle. */
+  pointsBehind(): boolean;
+  /** Loads the saved generation's points, if its indexes are prepared. */
+  loadPoints(): void;
   close(): void;
 }
 export interface Model extends ReadModel {
@@ -87,14 +92,20 @@ function readModel(db: Database, preload = false): ReadModel {
     current: () => read.get(),
     failure: () => failure.get()?.refreshError ?? null,
     hasTimelineIndexes: (generation) => prepared.get()?.id === generation,
-    // A worker loads the points of each new generation on its first read of it, so reads after a
-    // publish use the packed points too. A read of an older generation keeps the cache.
-    activityPointsFor(generation) {
-      if (loaded?.id === generation) return loaded.points;
-      if (!preload) return undefined;
-      const fresh = load(generation);
+    // A read never loads points itself, so no request waits for the load; the read worker loads
+    // a new generation's points between requests (`serveReads`), and reads before that, or of an
+    // older generation, fall back to SQLite.
+    activityPointsFor: (generation) => (loaded?.id === generation ? loaded.points : undefined),
+    pointsBehind() {
+      if (!preload) return false;
+      const current = read.get()?.id;
+      return current !== undefined && loaded?.id !== current && prepared.get()?.id === current;
+    },
+    loadPoints() {
+      const current = read.get()?.id;
+      if (!preload || current === undefined || loaded?.id === current) return;
+      const fresh = load(current);
       if (fresh) loaded = fresh;
-      return fresh?.points;
     },
     close: () => db.close(),
   };
@@ -157,7 +168,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
   const incrementalReady = db.query<{ ready: number }, []>(
     `SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id
-      AND session_spans_generation_id = id AS ready FROM generation`
+      AND session_spans_generation_id = id AND membership_claims_generation_id = id AS ready
+      FROM generation`
   );
   const hasCertifiedGeneration = () => incrementalReady.get()?.ready === 1;
   // Coverage is replaced at publish; startup can stamp indexes without restoring source rows.
@@ -167,7 +179,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1,
-    work_sums_generation_id = ?1, session_spans_generation_id = ?1, certified_generation_id = NULL`);
+    work_sums_generation_id = ?1, session_spans_generation_id = ?1,
+    membership_claims_generation_id = ?1, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
@@ -284,6 +297,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     stampUncountedWork.run(id);
     const rebuildIndexes = !incremental || !previous || !reader.hasTimelineIndexes(previous.id);
     prepareTimelineIndexes(id, rebuildIndexes);
+    // The claims just copied describe the generation this transaction builds, so the steps below
+    // read them; the checkpoint then stamps the new id.
+    db.run("UPDATE generation SET membership_claims_generation_id = id");
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
