@@ -410,7 +410,7 @@ private theorem returnLedger (merge : OpaqueMerge.State) (n : Nat) : ReturnLedge
       (whole merge).joinStateAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k
     have later : ¬ 41+k < 13 ∧ ¬ 41+k < 9 ∧ ¬ 41+k < 31 ∧ ¬ 41+k < 33 ∧
         ¬ 41+k < 20 ∧ ¬ 41+k < 35 ∧ ¬ 41+k < 29 ∧ ¬ 41+k < 37 ∧ ¬ 41+k < 32 ∧ ¬ 41+k < 38 ∧ ¬ 41+k < 3 := by omega
-    constructor <;> rw [stable] <;> simp only [later, ite_false, and_false] <;> rfl
+    constructor <;> rw [stable] <;> (try simp only [later, ite_false, and_false]) <;> rfl
 
 private theorem onlyParentSlot {r : Runner Original} {n : Nat} (ledger : ReturnLedger r n)
     {key : EscalationKey} (held : (fleet (r.state n)).hasAdmittedSlot key) : key = root := by
@@ -513,7 +513,7 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
         cases noEffect
   · intro n key decision chosen current
     rw [(logs n).decided] at chosen
-    rcases returnRows chosen with ⟨h, chosen⟩ | ⟨h, chosen⟩
+    rcases returnRows chosen with ⟨h, _⟩ | ⟨h, freshChosen⟩
     · subst key
       obtain ⟨_, _, _, _, _, _, _, _, _, generation⟩ := current
       change 0 = (world (r.state n)).dispatch.parentLinkGeneration 1 at generation
@@ -522,10 +522,10 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
       exact ⟨31, by omega, Or.inr ⟨.childMoved, rfl, Or.inl (by intro bad; cases bad)⟩⟩
     · subst key
       by_cases before : n < 37
-      · rw [ite_eq_left before] at chosen
-        cases chosen
-      · rw [ite_eq_right before] at chosen
-        have eq := Option.some.inj chosen
+      · rw [ite_eq_left before] at freshChosen
+        cases freshChosen
+      · rw [ite_eq_right before] at freshChosen
+        have eq := Option.some.inj freshChosen
         refine ⟨n, Nat.le_refl _, Or.inl ?_⟩
         rw [← eq, (logs (n+1)).effects, twoRowsFresh, ite_eq_right (show ¬ n+1 < 38 by omega)]
 
