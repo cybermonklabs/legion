@@ -2724,17 +2724,9 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   ) {
     targets.push({ queryKey: issueWorkRecordQuery(event.issue_key).queryKey, exact: true });
   }
-  if (
-    (event.type === "work.report_recorded" ||
-      event.type === "work.session_requested" ||
-      event.type === "work.session_cancelled" ||
-      event.type === "session.fact_recorded") &&
-    event.payload.task_issue_key !== undefined
-  ) {
-    targets.push({
-      queryKey: issueWorkRecordQuery(event.payload.task_issue_key).queryKey,
-      exact: true,
-    });
+  const taskIssue = workTaskIssue(event);
+  if (taskIssue !== undefined) {
+    targets.push({ queryKey: issueWorkRecordQuery(taskIssue).queryKey, exact: true });
   }
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
@@ -2744,4 +2736,24 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
     targets.push(SEARCH_ANSWERS);
   }
   return targets;
+}
+
+function workTaskIssue(event: DispatchEvent): string | undefined {
+  if (
+    event.type !== "work.report_recorded" &&
+    event.type !== "work.session_requested" &&
+    event.type !== "work.session_cancelled" &&
+    event.type !== "session.fact_recorded"
+  ) {
+    return undefined;
+  }
+  const envelope: unknown = event.payload;
+  if (typeof envelope !== "object" || envelope === null || !("payload" in envelope)) {
+    return undefined;
+  }
+  const fields = envelope.payload;
+  if (typeof fields !== "object" || fields === null || !("task_issue_key" in fields)) {
+    return undefined;
+  }
+  return typeof fields.task_issue_key === "string" ? fields.task_issue_key : undefined;
 }

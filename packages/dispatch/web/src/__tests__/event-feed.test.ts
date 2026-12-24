@@ -2034,6 +2034,22 @@ test("ordinary issue status and parent changes refresh the work record", () => {
   ).not.toContainEqual(workRecord);
 });
 
+test.each([
+  "work.report_recorded",
+  "work.session_requested",
+  "work.session_cancelled",
+  "session.fact_recorded",
+] as const)("a live %s refreshes the work record of the task's issue", (type) => {
+  const [sample] = engineFixtures[`${type}.architect`];
+  const incoming = event(type, {
+    ...sample,
+    payload: { ...sample.payload, task_issue_key: "CORE-7" },
+  });
+  const targets = eventRefreshTargets(incoming, "alice");
+  expect(targets).toContainEqual({ queryKey: ["issue", "CORE-7", "work-record"], exact: true });
+  expect(targets).toContainEqual({ queryKey: ["issue", "CORE-1", "work-record"], exact: true });
+});
+
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
 // stays in both listings and stops counting as evidence there. A tab that did not refetch would
 // keep showing a retracted result as proof.
