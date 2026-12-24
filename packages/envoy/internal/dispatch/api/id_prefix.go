@@ -239,13 +239,14 @@ func documentRefKey(ctx context.Context, q queryer, id string, reads model.Viewe
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
-	statement, args := documentRefKeyStatement, []any{id}
-	if !reads.All {
-		statement = documentRefKeySeenStatement
-		args = append(args, access.VisibilityArgument(reads))
+	var row pgx.Row
+	if reads.All {
+		row = q.QueryRow(ctx, documentRefKeyStatement, id)
+	} else {
+		row = q.QueryRow(ctx, documentRefKeySeenStatement, id, access.VisibilityArgument(reads))
 	}
 	var refKey string
-	if err := q.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
+	if err := row.Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
