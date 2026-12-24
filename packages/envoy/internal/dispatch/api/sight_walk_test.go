@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -362,6 +363,7 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v1/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v2/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v1/issues/{key}/legion":          "readLegionIssue reads the Legion state and the grants it holds the state to in one snapshot (TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v2/issues/{key}/work-record":     "getWorkRecord rechecks the grants in the snapshot it reads the work record from",
 	"GET /api/v1/search":                       "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v1/search/results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v2/search-results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
@@ -571,6 +573,17 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			since := tour.statements.mark()
 			response := f.serve(route, call, sightControl)
 			awaitBackgroundWrites(t, tour.served)
+			if name == "GET /api/v2/issues/{key}/work-record" {
+				if response.Code != http.StatusOK {
+					t.Errorf("%s as %s: %d %s", call.target, sightControl, response.Code, response.Body.String())
+				} else {
+					record := decodeBody[engineevent.EngineWorkRecord](t, response)
+					if record.RecordRevision != 1 || len(record.Tasks) != 1 ||
+						record.Tasks[0].TaskID != sightHiddenWorkTask || record.Tasks[0].State != "open" {
+						t.Errorf("%s as %s did not read the private task: %s", call.target, sightControl, response.Body.String())
+					}
+				}
+			}
 			resolves, want := tour.statements.countResolves(since), 1
 			if _, snapshot := sightSnapshotResolves[name]; snapshot {
 				want = 2

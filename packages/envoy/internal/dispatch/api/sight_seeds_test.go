@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const sightHiddenWorkTask = "private-sight-task"
+
 // sightHiddenDaemon is the address of a Legion daemon HIDDEN names, which samples nothing.
 func sightHiddenDaemon(t *testing.T) string {
 	daemon := httptest.NewServer(http.NotFoundHandler())
@@ -65,6 +67,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.ask(t, issue)
 	tour.decision(t, issue)
 	tour.writeTwoTasks(t, issue)
+	seedExec(t, tour.database, "give HIDDEN a work record", `insert into work_records (issue_key, record_revision) values ($1, 1)`, issue.Key)
+	seedExec(t, tour.database, "give HIDDEN a work task", `insert into work_tasks (issue_key, task_id, state) values ($1, $2, 'open')`, issue.Key, sightHiddenWorkTask)
+	f.walkMarkers = append(f.walkMarkers, sightHiddenWorkTask)
 	tour.publishRoleHolders(t, issue, tourHolders)
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
