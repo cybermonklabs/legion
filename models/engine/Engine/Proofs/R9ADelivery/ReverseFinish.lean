@@ -425,6 +425,7 @@ private theorem clearWaitStep (s : RuleRunner.State) (issue : IssueId) {limits :
   have native : Original.permitsNativeFleet s (coreLabel (.wakePersonWait issue)) (clearWait s issue).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], permitted⟩
+    all_goals intro _ bad; cases bad
   exact liftCore (.wakePersonWait _ issue id registered answered) rfl trivial boundary trivial trivial gap mode native
     (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
       (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
@@ -458,6 +459,7 @@ private theorem acceptWaitStep (s : RuleRunner.State) (issue : IssueId) (id : Na
   have native : Original.permitsNativeFleet s (coreLabel (.acceptPersonWait issue)) (acceptWait s issue id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], id, request, declared, written, scope, target, current, held⟩
+    all_goals intro _ bad; cases bad
   exact liftCore (.acceptPersonWait _ issue id declared fresh) rfl trivial trivial trivial trivial gap mode native
     (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
       (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
@@ -662,12 +664,12 @@ private theorem tailInitialState (merge : OpaqueMerge.State) :
   change clockSample (acceptedUnanswered merge) 0 = tapeState merge 35
   have start : ∀ s, clockSample s 0 = s := by intro s; cases s; rfl
   rw [start]
-  simp only [tapeState, show ¬ 35 ≤ 17 by decide, if_false]
+  simp only [tapeState, show ¬ 35 ≤ 17 by decide, ite_false]
 
 private theorem tailInitialSender (merge : OpaqueMerge.State) :
     (waitTail merge).sender 0 = (reversePrefix merge).sender 35 := by
   change received = tapeSender 35
-  simp only [tapeSender, Nat.le_refl, if_true]
+  simp only [tapeSender, Nat.le_refl, ite_true]
 
 private def reverseRun (merge : OpaqueMerge.State) : Runner Original :=
   (reversePrefix merge).join (waitTail merge) (tailUniform merge) (tailInitialState merge) (tailInitialSender merge)
@@ -730,6 +732,7 @@ private theorem tapeBoundary (merge : OpaqueMerge.State) (n : Nat) :
     BoundaryFacts n ((reverseRun merge).owner n) ((reverseRun merge).event n) ((reverseRun merge).senderEvent n) := by
   by_cases early : n < 35
   · obtain ⟨owner, label, tag⟩ := (joinedPrefix merge).2 n early
+    unfold reverseRun
     rw [owner, label, tag]
     change BoundaryFacts n (tapeOwner n) (tapeEvent n) (tapeSenderEvent n)
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
@@ -1288,7 +1291,7 @@ private theorem workNineFirst (merge : OpaqueMerge.State) :
   · intro n early
     rw [runStateBefore merge n (by omega)]
     by_cases unchanged : n ≤ 17
-    · simp only [tapeState, unchanged, if_true]
+    · simp only [tapeState, unchanged, ite_true]
       exact (lateReverseTapeFirstExecutable merge).2 n (by omega)
     · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 18 ≤ n by omega)
       rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> first | omega |
@@ -1335,7 +1338,7 @@ private theorem onlyFence (merge : OpaqueMerge.State) {n issue : Nat} {target : 
     · rw [runEventBefore merge n early] at native
       rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
         _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-        first | omega | (cases native; exact ⟨rfl, by decide⟩)
+        first | omega | (cases native <;> exact ⟨rfl, by decide⟩)
     · rw [runEventBefore merge n early] at attached
       rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
         _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
@@ -1359,7 +1362,7 @@ private theorem noWorkNineEvents (merge : OpaqueMerge.State) (n : Nat) :
   · rw [runEventBefore merge n early]
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
       _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | omega | exact ⟨fun _ eq => by cases eq, fun _ _ eq => by cases eq⟩
+      first | omega | exact ⟨(fun _ eq => by cases eq), (fun _ _ eq => by cases eq)⟩
   · rw [(joinedTail merge n (by omega)).2.2.1]
     constructor
     · intro attempt eq; cases eq
