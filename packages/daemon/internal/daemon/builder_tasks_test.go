@@ -72,7 +72,7 @@ func newBuilderRig(t *testing.T) *builderRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	sup.OnDurableState(answers.terminal)
+	sup.OnDurableState(answers.claimDurableState)
 	return &builderRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		workers: map[claim.Token]*fake.Conn{},
