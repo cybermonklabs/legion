@@ -535,6 +535,12 @@ IMAGE_FROM = {
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
     ),
+    (".github/workflows/ci-tools-image.yaml", "CHECKOUT_TEST_IMAGE"): (
+        "the job's tag for the image its build step builds from "
+        ".github/ci-tools/ci-tools.Dockerfile and loads into the runner's Docker (load: true), so "
+        "docker run pulls nothing; that Dockerfile is in the reach above, and this check reads its "
+        "FROM"
+    ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "

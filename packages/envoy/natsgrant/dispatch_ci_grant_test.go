@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// The hub enforces the same grant used by Dispatch's intake and repair publisher.
 func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) {
 	t.Parallel()
 	const durable = bus.DispatchCIDurable
