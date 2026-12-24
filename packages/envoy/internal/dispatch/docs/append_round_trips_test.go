@@ -223,7 +223,7 @@ func pipelineLabel(trip roundTrip, first string) string {
 	if slices.ContainsFunc(trip.sql, isAppendInsert) {
 		return "the append's writes (one batch)"
 	}
-	if takesRoomLock(trip) {
+	if first == "begin" {
 		return "the append's opening (one batch)"
 	}
 	switch first {
@@ -254,7 +254,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
+func TestAWarmBrowserKeystrokeFlushesInFourRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
@@ -269,6 +269,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	}
 	got := roundTripLabels(runs[0])
 	want := []string{
+		"pg_advisory_lock",
 		"the append's opening (one batch)",
 		"the append's writes (one batch)",
 		"pg_advisory_unlock",

@@ -13,6 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// A part ends wherever its next statement would pass the bound and after each lift of a lock
+// wait's default statement_timeout, so the lock queued after a lift is prepared once the lift
+// runs: each statement is sent in exactly one part, in queue order, no part passes the bound but a
+// statement alone, and no lift shares its part with a statement after it.
 func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 	t.Parallel()
 	const bound = 8
@@ -25,27 +29,43 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		}
 		return total
 	}
-
-	var ends []int
-	for start := 0; start < len(sizes); {
-		end, err := partEnd(start, len(sizes), bound, size)
-		if err != nil {
-			t.Fatalf("cut the part from statement %d: %v", start, err)
-		}
-		if end <= start {
-			t.Fatalf("the part from statement %d ends at %d, sending nothing", start, end)
-		}
-		if total := sum(start, end); total > bound && end-start > 1 {
-			t.Errorf("statements %d to %d carry %d bytes, past the bound of %d", start, end-1, total, bound)
-		}
-		if end < len(sizes) && sum(start, end+1) <= bound {
-			t.Errorf("the part from statement %d ends at %d although statement %d fits under the bound of %d", start, end, end, bound)
-		}
-		ends = append(ends, end)
-		start = end
-	}
-	if len(ends) < 2 || ends[len(ends)-1] != len(sizes) {
-		t.Fatalf("the parts end at %v, want the phase cut and every one of its %d statements sent", ends, len(sizes))
+	for _, row := range []struct {
+		name  string
+		lifts []int
+	}{
+		{name: "the bound alone"},
+		{name: "the bound and the lifts", lifts: []int{0, 4, 8}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lift := func(index int) bool { return slices.Contains(row.lifts, index) }
+			var ends []int
+			for start := 0; start < len(sizes); {
+				end, err := partEnd(start, len(sizes), bound, size, lift)
+				if err != nil {
+					t.Fatalf("cut the part from statement %d: %v", start, err)
+				}
+				if end <= start {
+					t.Fatalf("the part from statement %d ends at %d, sending nothing", start, end)
+				}
+				if total := sum(start, end); total > bound && end-start > 1 {
+					t.Errorf("statements %d to %d carry %d bytes, past the bound of %d", start, end-1, total, bound)
+				}
+				for index := start; index < end-1; index++ {
+					if lift(index) {
+						t.Errorf("statement %d, a lift, shares the part of statements %d to %d with the statements after it", index, start, end-1)
+					}
+				}
+				if end < len(sizes) && !lift(end-1) && sum(start, end+1) <= bound {
+					t.Errorf("the part from statement %d ends at %d although statement %d fits under the bound of %d and no lift ends the part", start, end, end, bound)
+				}
+				ends = append(ends, end)
+				start = end
+			}
+			if len(ends) < 2 || ends[len(ends)-1] != len(sizes) {
+				t.Fatalf("the parts end at %v, want the phase cut and every one of its %d statements sent", ends, len(sizes))
+			}
+		})
 	}
 }
 
@@ -58,10 +78,11 @@ func TestAFailedBuildEndsThePartAtItsStatement(t *testing.T) {
 		}
 		return 1, nil
 	}
-	if end, err := partEnd(0, 4, 8, size); end != 2 || !errors.Is(err, failed) {
+	noLift := func(int) bool { return false }
+	if end, err := partEnd(0, 4, 8, size, noLift); end != 2 || !errors.Is(err, failed) {
 		t.Fatalf("the part ends at %d with %v, want it to end at the failed statement 2 with its failure", end, err)
 	}
-	if end, err := partEnd(2, 4, 8, size); end != 2 || !errors.Is(err, failed) {
+	if end, err := partEnd(2, 4, 8, size, noLift); end != 2 || !errors.Is(err, failed) {
 		t.Fatalf("a part starting at the failed statement ends at %d with %v, want 2 and its failure, so nothing of it is sent", end, err)
 	}
 }

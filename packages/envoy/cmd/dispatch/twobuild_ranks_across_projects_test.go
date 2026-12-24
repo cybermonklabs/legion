@@ -463,8 +463,12 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 			default:
 			}
 			owners := []store.Owner{store.IssueOwner(b.a), store.IssueOwner(b.moved)}
-			took, err := store.TryLockOwners(reads, database.Pool, owners...)
-			if err != nil {
+			var took []store.Owner
+			if err := pgx.BeginFunc(reads, database.Pool, func(tx pgx.Tx) error {
+				var err error
+				took, err = store.TryLockOwners(reads, tx, owners...)
+				return err
+			}); err != nil {
 				t.Fatalf("try the owner locks of %s and %s: %v", b.a, b.moved, err)
 			}
 			if len(took) == len(owners) {

@@ -596,10 +596,21 @@
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// (store.LiftDefaultStatementTimeout, store.ExecLockWait, store.ExecLockWaitTag,
+// store.QueueLockWait with store.SendBatch, store.WriteBatch.QueueLockWait, and
+// store.ExecSessionLockWait for a session-level lock). The holder may rightly hold the lock past
+// the default: a block-index pass over a large document holds its owner's lock for tens of
+// seconds.
+//
+// The lift runs before the lock is prepared. pgx prepares each statement new to a connection in a
+// round trip of its own before the batch that holds it runs, and the prepare of a statement that
+// names a table waits for a table lock as its run does. So in a transaction the lift goes in a
+// round trip of its own, which the transaction keeps in force for the lock's round trip after it
+// (store.SendBatch and store.WriteBatch.Send end a part after each lift), and each lock wait costs
+// one more round trip. A statement queued after the restore in the lock's round trip is prepared
+// under the lift too and runs under the restored bound. A session-level lock's wait sends the lift
+// and the lock in one simple-protocol message on a connection that holds no transaction, whose
+// statements PostgreSQL parses and bounds one at a time, each once the one before it has run.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -623,7 +634,9 @@
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
 //     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//     all session-level (store.ExecSessionLockWait). Their tries (store.TrySessionLock) wait for
+//     nothing. A session-level lock's statement that fails closes its connection, so the pool
+//     destroys the connection and the session's end frees any lock the server granted to it.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -640,8 +653,10 @@
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
+//     machine-login approvals (store.LockMachineLoginApprovals), the per-person session-owner
+//     locks of accessrule.RecordReachedProjects, and the person's people row, which a change of
+//     their kind takes (SetMemberKind) and an owner write holds for share (OwnerAllowed) through
+//     its own lock waits.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
@@ -650,7 +665,11 @@
 //     repository's staging starts (lockStagingStarts) and a staging half's pull requests
 //     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
 //     pushstore: the push waits' lock, which the sender's comparison and an enrollment take
-//     (LockWaits), and a subscription write's lock on its person's row (lockPerson).
+//     (LockWaits), and a subscription write's lock on its person's row (lockPerson). In
+//     peoplestore: a person's people row, which a sign-in, a confirmation, an end of a sign-in and
+//     a boot's retirement of a refresh token stored in plain text take (lockPersonRow), and which
+//     a request's record of its person takes where its last request is an hour old or more
+//     (lockStaleRequestRow).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
@@ -694,9 +713,10 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// its kind hold each lock wait past a role default of 200 ms. TestALockWaitsPrepareRunsUnderItsLift
+// holds that a lock wait's prepare, which a table lock can hold up, waits under its lift.
+// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that
@@ -731,8 +751,13 @@
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
 //     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every linux
-//     tag set code_rules_vet vets: no compile of the package holds that file.
+//   - A lock in a file whose build constraints leave it out of the default build and of every tag
+//     set that the vets compile, on linux and on darwin_arm64 (code_rules_vet and go_vet_linux, and
+//     go_vet_darwin): no vetted compile of the package holds that file.
+//   - A batch that queues a lock wait (store.QueueLockWait) and goes out through the transaction's
+//     own SendBatch rather than store.SendBatch: the analyzer checks the call that carries the
+//     lock, not the send, so the lock is prepared under the default where nothing ends a part after
+//     its lift.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.

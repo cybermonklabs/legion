@@ -374,7 +374,7 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 			where key = any($3)
 				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
 			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 
@@ -1354,7 +1354,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 				as seeded(issue, field, value, at)`,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 

@@ -130,7 +130,7 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
@@ -327,5 +327,5 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return store.SendBatch(ctx, tx, batch)
 }

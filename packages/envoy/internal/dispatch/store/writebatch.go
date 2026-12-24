@@ -169,7 +169,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		return bytes, nil
 	}
 	for start := 0; start < len(queued); {
-		end, buildErr := partEnd(start, len(queued), sendBound, size)
+		end, buildErr := partEnd(start, len(queued), sendBound, size, liftEnds(queued))
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
@@ -189,7 +189,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 
 const sendBound = 16 << 20
 
-func partEnd(start, count, bound int, size func(index int) (int, error)) (int, error) {
+func partEnd(start, count, bound int, size func(index int) (int, error), endsAfter func(index int) bool) (int, error) {
 	total := 0
 	for index := start; index < count; index++ {
 		bytes, err := size(index)
@@ -200,6 +200,9 @@ func partEnd(start, count, bound int, size func(index int) (int, error)) (int, e
 			return index, nil
 		}
 		total += bytes
+		if endsAfter(index) {
+			return index + 1, nil
+		}
 	}
 	return count, nil
 }

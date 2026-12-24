@@ -755,15 +755,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
+		locked, err := store.TrySessionLock(ctx, conn, `select pg_try_advisory_lock(hashtext($1))`, room)
+		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 		if !locked {

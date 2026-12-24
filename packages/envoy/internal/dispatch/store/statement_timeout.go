@@ -2,12 +2,17 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -71,7 +76,7 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 }
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock (QueueLiftDefaultStatementTimeout): where the statement_timeout in force is the
+// its lock (queueLiftDefaultStatementTimeout): where the statement_timeout in force is the
 // session's default - on every session of the server's role, the role's (RoleStatementTimeout) -
 // it lifts it, for a lock whose holder can rightly hold it longer than that default, where a cut
 // wait fails what waited; where the transaction set a bound of its own, it sets that bound again,
@@ -119,49 +124,39 @@ func QueueStatementTimeout(b *pgx.Batch, d time.Duration) (restore func()) {
 	return queueAround(func(sql string) { b.Queue(sql) }, StatementTimeoutConfig(d))
 }
 
-// QueueLiftDefaultStatementTimeout is QueueStatementTimeout for a lock wait: for the statement b
-// queues next alone, it lifts the statement_timeout where that is the session's default and keeps
-// a bound the transaction set of its own (LiftDefaultStatementTimeout).
-func QueueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
+func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 	return queueAround(func(sql string) { b.Queue(sql) }, LiftDefaultStatementTimeout)
 }
 
-// LockWaiter is what ExecLockWait runs on: a transaction, a savepoint of one, or a connection.
-type LockWaiter interface {
-	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
-}
-
-// ExecLockWait runs sql with args on q, a statement whose only work is to take a lock, with the
+// ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
-// statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
-// and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may rightly
-// hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
+// (queueLiftDefaultStatementTimeout), in two round trips (SendBatch): the save of the
+// statement_timeout in force (SaveStatementTimeout) and the lift (LiftDefaultStatementTimeout),
+// then sql and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may
+// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
-// write that succeeds once the holder lets go. The holder's
-// own statements keep their bounds. A transaction that set a bound of its own keeps it for the
-// wait, which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements.
-// The wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in
-// force. The statements after it in q's transaction run under the statement_timeout in force
-// before it.
-func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
-	_, err := ExecLockWaitTag(ctx, q, sql, args...)
+// write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
+// transaction that set a bound of its own keeps it for the wait, which that bound ends with
+// SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
+// whose end cancels the statement, and under any lock_timeout in force. The statements after it in
+// tx run under the statement_timeout in force before it.
+func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
+	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
 	return err
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected): the save, the lift, the lock and the restore in one round
-// trip, as ExecLockWait sends them.
-func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
+// many rows the lock took (RowsAffected), in the same two round trips.
+func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}
-	restore := QueueLiftDefaultStatementTimeout(batch)
+	restore := queueLiftDefaultStatementTimeout(batch)
 	var tag pgconn.CommandTag
 	batch.Queue(sql, args...).Exec(func(answered pgconn.CommandTag) error {
 		tag = answered
 		return nil
 	})
 	restore()
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := SendBatch(ctx, tx, batch); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	return tag, nil
@@ -170,15 +165,81 @@ func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any)
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it.
+// names the statement in its failure, which an empty what leaves as Postgres answered it. b goes
+// out through SendBatch.
 func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
-	restore := QueueLiftDefaultStatementTimeout(b)
+	restore := queueLiftDefaultStatementTimeout(b)
 	if what == "" {
 		b.Queue(sql, args...)
 	} else {
 		QueueExec(b, what, sql, args...)
 	}
 	restore()
+}
+
+// SendBatch sends b in tx in parts, each of which ends after a queued LiftDefaultStatementTimeout,
+// and closes each part's results in queue order, so the Fn of each statement b queued runs. pgx
+// prepares each statement new to the connection in a round trip of its own before the batch that
+// holds it runs, and the prepare of a statement that names a table waits for a table lock that DDL
+// or `lock table` holds as its run does; the lift, transaction-local, is in force for the part
+// after its own. A statement queued after a lock wait's restore, in the lock's part, is prepared
+// under the lift too and runs under the restored bound.
+func SendBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
+	queued := b.QueuedQueries
+	for start := 0; start < len(queued); {
+		end, _ := partEnd(start, len(queued), math.MaxInt, func(int) (int, error) { return 0, nil }, liftEnds(queued))
+		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func liftEnds(queued []*pgx.QueuedQuery) func(index int) bool {
+	return func(index int) bool { return queued[index].SQL == LiftDefaultStatementTimeout }
+}
+
+func sendLift(ctx context.Context, tx pgx.Tx) error {
+	batch := &pgx.Batch{}
+	batch.Queue(SaveStatementTimeout)
+	batch.Queue(LiftDefaultStatementTimeout)
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+// ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
+// session-level lock, with the session's default statement_timeout lifted for it alone. conn holds
+// no transaction, and a conn that holds one is refused. The lift and sql go in one simple-protocol
+// message, whose implicit transaction ends with it: PostgreSQL parses each statement of such a
+// message once the one before it has run, and arms statement_timeout for each in turn (PostgreSQL
+// 13 and later), so the lift covers sql's parse and wait. Where sql fails, the server may still
+// have granted the lock, as when a cancel races the grant, so ExecSessionLockWait closes conn's
+// session: pgxpool destroys the connection as its caller releases it, whatever the caller does,
+// and the session's end frees the lock.
+func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
+	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
+		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
+	}
+	if _, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...); err != nil {
+		return closeSession(conn, err)
+	}
+	return nil
+}
+
+// TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
+// it took the lock. Where sql fails it closes conn's session, as ExecSessionLockWait does.
+func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) (bool, error) {
+	var locked bool
+	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
+		return false, closeSession(conn, err)
+	}
+	return locked, nil
+}
+
+func closeSession(conn *pgxpool.Conn, err error) error {
+	cleanup, cancel := duty.LeaseCall()
+	defer cancel()
+	return errors.Join(err, conn.Conn().Close(cleanup))
 }
 
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the
@@ -192,8 +253,8 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 // QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
 // a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it. It
-// answers the lock's Queued.
+// names the statement in its failure, which an empty what leaves as Postgres answered it. Send
+// ends a part after the lift, as SendBatch does. It answers the lock's Queued.
 func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
 	queue := func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }
 	restore := queueAround(queue, LiftDefaultStatementTimeout)
@@ -206,13 +267,4 @@ func queueAround(queue func(sql string), set string) (restore func()) {
 	queue(SaveStatementTimeout)
 	queue(set)
 	return func() { queue(RestoreStatementTimeout) }
-}
-
-func readBeforeBound(results pgx.BatchResults) error {
-	for range 2 {
-		if _, err := results.Exec(); err != nil {
-			return err
-		}
-	}
-	return nil
 }

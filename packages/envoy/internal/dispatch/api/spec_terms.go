@@ -27,7 +27,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 		return approved, nil
 	}
 	if j.lock {
-		if err := lockSpecTerms(ctx, j.q, root); err != nil {
+		// Only refuseSpecForm makes a judge that locks, and it judges in its transaction.
+		if err := lockSpecTerms(ctx, j.q.(pgx.Tx), root); err != nil {
 			return approvedSpec{}, err
 		}
 	}
@@ -39,8 +40,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	return approved, nil
 }
 
-func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
+func lockSpecTerms(ctx context.Context, tx pgx.Tx, root string) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil

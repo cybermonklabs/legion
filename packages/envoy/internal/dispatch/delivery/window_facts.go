@@ -547,16 +547,26 @@ func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
 
-func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error {
-	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
 func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
-	if err := lockWindowBase(ctx, db, e.repo); err != nil {
+	tx, inTransaction := db.(pgx.Tx)
+	if !inTransaction {
+		var wrote bool
+		err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			var err error
+			wrote, err = markWindowBaseForcePush(ctx, tx, e, branch)
+			return err
+		})
+		return wrote, err
+	}
+	if err := lockWindowBase(ctx, tx, e.repo); err != nil {
 		return false, err
 	}
 	var wrote bool
-	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
+	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
 		with marked as (
 			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)

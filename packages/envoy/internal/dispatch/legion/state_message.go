@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // part is one held message of a transaction the daemon split over several (legion_event_parts,
@@ -133,7 +134,7 @@ func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at tim
 	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&tracked)
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
 	}
 	return tracked, nil

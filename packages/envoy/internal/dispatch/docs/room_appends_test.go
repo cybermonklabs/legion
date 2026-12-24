@@ -44,7 +44,13 @@ type tracedStatement struct {
 }
 
 func (statement tracedStatement) names(room string) bool {
-	return len(statement.args) > 0 && fmt.Sprint(statement.args[0]) == room
+	args := statement.args
+	if len(args) > 0 {
+		if _, mode := args[0].(pgx.QueryExecMode); mode {
+			args = args[1:]
+		}
+	}
+	return len(args) > 0 && fmt.Sprint(args[0]) == room
 }
 
 func (t *statementTracer) record(conn *pgx.Conn, statements []tracedStatement) {
@@ -194,8 +200,8 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 		t.Errorf("the %d queued updates committed in %d transactions, want fewer than %d", queued, len(transactions), queued)
 	}
 	for index, trips := range transactions {
-		if trips > 3 {
-			t.Errorf("append transaction %d of %d made %d round trips under the document's lock (all of them: %v), want at most 3",
+		if trips > 4 {
+			t.Errorf("append transaction %d of %d made %d round trips under the document's lock (all of them: %v), want at most 4",
 				index+1, len(transactions), trips, transactions)
 			break
 		}
