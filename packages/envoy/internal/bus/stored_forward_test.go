@@ -30,10 +30,10 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 		PayloadSummary: "a stored forward to a session's agent subject",
 		TraceID:        "trace_stored_only",
 	}
-	const window = 2 * time.Second
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
 	var acks []bus.StoredAck
 	for range 2 {
+		window := testwait.UntilGiveUp(t)
 		started := time.Now()
 		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err != nil {
@@ -60,12 +60,12 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond, bus.Keep{})
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), testwait.UntilGiveUp(t), bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
-	if _, err := forward.Wait(); !errors.Is(err, bus.ErrForwardNotStored) {
-		t.Fatalf("the wait of a forward no stream stores = %v, want ErrForwardNotStored", err)
+	if _, err := forward.Wait(); !errors.Is(err, bus.ErrForwardNotStored) || !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("the wait of a forward no stream stores = %v, want ErrForwardNotStored wrapping the server's no-responders answer", err)
 	}
 }
 
@@ -154,7 +154,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		PayloadSummary: "the server's traffic is frozen under a live connection",
 		TraceID:        "trace_stalled",
 	}
-	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
+	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), testwait.UntilGiveUp(t), bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 	}
@@ -178,7 +178,10 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 	if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
 		t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
 	}
-	if elapsed < window || elapsed > 2*time.Second {
-		t.Fatalf("StartRequestStoredTo returned after %s; the flush must be bounded by the %s window, not the client's 10s default", elapsed, window)
+	if elapsed < window {
+		t.Fatalf("StartRequestStoredTo returned after %s, before its %s window ended", elapsed, window)
+	}
+	if own := client.RequestWait(); own > 0 && elapsed >= own {
+		t.Fatalf("StartRequestStoredTo returned after %s, its client's own bound of %s; the flush must be bounded by the %s window, not the client's own", elapsed, own, window)
 	}
 }

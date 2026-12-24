@@ -8,13 +8,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
-
-// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
-// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
-const ReconnectRecheck = reconnectRecheck
 
 // PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
 // RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
@@ -97,6 +93,14 @@ func (c *Client) ReconnectWorkDone() bool {
 // RequestOutcomeForTest gives the external window tests the production reply classifier.
 var RequestOutcomeForTest = requestOutcome
 
+func UnwrittenSends(s Sender) int64 {
+	return s.(*window).unwritten.Load()
+}
+
+func natsCallsOf(w *window) int64 {
+	return w.natsCalls.Load()
+}
+
 // ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
 var ExpectedStreamMismatch = expectedStreamMismatch
 
@@ -128,8 +132,16 @@ func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
 }
 
+func WithRequestClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestClock = c })
+}
+
 func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
+}
+
+func WithCloseSettleWaiting(waiting func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.closeSettleWaiting = waiting })
 }
 
 func WithCloseSettleBound(bound time.Duration) ConnectOption {

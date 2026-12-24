@@ -204,7 +204,17 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	go func() { sent <- <-w.PublishAsync(item) }()
 	probed := make(chan error, 1)
 	go func() { probed <- w.Probe(2 * time.Second) }()
-	testwait.Span(t, 300*time.Millisecond, "a send or a probe kept waiting for nats.go's connection lock leaves no state to read: neither the window nor nats.go counts the callers the lock holds back, the client does real NATS I/O, which synctest cannot hold, and no later action of the row is ordered behind a call the lock holds")
+	testwait.Until(t, "the send and the Probe each to be inside a call to nats.go that waits for the lock the write holds (the last read is how many are)", func() (int64, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the send answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		case err := <-probed:
+			t.Fatalf("the probe answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		default:
+		}
+		calls := natsCallsOf(w)
+		return calls, calls == 2
+	})
 	testnats.RequireLockHeld(t, conn)
 	select {
 	case err := <-sent:

@@ -139,6 +139,8 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	unwritten             atomic.Int64
+	natsCalls             atomic.Int64
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -179,7 +181,9 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err := w.client.checkSend(msg); err != nil {
 		return nil, err
 	}
+	w.unwritten.Add(1)
 	if err := w.pinToSend(); err != nil {
+		w.unwritten.Add(-1)
 		return nil, err
 	}
 	return w.sendJetStream(msg)
@@ -311,7 +315,10 @@ func windowHeader(msgID string) nats.Header {
 func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
+	w.natsCalls.Add(1)
 	future, err := w.js.PublishMsgAsync(msg)
+	w.natsCalls.Add(-1)
+	w.unwritten.Add(-1)
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
@@ -375,7 +382,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := w.client.checkSend(msg); err != nil {
 		return nil, err
 	}
+	w.unwritten.Add(1)
 	if err := w.pinToSend(); err != nil {
+		w.unwritten.Add(-1)
 		return nil, err
 	}
 	ended := w.lifeEnded()
@@ -383,6 +392,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(msg.Reply, replies)
 	if err != nil {
+		w.unwritten.Add(-1)
 		return nil, w.unsent(err, msg)
 	}
 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
@@ -393,22 +403,31 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if set := w.requestDeadlineSet.Load(); set != nil {
 		(*set)(deadline)
 	}
-	before, err := w.observeToSend(deadline)
+	due, endDue := w.requestDue(timeout, deadline)
+	before, err := w.observeToSend(due)
 	if err != nil {
+		endDue()
+		w.unwritten.Add(-1)
 		endReplies(inboxSub, false)
 		return nil, err
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	if err := w.conn.PublishMsg(msg); err != nil {
+	err = w.conn.PublishMsg(msg)
+	w.unwritten.Add(-1)
+	if err != nil {
+		endDue()
 		endReplies(inboxSub, false)
 		return nil, w.unsent(err, msg)
 	}
 	return func() error {
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		defer endDue()
 		var ackWait context.Context
-		if w.client.customAcknowledgementClock() {
+		if w.client.requestClock != nil {
+			ackWait = due
+		} else if w.client.customAcknowledgementClock() {
 			var cancel context.CancelFunc
 			ackWait, cancel = w.client.publishAcknowledgementClock.WithTimeout(context.Background(), timeout)
 			defer cancel()
@@ -528,21 +547,24 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	}, nil
 }
 
-func (w *window) observeToSend(deadline time.Time) (connState, error) {
-	var windowEnds time.Time
-	if w.deadline != nil {
-		windowEnds = w.deadline()
-		if w.client.windowClock == nil && windowEnds.Before(deadline) {
-			deadline = windowEnds
-		}
+func (w *window) requestDue(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
+	if w.client.requestClock != nil {
+		return w.client.requestClock.WithTimeout(context.Background(), timeout)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	if w.deadline != nil && w.client.windowClock != nil {
-		windowTime := w.client.windowTime()
-		var cancelWindow context.CancelFunc
-		ctx, cancelWindow = windowTime.WithTimeout(ctx, windowEnds.Sub(windowTime.Now()))
-		defer cancelWindow()
+	return context.WithDeadline(context.Background(), deadline)
+}
+
+func (w *window) observeToSend(due context.Context) (connState, error) {
+	ctx := due
+	if w.deadline != nil {
+		var cancel context.CancelFunc
+		if w.client.windowClock == nil {
+			ctx, cancel = context.WithDeadline(due, w.deadline())
+		} else {
+			windowTime := w.client.windowTime()
+			ctx, cancel = windowTime.WithTimeout(due, w.deadline().Sub(windowTime.Now()))
+		}
+		defer cancel()
 	}
 	before, answered := observeWithin(ctx, w.conn)
 	if err := w.expired(); err != nil {
@@ -604,6 +626,8 @@ func (w *window) Probe(timeout time.Duration) error {
 }
 
 func (w *window) probeFlush(timeout time.Duration) error {
+	w.natsCalls.Add(1)
+	defer w.natsCalls.Add(-1)
 	return w.client.flushWithin(context.Background(), w.conn, timeout)
 }
 

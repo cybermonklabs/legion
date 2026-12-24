@@ -59,6 +59,9 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 	bound := time.NewTimer(limit)
 	defer bound.Stop()
 	if watch != nil {
+		if waiting := c.closeSettleWaiting; waiting != nil {
+			waiting()
+		}
 		select {
 		case <-watch.handled:
 		case <-bound.C:

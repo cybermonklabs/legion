@@ -62,6 +62,7 @@ type connectOpts struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	requestClock                clock.Clock
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
@@ -77,6 +78,7 @@ type connectOpts struct {
 	signalledRecordRead         func(found error)
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	closeSettleWaiting          func()
 	background                  bool
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
@@ -707,6 +709,7 @@ type Client struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	requestClock                clock.Clock
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
@@ -729,6 +732,7 @@ type Client struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	closedHook                  func()
 	closeSettleBound            time.Duration
+	closeSettleWaiting          func()
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup
@@ -1003,6 +1007,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
+		requestClock:                opts.requestClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
@@ -1035,6 +1040,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
+		closeSettleWaiting:          opts.closeSettleWaiting,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

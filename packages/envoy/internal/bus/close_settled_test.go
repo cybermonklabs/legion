@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	closeHeldWindow = 500 * time.Millisecond
-	closeHeldBound  = 2 * time.Minute
-)
-
 // If this test fails because it is brittle, delete it.
 func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 	t.Parallel()
@@ -56,8 +51,8 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			name := "failed-start-" + t.Name()
 			url, environment := row.server(t)
 
-			entered, release := make(chan struct{}), make(chan struct{})
-			var enter, releasing sync.Once
+			entered, release, waiting := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var enter, releasing, waited sync.Once
 			releaseClose := func() { releasing.Do(func() { close(release) }) }
 			t.Cleanup(releaseClose)
 			hold := func() {
@@ -69,8 +64,10 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				err    error
 			}
 			returned := make(chan outcome, 1)
+			bound := testwait.UntilGiveUp(t)
 			go func() {
-				client, err := row.connect(t, []string{url}, WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold), WithCloseSettleBound(closeHeldBound))
+				client, err := row.connect(t, []string{url}, WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold),
+					WithCloseSettleBound(bound), WithCloseSettleWaiting(func() { waited.Do(func() { close(waiting) }) }))
 				returned <- outcome{client, err}
 			}()
 			fail := func(got outcome, when string) {
@@ -88,7 +85,13 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			case <-testwait.Context(t).Done():
 				t.Fatal("the client's handling of the failed start's close had not begun by the test's deadline")
 			}
-			testwait.Span(t, closeHeldWindow, "no state reaches a return while the close is held, since the client the constructor waits on is not the test's until it returns; no later action does, since the one left is the release, which ends the hold; synctest.Wait does not, since the constructor dials a real NATS server, whose network I/O a bubble does not wait for")
+			select {
+			case <-waiting:
+			case got := <-returned:
+				fail(got, "before it began its wait for the client's handling of its close")
+			case <-testwait.Context(t).Done():
+				t.Fatal("the failed start had not begun its wait for the client's handling of its close by the test's deadline")
+			}
 			select {
 			case got := <-returned:
 				fail(got, "while the client's handling of its close was held")
