@@ -178,8 +178,8 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 			}
 			if tc.member == "repositories" && contract >= limitAdded {
 				repository := rows[0]
-				if string(repository["targetHours"]) != `"85.5"` || string(repository["limit"]) != "3" {
-					t.Fatalf("contract %d: got target=%s and limit=%s, want 85.5 and 3", contract, repository["targetHours"], repository["limit"])
+				if string(repository["targetHours"]) != `"85.5"` || string(repository["limit"]) != `"3"` {
+					t.Fatalf("contract %d: got target=%s and limit=%s, want \"85.5\" and \"3\"", contract, repository["targetHours"], repository["limit"])
 				}
 			}
 		}
