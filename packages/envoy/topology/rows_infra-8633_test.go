@@ -247,9 +247,10 @@ const (
 	nonceKeys      = "nonce keys `nonce.<partition>.<copy id>`"
 	retirements    = "owners' retirement requests `notifications.envoy.retire.<partition>`"
 	sessionCopies  = "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`"
+	copyFences     = "copy-fence versions `notifications.envoy.fanout.owner.<partition>`"
 )
 
-func measuredDayFaults(stores []topology.Store) []string {
+func landedInputFaults(stores []topology.Store) []string {
 	copies := int64(142_682 + 574_786 + 650_662 + 16_236)
 	bodies := int64(270_349_463 + 1_252_156_273 + 2_548_095_734 + 17_184_700)
 	copySize := big.NewRat(bodies+copies*(6_843+65*8), copies).RatString()
@@ -257,6 +258,11 @@ func measuredDayFaults(stores []topology.Store) []string {
 	size := func(term *topology.Term) *topology.Number { return &term.Size }
 	const absent = "A = 7,939"
 	const c = "C = 36 × 8 = 288"
+	fenceStores := []string{
+		"F = 41 copy-fence versions a partition-hour",
+		"INFRA-8633's code at 77ea9a2164 on legion/INFRA-8633.stage-b",
+		"TestAFailingAcquisitionStoresCopyFenceVersionsOnlyAsItsBackoffAllows measures 23 versions by two hours",
+	}
 	var found []string
 	for _, row := range []struct {
 		stream, term string
@@ -274,6 +280,9 @@ func measuredDayFaults(stores []topology.Store) []string {
 		{fanoutStateRow, "the router's context views `routing.router.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
 		{topology.Stream, retirements, count, "", "INFRA-7049", []string{absent, pastDay}},
 		{topology.MailboxStream, "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
+		{topology.ControlStream, "partition 0's control-fence versions", count, "", "INFRA-8633", append([]string{"F × 48 h = 1968"}, fenceStores...)},
+		{topology.Stream, copyFences, count, "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
+		{topology.Stream, "the router's copy-fence versions notifications.envoy.fanout.owner.router", count, "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
 	} {
 		term := fanoutTermOf(stores, row.stream, row.term)
 		if term == nil || row.number(term) == nil {
@@ -306,16 +315,18 @@ func measuredDayFaults(stores []topology.Store) []string {
 	return found
 }
 
-// The fan-out counts that the measured day's results resolve state them, sourced to the results: a
-// partition's nonce keys, Batch × C = 256 × 36 × 8, and its purge markers, M × Batch × C with M ≤
-// 7, at P = 256; and a session copy's stored size, the mean (Σ_f β_f + Σ_f κ_f × (6,843 + 65 ×
-// 8)) ÷ Σ_f κ_f over the day's agent, dispatch, github and slack copies. The counts that still wait
-// for c or the layout state A = 7,939 or Σ_f κ_f, and no row owes INFRA-8286 an input. The breaks
-// it catches are a result left owed or unsourced, and a count still owed to INFRA-8286.
-func TestTheFanoutCountsStateTheMeasuredDaysResults(t *testing.T) {
+// The fan-out counts whose inputs have landed state them with their sources. The measured day's
+// results resolve a partition's nonce keys, Batch × C = 256 × 36 × 8, and its purge markers, M ×
+// Batch × C with M ≤ 7, at P = 256, and a session copy's stored size, the mean (Σ_f β_f + Σ_f κ_f
+// × (6,843 + 65 × 8)) ÷ Σ_f κ_f over the day's agent, dispatch, github and slack copies; the counts
+// that still wait for c or the layout state A = 7,939 or Σ_f κ_f, and no row owes INFRA-8286 an
+// input. The fence counts, still owed through n, state F = 41 copy-fence versions a partition-hour,
+// INFRA-8633's cap at 77ea9a2164, and F × 48 h and F × 72 h. The breaks it catches are a landed
+// input left owed or unsourced, and a count still owed to INFRA-8286.
+func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	t.Parallel()
-	if found := measuredDayFaults(topology.Declared()); len(found) > 0 {
-		t.Errorf("the fan-out counts state the measured day's results otherwise:\n%s", strings.Join(found, "\n"))
+	if found := landedInputFaults(topology.Declared()); len(found) > 0 {
+		t.Errorf("the fan-out counts state their landed inputs otherwise:\n%s", strings.Join(found, "\n"))
 	}
 	for _, control := range []struct {
 		name, stream, term string
@@ -324,6 +335,7 @@ func TestTheFanoutCountsStateTheMeasuredDaysResults(t *testing.T) {
 		{"the nonce keys' count owed again", fanoutStateRow, nonceKeys, topology.Number{Owed: "INFRA-8286: the largest session-recipient count of a source"}},
 		{"the retirement requests' count owed to INFRA-8286 again", topology.Stream, retirements, topology.Number{Owed: "INFRA-8286: A, the absent population"}},
 		{"a session copy's size owed again", topology.MailboxStream, sessionCopies, topology.Number{Owed: "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second"}},
+		{"F owed again in the copy-fence versions", topology.Stream, copyFences, topology.Number{Owed: "INFRA-8633: n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"}},
 	} {
 		stores := topology.Declared()
 		term := fanoutTermOf(stores, control.stream, control.term)
@@ -332,7 +344,7 @@ func TestTheFanoutCountsStateTheMeasuredDaysResults(t *testing.T) {
 		} else {
 			term.Count = &control.owed
 		}
-		if found := measuredDayFaults(stores); !slices.ContainsFunc(found, func(fault string) bool { return strings.Contains(fault, control.term) }) {
+		if found := landedInputFaults(stores); !slices.ContainsFunc(found, func(fault string) bool { return strings.Contains(fault, control.term) }) {
 			t.Errorf("control: with %s the check finds %q, nothing of the %s", control.name, found, control.term)
 		}
 	}

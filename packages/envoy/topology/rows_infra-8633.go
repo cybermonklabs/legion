@@ -196,7 +196,7 @@ const (
 	owedPerSession       = "INFRA-7049: c, the contexts of each session, its traffic reading's row T15, which it sets from dispatch://INFRA-8632/artifact/context-cap-reading-md@v1, whose connections per live session (p50 1, p99 1, at most 3) bound the contexts of each session from above"
 	owedContexts         = owedPerSession + "; and the live sessions at ten times, the profile's live-sessions axis (dispatch://INFRA-8500/spec#b-h-profiles). The count is 10 × c × (the live sessions + A), with " + fanoutAbsent
 	owedTermsN           = "n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, read in production with its query: T, a partition's owner terms, is at most 2 × 2 × n + 1"
-	owedFenceStores      = "and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"
+	fanoutFenceStores    = "F = 41 copy-fence versions a partition-hour other than refreshes and takeovers: the cap in INFRA-8633's code at 77ea9a2164 on legion/INFRA-8633.stage-b, scan/acquire_retry.go's backoff, at most 20 versions in any hour of each of fan-out's two replicas, plus one renewal an hour from store.Owner.ResolveRetirements; its test TestAFailingAcquisitionStoresCopyFenceVersionsOnlyAsItsBackoffAllows measures 23 versions by two hours (INFRA-7052's architect, Envoy ed000e36, from INFRA-8633's Envoy 05504b14)"
 	fanoutBounds         = "INFRA-8633's architect, Envoy 2026-12-24: 513d39db; fan-out's code at 1c65ef18, internal/fanout/"
 	fanoutCommitsBound   = "M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + fanoutBounds + ")"
 	fanoutRestores       = "at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9)"
@@ -204,12 +204,13 @@ const (
 )
 
 const (
-	fanoutBatch             = 256
-	fanoutCommitsPerSecond  = 7
-	fanoutMostRecipients    = 36
-	fanoutCopiesOfOneSource = fanoutMostRecipients * fanoutContextCap
-	fanoutNonceKeys         = fanoutBatch * fanoutCopiesOfOneSource
-	fanoutDaySeconds        = 86_400
+	fanoutBatch              = 256
+	fanoutCommitsPerSecond   = 7
+	fanoutMostRecipients     = 36
+	fanoutCopiesOfOneSource  = fanoutMostRecipients * fanoutContextCap
+	fanoutNonceKeys          = fanoutBatch * fanoutCopiesOfOneSource
+	fanoutDaySeconds         = 86_400
+	fanoutFenceStoresPerHour = 41
 )
 
 var fanoutDayFamilies = []struct {
@@ -360,7 +361,7 @@ func fanoutTerms() []fanoutTerm {
 		{stream: fanoutControl, term: Term{
 			What:  "partition 0's control-fence versions",
 			Size:  fanoutRecord(controlFence, len(controlFence), fanoutConditional(fanoutControl, ""), fanoutFence),
-			Count: &Number{Owed: fmt.Sprintf("INFRA-8633: %s, over ENVOY_CONTROL's busiest %s, %s. Each version stays until ENVOY_CONTROL's age, since no write deletes one: %d daily refreshes (store.FenceRefreshEvery), T and F × 48 h", owedTermsN, fanoutControlRetention, owedFenceStores, controlRefreshes)},
+			Count: &Number{Owed: fmt.Sprintf("INFRA-8633: %s, over ENVOY_CONTROL's busiest %s. Each version stays until ENVOY_CONTROL's age, since no write deletes one: %d daily refreshes (store.FenceRefreshEvery), T and F × 48 h = %d, with %s", owedTermsN, fanoutControlRetention, controlRefreshes, fanoutFenceStoresPerHour*int(fanoutControlRetention/time.Hour), fanoutFenceStores)},
 		}},
 		{stream: fanoutControl, term: Term{
 			What: "partition 0's pass copies",
@@ -382,11 +383,11 @@ func fanoutTerms() []fanoutTerm {
 		partitioned(Stream, Term{
 			What: "copy-fence versions `notifications.envoy.fanout.owner.<partition>`",
 			Size: fanoutRecord(copyFence+"<partition>", len(copyFence+fanoutPartitionMax), fanoutConditional(Stream, ""), fanoutFence),
-		}, Number{Owed: fmt.Sprintf("INFRA-8633: %s, %s. Each version stays until ENVOY_NOTIFICATIONS' age, since no write deletes one (decision 29): %d daily refreshes (store.FenceRefreshEvery), T and F × 72 h", owedTermsN, owedFenceStores, refreshes)}),
+		}, Number{Owed: fmt.Sprintf("INFRA-8633: %s. Each version stays until ENVOY_NOTIFICATIONS' age, since no write deletes one (decision 29): %d daily refreshes (store.FenceRefreshEvery), T and F × 72 h = %d, with %s", owedTermsN, refreshes, fanoutFenceStoresPerHour*int(notificationRetention/time.Hour), fanoutFenceStores)}),
 		{stream: Stream, term: Term{
 			What:  "the router's copy-fence versions notifications.envoy.fanout.owner.router",
 			Size:  fanoutRecord(copyFence+"router", len(copyFence+"router"), fanoutConditional(Stream, ""), fanoutFence),
-			Count: &Number{Owed: fmt.Sprintf("INFRA-8633: the layout its review selects; in the read-once layout the router slot's %d daily refreshes, T and F × 72 h, counted as a partition's: %s, %s", refreshes, owedTermsN, owedFenceStores)},
+			Count: &Number{Owed: fmt.Sprintf("INFRA-8633: the layout its review selects; in the read-once layout the router slot's %d daily refreshes, T and F × 72 h = %d, counted as a partition's: %s, with %s", refreshes, fanoutFenceStoresPerHour*int(notificationRetention/time.Hour), owedTermsN, fanoutFenceStores)},
 		}},
 		{stream: Stream, term: Term{
 			What: "partition 0's pass records",
