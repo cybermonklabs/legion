@@ -84,6 +84,18 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mapping/querier-row", Handler: s.handleQuerierRow, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mapping/judged-querier-row", Handler: s.handleJudgedQuerierRow, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mapping/row-querier-row", Handler: s.handleRowQuerierRow, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/mapping/optional-title", Handler: s.handleOptionalTitle, Versions: onlyV2}
 })
 

@@ -11,7 +11,15 @@ type PgPeopleStore struct{ pool *pgxpool.Pool }
 func NewPeople(pool *pgxpool.Pool) *PgPeopleStore { return &PgPeopleStore{pool: pool} }
 
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	_, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
+	_, err := s.pool.Exec(ctx, `
+		with stale as (
+			update people set last_request_at = now() where email = $1 and (last_request_at is null or last_request_at < now() - interval '1 hour')
+			returning 1
+		)
+		insert into people (email, last_request_at)
+		select $1, now() where not exists (select 1 from stale)
+		on conflict (email) do nothing
+	`, email)
 	return err
 }
 

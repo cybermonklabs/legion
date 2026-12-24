@@ -30,7 +30,7 @@ func (s *server) judgeAgentUpload(ctx context.Context, q queryer, caller ruleCal
 }
 
 func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
-	input, err := jsonUploadInput(step.decoded.body.(jsonArtifactUpload))
+	input, err := jsonUploadInput(uploadBodyOf(step.decoded.body))
 	if err != nil {
 		return nil, err
 	}

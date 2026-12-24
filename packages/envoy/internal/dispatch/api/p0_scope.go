@@ -306,13 +306,11 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
-const controllerP0Lock = controllerP0SessionSelect + ` for share`
-
-func recheckPatchP0(ctx context.Context, q queryer, read string, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
+func recheckPatchP0(ctx context.Context, q queryer, matches func(context.Context, queryer, string, string) (bool, error), decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	matched, err := queryProjectControllerMatch(ctx, q, read, project, session)
+	matched, err := matches(ctx, q, project, session)
 	if err != nil {
 		return "", err
 	}

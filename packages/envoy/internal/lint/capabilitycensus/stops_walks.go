@@ -26,6 +26,12 @@ var depsFields = map[string]string{
 		"key's failed mint (branch.go)",
 	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
 		"the request's address, returns no error and refuses nothing",
+	"identity.CookieIdentity.RecordRequest": "requestIdentityFor (cmd/dispatch/signin.go) stores the people store's RecordRequest only for a cookie " +
+		"identity with no sign-in code flow (signIn nil, where Membership.Confirm does not run), and only where the store implements it: " +
+		"peoplestore.PgPeopleStore.RecordRequest, an update of the signed-in person's people.last_request_at where it is null or more than an " +
+		"hour old, on the pool, the caller resolution's own bookkeeping as Record's (Census.Resolution) is on the sign-in path. readSession runs " +
+		"it once the session's generation matches, and returns its error, the update's pgx or pgconn error wrapped with %w, so the caller's " +
+		"resolution fails for the request itself before any step, and no refusal of a step comes of it",
 	"outbox.Deps.Listen": "startupState.startOutbox (cmd/dispatch/startup_outbox.go) stores database.Pool.Listener, which obtains a " +
 		"hijacked connection from its separate LISTEN pool; outbox.listen passes it to pglisten.Listener, which logs dial failures and " +
 		"redials after backoff without refusing an API write",
@@ -37,9 +43,10 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
 	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
-	"api.Deps.BeforeDeliveryCommit":          "954b46e7799395b7",
-	"api.DepsInput.ResultsGitHubTokenSource": "5b41c91cdf2bb72d",
+	"api.Deps.BeforeDeliveryCommit":          "4cc24e15670dcc54",
+	"api.DepsInput.ResultsGitHubTokenSource": "1f8395f2695befd3",
 	"ciphertoken.Options.Address":            "4e3f4c835c789660",
+	"identity.CookieIdentity.RecordRequest":  "f5b62e0c3c1065f2",
 	"outbox.Deps.Listen":                     "7bbe302eda422f29",
 	"pglisten.Hub.Dial":                      "2b1210b590c250e2",
 }
@@ -278,7 +285,7 @@ var resolutionWrites = []ResolutionWrite{
 		Takes: []string{"pg_advisory_xact_lock_shared", "pg_notify"}},
 	{Site: SiteKey{Function: "dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed", Form: "QueryRow", Ordinal: 1}, Table: "dpop_proofs",
 		Columns: []string{"expires_at", "htu", "jti"}},
-	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Record", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"email"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Record", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"email", "last_request_at"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Confirm", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.ConfirmSubject", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.End", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
@@ -292,9 +299,10 @@ var resolutionWrites = []ResolutionWrite{
 }
 
 var resolutionTriggers = map[string]Trigger{
-	"trigger people.people_signin_epoch_advance": {Code: "9240371e4dcd8cac",
-		Reason: "it fires before an update that writes signed_in_at or signin_epoch, which no entry of resolutionWrites writes, and only sets NEW.signin_epoch, " +
-			"a column of the row the update writes, to one past OLD.signin_epoch (20261208222018_browser_principals.up.sql)"},
+	"trigger people.people_signin_epoch_advance": {Code: "60fd6a2d660cc10c",
+		Reason: "it fires before an update that writes signed_in_at or signin_epoch, which no entry of resolutionWrites writes (Record's update of " +
+			"its stale CTE writes last_request_at alone), and only sets NEW.signin_epoch, a column of the row the update writes, to one past " +
+			"OLD.signin_epoch (20261208222018_browser_principals.up.sql)"},
 }
 
 var outboundReads = map[string]string{
@@ -341,15 +349,17 @@ var builtReads = map[SiteKey]BuiltRead{
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "33347dd1b5363ab5",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "3980665472b5f4f9",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
-			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go). " +
+			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go), " +
+			"whose latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"asof.sqlList quotes the event types of a slice of constants, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant " +
 			"each caller hands it, so the text is a select whatever those leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "0293c15eaa57a7b0",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "8cd67e686e6c819e",
 		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
-			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go). " +
+			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go), whose " +
+			"latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
 		Leaves: []string{documentRoleAliasLeaf}},
 	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f8272f79fc13eef5",

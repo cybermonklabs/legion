@@ -705,11 +705,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	p0Role, err := recheckPatchP0(ctx, tx, controllerP0Lock, p0Decision, before.Project, key, actor.ID, p0, move)
+	p0Role, err := recheckPatchP0(ctx, tx, lockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	if statusAuthority, err = recheckStatusController(ctx, tx, controllerStatusSessionLock, call.writer, before, reopen, statusAuthority, labelController); err != nil {
+	if statusAuthority, err = recheckStatusController(ctx, tx, lockProjectStatusControllerMatch, call.writer, before, reopen, statusAuthority, labelController); err != nil {
 		return issueWriteResult{}, err
 	}
 	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
