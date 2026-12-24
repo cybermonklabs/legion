@@ -12,10 +12,11 @@ import (
 // Each lock a delivery request writer takes waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
 // store.QueueLockWait): the deploy, the group write, the drain, the intake line, the head write,
-// the write of a merged head's kept CI runs, or a settlement holding a pull request's facts row
-// ahead holds it to its commit (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the
-// link read's lock of each pull request it parks, the same lock a head write of that pull request
-// takes, so a park waits behind a head write.
+// the write of a merged head's kept CI runs, a settlement holding a pull request's facts row
+// ahead, or a base move's mark of a repository's merge-window base holds it to its commit
+// (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the link read's lock of each
+// pull request it parks, the same lock a head write of that pull request takes, so a park waits
+// behind a head write.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {

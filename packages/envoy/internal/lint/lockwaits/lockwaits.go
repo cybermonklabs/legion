@@ -270,7 +270,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
-		"acceptDeliveryAs":      {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
+		"acceptDeliveryLocked":  {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
@@ -408,7 +408,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/outbox/role_expiry.go": {
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/podview/shared_metrics.go": {
-		"publishMetricSnapshot": {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
+		"publishMetricSnapshot": {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}},
+		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
