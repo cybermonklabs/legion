@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
@@ -63,7 +64,8 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		switch name {
 		case "LEGION_TREE", "LEGION_ISSUE", "LEGION_ISSUE_TRAILER", "LEGION_WORKSPACE",
 			runtime.IssueModeVariable, runtime.RunEpochVariable, runtime.ModeEpochVariable,
-			runtime.SessionRequestVariable, runtime.SessionAttemptVariable, shimwire.ReviewRoundVariable:
+			runtime.SessionRequestVariable, runtime.SessionAttemptVariable, shimwire.ReviewRoundVariable,
+			workspace.CheckoutTargetEnv:
 			continue
 		}
 		want[name] = true
