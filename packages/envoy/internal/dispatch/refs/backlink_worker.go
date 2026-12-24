@@ -68,8 +68,6 @@ const (
 
 const backlinkMarkDelay = 250 * time.Millisecond
 
-const backlinkDefinitionsLock = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-backlink-definitions'), 0)`
-
 const backlinkRetireAfter = `interval '7 days'`
 
 var backlinkCountBegin = "begin isolation level repeatable read; " + store.StatementTimeoutSetting(backlinkCountStatementTimeout)
@@ -539,13 +537,17 @@ const backlinkDistributeSQL = `
 	)
 	select (select pg_catalog.count(*) from moved)`
 
+func lockBacklinkDefinitions(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-backlink-definitions'), 0)`)
+}
+
 func (w *BacklinkWorker) distribute(ctx context.Context) (int, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
+	if err := lockBacklinkDefinitions(ctx, tx); err != nil {
 		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
 	retired, err := retireBacklinkDefinitions(ctx, tx)
@@ -812,9 +814,7 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	hold := armedBacklinkCountHold(issue)
 	if hold != nil && !counted.changed {
-		if _, err := tx.Exec(ctx, `
-			select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 for update
-		`, issue, w.Definition); err != nil {
+		if err := lockBacklinkCountParts(ctx, tx, issue, w.Definition); err != nil {
 			return counted, fmt.Errorf("lock the backlink count of %s for the claim hold: %w", issue, err)
 		}
 	}
@@ -825,6 +825,10 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 		return counted, fmt.Errorf("commit the backlink count of %s: %w", issue, err)
 	}
 	return counted, nil
+}
+
+func lockBacklinkCountParts(ctx context.Context, tx pgx.Tx, issue, definition string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 for update`, issue, definition)
 }
 
 func sameBacklinkParts(parts []string, counts []int, storedParts []string, storedCounts []int) bool {

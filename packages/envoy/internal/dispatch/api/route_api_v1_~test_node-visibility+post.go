@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
@@ -30,7 +30,12 @@ type nodeVisibilityInput struct {
 }
 
 var nodeVisibilityNodeSQL = `select ` + graphstore.NodeColumnsOf("n") + `
-	from graph_nodes n where n.kind = $1 and n.id = $2 for no key update`
+	from graph_nodes n where n.kind = $1 and n.id = $2`
+
+func lockVisibilityNode(ctx context.Context, tx pgx.Tx, kind, id string) (bool, error) {
+	tag, err := store.ExecLockWaitTag(ctx, tx, graphstore.NodeRowLockSQL, kind, id)
+	return tag.RowsAffected() == 1, err
+}
 
 func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -52,12 +57,17 @@ func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	node, err := graphstore.ScanAnyNode(tx.QueryRow(ctx, nodeVisibilityNodeSQL, input.Kind, input.ID))
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	found, err := lockVisibilityNode(ctx, tx, input.Kind, input.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !found {
 		writeError(w, r, apicode.NotFound, "the store holds no node "+input.Kind+"/"+input.ID)
 		return
-	case err != nil:
+	}
+	node, err := graphstore.ScanAnyNode(tx.QueryRow(ctx, nodeVisibilityNodeSQL, input.Kind, input.ID))
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -453,6 +454,10 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 
 const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 
+func lockBacklinkFillGate(ctx context.Context, tx pgx.Tx, definition string) error {
+	return store.ExecLockWait(ctx, tx, backlinkFillGateSQL, backlinkFillSlotNamespace, definition)
+}
+
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
 	claimed, err := w.fillClaims(ctx, cursor)
 	if err != nil {
@@ -483,7 +488,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 			cursor.skip(next.key)
 			return backlinkFillSkipped, nil
 		}
-		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
+		if err := lockBacklinkFillGate(ctx, tx, w.Definition); err != nil {
 			if w.boundCut(err, next.key, began) {
 				cursor.skip(next.key)
 				cursor.recordCut(next.key, w.now())

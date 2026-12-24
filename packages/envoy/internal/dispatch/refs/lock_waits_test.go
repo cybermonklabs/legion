@@ -73,3 +73,27 @@ func TestTheExcerptsOweLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a document's mention rows (ClearExcerpts)", Hold: owe, Wait: owe},
 	})
 }
+
+// The backlink count's locks wait for their holder past the role's default statement_timeout and
+// give their transaction back the bound in force before (store.ExecLockWait): a registration or a
+// distribution holds the definitions' lock, a count of the fill its gate, and a held count its
+// issue's part rows, each through its whole transaction
+// (storetest.RequireLockWaitsPastTheRolesDefault). The part rows are ACME-2's, which the fill
+// stores.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheBacklinkCountsLocksWaitPastTheRolesDefault(t *testing.T) {
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	worker := newBacklinkWorker(t, database, "definition")
+	fillToTheEnd(t, worker)
+	gate := func(ctx context.Context, tx pgx.Tx) error { return lockBacklinkFillGate(ctx, tx, worker.Definition) }
+	parts := func(ctx context.Context, tx pgx.Tx) error {
+		return lockBacklinkCountParts(ctx, tx, "ACME-2", worker.Definition)
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "the definitions (lockBacklinkDefinitions)", Hold: lockBacklinkDefinitions, Wait: lockBacklinkDefinitions},
+		{Name: "the fill's gate (lockBacklinkFillGate)", Hold: gate, Wait: gate},
+		{Name: "an issue's count parts (lockBacklinkCountParts)", Hold: parts, Wait: parts},
+	})
+}

@@ -198,7 +198,7 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 		return BacklinkDefinition{}, nil, fmt.Errorf("register the backlink count definition: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
+	if err := lockBacklinkDefinitions(ctx, tx); err != nil {
 		return BacklinkDefinition{}, nil, fmt.Errorf("register the backlink count definition: %w", err)
 	}
 	catalog, err := readBacklinkCatalog(ctx, tx, build, "")

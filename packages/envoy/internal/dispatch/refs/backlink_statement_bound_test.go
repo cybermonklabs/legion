@@ -89,12 +89,17 @@ func (tx *backlinkCutTx) Exec(ctx context.Context, sql string, args ...any) (pgc
 	if tx.pool.executing != nil {
 		tx.pool.executing(sql)
 	}
-	if sql == backlinkFillGateSQL && tx.pool.gateCuts.Add(-1) >= 0 {
-		if _, err := tx.Tx.Exec(ctx, store.StatementTimeoutSetting(backlinkCutBound)); err != nil {
-			return pgconn.CommandTag{}, err
-		}
-	}
 	return tx.Tx.Exec(ctx, sql, args...)
+}
+
+func (tx *backlinkCutTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if slices.ContainsFunc(b.QueuedQueries, func(q *pgx.QueuedQuery) bool { return q.SQL == backlinkFillGateSQL }) && tx.pool.gateCuts.Add(-1) >= 0 {
+		bounded := &pgx.Batch{}
+		bounded.Queue(store.StatementTimeoutSetting(backlinkCutBound))
+		bounded.QueuedQueries = append(bounded.QueuedQueries, b.QueuedQueries...)
+		b = bounded
+	}
+	return tx.Tx.SendBatch(ctx, b)
 }
 
 func holdBacklinkFillGate(t *testing.T, database *store.Store, definition string) (release func()) {

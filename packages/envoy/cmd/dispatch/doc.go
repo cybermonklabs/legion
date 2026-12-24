@@ -633,10 +633,11 @@
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
-//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     moves (lockSessionMoves), the row of the attempt the delivery relay checks its claim on, a
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx), and the node whose
+//     visibility a test hook restates (lockVisibilityNode). Also the Inbox's rows, under its own
+//     10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of them
+//     (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -658,12 +659,15 @@
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
-//   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
-//     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
-//     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
-//     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
-//     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
-//     asks (lockBlockIndexRow, lockOwedAsks).
+//   - In refs: an item's block state row (ItemIndexing.queueStateLock), a document's mention rows
+//     that an owe of its excerpts takes (ClearExcerpts), the backlink count's definitions, which a
+//     registration and a distribution take (lockBacklinkDefinitions), and, under the count's own
+//     170 s, its fill's gate (lockBacklinkFillGate) and a held count's part rows
+//     (lockBacklinkCountParts). In graphstore: the nodes a scope fill fills (lockScopeNodes), a
+//     run's interaction node (LockInteraction), the node whose pointer a retarget moves
+//     (planRetarget), the lenses whose kind a write states (lockLenses) and a lens kind's id
+//     (AddLensKind). In graphcensus: the backfill's document block index rows and owed asks
+//     (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
 //     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,

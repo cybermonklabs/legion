@@ -1056,7 +1056,7 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'constraint' and id = $1 for update`, r.constraint)
 				},
-				at:    nodeVisibilityNodeSQL,
+				at:    graphstore.NodeRowLockSQL,
 				takes: []tableLock{{"graph_nodes", rowShareMode}, {"graph_nodes", rowExclusiveMode}},
 			},
 			{
