@@ -4,6 +4,9 @@
     "delivers": {
       "type": "string"
     },
+    "delivery_check": {
+      "type": "string"
+    },
     "obsolete": {
       "type": "boolean"
     },

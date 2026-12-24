@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/engineevent"
 )
 
 func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
@@ -31,13 +32,18 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 		return caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/work-record/decisions", actor, body)
 	}
 	startAction := func(taskIssue *string) map[string]any {
-		return map[string]any{"kind": "session_request", "task_id": "race", "task_issue_key": taskIssue,
-			"role": "implementer", "brief": "Run the original work", "inputs": []any{}, "checkout": map[string]any{"repo": "example/project"}}
+		action := map[string]any{"kind": "session_request", "task_id": "race", "role": "implementer",
+			"brief": "Run the original work", "model": nil, "work_label": "Original work", "agent_key": nil, "inputs": []any{},
+			"checkout": engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}
+		if taskIssue != nil {
+			action["task_issue_key"] = *taskIssue
+		}
+		return action
 	}
 	claim := decision(parent, "architect", 0, map[string]any{
-		"kind": "plan_select", "source": "architect", "plan_revision": 1, "roles": []any{}, "dispositions": []any{},
-		"tasks": []any{map[string]any{"task_id": "uses-race", "needs": []any{map[string]any{"issue_key": source, "task_id": "race"}},
-			"steps": []any{}, "pull_requests": []any{}}},
+		"kind": "plan_select", "source": "architect", "plan_revision": 1, "document_ref": nil, "roles": []any{}, "dispositions": []any{},
+		"tasks": []any{map[string]any{"task_id": "uses-race", "text": "Use the race task", "merges": true, "sub_owner": nil, "checkout": nil,
+			"needs": []any{map[string]any{"issue_key": source, "task_id": "race"}}, "steps": []any{}, "pull_requests": []any{}}},
 	})
 	direct := decision(source, "source-owner", 0, startAction(nil))
 	start := make(chan struct{})

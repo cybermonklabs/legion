@@ -51,6 +51,7 @@ type IssueResults struct {
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
+	Refusals           []CheckRefusal
 	NoBranchNoResult   []string
 	CIHeads            int
 	DesignGateNotOpen  bool

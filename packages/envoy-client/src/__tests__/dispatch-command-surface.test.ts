@@ -73,9 +73,31 @@ const WORK_PATH = `/api/v2/issues/${WORK_ISSUE}/work-record`;
 function workFixture(tool: string) {
   if (!tool.startsWith("dispatch_work_")) return { cwd: "/workspace", env: {} };
   const cwd = makeWorkDirectory();
-  for (const file of ["decision.json", "delivery.json", "report.json"]) {
+  for (const file of ["decision.json", "report.json"]) {
     writeFileSync(path.join(cwd, file), JSON.stringify({ request_id: UUID }));
   }
+  writeFileSync(
+    path.join(cwd, "delivery.json"),
+    JSON.stringify({
+      request_id: UUID,
+      run_epoch: 1,
+      mode_epoch: 1,
+      expected_revision: 2,
+      authority_epoch: 1,
+      expected_record_revision: 1,
+      verification_version: 1,
+      delivers: "repository",
+      pull_requests: [
+        {
+          repo: "owner/repo",
+          number: 7,
+          task_id: "build",
+          carrier_issue: WORK_ISSUE,
+          contributing_tasks: [{ issue_key: "CORE-2", task_id: "client" }],
+        },
+      ],
+    })
+  );
   return { cwd, env: { DISPATCH_STATE_DIR: cwd } };
 }
 
@@ -754,7 +776,9 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
-  const text = tool.startsWith("dispatch_work_") ? run.text.replace(UUID_PATTERN, "<id>") : run.text;
+  const text = tool.startsWith("dispatch_work_")
+    ? run.text.replace(UUID_PATTERN, "<id>")
+    : run.text;
   const recorded: RecordedRun = {
     tool,
     call,

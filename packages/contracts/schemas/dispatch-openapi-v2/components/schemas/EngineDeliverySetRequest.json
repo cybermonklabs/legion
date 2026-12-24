@@ -7,6 +7,9 @@
     "delivers": {
       "type": "string"
     },
+    "delivery_check": {
+      "type": "string"
+    },
     "expected_record_revision": {
       "format": "int64",
       "type": "integer"

@@ -31,7 +31,7 @@ func TestSelectedPlanRetainsItsEvidenceAndCancelsDroppedChildRequests(t *testing
 	role := engineevent.EnginePlanRole{Name: "component-builder", Type: "implementer", Model: "claude", Prompt: "Build the component."}
 	step := engineevent.EnginePlanSelectionStep{StepID: "build", Role: role.Name, JoinedWith: []string{}}
 	task := engineevent.EnginePlanSelectionTask{TaskID: "component", Needs: []engineevent.EnginePlanNeed{},
-		SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child}, PullRequests: []engineevent.EngineEventPullRequest{{Repo: "example/project", Number: 81}}, Steps: []engineevent.EnginePlanSelectionStep{step}}
+		SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child}, PullRequests: []engineevent.EnginePlanPullRequest{{Repo: "example/project", Number: 81}}, Steps: []engineevent.EnginePlanSelectionStep{step}}
 	selection := engineevent.EnginePlanSelectAction{ActionID: uuid.NewString(), Kind: "plan_select", Source: "architect", PlanRevision: 1,
 		Tasks: []engineevent.EnginePlanSelectionTask{task}, Roles: []engineevent.EnginePlanRole{role}, Dispositions: []engineevent.EnginePlanDisposition{}}
 	requireWorkEngineStatus(t, send(0, selection), http.StatusOK)

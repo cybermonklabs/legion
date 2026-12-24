@@ -148,15 +148,21 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	published, err := settler.publish(t.Context(), key, nil, 0, computed)
-	if err != nil || len(published) != len(receiptIDs) {
-		t.Fatalf("the moved head should publish a standing change for each receipt: %+v (%v)", published, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, event := range published {
+		if event.Type == "pull_request.independent_pass_changed" {
+			continue
+		}
 		change, ok := event.Engine.(engineevent.EvidenceStandingChangedEngine)
 		if !ok || event.Type != "evidence.standing_changed" || change.Payload.Standing != "unread" || !receiptIDs[change.Payload.EvidenceID] {
 			t.Fatalf("unexpected receipt standing change: %+v", event)
 		}
 		delete(receiptIDs, change.Payload.EvidenceID)
+	}
+	if len(receiptIDs) != 0 {
+		t.Errorf("no standing change for receipts %v", receiptIDs)
 	}
 	get("unread", "holds")
 	request.RequestID, request.AcceptedCommit = uuid.NewString(), first

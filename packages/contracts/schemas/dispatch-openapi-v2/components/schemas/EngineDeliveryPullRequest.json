@@ -4,6 +4,12 @@
     "carrier_issue": {
       "type": "string"
     },
+    "contributing_tasks": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanNeed"
+      },
+      "type": "array"
+    },
     "number": {
       "format": "int64",
       "type": "integer"

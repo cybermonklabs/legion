@@ -321,6 +321,21 @@
       "required": ["child_issue"],
       "properties": { "child_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" } }
     },
+    "EnginePlanPullRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number"],
+      "properties": {
+        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "number": { "type": "integer", "minimum": 1 },
+        "contributing_tasks": {
+          "description": "Additional implementation tasks whose work this pull request delivers. An issue_key of null names a task of this issue.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/EnginePlanNeed" }
+        }
+      }
+    },
     "EnginePlanSelectionTask": {
       "type": "object",
       "additionalProperties": false,
@@ -343,7 +358,7 @@
         "checkout": { "anyOf": [{ "$ref": "#/$defs/EngineCheckout" }, { "type": "null" }] },
         "pull_requests": {
           "type": "array",
-          "items": { "$ref": "engine-events.schema.json#/$defs/EngineEventPullRequest" }
+          "items": { "$ref": "#/$defs/EnginePlanPullRequest" }
         },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/EnginePlanSelectionStep" } }
       }
@@ -539,7 +554,13 @@
         "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
         "number": { "type": "integer", "minimum": 1 },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
-        "carrier_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" }
+        "carrier_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "contributing_tasks": {
+          "description": "Additional implementation tasks whose work this pull request delivers. An issue_key of null names a task of this issue.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/EnginePlanNeed" }
+        }
       }
     },
     "EngineDeliverySetRequest": {
@@ -565,6 +586,11 @@
         "expected_record_revision": { "type": "integer", "minimum": 0 },
         "verification_version": { "type": "integer", "minimum": 1 },
         "delivers": { "enum": ["repository", "no_repository_change"] },
+        "delivery_check": {
+          "description": "Check block ID in the approved verification version for work that makes no repository change.",
+          "type": "string",
+          "minLength": 1
+        },
         "pull_requests": {
           "type": "array",
           "items": { "$ref": "#/$defs/EngineDeliveryPullRequest" }

@@ -651,7 +651,7 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 	decision["actions"] = []any{engineevent.EnginePlanSelectAction{
 		ActionID: uuid.NewString(), Kind: "plan_select", PlanRevision: 1, Source: "architect",
 		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "subsystem", SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child},
-			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EngineEventPullRequest{}}},
+			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EnginePlanPullRequest{}}},
 		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
 	}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/decisions", "architect", decision)), http.StatusOK)

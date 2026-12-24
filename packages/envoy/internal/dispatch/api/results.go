@@ -419,6 +419,7 @@ type issueCheckResults struct {
 	Checks                 []displaymodel.CheckBlock `json:"checks"`
 	Issue                  string                    `json:"issue"`
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	independentPasses      []independentPass
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -458,10 +459,30 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	_, atCut := asof.CutFrom(ctx)
+	var independent []displaymodel.CheckBlock
+	if !atCut {
+		repo, number, independentAt := "", 0, at
+		if claims != nil {
+			repo, number, independentAt = claims.repo, claims.number, ""
+		}
+		rows, err := readIndependentPasses(ctx, s.deps.Store.Pool, issueKey, repo, number, independentAt)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
+		}
+		rows, err = requiredIndependentPasses(ctx, s.deps.Store.Pool, issueKey, rows)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
+		}
+		independent = independentPassChecks(issueKey, rows)
+		if claims != nil {
+			body.independentPasses = rows
+		}
+	}
 	if !held {
+		body.Checks = append(body.Checks, independent...)
 		return body, nil, 0, nil
 	}
-	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -523,7 +544,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			}
 		}
 	}
-	body.Checks = checks
+	body.Checks = append(checks, independent...)
 	return body, reader, ciHeads, nil
 }
 

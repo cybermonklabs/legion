@@ -3821,7 +3821,28 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
-            "request_id": "<id>"
+            "authority_epoch": 1,
+            "delivers": "repository",
+            "expected_record_revision": 1,
+            "expected_revision": 2,
+            "mode_epoch": 1,
+            "pull_requests": [
+              {
+                "carrier_issue": "CORE-1",
+                "contributing_tasks": [
+                  {
+                    "issue_key": "CORE-2",
+                    "task_id": "client"
+                  }
+                ],
+                "number": 7,
+                "repo": "owner/repo",
+                "task_id": "build"
+              }
+            ],
+            "request_id": "<id>",
+            "run_epoch": 1,
+            "verification_version": 1
           }
         }
       ],

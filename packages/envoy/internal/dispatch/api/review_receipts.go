@@ -38,7 +38,7 @@ func sameReviewPullRequests(a, b []engineevent.EnginePullRequestHead, exact bool
 	return true
 }
 
-func (s *server) creditReviewReceipt(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, revision int64) (bool, error) {
+func (s *server) creditReviewReceipt(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, revision int64, sourceIssue string) (bool, error) {
 	var round, submitted, state *string
 	var reviewed []engineevent.EnginePullRequestHead
 	var decided *bool
@@ -81,6 +81,11 @@ func (s *server) creditReviewReceipt(ctx context.Context, tx pgx.Tx, issue engin
 	for _, pr := range reviewed {
 		architect, engine := evidenceStandingEnvelopes(issue, "review_verdict", report.ReportID, standing, report.TaskID, report.WorkRound, pr.Repo, pr.Head, revision, &independent)
 		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventEvidenceStandingChanged, architect, engine); err != nil {
+			return false, err
+		}
+	}
+	if verdict == "approve" && !slices.Contains(report.Attests, report.TaskID) {
+		if err := s.captureReportStanding(ctx, tx, issue, actor, &report, revision, sourceIssue, []string{report.TaskID}, true); err != nil {
 			return false, err
 		}
 	}

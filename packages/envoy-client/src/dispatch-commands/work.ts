@@ -112,9 +112,9 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
   const command = JSON.stringify([
     context.input.config.url,
     path,
-    context.args.result,
-    context.args.child ?? context.args.issue,
-    context.args.reason,
+    context.args["result"],
+    context.args["child"] ?? context.args["issue"],
+    context.args["reason"],
   ]);
   const directory = join(sessionStateRoot(context.input.env ?? process.env), "work-close");
   const file = join(directory, `${requestID}.json`);

@@ -9,7 +9,7 @@ var tool_dispatch_work_delivery_set = dispatchToolEntry{
 	next: &tool_dispatch_work_report,
 	tool: DispatchTool{
 		Name:        "dispatch_work_delivery_set",
-		Description: "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
+		Description: "Bind each pull request to its primary task and any additional implementation tasks in contributing_tasks. For work that makes no repository change, name its approved verification check in delivery_check.",
 		Arguments: []ToolField{
 			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "Issue key."},
 			{Name: "file", Kind: ToolFieldString, Required: true, Description: "Path to the delivery set JSON, or - for stdin."},
