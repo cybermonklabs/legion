@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 const (
@@ -57,10 +58,23 @@ type sharedFault struct {
 	message string
 }
 
-func sharedWorkFaults(pass *analysis.Pass, table Census) {
+type sharedWorkFact struct {
+	Faults []sharedFact
+}
+
+type sharedFact struct {
+	Function, Subject, Message, Code string
+	Site, Declared                   report.Site
+}
+
+func (*sharedWorkFact) AFact() {}
+
+func (f *sharedWorkFact) String() string { return strconv.Itoa(len(f.Faults)) + " shared work faults" }
+
+func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 	path := pass.Pkg.Path()
 	if len(table.RequestStrips) == 0 || !strings.HasPrefix(path, dispatchPrefix) && path != serverPath || strings.HasSuffix(pass.Pkg.Name(), "test") {
-		return
+		return nil
 	}
 	w := &sharedWork{pass: pass, table: table, strips: map[string][]string{}, decls: map[*types.Func]*ast.FuncDecl{},
 		params: map[*ast.FuncDecl]map[*types.Var]bool{}, parents: map[*ast.BlockStmt]map[ast.Node]ast.Node{}, clean: map[string]map[bound]bool{},
@@ -85,14 +99,14 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) {
 		}
 	}
 	w.stripFaults()
-	started := map[string]bool{}
+	var found []sharedFact
 	for _, file := range files {
 		for _, declared := range file.Decls {
 			decl, ok := declared.(*ast.FuncDecl)
 			if !ok || decl.Body == nil {
 				continue
 			}
-			var faults, goFaults []sharedFault
+			var faults []sharedFault
 			called := map[ast.Expr]bool{}
 			ast.Inspect(decl.Body, func(visited ast.Node) bool {
 				switch x := visited.(type) {
@@ -104,7 +118,7 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) {
 						faults = append(faults, w.runnerValue(x)...)
 					}
 				case *ast.GoStmt:
-					goFaults = append(goFaults, w.check(decl, x.Call.Fun, x.Call.Args, x.Pos(), "started by a go statement", true)...)
+					faults = append(faults, w.check(decl, x.Call.Fun, x.Call.Args, x.Pos(), "started by a go statement", true)...)
 				case *ast.SendStmt:
 					faults = append(faults, w.hand(decl, x.Value, "sent on "+types.ExprString(x.Chan))...)
 				case *ast.AssignStmt:
@@ -119,46 +133,161 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) {
 				}
 				return true
 			})
-			name := pass.Pkg.Name() + "." + astread.FuncName(decl)
-			if entry, ok := table.UnsharedWork[name]; ok && len(goFaults) > 0 {
-				started[name] = true
-				code := declarationHash(pass.Fset, &ast.FuncDecl{Recv: decl.Recv, Name: decl.Name, Type: decl.Type, Body: decl.Body})
-				if code == entry.Code {
-					goFaults = nil
-				} else {
-					report.Reportf(pass, decl.Pos(), "%s: %s: its entry of Census.UnsharedWork pins its code as %s, and that code now hashes to %s: read "+
-						"again where the work its go statements start can reach, and pin its hash where the entry's reason holds for it, or take the entry off",
-						checkStop, name, entry.Code, code)
-				}
+			if len(faults) == 0 {
+				continue
 			}
-			for _, fault := range append(faults, goFaults...) {
-				report.Reportf(pass, fault.at, "%s: %s: %s", checkStop, fault.subject, fault.message)
+			name := pass.Pkg.Name() + "." + astread.FuncName(decl)
+			code := declarationHash(pass.Fset, &ast.FuncDecl{Recv: decl.Recv, Name: decl.Name, Type: decl.Type, Body: decl.Body})
+			declaredAt, _ := report.SiteOf(pass, decl.Pos())
+			for _, fault := range faults {
+				site, _ := report.SiteOf(pass, fault.at)
+				found = append(found, sharedFact{Function: name, Subject: fault.subject, Message: fault.message, Code: code, Site: site,
+					Declared: declaredAt})
 			}
 		}
 	}
-	w.entryFaults(started)
+	if len(found) > 0 && path != apiPath {
+		pass.ExportPackageFact(&sharedWorkFact{Faults: found})
+	}
+	return found
 }
 
-func (w *sharedWork) entryFaults(started map[string]bool) {
-	for _, name := range slices.Sorted(maps.Keys(w.table.UnsharedWork)) {
-		pkg, function, _ := strings.Cut(name, ".")
-		if pkg != w.pass.Pkg.Name() || started[name] {
+func (c *checker) scopedSharedWork(table Census, own []sharedFact) []finding {
+	all := slices.Clone(own)
+	for _, each := range c.pass.AllPackageFacts() {
+		if held, ok := each.Fact.(*sharedWorkFact); ok && each.Package != c.pass.Pkg {
+			all = append(all, held.Faults...)
+		}
+	}
+	scope := c.installedScope()
+	var faults []finding
+	faulted := map[string]bool{}
+	for _, each := range all {
+		if !scope[each.Function] {
 			continue
 		}
-		var decl *ast.FuncDecl
-		for _, each := range w.decls {
-			if astread.FuncName(each) == function {
-				decl = each
+		if entry, ok := table.UnsharedWork[each.Function]; ok {
+			faulted[each.Function] = true
+			if entry.Code == each.Code {
+				continue
+			}
+			faults = append(faults, finding{site: each.Declared, check: checkStop, subject: each.Function, message: "its entry of Census.UnsharedWork " +
+				"pins its code as " + entry.Code + ", and that code now hashes to " + each.Code + ": read again where the work it starts or hands " +
+				"on can reach, and pin its hash where the entry's reason holds for it, or take the entry off"})
+		}
+		faults = append(faults, finding{site: each.Site, check: checkStop, subject: each.Subject, message: each.Message})
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.UnsharedWork)) {
+		if !faulted[name] {
+			faults = append(faults, finding{check: checkStop, subject: name, message: "Census.UnsharedWork names it, and no fault of it is on " +
+				"the walk of a route that installs a request's steps: take the entry off"})
+		}
+	}
+	return faults
+}
+
+func (c *checker) installedScope() map[string]bool {
+	installers := map[*node]bool{}
+	var steps []*node
+	for key, stores := range c.readParamStores() {
+		if !slices.ContainsFunc(stores, c.scopedContextKey) {
+			continue
+		}
+		for _, each := range c.callersOf(key.fn) {
+			installers[each.fn] = true
+			steps = append(steps, c.funcsOf(each.fn, c.paramArgument(each.fn, each.call, key.fn, key.param, key.param), false, true, map[any]bool{}).fns...)
+		}
+	}
+	if len(installers) == 0 {
+		return nil
+	}
+	installs := c.reachingAny(installers)
+	layers := c.apiNode(routeLayersName)
+	admitting := c.admittingRoutes()
+	handlers := map[*routes.Declaration]*node{}
+	for _, declared := range c.read.Declared {
+		if declared.Handler != nil {
+			handlers[declared.Declaration] = c.nodeOf(declared.Handler)
+		}
+	}
+	var roots []*node
+	for _, route := range c.read.Table.Routes() {
+		handler := handlers[route.Declaration]
+		if handler != nil && (installs[handler] || admitting[route.Name()] && layers != nil && installs[layers]) {
+			roots = append(roots, handler)
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	if layers != nil {
+		roots = append(roots, layers)
+	}
+	scope := map[string]bool{}
+	reached := map[*node]bool{}
+	queue := append(roots, steps...)
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if n == nil || reached[n] {
+			continue
+		}
+		reached[n] = true
+		scope[declaredName(n)] = true
+		for _, each := range n.calls {
+			queue = append(queue, each.walk...)
+			for _, passed := range each.startup {
+				queue = append(queue, passed.fns...)
 			}
 		}
-		if decl == nil {
-			report.Reportf(w.pass, w.pass.Files[0].Package, "%s: %s: Census.UnsharedWork names it, and package %s declares no function of that name: "+
-				"take the entry off, or point it at the function", checkStop, name, pkg)
+		queue = append(queue, n.literals...)
+	}
+	return scope
+}
+
+func (c *checker) reachingAny(installers map[*node]bool) map[*node]bool {
+	reaching := map[*node]bool{}
+	var queue []*node
+	for n := range installers {
+		queue = append(queue, n)
+	}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if n == nil || reaching[n] {
 			continue
 		}
-		report.Reportf(w.pass, decl.Pos(), "%s: %s: Census.UnsharedWork names it, and no go statement of it starts work that keeps a request's steps: "+
-			"take the entry off", checkStop, name)
+		reaching[n] = true
+		for _, each := range c.callersOf(n) {
+			if each.call != nil && each.call.goes {
+				continue
+			}
+			queue = append(queue, each.fn)
+		}
+		if n.declaring != nil {
+			queue = append(queue, n.declaring)
+		}
+		if n.fn != nil && n.fn.Declaring != nil {
+			queue = append(queue, c.nodes[n.fn.Declaring])
+		}
 	}
+	return reaching
+}
+
+func declaredName(n *node) string {
+	for n.declaring != nil {
+		n = n.declaring
+	}
+	if n.fn != nil {
+		fn := n.fn
+		for fn.Function.Name == "" && fn.Declaring != nil {
+			fn = fn.Declaring
+		}
+		if fn.Function.Name != "" {
+			return fn.Name
+		}
+	}
+	return n.name
 }
 
 func runnerName(fn *types.Func) string {

@@ -84,15 +84,40 @@ func WithoutStep(ctx context.Context) context.Context {
 }
 `
 
-func sharedTree(t *testing.T, body, strip string) (tree, share string) {
+const shareRoutesHead = `package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/plantcommit"
+	"github.com/sjawhar/envoy/internal/dispatch/plantshare"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/shares", Handler: s.handleInertShares, Versions: onlyV2}
+})
+
+func (s *server) handleInertShares(w http.ResponseWriter, r *http.Request) {
+	ctx := plantcommit.WithStep(r.Context(), func(context.Context) error { return nil })
+	plantshare.Shared(ctx, r.WithContext(ctx))
+	WriteJSON(w, http.StatusOK, nil)
+}
+`
+
+func sharedTree(t *testing.T, body, strip, routes string) (tree, share string) {
 	t.Helper()
 	tree = copiedTree(t, filepath.Join(analysistest.TestData(), "inert"))
 	share = shareHead + body
-	for path, text := range map[string]string{
+	files := map[string]string{
 		"golang.org/x/sync/singleflight/singleflight.go": singleflightStub,
 		commitTree + "/strip.go":                         strip,
 		shareTree + "/share.go":                          share,
-	} {
+	}
+	if routes != "" {
+		files[apiTree+"/share_routes.go"] = shareRoutesHead + routes
+	}
+	for path, text := range files {
 		file := filepath.Join(tree, "src", filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
@@ -102,6 +127,23 @@ func sharedTree(t *testing.T, body, strip string) (tree, share string) {
 		}
 	}
 	return tree, share
+}
+
+func sharedReports(t *testing.T, tree string, census Census) []string {
+	t.Helper()
+	var got []string
+	for _, line := range linttest.Reported(t, tree, newAnalyzer(census), linttest.Unmatched, apiTree, commitTree) {
+		_, rest, _ := strings.Cut(line, ": ")
+		switch {
+		case strings.HasPrefix(rest, shareFile+":"):
+			got = append(got, rest)
+		case strings.Contains(rest, "Census.UnsharedWork"):
+			_, message, _ := strings.Cut(rest, ": ")
+			got = append(got, "api: "+message)
+		}
+	}
+	slices.Sort(got)
+	return got
 }
 
 func lineOf(t *testing.T, text, from, marker string) int {
@@ -129,8 +171,7 @@ func spotIn(from, marker string) spot { return spot{from: from, marker: marker} 
 
 func shareReport(t *testing.T, share string, where spot, subject, message string) string {
 	t.Helper()
-	return fmt.Sprintf("internal/dispatch/plantshare: %s:%d: capabilitycensus: stop: %s: %s", shareFile, lineOf(t, share, where.from, where.marker),
-		subject, message)
+	return fmt.Sprintf("%s:%d: capabilitycensus: stop: %s: %s", shareFile, lineOf(t, share, where.from, where.marker), subject, message)
 }
 
 func handedOn(t *testing.T, share string, where spot, how, held string, use spot, advice string) string {
@@ -341,11 +382,41 @@ var kept *hooks
 func keepHooks(h *hooks) {
 	kept = h
 }
+
+func Shared(ctx context.Context, r *http.Request) {
+	_ = commitShared(ctx)
+	_ = commitStripped(ctx)
+	_ = commitBackground(ctx)
+	commitOnce(ctx)
+	commitOwnOnce(ctx)
+	queueCommit(ctx)
+	keepCommit(ctx)
+	_ = runCommit(ctx)
+	_ = commitFor(r)
+	_ = commitDetached(r)
+	_ = shareLiteral(ctx)
+	_ = shareField(ctx)
+	_ = callShareParam(ctx)
+	_ = shareReturned(ctx)
+	_ = shareMethod(ctx)
+	_ = shareHeld(ctx)
+	_ = shareHeldRequest(r)
+	_ = shareAlias(ctx)
+	shareEach(nil)
+	_ = shareCounter()
+	_ = shareFunction()
+	keepHooks(nil)
+}
 `
 
 func TestAFunctionValueARunnerCanShareTakesTheRequestsStepsOffEachContextItCaptures(t *testing.T) {
 	t.Parallel()
-	tree, share := sharedTree(t, sharedRows, nilStrip)
+	tree, share := sharedTree(t, sharedRows, nilStrip, "\n")
+	census := sharedCensus(t)
+	census.UnsharedWork = map[string]Unshared{
+		"plantshare.shareField": {Reason: "its holder's literal commits for the request that runs it alone", Code: plantedHash(t, share, "shareField")},
+		"plantshare.shareParam": {Reason: "the function it is handed commits for the request that hands it alone", Code: "0000000000000000"},
+	}
 	once := "handed to sync.Once.Do on once, which is not the function's own"
 	want := []string{
 		handedOn(t, share, spotAt(`flights.Do("shared"`), sharedDo, "captures ctx", spotIn(`flights.Do("shared"`, "plantcommit.Begin(ctx)"), stripAdvice),
@@ -356,8 +427,9 @@ func TestAFunctionValueARunnerCanShareTakesTheRequestsStepsOffEachContextItCaptu
 			spotIn(`flights.DoChan("request"`, "plantcommit.Begin(r.Context())"), stripAdvice),
 		handedOn(t, share, spotAt(`flights.Do("literal"`), sharedDo, "captures ctx", spotIn(`flights.Do("literal"`, "plantcommit.Begin(ctx)"),
 			stripAdvice),
-		unfollowed(t, share, spotAt(`flights.Do("field"`), sharedDo, "h.run"),
 		unfollowed(t, share, spotAt(`flights.Do("param"`), sharedDo, "fn"),
+		shareReport(t, share, spotAt("func shareParam"), "plantshare.shareParam", "its entry of Census.UnsharedWork pins its code as 0000000000000000, and "+
+			"that code now hashes to "+plantedHash(t, share, "shareParam")),
 		unfollowed(t, share, spotAt(`flights.Do("returned"`), sharedDo, "committer(ctx)"),
 		handedOn(t, share, spotAt(`flights.Do("method"`), sharedDo, "receives its receiver boundCommit{…}",
 			spotIn("func (b boundCommit) run", "plantcommit.Begin(b.ctx)"), stripAdvice),
@@ -370,7 +442,7 @@ func TestAFunctionValueARunnerCanShareTakesTheRequestsStepsOffEachContextItCaptu
 		unfollowed(t, share, spotAt(`flights.Do("each"`), sharedDo, "run"),
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, tree, newAnalyzer(sharedCensus(t)), linttest.Unmatched, shareTree, commitTree), want...)
+	linttest.Expect(t, sharedReports(t, tree, census), want...)
 }
 
 const goRows = `func goCaptured(ctx context.Context) {
@@ -489,6 +561,60 @@ func goStale(ctx context.Context) {
 		_ = plantcommit.Begin(ctx).Commit(ctx)
 	}()
 }
+
+func Outside(ctx context.Context) {
+	go func() {
+		_ = plantcommit.Begin(ctx).Commit(ctx)
+	}()
+}
+
+func Elsewhere(ctx context.Context) {
+	go func() {
+		_ = plantcommit.Begin(ctx).Commit(ctx)
+	}()
+}
+
+func Shared(ctx context.Context, r *http.Request) {
+	goCaptured(ctx)
+	goReceived(ctx)
+	goDetached(ctx)
+	goStripped(ctx)
+	goReceivedStripped(ctx)
+	goBackground()
+	goReceiver(ctx)
+	goAudit(ctx)
+	goParam(func() {})
+	goWork(ctx)
+	_ = sharePending(ctx, "pending")
+	_ = sharePendingStripped(ctx, "stripped")
+	goPinned(ctx)
+	goStale(ctx)
+}
+`
+
+const goRoutes = `
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/shares/plain", Handler: s.handleInertSharesPlain, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/shares/installed", Handler: s.handleInertSharesInstalled, Versions: onlyV2}
+})
+
+func (s *server) handleInertSharesPlain(w http.ResponseWriter, r *http.Request) {
+	plantshare.Outside(r.Context())
+	plantshare.Elsewhere(r.Context())
+	WriteJSON(w, http.StatusOK, nil)
+}
+
+func (s *server) handleInertSharesInstalled(w http.ResponseWriter, r *http.Request) {
+	plantshare.Elsewhere(installShareStep(r.Context()))
+	WriteJSON(w, http.StatusOK, nil)
+}
+
+func installShareStep(ctx context.Context) context.Context {
+	return plantcommit.WithStep(ctx, func(context.Context) error { return nil })
+}
 `
 
 func plantedHash(t *testing.T, text, function string) string {
@@ -509,7 +635,7 @@ func plantedHash(t *testing.T, text, function string) string {
 
 func TestAGoStatementTakesTheRequestsStepsOffTheContextItsFunctionGets(t *testing.T) {
 	t.Parallel()
-	tree, share := sharedTree(t, goRows, nilStrip)
+	tree, share := sharedTree(t, goRows, nilStrip, goRoutes)
 	census := sharedCensus(t)
 	census.UnsharedWork = map[string]Unshared{
 		"plantshare.goPinned":     {Reason: "its literal's commit reaches no other request", Code: plantedHash(t, share, "goPinned")},
@@ -536,13 +662,15 @@ func TestAGoStatementTakesTheRequestsStepsOffTheContextItsFunctionGets(t *testin
 			goAdvice("goStale")),
 		shareReport(t, share, spotAt("func goStale"), "plantshare.goStale", "its entry of Census.UnsharedWork pins its code as 0000000000000000, and "+
 			"that code now hashes to "+plantedHash(t, share, "goStale")),
-		shareReport(t, share, spotAt("func goBackground"), "plantshare.goBackground", "Census.UnsharedWork names it, and no go statement of it starts "+
-			"work that keeps a request's steps"),
-		shareReport(t, share, spotAt("package plantshare"), "plantshare.goNowhere", "Census.UnsharedWork names it, and package plantshare declares no "+
-			"function of that name"),
+		handedOn(t, share, spotIn("func Elsewhere", goLiteral), startedByGo, "captures ctx", spotIn("func Elsewhere", "plantcommit.Begin(ctx)"),
+			goAdvice("Elsewhere")),
+		"api: capabilitycensus: stop: plantshare.goBackground: Census.UnsharedWork names it, and no fault of it is on the walk of a route that " +
+			"installs a request's steps: take the entry off",
+		"api: capabilitycensus: stop: plantshare.goNowhere: Census.UnsharedWork names it, and no fault of it is on the walk of a route that " +
+			"installs a request's steps: take the entry off",
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, tree, newAnalyzer(census), linttest.Unmatched, shareTree, commitTree), want...)
+	linttest.Expect(t, sharedReports(t, tree, census), want...)
 }
 
 const checkedStrips = `package plantcommit
@@ -578,7 +706,7 @@ func WithStepCommitted(ctx context.Context) context.Context {
 
 func TestARequestStripAnswersNilUnderItsKeyAndHandsItsContextNowhereElse(t *testing.T) {
 	t.Parallel()
-	tree, _ := sharedTree(t, "", checkedStrips)
+	tree, _ := sharedTree(t, "", checkedStrips, "")
 	census := sharedCensus(t)
 	for _, strip := range []string{"WithoutStepOrAudit", "WithoutStepThenAudit", "WithStepKept", "WithStepRestored", "WithStepCommitted"} {
 		census.RequestStrips["plantcommit."+strip] = stepKey

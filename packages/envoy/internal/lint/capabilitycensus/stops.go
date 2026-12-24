@@ -275,14 +275,20 @@ type Census struct {
 	// RequestStrips are the functions that answer the context they are handed with nil under a
 	// context key of RequestScoped, by the census's name ("store.WithoutRequestWriteCommit"), each
 	// with that key. Work that a runner can run for a request other than the one whose code hands
-	// it over must not commit under that request's steps. So the pass of each package of the
-	// Dispatch server (internal/dispatch, cmd/dispatch) reports each function value that a go
-	// statement starts, that is handed to a method of a singleflight.Group, handed to sync.Once.Do
-	// on a value that is not the function's own, sent on a channel, or stored in anything but the
-	// function's own (a local, a field of a struct value a local holds, or a field of a value of a
-	// type RequestScoped names), where the value hands a context on to anything but one of these
-	// functions (sharedWorkFaults). A context is a context.Context, an *http.Request, or a struct,
-	// or a pointer to one, that holds either in a field or in a field of a struct value it holds.
+	// it over must not commit under that request's steps. So the test pass of package api reports,
+	// in each function of the module on the walk of a route whose own path calls a setter of such a
+	// key (its handler, routeLayers where the route admits its installers, and the steps the
+	// setters' callers install, following go statements too; the setters' callers are the
+	// census's own list, scopedSetterFaults'), each function value that a go statement starts,
+	// that is handed to a method of a singleflight.Group, handed to sync.Once.Do on a value that
+	// is not the function's own, sent on a channel, or stored in anything but the function's own
+	// (a local, a field of a struct value a local holds, or a field of a value of a type
+	// RequestScoped names), where the value hands a context on to anything but one of these
+	// functions. Each package of the Dispatch server (internal/dispatch, cmd/dispatch) finds its
+	// own such values and hands them to package api's pass as a fact (sharedWorkFaults); a package
+	// that imports api, and cmd/dispatch, is on no walk that pass reads.
+	// A context is a context.Context, an *http.Request, or a struct, or a pointer to one, that
+	// holds either in a field or in a field of a struct value it holds.
 	// The value hands one on where a function literal it holds captures one, where a go statement
 	// hands its function one, as an argument or as the receiver, that no such function has taken
 	// the steps off, and where a method value's receiver is one. The census follows each use
@@ -300,11 +306,14 @@ type Census struct {
 	// the key and nil, wrapped only in context.WithValue of a key of another named type or in
 	// another entry's call, and one that hands its parameter anywhere else.
 	RequestStrips map[string]string
-	// UnsharedWork names, by the census's name of a function, why the work each go statement of it
-	// starts that keeps a request's steps reaches no request but the one that starts it, and pins
-	// the function's code (Unshared). An entry silences the go statement faults of RequestStrips in
-	// its function while the code hashes to its pin; a pin that no longer matches, and an entry of
-	// a function that starts no such work, are faults.
+	// UnsharedWork names, by the census's name of a function ("store.bindBatch"), why the work
+	// that function starts with a go statement, or hands on as a function value, reaches no
+	// request but the one that runs it, and pins the function's code (Unshared). An entry
+	// silences each fault of RequestStrips in its function, a go statement's and a handed
+	// value's alike, that package api's pass finds on the walk of a route that installs a
+	// request's steps, while the function's code hashes to its pin. A pin that no longer
+	// matches is a fault, and so is an entry of a function with no such fault on such a walk,
+	// an entry that names no function among them.
 	UnsharedWork map[string]Unshared
 	// Admission is why the walk of routeLayers that answers a covered route whose declaration
 	// names no controller rule leaves out routeLayers' installers (Admission).
@@ -446,8 +455,9 @@ type CarryEntry struct {
 }
 
 // Unshared is an entry of Census.UnsharedWork: Reason, why the results of the work its
-// function's go statements start reach no other request, read against that work's code, and
-// Code, the hash of the function's code (declarationHash), which its package's pass holds it to.
+// function starts with a go statement or hands on as a function value reach no other
+// request, read against the function's code, and Code, the hash of that code
+// (declarationHash), which package api's pass holds it to.
 type Unshared struct {
 	Reason, Code string
 }
@@ -732,6 +742,7 @@ var Stops = Census{
 	BatchCallbacks: batchCallbacks,
 	RequestScoped:  requestScoped,
 	RequestStrips:  requestStrips,
+	UnsharedWork:   unsharedWork,
 	Admission:      admission,
 	NotFoundReads:  notFoundReads,
 	Mappings:       mappings,
