@@ -26,12 +26,13 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "export_test.go",
         "fixed_infra-9512_live_test.go",
         "fixed_infra-9512_test.go",
         "topology_test.go",
     ],
+    embed = [":topology"],
     deps = [
-        ":topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",

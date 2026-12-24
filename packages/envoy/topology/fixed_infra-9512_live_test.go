@@ -20,15 +20,16 @@ const largestFileStoreSequence = 1<<62 - 1
 
 // Each mark bucket, created on a server from its fixed settings, reads back discard new, one version
 // of each key, no age limit, file storage, deletes allowed, direct gets, and purges, roll-ups,
-// atomic batches and per-message TTLs refused. Its stream starts one
-// below 2^62 - 1, the largest sequence nats-server's file store keeps, since it holds flags in a
-// sequence's two top bits, so a value of the bucket's largest size under its longest key, written
-// by compare-and-set on the key stored there, carries the widest compare-and-set header a stored
-// message can: it is stored, and so is, on envoy_session_ends, the owner's put of the largest value
-// under its 32-hex Nats-Msg-Id. After each write the stream's stored bytes grow by
-// StoredRecordBytes of that key's subject, header block and value, within what the need counts for
-// the key, and a value a byte past what MaxValueSize leaves beside the header is refused for its
-// size.
+// atomic batches and per-message TTLs refused. Its stream starts so that its last write lands on
+// 2^62 - 1, the largest sequence nats-server's file store keeps, since it holds flags in a
+// sequence's two top bits: each compare-and-set then names a sequence of 19 digits, the widest
+// header a stored compare-and-set carries. envoy_session_marks takes the record at
+// MarkRecordMaxBytes under the longest mark.<sid>, by compare-and-set; envoy_session_ends takes the
+// operator's end.<owner>.<sid>.op by compare-and-set and the owner's end.<owner>.<sid> under its
+// 32-hex Nats-Msg-Id, each at MarkEndMaxBytes under the longest owner token and session id. The
+// server accepts each, the stream's stored bytes grow with each by exactly the size the need counts
+// for that key, and a value a byte past what MaxValueSize leaves beside a compare-and-set's header
+// is refused for its size.
 func TestTheMarkStoresFixedSettings(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -43,28 +44,33 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	ownerKey := "end." + strings.Repeat("o", 64) + "." + strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	session, owner := strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("o", native.MarkOwnerMaxBytes)
 	for _, store := range []struct {
-		row              topology.Store
-		bucket, casKey   string
-		largest, counted int
-		ownerKey, msgID  string
+		row                topology.Store
+		bucket, casKey     string
+		value              int
+		casKeyBytes        uint64
+		ownerKey           string
+		ownerKeyBytes      uint64
+		firstSeq, writeSeq uint64
 	}{
 		{
-			row:     topology.SessionMarksFixedSettings(),
-			bucket:  "envoy_session_marks",
-			casKey:  "mark." + strings.Repeat("s", native.NativeSessionIDMaxBytes),
-			largest: max(native.MarkRecordMaxBytes, native.HeldMaxBytes, native.IdentityRecordMaxBytes, native.ReconcileGenMaxBytes, native.FanoutFenceMaxBytes),
-			counted: native.MarkRecordMaxBytes,
+			row:         topology.SessionMarksFixedSettings(),
+			bucket:      "envoy_session_marks",
+			casKey:      "mark." + session,
+			value:       native.MarkRecordMaxBytes,
+			casKeyBytes: topology.SessionMarksRecordBytes(),
+			firstSeq:    largestFileStoreSequence - 1,
 		},
 		{
-			row:      topology.SessionEndsFixedSettings(),
-			bucket:   "envoy_session_ends",
-			casKey:   ownerKey + ".op",
-			largest:  native.MarkEndMaxBytes,
-			counted:  512,
-			ownerKey: ownerKey,
-			msgID:    strings.Repeat("f", 32),
+			row:           topology.SessionEndsFixedSettings(),
+			bucket:        "envoy_session_ends",
+			casKey:        "end." + owner + "." + session + ".op",
+			value:         native.MarkEndMaxBytes,
+			casKeyBytes:   topology.SessionEndsOperatorKeyBytes(),
+			ownerKey:      "end." + owner + "." + session,
+			ownerKeyBytes: topology.SessionEndsOwnerKeyBytes(),
+			firstSeq:      largestFileStoreSequence - 2,
 		},
 	} {
 		t.Run(store.bucket, func(t *testing.T) {
@@ -76,7 +82,7 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 				t.Fatalf("the row's stream is %s, want KV_%s", config.Name, store.bucket)
 			}
 			config.Replicas = 1
-			config.FirstSeq = largestFileStoreSequence - 1
+			config.FirstSeq = store.firstSeq
 			if _, err := creates.AddStream(&config); err != nil {
 				t.Fatalf("create %s from its row: %v", config.Name, err)
 			}
@@ -94,51 +100,49 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			if !made.AllowDirect {
 				t.Errorf("%s reads back allow_direct false, want true", config.Name)
 			}
-
-			subject := "$KV." + store.bucket + "." + store.casKey
-			first, err := js.Publish(ctx, subject, []byte("{}"), jetstream.WithExpectLastSequencePerSubject(0))
-			if err != nil || first.Sequence != largestFileStoreSequence-1 {
-				t.Fatalf("create %s at expectation 0: %+v, %v; want sequence %d", subject, first, err, uint64(largestFileStoreSequence-1))
-			}
-			largest := bytes.Repeat([]byte("v"), store.largest)
-			stored, err := js.Publish(ctx, subject, largest, jetstream.WithExpectLastSequencePerSubject(first.Sequence))
-			if err != nil {
-				t.Fatalf("%s refused a value of its largest size, %d bytes, written by compare-and-set at sequence %d: %v", config.Name, store.largest, first.Sequence, err)
-			}
-			header := "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: " + strconv.FormatUint(first.Sequence, 10) + "\r\n\r\n"
-			info, err := stream.Info(ctx)
-			if err != nil {
-				t.Fatalf("read %s's state: %v", config.Name, err)
-			}
-			if want := uint64(topology.StoredRecordBytes(len(subject), len(header), store.largest)); info.State.Msgs != 1 || info.State.Bytes != want {
-				t.Errorf("%s holds %d messages in %d bytes after the compare-and-set of its largest value under its longest key, want 1 in StoredRecordBytes(%d, %d, %d) = %d", config.Name, info.State.Msgs, info.State.Bytes, len(subject), len(header), store.largest, want)
-			}
-			needKey := uint64(topology.StoredRecordBytes(len(subject), len(casHeader), store.counted))
-			if info.State.Bytes > needKey {
-				t.Errorf("%s stores the key at its bound in %d bytes, past the %d bytes its need counts for it", config.Name, info.State.Bytes, needKey)
-			}
-			if stored.Sequence != largestFileStoreSequence {
-				t.Fatalf("%s stored the compare-and-set at sequence %d, want %d", config.Name, stored.Sequence, uint64(largestFileStoreSequence))
-			}
-			pastHeader := "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: " + strconv.FormatUint(stored.Sequence, 10) + "\r\n\r\n"
-			past := bytes.Repeat([]byte("v"), int(config.MaxMsgSize)-len(pastHeader)+1)
-			if _, err := js.Publish(ctx, subject, past, jetstream.WithExpectLastSequencePerSubject(stored.Sequence)); !errors.Is(err, jetstream.ErrStreamMessageExceedsMaximum) {
-				t.Errorf("%s answered a %d-byte value under a %d-byte compare-and-set header, a byte past its MaxValueSize of %d, with %v; want the size refusal", config.Name, len(past), len(pastHeader), config.MaxMsgSize, err)
-			}
-			if store.ownerKey != "" {
-				ownerSubject := "$KV." + store.bucket + "." + store.ownerKey
-				if _, err := js.Publish(ctx, ownerSubject, largest, jetstream.WithMsgID(store.msgID)); err != nil {
-					t.Fatalf("%s refused an owner's put of a value of its largest size under a 32-hex Nats-Msg-Id: %v", config.Name, err)
-				}
-				after, err := stream.Info(ctx)
+			storedBytes := func() uint64 {
+				t.Helper()
+				info, err := stream.Info(ctx)
 				if err != nil {
 					t.Fatalf("read %s's state: %v", config.Name, err)
 				}
-				ownerHeader := "NATS/1.0\r\nNats-Msg-Id: " + store.msgID + "\r\n\r\n"
-				ownerBytes := after.State.Bytes - info.State.Bytes
-				if want := uint64(topology.StoredRecordBytes(len(ownerSubject), len(ownerHeader), store.largest)); ownerBytes != want || ownerBytes > needKey {
-					t.Errorf("%s stores the owner's end key at its bound in %d bytes, want StoredRecordBytes(%d, %d, %d) = %d, within the %d bytes its need counts for an end key", config.Name, ownerBytes, len(ownerSubject), len(ownerHeader), store.largest, want, needKey)
+				return info.State.Bytes
+			}
+
+			subject := "$KV." + store.bucket + "." + store.casKey
+			first, err := js.Publish(ctx, subject, []byte("{}"), jetstream.WithExpectLastSequencePerSubject(0))
+			if err != nil || first.Sequence != store.firstSeq {
+				t.Fatalf("create %s at expectation 0: %+v, %v; want sequence %d", subject, first, err, store.firstSeq)
+			}
+			value := bytes.Repeat([]byte("v"), store.value)
+			stored, err := js.Publish(ctx, subject, value, jetstream.WithExpectLastSequencePerSubject(first.Sequence))
+			if err != nil {
+				t.Fatalf("%s refused a %d-byte value under its longest key written by compare-and-set at sequence %d: %v", config.Name, store.value, first.Sequence, err)
+			}
+			if got := storedBytes(); got != store.casKeyBytes {
+				t.Errorf("%s holds %d bytes after the compare-and-set of a %d-byte value under its longest key at sequence %d, want the %d bytes its need counts for that key", config.Name, got, store.value, first.Sequence, store.casKeyBytes)
+			}
+			header := "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: " + strconv.FormatUint(stored.Sequence, 10) + "\r\n\r\n"
+			past := bytes.Repeat([]byte("v"), int(config.MaxMsgSize)-len(header)+1)
+			if _, err := js.Publish(ctx, subject, past, jetstream.WithExpectLastSequencePerSubject(stored.Sequence)); !errors.Is(err, jetstream.ErrStreamMessageExceedsMaximum) {
+				t.Errorf("%s answered a %d-byte value under a %d-byte compare-and-set header, a byte past its MaxValueSize of %d, with %v; want the size refusal", config.Name, len(past), len(header), config.MaxMsgSize, err)
+			}
+			if store.ownerKey == "" {
+				if stored.Sequence != largestFileStoreSequence {
+					t.Fatalf("%s stored the compare-and-set at sequence %d, want %d", config.Name, stored.Sequence, uint64(largestFileStoreSequence))
 				}
+				return
+			}
+			before := storedBytes()
+			put, err := js.Publish(ctx, "$KV."+store.bucket+"."+store.ownerKey, value, jetstream.WithMsgID(strings.Repeat("f", 32)))
+			if err != nil {
+				t.Fatalf("%s refused the owner's put of a %d-byte value under its longest key and a 32-hex Nats-Msg-Id: %v", config.Name, store.value, err)
+			}
+			if put.Sequence != largestFileStoreSequence {
+				t.Fatalf("%s stored the owner's put at sequence %d, want %d", config.Name, put.Sequence, uint64(largestFileStoreSequence))
+			}
+			if got := storedBytes() - before; got != store.ownerKeyBytes {
+				t.Errorf("%s grew by %d bytes with the owner's put of a %d-byte value under its longest key, want the %d bytes its need counts for that key", config.Name, got, store.value, store.ownerKeyBytes)
 			}
 		})
 	}

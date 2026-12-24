@@ -89,14 +89,17 @@ func TestTheMarkPopulationConstantsNameTheirTerms(t *testing.T) {
 	}
 }
 
-const casHeader = "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 18446744073709551615\r\n\r\n"
+const (
+	casHeader      = "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
+	ownerEndHeader = "NATS/1.0\r\nNats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n\r\n"
+)
 
 var (
 	stateBatchHeader = "NATS/1.0\r\n" +
 		"Nats-Batch-Id: " + strings.Repeat("b", 64) + "\r\n" +
-		"Nats-Batch-Sequence: 18446744073709551615\r\n" +
+		"Nats-Batch-Sequence: 4611686018427387903\r\n" +
 		"Nats-Expected-Stream: KV_envoy_fanout\r\n" +
-		"Nats-Expected-Last-Subject-Sequence: 18446744073709551615\r\n" +
+		"Nats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n" +
 		"Nats-Expected-Last-Subject-Sequence-Subject: $KV.envoy_fanout.owner.4294967295\r\n" +
 		"Nats-Batch-Commit: 1\r\n" +
 		"\r\n"
@@ -110,17 +113,16 @@ func storedBytes(subject, header string, value int) uint64 {
 
 // Each mark store's need is its terms alone at the vectors' counts, each key at the stored size of
 // its longest subject (a session id of native.NativeSessionIDMaxBytes, an owner token of 64 bytes),
-// the header of a compare-and-set at the widest sequence and its largest value, with the file
-// store's overhead for each message: in envoy_session_marks, R records at MarkRecordMaxBytes, a held
-// key for each record and tombstone, fanout-identity, ends-identity, reconcile-gen and fanout-fence,
-// and the hold's hold.barrier and the role service's roles-fence at the bucket's largest value; in
-// envoy_session_ends, the end keys at 512 bytes and hold.barrier. No headroom is in it: the
-// storage rows that size a limit from it add their own.
+// its writer's header block and its largest value, with the file store's overhead for each
+// message. A compare-and-set's header names the largest sequence a file store keeps, 2^62 - 1. In
+// envoy_session_marks: R records at MarkRecordMaxBytes, a held key for each record and tombstone,
+// fanout-identity, ends-identity, reconcile-gen and fanout-fence, and the hold's hold.barrier and the
+// role service's roles-fence at the bucket's largest value, each under a compare-and-set. In
+// envoy_session_ends: O × D owner keys under the owner's Nats-Msg-Id and O × D operator keys under
+// a compare-and-set, each at MarkEndMaxBytes, and hold.barrier. No headroom is in it: the storage
+// rows that size a limit from it add their own.
 func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 	t.Parallel()
-	if native.MarkEndMaxBytes > 512 {
-		t.Fatalf("an end key's largest value is %d bytes, past the 512 bytes the ends' need counts", native.MarkEndMaxBytes)
-	}
 	marksKey := func(key string, value int) uint64 {
 		return storedBytes("$KV.envoy_session_marks."+key, casHeader, value)
 	}
@@ -137,10 +139,11 @@ func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 		if got := topology.SessionMarksNeedBytes(v.live, v.starts); got != marks {
 			t.Errorf("%s: SessionMarksNeedBytes(%d, %d) = %d, want %d: %d records at %d bytes, %d held keys and the single keys", v.name, v.live, v.starts, got, marks, v.records, native.MarkRecordMaxBytes, v.records+v.tombs)
 		}
-		ends := v.endKeys*storedBytes("$KV.envoy_session_ends.end."+longestOwner+"."+longestSession+".op", casHeader, 512) +
+		ends := v.endKeys/2*storedBytes("$KV.envoy_session_ends.end."+longestOwner+"."+longestSession, ownerEndHeader, native.MarkEndMaxBytes) +
+			v.endKeys/2*storedBytes("$KV.envoy_session_ends.end."+longestOwner+"."+longestSession+".op", casHeader, native.MarkEndMaxBytes) +
 			storedBytes("$KV.envoy_session_ends.hold.barrier", casHeader, native.MarkEndMaxBytes)
 		if got := topology.SessionEndsNeedBytes(v.live, v.starts, v.owners); got != ends {
-			t.Errorf("%s: SessionEndsNeedBytes(%d, %d, %d) = %d, want %d: %d end keys and hold.barrier", v.name, v.live, v.starts, v.owners, got, ends, v.endKeys)
+			t.Errorf("%s: SessionEndsNeedBytes(%d, %d, %d) = %d, want %d: %d owner keys, %d operator keys and hold.barrier", v.name, v.live, v.starts, v.owners, got, ends, v.endKeys/2, v.endKeys/2)
 		}
 	}
 }
