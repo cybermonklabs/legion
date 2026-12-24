@@ -1,8 +1,8 @@
 name: Row 113 control (scratch)
-# Row 113's control on a GitHub-hosted runner: the base and head commits that control/commits.env
-# names, each site of control/sites.tsv it selects run under the same port forcing
-# (control/force-ports.sh), on the job's own Docker and on CI's test Docker, both arms on the same
-# two daemons. It lives on its scratch branch alone, whose tree holds no other workflow, so the
+# Row 113's control on a GitHub-hosted runner: the base, head and planted commits that
+# control/commits.env names, each site of control/sites.tsv it selects run under the same port
+# forcing (control/force-ports.sh), on the job's own Docker and on CI's test Docker, every arm on the
+# same two daemons. It lives on its scratch branch alone, whose tree holds no other workflow, so the
 # push runs nothing else; and its name is neither "CI" nor "Release Envoy Listener", the two
 # workflows main's workflow_run triggers follow (quality-report-post.yaml, image-candidate.yaml).
 
@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      # As ci.yaml's test legs set it. The reaper's own container would publish a port at Docker's
-      # choice before the site's, and take the walk the forcing sets up for the site.
-      TESTCONTAINERS_RYUK_DISABLED: "true"
+      # TESTCONTAINERS_RYUK_DISABLED stays unset, as on a developer's `bazel test`: a target that
+      # neither sets it nor takes it from the images wrapper starts Testcontainers' reaper, Ryuk,
+      # whose port Docker chooses.
       GOPROXY: https://proxy.golang.org|direct
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,15 +41,17 @@ jobs:
           base=$(value BASE_COMMIT)
           head=$(value HEAD_COMMIT)
           arms=$(value ARMS)
+          planted=$(value PLANTED_COMMIT)
+          planted_sites=$(value PLANTED_SITES)
           sites=$(value SITES)
           runs=$(value RUNS)
           [[ $base =~ ^[0-9a-f]{40}$ ]] || { echo "::error::control/commits.env names no BASE_COMMIT of 40 hex digits"; exit 1; }
           case "$arms" in
             base) ;;
-            "base head")
+            "base head" | "base head planted")
               [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ARMS runs head, and HEAD_COMMIT is not 40 hex digits"; exit 1; }
               ;;
-            *) echo "::error::ARMS is '$arms', not 'base' or 'base head'"; exit 1 ;;
+            *) echo "::error::ARMS is '$arms', not 'base', 'base head' or 'base head planted'"; exit 1 ;;
           esac
           [ -n "$sites" ] || { echo "::error::SITES names no site"; exit 1; }
           for site in $sites; do
@@ -57,14 +59,25 @@ jobs:
               { echo "::error::SITES names $site, which is no row of control/sites.tsv"; exit 1; }
           done
           [[ $runs =~ ^[1-9]$ ]] || { echo "::error::RUNS is '$runs', not a count of runs from 1 to 9"; exit 1; }
+          if [ "$arms" = "base head planted" ]; then
+            [[ $planted =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ARMS runs planted, and PLANTED_COMMIT is not 40 hex digits"; exit 1; }
+            [ -n "$planted_sites" ] || { echo "::error::ARMS runs planted, and PLANTED_SITES names no site"; exit 1; }
+            for site in $planted_sites; do
+              [[ " $sites " == *" $site "* ]] || { echo "::error::PLANTED_SITES names $site, which SITES does not"; exit 1; }
+            done
+          else
+            planted_sites=
+          fi
           {
             echo "base=$base"
             echo "head=$head"
+            echo "planted=$planted"
             echo "arms=$arms"
           } >> "$GITHUB_OUTPUT"
           {
             echo "ROW113_SITES=$sites"
             echo "ROW113_RUNS=$runs"
+            echo "ROW113_PLANTED_SITES=$planted_sites"
             echo "ROW113_OUT=$RUNNER_TEMP/row113"
           } >> "$GITHUB_ENV"
 
@@ -95,11 +108,18 @@ jobs:
           path: arms/base
           persist-credentials: false
       - name: Check out the head commit beside it
-        if: steps.commits.outputs.arms == 'base head'
+        if: steps.commits.outputs.arms != 'base'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.commits.outputs.head }}
           path: arms/head
+          persist-credentials: false
+      - name: Check out the planted commit beside them
+        if: steps.commits.outputs.arms == 'base head planted'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.commits.outputs.planted }}
+          path: arms/planted
           persist-credentials: false
 
       # The tools ci.yaml's test-x86_64 legs put on the PATH the tests run with (.bazelrc's
@@ -122,6 +142,14 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           images: ${{ steps.images.outputs.list }}
+      # testcontainers-go v0.41.0, which packages/envoy/go.mod pins at each arm's commit, starts its
+      # reaper from this image (internal/config/config.go:14) and pulls it inside the test where
+      # Docker lacks it; pulled here, a failed pull stops the job instead of failing a run under the
+      # forcing.
+      - name: Pull the reaper image Testcontainers starts on the job's own Docker
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: testcontainers/ryuk:0.13.0
       # No remote cache (no R2 input), so no result of another run serves a test here; the test
       # Docker is the one setup-bazel starts for requires-docker tests.
       - name: Set up Bazel
@@ -139,9 +167,13 @@ jobs:
         timeout-minutes: 100
         run: bash control/arm.sh base "$GITHUB_WORKSPACE/arms/base"
       - name: Run the head arm
-        if: ${{ !cancelled() && steps.commits.outputs.arms == 'base head' }}
+        if: ${{ !cancelled() && steps.commits.outputs.arms != 'base' }}
         timeout-minutes: 100
         run: bash control/arm.sh head "$GITHUB_WORKSPACE/arms/head"
+      - name: Run the planted arm
+        if: ${{ !cancelled() && steps.commits.outputs.arms == 'base head planted' }}
+        timeout-minutes: 100
+        run: bash control/arm.sh planted "$GITHUB_WORKSPACE/arms/planted"
       - name: Judge the arms
         if: ${{ !cancelled() }}
         env:

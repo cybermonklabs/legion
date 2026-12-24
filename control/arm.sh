@@ -2,24 +2,31 @@
 # One arm of row 113's control: each site $ROW113_SITES names, in order, built first and then run
 # $ROW113_RUNS times, each run under a forcing force-ports.sh takes for it alone, with what the
 # site did kept under $ROW113_OUT/<arm>/<site> and what each run and its daemon did under
-# $ROW113_OUT/<arm>/<site>/run-<n>. A site's outcome is evidence for summarize.sh, not this
-# script's status: it exits non-zero only where the control itself could not run a site.
+# $ROW113_OUT/<arm>/<site>/run-<n>. The planted arm takes the sites $ROW113_PLANTED_SITES names
+# instead, each run once, under the same forcing. A site's outcome is evidence for summarize.sh,
+# not this script's status: it exits non-zero only where the control itself could not run a site.
 #
-# Usage: arm.sh <base|head> <checkout>
+# Usage: arm.sh <base|head|planted> <checkout>
 set -euo pipefail
 
-usage="usage: arm.sh <base|head> <checkout>"
+usage="usage: arm.sh <base|head|planted> <checkout>"
 [ $# = 2 ] || { echo "$usage" >&2; exit 2; }
 arm=$1
 checkout=$2
 case "$arm" in
-  base | head) ;;
+  base | head | planted) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 [ -d "$checkout/.git" ] || { echo "arm.sh: $checkout is no checkout" >&2; exit 2; }
 : "${ROW113_OUT:?the workflow names the evidence directory in ROW113_OUT}"
 : "${ROW113_SITES:?the workflow names the sites in ROW113_SITES}"
 [[ ${ROW113_RUNS:-} =~ ^[1-9]$ ]] || { echo "arm.sh: ROW113_RUNS is '${ROW113_RUNS:-}', not a count of runs from 1 to 9" >&2; exit 2; }
+sites=$ROW113_SITES
+runs=$ROW113_RUNS
+if [ "$arm" = planted ]; then
+  sites=${ROW113_PLANTED_SITES:?the workflow names the planted sites in ROW113_PLANTED_SITES}
+  runs=1
+fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 test_docker_log=${RUNNER_TEMP:?}/legion-test-docker/dockerd.log
 broken=0
@@ -62,7 +69,7 @@ run_site() {
   mkdir -p "$out"
   printf '%s=%s\n' site "$id" arm "$arm" commit "$(git -C "$checkout" rev-parse HEAD)" docker "$docker" \
     form "$form" head "$head" image "$image" load "$load" publish "$publish" count "$count" \
-    kind "$kind" target "$target" leftover "$leftover" runs "$ROW113_RUNS" > "$out/site.env"
+    kind "$kind" target "$target" leftover "$leftover" runs "$runs" > "$out/site.env"
 
   # The build first, outside the forcing: a target that does not build is not a site that Docker
   # refused, and the forcing's window holds the test alone.
@@ -92,7 +99,7 @@ run_site() {
     broken=1
     return
   fi
-  for ((n = 1; n <= ROW113_RUNS; n++)); do
+  for ((n = 1; n <= runs; n++)); do
     run_forced "$n"
   done
 }
@@ -191,7 +198,7 @@ run_forced() {
 
 mkdir -p "$ROW113_OUT/$arm"
 { df -h / "$RUNNER_TEMP"; free -m; } > "$ROW113_OUT/$arm/machine-before.txt" 2>&1 || true
-for id in $ROW113_SITES; do
+for id in $sites; do
   run_site "$id"
 done
 { df -h / "$RUNNER_TEMP"; free -m; } > "$ROW113_OUT/$arm/machine-after.txt" 2>&1 || true
