@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/siterecord"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -2459,7 +2460,9 @@ func streamInfoWithin(ctx context.Context, inspector streamInfoLookup, streamNam
 		err  error
 	}
 	resultCh := make(chan result, 1)
+	caller := siterecord.Spawn()
 	go func() {
+		defer caller.Adopt()()
 		info, err := inspector.StreamInfo(
 			streamName,
 			&nats.StreamInfoRequest{SubjectsFilter: subjectsFilter},
