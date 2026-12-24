@@ -3,10 +3,10 @@
 # must fail: TestTheBarrierDenyHoldsOnASnapshot
 --- a/packages/envoy/natsgrant/lanes.go
 +++ b/packages/envoy/natsgrant/lanes.go
-@@ -41,7 +41,7 @@
- 		"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES",
- 		"$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES",
- 	)
+@@ -47,7 +47,7 @@
+ 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
+ 	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+ 	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
 -	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
 +	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
  	for _, store := range table {

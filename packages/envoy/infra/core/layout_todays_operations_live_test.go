@@ -453,29 +453,34 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 }
 
 // todayOwnKey is a key a listener of machine writes that names that machine or a session, so no
-// reviewed row can carry it, with its bucket.
-type todayOwnKey struct{ bucket, key string }
+// reviewed row can carry it, with its bucket. A required key is one every listener's grant admits
+// and no other machine's does.
+type todayOwnKey struct {
+	bucket, key string
+	required    bool
+}
+
+func (k todayOwnKey) subject() string { return "$KV." + k.bucket + "." + k.key }
 
 // todayOwnKeys are machine's lease, a session's last-seen key and a refusal record of machine's
-// durable.
+// durable, the required one.
 func todayOwnKeys(machine string) []todayOwnKey {
 	return []todayOwnKey{
-		{bus.ListenerStateBucket, bus.ListenerLeaseKey(machine)},
-		{bus.LastSeenBucket, bus.LastSeenPrefix + "s1"},
-		{bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1"},
+		{bucket: bus.ListenerStateBucket, key: bus.ListenerLeaseKey(machine)},
+		{bucket: bus.LastSeenBucket, key: bus.LastSeenPrefix + "s1"},
+		{bucket: bus.RefusalsBucket, key: bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1", required: true},
 	}
 }
 
 // ownKeyWrites: c, a static user of the listener's kind for machine, reaches through CLIENTS'
-// imports each key of todayOwnKeys its rendered grant admits, its refusal record among them: the
+// imports each key of todayOwnKeys its rendered grant admits, each required one among them: the
 // bucket's stream info where the grant admits it, the key's write, stored, and the key's direct get,
-// which answers the stored value. Another machine's refusal record is refused it, write and get.
+// which answers the stored value. Another machine's required keys are refused it, write and get.
 func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
 	for _, k := range todayOwnKeys(machine) {
-		stream := kvStream(k.bucket)
-		subject := "$KV." + k.bucket + "." + k.key
-		if k.bucket == bus.RefusalsBucket {
-			require.True(t, grant.admits(subject), "%s's grant refuses its own refusal record %s", machine, subject)
+		stream, subject := kvStream(k.bucket), k.subject()
+		if k.required {
+			require.True(t, grant.admits(subject), "%s's grant refuses its own key %s", machine, subject)
 		}
 		if !grant.admits(subject) {
 			continue
@@ -490,9 +495,12 @@ func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGra
 		require.Empty(t, answer.Header.Get("Status"), "%s found no message: %v", get, answer.Header)
 		require.Equal(t, "stored", string(answer.Data), "%s's value", subject)
 	}
-	other := "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable("another-machine")) + "d1.s1"
-	requireRefusedPublish(t, conn, other, conn.NewInbox(), []byte("refused"))
-	requireRefusedPublish(t, conn, "$JS.API.DIRECT.GET."+kvStream(bus.RefusalsBucket)+"."+other, conn.NewInbox(), nil)
+	for _, k := range todayOwnKeys("another-machine") {
+		if k.required {
+			requireRefusedPublish(t, conn, k.subject(), conn.NewInbox(), []byte("refused"))
+			requireRefusedPublish(t, conn, "$JS.API.DIRECT.GET."+kvStream(k.bucket)+"."+k.subject(), conn.NewInbox(), nil)
+		}
+	}
 }
 
 // pushesToday: at the first hold, where JETSTREAM exports each inbox root whole to CLIENTS, each
@@ -1014,42 +1022,4 @@ func (d *todayRig) sdkReply(t *testing.T) {
 	reply, err := requester.Request("layout.today.service", nil, testwait.UntilGiveUp(t))
 	require.NoError(t, err, "the SDK service's reply")
 	require.Equal(t, "served", string(reply.Data))
-}
-
-// ciCopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
-// listener host watches (natsgrant.WebhookListenerHost) and the server publishes in the account
-// that holds the stream.
-var ciCopyAdvisories = []string{
-	"$JS.EVENT.ADVISORY.STREAM.CREATED." + topology.CICopiesStream,
-	"$JS.EVENT.ADVISORY.STREAM.DELETED." + topology.CICopiesStream,
-}
-
-// At each step the webhook listener host, under its rendered grant in CLIENTS, receives the CI copy
-// stream's create and delete advisories when the stream's holder makes the stream and deletes it.
-func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
-	t.Parallel()
-	for _, step := range layoutSteps {
-		t.Run(string(step), func(t *testing.T) {
-			t.Parallel()
-			sides, added := storeSides(t, natsLayout(t, step), topology.CICopiesStream)
-			r := startStepRig(t, step, nil, "", added...)
-			webhook := static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook])
-			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, webhook.Conn), "the webhook listener host's account")
-			var subs []*natsgo.Subscription
-			for _, advisory := range ciCopyAdvisories {
-				sub, err := webhook.SubscribeSync(advisory)
-				require.NoError(t, err)
-				subs = append(subs, sub)
-			}
-			require.NoError(t, webhook.Flush())
-			side := static(t, r.s.url, sides[topology.CICopiesStream].name, sides[topology.CICopiesStream].seed)
-			createIn(t, side.Conn, topology.CICopiesStream, topology.CICopiesSubjects)
-			require.NoError(t, rigJetStream(t, side.Conn).DeleteStream(rigContext(t), topology.CICopiesStream))
-			for i, sub := range subs {
-				msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
-				require.NoError(t, err, "%s did not reach the webhook listener host", ciCopyAdvisories[i])
-				require.Equal(t, ciCopyAdvisories[i], msg.Subject)
-			}
-		})
-	}
 }

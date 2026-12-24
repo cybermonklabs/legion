@@ -280,10 +280,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	} {
 		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
 	}
-	// The webhook listener host watches the CI copy stream's create and delete advisories, which the
-	// server publishes in the account that holds the stream.
-	for _, advisory := range []string{"CREATED", "DELETED"} {
-		b.stream(holder(topology.CICopiesStream), ClientsAccount, "$JS.EVENT.ADVISORY.STREAM."+advisory+"."+topology.CICopiesStream)
+	for _, advisory := range natsgrant.CICopyAdvisories() {
+		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
 	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})

@@ -1605,7 +1605,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(ciCopyAdvisories, local) {
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(natsgrant.CICopyAdvisories(), local) {
 			return instance(local)
 		}
 		return ""
@@ -1629,7 +1629,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		}
 		sends = append(sends, native.CatchupPrefix+"p1.session.s1")
 		for _, k := range todayOwnKeys(rigListener) {
-			sends = append(sends, "$KV."+k.bucket+"."+k.key)
+			sends = append(sends, k.subject())
 		}
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
