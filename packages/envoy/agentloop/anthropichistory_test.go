@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,13 +48,21 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 		{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "answer"}, {Kind: ToolCallBlock, ToolCallID: "call_c", Name: "read", Input: json.RawMessage(`{"path":"a&b"}`)}}},
 		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_c", Name: "read", Text: "contents " + strings.Repeat(odd, 64)}}},
 	}
+	// A number past float64's range is valid JSON that the adapter cannot decode, so it sends the
+	// call's input as rawInvalidInput: the encoder leaves that role run, the last before the newest,
+	// to the SDK.
+	bigNumber := slices.Clone(history)
+	bigNumber[5].Blocks = append(slices.Clone(history[5].Blocks), Block{Kind: ToolCallBlock, ToolCallID: "call_d", Name: "read", Input: json.RawMessage(`{"n":1e400}`)})
+	bigNumber[6].Blocks = append(slices.Clone(history[6].Blocks), Block{Kind: ToolResultBlock, ToolCallID: "call_d", Name: "read", Text: "big"})
 	cases := []struct {
 		name             string
+		history          []Message
 		extra            func([]provider.Message)
 		encoded, spliced int
 	}{
-		{name: "four marks", encoded: 4, spliced: 2},
-		{name: "five marks", extra: func(m []provider.Message) { markCache(m, 5) }},
+		{name: "four marks", history: history, encoded: 4, spliced: 2},
+		{name: "five marks", history: history, extra: func(m []provider.Message) { markCache(m, 5) }},
+		{name: "number past float64", history: bigNumber, encoded: 3, spliced: 2},
 	}
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
 		for _, c := range cases {
@@ -61,7 +70,7 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 				t.Parallel()
 				s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 				req := callRequest(t, s, kind)
-				req.History, req.Input = history, []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + strings.Repeat(odd, 64)}}}}
+				req.History, req.Input = c.history, []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + strings.Repeat(odd, 64)}}}}
 				req.extraMarks = c.extra
 				var cache RequestPrefix
 				for _, prefix := range []*RequestPrefix{nil, &cache} {
@@ -80,6 +89,9 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 				}
 				if n := bytes.Count(got[0].body, []byte(`"cache_control"`)); n != maxCacheMarks {
 					t.Fatalf("the SDK's request holds %d cache marks, want %d", n, maxCacheMarks)
+				}
+				if raw := bytes.Contains(got[0].body, []byte(`"rawInvalidInput"`)); raw != (c.name == "number past float64") {
+					t.Fatalf("the SDK's request holds rawInvalidInput: %t", raw)
 				}
 			})
 		}

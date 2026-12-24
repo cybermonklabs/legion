@@ -203,13 +203,18 @@ func reasoningData(raw json.RawMessage) (signature, redacted *string) {
 
 // toolInput is the input the adapter hands the SDK (toAnthropicToolInput), as the SDK writes a
 // json.RawMessage: compacted, with HTML characters, U+2028 and U+2029 escaped. False for an input
-// the adapter rewrites (anything but a JSON object).
+// the adapter rewrites: one that json.Unmarshal cannot decode into a Go value, such as a number
+// past float64's range, which json.Valid passes, and anything but a JSON object. The decode is
+// the adapter's own, which the SDK's path makes for every tool call too.
 func toolInput(in json.RawMessage) ([]byte, bool) {
 	if len(in) == 0 {
 		return []byte(`{}`), true
 	}
-	trimmed := bytes.TrimLeft(in, " \t\r\n")
-	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(in) {
+	var value any
+	if json.Unmarshal(in, &value) != nil {
+		return nil, false
+	}
+	if _, ok := value.(map[string]any); !ok {
 		return nil, false
 	}
 	var compact, escaped bytes.Buffer
