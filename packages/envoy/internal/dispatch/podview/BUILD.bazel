@@ -21,6 +21,8 @@ go_library(
 
 go_test(
     name = "podview_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "bindings_refresh_test.go",
         "podview_test.go",
