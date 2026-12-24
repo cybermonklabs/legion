@@ -47,7 +47,7 @@ type infra7302PlansWorld struct {
 	world   *walkTwinWorld
 	lowered *server
 	trace   *infra7302Trace
-	exact   int
+	exact   int64
 }
 
 // infra7302PlansWorldOn is walkTwinWorldOn with traced servers: walkTwinServersOn's production and

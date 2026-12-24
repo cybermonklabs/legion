@@ -3,10 +3,12 @@
 # launches. One set at a time, it copies a set's files into the head's tree (RT_SECOND_ROOT), runs
 # go vet under the set's build tag on the package they join, and removes them. Then for each
 # control patch it checks that the patch applies to the head, applies it, vets the set its control
-# runs with and each package the patch changes, and takes it back. It stops at the first failure.
+# runs with and each package the patch changes, and takes it back. It vets every set, so one run
+# names every set that fails; a set it cannot set up (a missing file, a patch that does not apply)
+# stops it.
 # The Job's --ref is a commit of legion/INFRA-7302-measure whose tree is eb7fdeac's plus
 # scripts/search-measure/infra7302/, so the files are read from there. VET_SETS names the sets to
-# vet, space separated (default: every set, in order). Exit: 0, or the first failing step's status.
+# vet, space separated (default: every set, in order). Exit: 0, or the first failing set's status.
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -87,6 +89,7 @@ vet() {
 	go version
 } | tee "$out/identity.txt"
 before=$(git -C "$head" status --porcelain)
+failed=() first=0
 for name in ${VET_SETS:-${order[*]}}; do
 	echo "== $name"
 	started=$SECONDS
@@ -121,7 +124,8 @@ for name in ${VET_SETS:-${order[*]}}; do
 		;;
 	esac
 	printf '%s\texit %d\t%d s\n' "$name" "$rc" $((SECONDS - started)) | tee -a "$out/sets.tsv"
-	((rc == 0)) || exit "$rc"
+	((rc == 0)) || { failed+=("$name"); ((first != 0)) || first=$rc; }
 done
 [[ $(git -C "$head" status --porcelain) == "$before" ]] || { echo "the head's tree changed under the sets:"; git -C "$head" status --porcelain; exit 2; }
+((${#failed[@]} == 0)) || { echo "sets that do not vet: ${failed[*]}"; exit "$first"; }
 echo "every set vets"
