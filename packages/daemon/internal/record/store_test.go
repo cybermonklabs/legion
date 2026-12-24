@@ -1721,36 +1721,36 @@ func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	var branch, start OutboxRow
+	var publish, status OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-208", IssueBranch{Generation: 1}, now)
+		row, err := NewOutboxRow("LEGION-208", CloseWaitPublish{Generation: 1}, now.Add(time.Minute))
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
-		row, err = NewOutboxRow("LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}, now)
+		row, err = NewOutboxRow("LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
 		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
 		must(t, err)
-		if len(rows) != 1 || rows[0].Kind != OutboxKindIssueBranch {
-			t.Fatalf("due rows = %v, want the branch row alone", outboxKeys(rows))
+		if len(rows) != 1 || rows[0].Kind != OutboxKindCloseWaitPublish {
+			t.Fatalf("due rows = %v, want the older close-wait publish alone", outboxKeys(rows))
 		}
-		branch = rows[0]
-		must(t, tx.QueryRow(ctx, "select id from outbox where kind = $1", string(OutboxKindSupervise)).Scan(&start.ID))
+		publish = rows[0]
+		must(t, tx.QueryRow(ctx, "select id from outbox where kind = $1", string(OutboxKindDispatchStatus)).Scan(&status.ID))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, ok, err := records.ClaimRow(ctx, tx, start.ID, now, time.Minute); err != nil || ok {
-			t.Fatalf("claim of the start behind its branch row = %v, %v, want refused", ok, err)
+		if _, ok, err := records.ClaimRow(ctx, tx, status.ID, now, time.Minute); err != nil || ok {
+			t.Fatalf("claim of the status write while publication backs off = %v, %v, want refused", ok, err)
 		}
-		leased, ok, err := records.ClaimRow(ctx, tx, branch.ID, now, time.Minute)
+		leased, ok, err := records.ClaimRow(ctx, tx, publish.ID, now.Add(time.Minute), time.Minute)
 		must(t, err)
 		if !ok {
-			t.Fatal("the branch row was not claimed")
+			t.Fatal("the close-wait publish was not claimed")
 		}
 		must(t, records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, ok, err := records.ClaimRow(ctx, tx, start.ID, now, time.Minute); err != nil || !ok {
-			t.Fatalf("claim of the start once its branch row finished = %v, %v, want claimed", ok, err)
+		if _, ok, err := records.ClaimRow(ctx, tx, status.ID, now.Add(time.Minute), time.Minute); err != nil || !ok {
+			t.Fatalf("claim of the status write once publication finished = %v, %v, want claimed", ok, err)
 		}
 	})
 }
@@ -1816,20 +1816,20 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	}
 	suspend := SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1}
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1}
-	var runningSuspend, removal, runningBranch, fencedStart int64
+	var runningSuspend, removal, runningRead, fencedStart int64
 	inTx(t, st, func(tx pgx.Tx) {
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
 		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
-		runningBranch = enqueue(tx, "LEGION-209", IssueBranch{Generation: 1}, now)
+		runningRead = enqueue(tx, "LEGION-209", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1}, now)
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
-		enqueue(tx, "LEGION-210", IssueBranch{Generation: 1}, now.Add(time.Minute))
+		enqueue(tx, "LEGION-210", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "suspend", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
 		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
 		lease(tx, runningSuspend)
-		lease(tx, runningBranch)
+		lease(tx, runningRead)
 		lease(tx, otherSuspend)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -1838,8 +1838,8 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		if len(held) != 2 {
 			t.Fatalf("held rows = %+v, want LEGION-209's start then LEGION-208's workspace removal", held)
 		}
-		if held[0].ID != fencedStart || held[0].WaitsOn != runningBranch || !held[0].NextAt.Equal(now.Add(-time.Minute)) {
-			t.Errorf("first held row = %+v, want the start %d, due at %s, waiting on its branch row %d", held[0], fencedStart, now.Add(-time.Minute), runningBranch)
+		if held[0].ID != fencedStart || held[0].WaitsOn != runningRead || !held[0].NextAt.Equal(now.Add(-time.Minute)) {
+			t.Errorf("first held row = %+v, want the start %d, due at %s, waiting on its ancestry read %d", held[0], fencedStart, now.Add(-time.Minute), runningRead)
 		}
 		if held[1].ID != removal || held[1].WaitsOn != runningSuspend || !held[1].NextAt.Equal(now) {
 			t.Errorf("second held row = %+v, want the workspace removal %d, due at %s, waiting on the suspend %d", held[1], removal, now, runningSuspend)
@@ -1857,7 +1857,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		var token string
-		for _, id := range []int64{runningSuspend, runningBranch} {
+		for _, id := range []int64{runningSuspend, runningRead} {
 			must(t, tx.QueryRow(ctx, "select lease_token from outbox where id = $1", id).Scan(&token))
 			must(t, records.FinishOutbox(ctx, tx, id, token))
 		}
@@ -2002,7 +2002,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
-		enqueue(tx, "LEGION-208", IssueBranch{Generation: 1})
+		enqueue(tx, "LEGION-208", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1})
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
 		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
 	})
@@ -2012,24 +2012,31 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		return outboxKeys(rows)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "issue_branch:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due rows = %v, want %v: the newer status and the start behind their older rows", got, want)
+		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "task_attestation_read:LEGION-208", "supervise:LEGION-208:start", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("due rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-209", nil), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows of LEGION-209 = %v, want %v", got, want)
 		}
-		if got, want := due(tx, "", []OutboxKind{OutboxKindIssueBranch, OutboxKindNotice}), []string{"issue_branch:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due branch and notice rows = %v, want %v", got, want)
+		if got, want := due(tx, "", []OutboxKind{OutboxKindTaskAttestationRead, OutboxKindNotice}), []string{"task_attestation_read:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("due ancestry read and notice rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-208", LaneKinds(LaneBoard)), []string{"dispatch_status:LEGION-208:testing"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due board rows of LEGION-208 = %v, want %v", got, want)
 		}
-		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
-			must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
+		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		must(t, err)
+		for _, row := range rows {
+			leased, ok, err := records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatalf("row %d was listed due but not claimed", row.ID)
+			}
+			must(t, records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:retro", "supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:retro"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows once the older ones finished = %v, want %v", got, want)
 		}
 	})
@@ -2678,51 +2685,6 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 					r.claimedAt.Format(time.RFC3339Nano), left, ref, claimed, keeps, claimedBy)
 			}
 		})
-	}
-}
-
-func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	enqueue := func(tx pgx.Tx, issue string, payload OutboxPayload) {
-		row, err := NewOutboxRow(issue, payload, now)
-		must(t, err)
-		must(t, records.Enqueue(ctx, tx, row))
-	}
-	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}
-	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", IssueBranch{Generation: 1})
-		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
-		enqueue(tx, "LEGION-209", SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1})
-	})
-	claimed := func(at time.Time) []string {
-		var keys []string
-		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
-			must(t, err)
-			keys = outboxKeys(rows)
-			for _, row := range rows {
-				leased, ok, err := records.ClaimRow(ctx, tx, row.ID, at, time.Minute)
-				must(t, err)
-				if !ok {
-					t.Fatalf("row %d was listed due but not claimed", row.ID)
-				}
-				must(t, records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken))
-			}
-		})
-		return keys
-	}
-
-	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_branch:LEGION-208", "supervise:LEGION-208:suspend", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("claimed with the branch unfinished = %v, want %v", got, want)
-	}
-	if got, want := claimed(now.Add(2*time.Minute)), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("claimed once the branch finished = %v, want the start that waited for it alone", got)
 	}
 }
 

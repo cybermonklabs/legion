@@ -18,8 +18,8 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -55,6 +55,7 @@ go_test(
         "staging_timeouts_test.go",
         "unreadable_artifact_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotgithub/mergebotgithub_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     # TestLandCheckWritesUseTheSharedWindowReservation's rows run on the Postgres server its

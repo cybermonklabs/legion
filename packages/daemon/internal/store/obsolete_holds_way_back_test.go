@@ -26,16 +26,6 @@ func movePairBeforeSameStep(from, to phase.Phase) bool {
 	return onLine(from) && onLine(to) && (from != to || from == phase.Step)
 }
 
-// The way back of 20261223231252_obsolete_holds deletes each queued hook prompt of a step's return
-// to itself, which this release queues and the preceding release refuses at every attempt
-// (movePairBeforeSameStep): implementing-implementing, testing-testing and reviewing-reviewing,
-// one that a stopped daemon still leased among them. Every other row stays as it was: a hook
-// prompt of an older pair, reviewing-implementing, and one of step-step, the one pair of a phase
-// with itself the preceding release counts. The block runs as the migration's header carries it,
-// two times: the second run deletes nothing more.
-//
-// The control comes first: the preceding release refuses each row the way back must delete and
-// takes each row it must keep, so the test sees the rows the way back exists for.
 func TestTheObsoleteHoldsWayBackDeletesQueuedSameStepHookPrompts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

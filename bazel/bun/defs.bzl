@@ -154,13 +154,62 @@ _RUNFILE_ONLY = "BUN_RUNNER_RUNFILE_ONLY_"
 _RLOCATIONPATH = "$(rlocationpath "
 
 _RUNNER = "//bazel/bun:runner.sh"
+_CASE_CHECKER = "//bazel/casecap:check"
+_CASE_PRELOAD = "//bazel/bun:case-caps.ts"
+_CASE_TIMEOUT = "//bazel/bun:case-timeout.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _case_script_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.run_shell(
+        inputs = [ctx.file.manifest],
+        tools = [ctx.file._jq],
+        outputs = [output],
+        command = """exec "$1" -er --arg name "$2" \
+          '(.scripts[$name] | strings | select(test("[\\\\r\\\\n]") | not)) as $script | $name, $script' \
+          "$3" > "$4" """,
+        arguments = [ctx.file._jq.path, ctx.attr.script, ctx.file.manifest.path, output.path],
+        mnemonic = "BunCaseCommand",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+
+_case_script = rule(
+    implementation = _case_script_impl,
+    attrs = {
+        "manifest": attr.label(allow_single_file = [".json"], mandatory = True),
+        "script": attr.string(mandatory = True),
+        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+    },
+)
+
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
     options = []
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    case_script = None
+    if junit and command[1] == "run":
+        manifest_label = _MANIFESTS.get(run_directory)
+        if not manifest_label and run_directory == (native.package_name() or ".") and native.glob(["package.json"], allow_empty = True):
+            manifest_label = ":package.json"
+        if not manifest_label:
+            fail("%s: no package manifest for capped Bun script in %s" % (name, run_directory))
+        script_rule = name + "_case_script"
+        _case_script(
+            name = script_rule,
+            manifest = manifest_label,
+            script = command[2],
+            testonly = True,
+            visibility = ["//visibility:private"],
+        )
+        case_script = ":" + script_rule
     if junit:
         options.append("--junit")
+        options += [
+            "--case-cap-checker",
+            "$(rlocationpath %s)" % _CASE_CHECKER,
+            "$(rlocationpath %s)" % case_script if case_script else "-",
+            "$(rlocationpath %s)" % _CASE_PRELOAD,
+        ]
     if check:
         if not junit:
             fail("%s: a check reads the run's JUnit report, which only bun_test writes" % name)
@@ -189,14 +238,23 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
 
     if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
+    if junit:
+        for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET"]:
+            if key in env:
+                fail("%s: %s is reserved by bun_test" % (name, key))
+        env["LEGION_CASE_CAPS"] = "$(rlocationpath %s)" % case_caps if case_caps else "default"
+        env["LEGION_CASE_CAP_TARGET"] = "//%s:%s" % (native.package_name(), name)
     if before:
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = test_tags(list(tags or []))
 
     tags.append("bun-runner")
+    if junit:
+        tags.append("bun-case-cap")
     if not install:
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
+    # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
     install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
     install_data = []
@@ -206,7 +264,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             install_data.append(_INSTALL_STORE)
 
     named = {}
-    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []):
+    case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
+    case_data.append("//bazel/bun:case-hook.ts")
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []) + case_data:
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -276,11 +336,11 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             args = args,
             data = data,
             env = env,
-            tags = [tag for tag in tags if tag != "bun-runner"],
+            tags = [tag for tag in tags if tag not in ("bun-runner", "bun-case-cap")],
             deadline = deadline,
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
-            inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
+            inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install", "bun-case-cap")],
             **kwargs
         )
         return
@@ -317,6 +377,7 @@ def bun_test(
         deadline = None,
         output_files = [],
         check = None,
+        case_caps = None,
         services = [],
         tools = [],
         images = [],
@@ -352,6 +413,7 @@ def bun_test(
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
         successful command; a command's own nonzero status is preserved. Empty keeps no files.
+      case_caps: the label of this public target's case cap fragment; None sets only the default.
       check: the label of an executable the runner runs once the run has passed, over its JUnit
         report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
         fails with the check's status when the check fails. The check joins data.
@@ -370,7 +432,7 @@ def bun_test(
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, **kwargs)
 
 def bun_script_test(
         name,

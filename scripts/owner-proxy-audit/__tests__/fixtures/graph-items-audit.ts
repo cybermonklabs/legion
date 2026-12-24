@@ -4,7 +4,6 @@
 import { beforeAll, setDefaultTimeout } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -318,7 +317,7 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
   // `bun test scripts/owner-proxy-audit` sets no measured --timeout, and the repository fixture's
   // git runs pass Bun's 5 s on a loaded machine: this is a hang guard, not a verdict, for every row
   // and hook of the file that calls this.
-  setDefaultTimeout(HANG_GUARD_MS);
+  setDefaultTimeout(60_000);
   const scratch = temporaryDirectories("graph-items");
 
   /** The graph's repository: two ingest writes, then the kind's close of questions/a.md. */
@@ -373,7 +372,7 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
     repo.git = gitRunner(bin, env);
     repo.dir = join(work, ".git");
     repo.kindCommit = (await repo.git(["--git-dir", repo.dir, "rev-parse", "HEAD"])).trim();
-  });
+  }, 120_000);
 
   /**
    * The state directory of the judge runs as the audit reads it: its judge runs, the entries.jsonl

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Limited members see only their own access-list entry and the project's owner's entry.
+  Full members still see the complete access record.
+time: 2026-12-22T21:06:21Z
+custom:
+    Issue: INFRA-7414

@@ -1105,9 +1105,9 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 			t.Errorf("Owners(%s) after the boot's proof = %q (read %v), want %q: a launch's addressing names its App's owners from the first launch on",
 				role, owners, read, booted)
 		}
-	}
-	if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}); !slices.Equal(dirs, booted) {
-		t.Errorf("AddressingDirs after the boot's proof = %q, want the boot's owners %q: what a launch's addressing names them against", dirs, booted)
+		if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, role, ghrepo.Repository{}); !slices.Equal(dirs, booted) {
+			t.Errorf("AddressingDirs(%s) after the boot's proof = %q, want %q", role, dirs, booted)
+		}
 	}
 
 	implement := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("acme", "sjawhar")), served, ghrepo.Renames{}, installed, nil, RoleApps{}, quietBundleLog())
@@ -1127,8 +1127,10 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 	if owners, _ := installed.Owners(Review); !slices.Equal(owners, booted) {
 		t.Errorf("Owners(review) = %q, want the boot's %q: no bundle of the review App has been built", owners, booted)
 	}
-	if dirs, want := AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}), []string{"acme"}; !slices.Equal(dirs, want) {
-		t.Errorf("AddressingDirs for a pod of both Apps = %q, want %q: the implement App's bundle read intersected with the review App's boot read", dirs, want)
+	for app, want := range map[AppRole][]string{Implement: {"acme", "sjawhar"}, Review: booted} {
+		if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, app, ghrepo.Repository{}); !slices.Equal(dirs, want) {
+			t.Errorf("AddressingDirs(%s) after the implement App's bundle = %q, want %q", app, dirs, want)
+		}
 	}
 
 	review := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("acme", "sjawhar")), served, ghrepo.Renames{}, installed, nil, RoleApps{}, quietBundleLog())
@@ -1137,8 +1139,8 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 		t.Fatalf("the reviewer's bundle: %v", err)
 	}
 	for name, dirs := range map[string][]string{
-		"GitHubDirs":     GitHubDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
-		"AddressingDirs": AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
+		"GitHubDirs":                GitHubDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
+		"AddressingDirs for review": AddressingDirs(served, ghrepo.Renames{}, installed, nil, Review, ghrepo.Repository{}),
 	} {
 		if !slices.Equal(dirs, reviewed.DirNames()) {
 			t.Errorf("%s of the project for a pod of both Apps after both bundles = %q, want what both bundles read %q", name, dirs, reviewed.DirNames())

@@ -37,8 +37,6 @@ import (
 
 const v87SealWait = 20 * time.Second
 
-// TestComposedWorkflowsSealV87 uses the same databases as the older writers, then applies the
-// final predecessor's typed record writers to rows its older release still serves.
 func TestComposedWorkflowsSealV87(t *testing.T) {
 	// Not parallel: the writer and the candidate take turns on the same project.
 	if obsoleteHoldsLoadedRevision != "7a5969af083f634b7d189a758c6760cabd0dbead" {

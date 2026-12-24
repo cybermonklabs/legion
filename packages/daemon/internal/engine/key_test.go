@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// Each constructor's key prints its text form, and ParseKey reads that text back to the same key:
-// a '/' or a space inside an id part is escaped, so it never splits the key. A text that is no
-// key's text form, a missing or extra part, an empty part or an escape String never writes, is
-// refused.
 func TestKeysPrintParseAndSortAsTheirTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

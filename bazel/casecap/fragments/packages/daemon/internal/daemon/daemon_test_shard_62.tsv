@@ -1,0 +1,11 @@
+["TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued"]	120
+["TestARecordedIssuesEventCarriesWhatGitHubAnsweredForItsNewRepository"]	120
+["TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst"]	120
+["TestAReviewerPastItsStepReadsTheIssuesPullRequestHead"]	120
+["TestBootBudgetEachClaimStepCallEndsAtItsOwnBound"]	120
+["TestEveryBuilderRecordsExactlyTheNewsItsTextNames"]	120
+["TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff"]	120
+["TestReadyzIsFalseUntilTheDaemonServes"]	120
+["TestRepositoryCorrectionReadsTheDefaultBranchOfTheRepositoryItMovesTo"]	120
+["TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask"]	120
+["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120

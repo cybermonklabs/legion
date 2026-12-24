@@ -66,9 +66,6 @@ func TestRetroWaitsForItsOwnReviewApproval(t *testing.T) {
 	})
 }
 
-// A tester's fail at a step with no implementation step before it runs that step again: the
-// run ends failed and returns to its own place, the task counts one return, and the step is owed a
-// new entry with its step obligation. The task does not stop, and the owner hears of no stop.
 func TestFailedStepWithoutReturnRunsAgain(t *testing.T) {
 	t.Parallel()
 	start := with(atTesting(), func(s *State) {
@@ -82,7 +79,6 @@ func TestFailedStepWithoutReturnRunsAgain(t *testing.T) {
 	requireOneFailedReturn(t, next, effects, 1, 1)
 }
 
-// The control: the same fail where an implementation step stands before the tester returns there.
 func TestFailedStepReturnsToItsImplementationStep(t *testing.T) {
 	t.Parallel()
 	next, effects := Step(atTesting(), NewReport(200, failedTestReport()))

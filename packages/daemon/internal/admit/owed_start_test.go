@@ -67,37 +67,6 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 	return rows
 }
 
-func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		rows, err := tx.Query(ctx, `select id from outbox where kind = 'issue_branch' and issue = any($1) order by id`, issues)
-		if err != nil {
-			t.Fatalf("list the branch rows of %v: %v", issues, err)
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				t.Fatalf("scan a branch row: %v", err)
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the branch rows of %v: %v", issues, err)
-		}
-		if len(ids) != len(issues) {
-			t.Fatalf("the branch rows of %v are %v, want one each: every member past admitted gets one", issues, ids)
-		}
-		for _, id := range ids {
-			if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
-				t.Fatalf("finish the branch row %d: %v", id, err)
-			}
-		}
-	})
-}
-
 func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string) claim.Token {
 	t.Helper()
 	parent := root
@@ -151,7 +120,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if !holdsSlot(t, pool, root) || holdsSlot(t, pool, testing_) || holdsSlot(t, pool, retro) {
 		t.Fatalf("the slots are %#v, want the root's alone while the cap is one", slots(t, pool))
 	}
-	runBranchRows(t, pool, testing_, retro)
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase

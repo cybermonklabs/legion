@@ -453,7 +453,6 @@ else
   echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
   (
     cd "$ENVOY_DIR"
-    # Follow the module's toolchain, even when CI's environment sets GOTOOLCHAIN=local.
     GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do

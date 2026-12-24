@@ -48,8 +48,6 @@ func (r *openingTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, b pgx.T
 func (*openingTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (*openingTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
-// The opening batch contains both key locks in order, the message consume and the fact mark;
-// outside the empty body, the only other round trip is COMMIT.
 func TestTheOpeningBatchCarriesLocksConsumeAndMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

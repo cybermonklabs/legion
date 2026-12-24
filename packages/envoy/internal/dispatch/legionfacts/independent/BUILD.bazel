@@ -22,6 +22,7 @@ go_test(
         "independent_test.go",
         "plan_line_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/independent/independent_test.tsv",
     embed = [":independent"],
     services = ["postgres"],
     deps = [

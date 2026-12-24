@@ -137,6 +137,8 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		{http.StatusNotFound, NotFound},
 		{http.StatusBadRequest, Refused},
 		{http.StatusConflict, Refused},
+		{http.StatusUnauthorized, CredentialRefused},
+		{http.StatusForbidden, CredentialRefused},
 		{http.StatusRequestEntityTooLarge, Failed},
 		{http.StatusInternalServerError, Failed},
 		{http.StatusServiceUnavailable, Failed},

@@ -52,4 +52,5 @@ go_test(
         "@com_google_cloud_go_cloudsqlconn//:cloudsqlconn",
         "@org_golang_google_api//sqladmin/v1beta4",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/sessionproxy/sessionproxy_test.tsv",
 )

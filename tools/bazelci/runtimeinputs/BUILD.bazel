@@ -22,6 +22,7 @@ go_test(
         "runner_test.go",
         "services_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/runtimeinputs/runtimeinputs_test.tsv",
     embed = [":runtimeinputs"],
     deps = ["//tools/bazelci/inputidentity"],
 )

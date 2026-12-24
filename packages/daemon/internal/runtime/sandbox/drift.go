@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -279,6 +280,11 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	}
 	contract := templateContract(annotations)
 	narrowed := r.contracts.NarrowedGitHub(contract)
+	repo, _ := fetchRepository(pod)
+	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
+	for _, app := range appauth.Roles {
+		owners[app] = ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
+	}
 	var holders map[slotKey]slotHolder
 	readHolders := func() (map[slotKey]slotHolder, error) {
 		if holders != nil {
@@ -295,14 +301,13 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
-		if narrowed && !lacked {
-			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+		if !lacked {
+			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}
-			if lacks {
-				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
-				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			if facet.kind != "" {
+				facets = append(facets, facet)
 			}
 		}
 		for _, facet := range facets {

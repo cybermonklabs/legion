@@ -56,11 +56,6 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 }
 
-// A move the workflow core made out of the owner's acceptance is the architect's sign-off, whatever
-// report it carried: the core's settle of sign-offs carries the report of the step the owner
-// accepted, the reviewer's on the default steps, and its settle of attestations the acceptance's
-// empty row. Every other move is named by the role of its report, so the reviewer's report of a
-// move out of reviewing stays the review's approval.
 func TestACoreMoveOutOfTheAcceptanceIsTheSignOff(t *testing.T) {
 	t.Parallel()
 	reviewer, architect := record.PhaseRow{Role: claim.RoleReviewer}, record.PhaseRow{Role: claim.RoleArchitect}

@@ -40,8 +40,6 @@ func retroAgentFixture() (workflow.State, workflow.Report) {
 	return state, pass
 }
 
-// A child that opens while the retro waits for its agent does not hold the retro: when the agent
-// frees, the retro starts as any start does. No hold of the issue's acceptance holds a retro.
 func TestBusyRetroReentryStartsWithAnOpenChild(t *testing.T) {
 	state, pass := retroAgentFixture()
 	waiting, effects := workflow.Step(state, workflow.NewReport(200, pass))

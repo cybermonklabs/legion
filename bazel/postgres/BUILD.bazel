@@ -102,7 +102,6 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The HNSW lock tests wait on an actual autovacuum worker, not on the launcher's default minute.
 postgres_server(
     name = "server_autovacuum",
     args = [

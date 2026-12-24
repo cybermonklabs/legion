@@ -76,8 +76,6 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 	})
 }
 
-// A parent can enter retro after its own review passes even when another tree is waiting on its
-// approval request. The acceptance still ends that pending basis and tells the waiting root.
 func TestReviewStartsRetroWithoutWaitingForAPendingBasis(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
