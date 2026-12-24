@@ -37,7 +37,7 @@ type corpusTable struct {
 	builtReads      map[corpusSite]BuiltRead
 	paramSent       map[string]ParamSent
 	callbacks       map[string]corpusCallback
-	writerReads     map[string]corpusResult
+	writerReads     map[string]corpusWriterRead
 	views           map[string][]string
 }
 
@@ -179,6 +179,11 @@ type corpusTranslation struct {
 
 type corpusResult struct {
 	reason, code string
+}
+
+type corpusWriterRead struct {
+	reason, code string
+	beneath      map[string]string
 }
 
 type corpusCall struct {
@@ -866,16 +871,36 @@ var corpusTables = map[string]corpusTable{
 		mappings: []corpusMapping{
 			frameNoRows,
 		},
-		writerReads: map[string]corpusResult{
+		writerReads: map[string]corpusWriterRead{
 			"api.server.shownParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and keeps the " +
 				"error's own participants", code: "3be0b08ad981eab7"},
 			"api.server.throughParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
 				"answers the error as handed or a copy with no participants", code: "ae37e4489f2cab0f"},
 			"api.server.pinnedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
 				"keeps the error's own participants", code: "0123456789abcdef"},
-			"api.server.quietParticipants": {reason: "it answers a copy of the lost edit with no participants", code: "b849145392f1eb78"},
+			"api.server.quietParticipants":   {reason: "it answers a copy of the lost edit with no participants", code: "b849145392f1eb78"},
+			"api.server.literalParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, in a function literal it calls, and keeps the error's own participants", code: "08bf9a05a1be4e11"},
 			"api.recipientAnswer.writeJSON": {reason: "it reads rows only for a status from 200 to 299, and hands any other status to WriteJSON on the " +
 				"writer it wraps before any read; a refusal is no such status", code: "831b41bba0ae5460"},
+			"api.server.relayedParticipants": {reason: "it answers what shownParticipants answers", code: "ddd8bb338f859b08"},
+			"api.server.storedParticipants": {reason: "it answers the lost edit as handed, and keeps beside it a reload that reads the people of " +
+				"its project, which nothing runs", code: "c8cf22fe343f9d64"},
+			"api.server.keptParticipants": {reason: "it reads the people of the lost edit's project, through keptNames, only where viewerReads " +
+				"admits that project, and keeps the error's own participants", code: "5ad32107731908fb",
+				beneath: map[string]string{"api.server.keptNames": "426868e85933cccd"}},
+			"api.server.changedParticipants": {reason: "it reads the people of the lost edit's project, through changedNames, only where " +
+				"viewerReads admits that project, and keeps the error's own participants", code: "46c10b6c0624d521",
+				beneath: map[string]string{"api.server.changedNames": "b3ec487d4c0c8e5f"}},
+			"api.server.unpinnedParticipants": {reason: "it reads the people of the lost edit's project, through unpinnedNames, only where " +
+				"viewerReads admits that project, and keeps the error's own participants", code: "fffb95bcda6a7c2e"},
+			"api.server.overPinnedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that " +
+				"project, and keeps the error's own participants", code: "b54d8905b3949787",
+				beneath: map[string]string{"api.server.keptNames": "426868e85933cccd"}},
+			"api.server.poolParticipants": {reason: "it reads the people of the lost edit's project, through poolNames on the module's pool and " +
+				"queryerNames on its Queryer, only where viewerReads admits that project, and keeps the error's own participants",
+				code: "17f7fd5317229daf", beneath: map[string]string{"api.server.poolNames": "7c85198bea7ee643", "api.server.queryerNames": "8bf40820c0cb0dc4"}},
+			"api.namedLostPeople": {reason: "it reads whether the project the lost edit names holds people only where viewerReads admits that " +
+				"project, and the error's text says only that", code: "259e3f19452b1e84"},
 		},
 	},
 }

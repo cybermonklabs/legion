@@ -500,33 +500,43 @@ var rowIndependent = map[string]string{
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
 }
 
-var writerReads = map[string]CarryEntry{
+var writerReads = map[string]WriterRead{
 	"api.server.visibleLostEdit": {Code: "bd8967e5c113ff10", Reason: "it refuses nothing, and what it reads only narrows the participants of the " +
 		"*docs.ErrEditLost it is handed: where restrictedPersonViewer answers no restricted member (the request's viewer is open, or not read yet: " +
 		"cachedViewerFrom) it reads nothing and answers the error as handed; for a restricted member, of an error that names participants, it " +
 		"answers a copy with none, except that it reads the project of the edit's document (graphstore.ScopeOf) and, only where the viewer reads " +
 		"that project (viewerReads), the people the viewer may name in it (projectNamedPeople, which takes the viewer), and keeps the participants " +
 		"among them; where either read fails it logs the failure and keeps none. So a row it reads names no person of a project the viewer does " +
-		"not read, and the 409 EDIT_LOST_TO_CONCURRENT_CHANGE stays the error's"},
+		"not read, and the 409 EDIT_LOST_TO_CONCURRENT_CHANGE stays the error's",
+		Beneath: map[string]string{"graphstore.ScopeOf": "3317636298f07d66", "api.projectNamedPeople": "9790c27506b5816a"}},
 	"api.server.projectStatusChangeKeys": {Code: "4b68dbe6ad26f47c", Reason: "it refuses nothing and returns nothing, and what it reads only " +
 		"blanks keys: where viewerHidesRows answers false (the request's viewer sees every row, or is not read yet) it reads nothing and leaves the " +
 		"issue and the entries it is handed as they are; otherwise it hands their parent and priority-from issue keys to projectIssueKeyFields, " +
-		"which reads which of them the viewer may not see (hiddenIssueKeys) and blanks those, and every key where that read fails. So a row it " +
-		"reads adds nothing to the answer, and the refusal writeStatusChangeRefusal writes keeps the handed error's code"},
+		"which reads which of them the viewer may not see (hiddenIssueKeys, through seenIssueKeys' read of the keys the viewer sees) and blanks " +
+		"those, and every key where that read fails. So a row it reads adds nothing to the answer, and the refusal writeStatusChangeRefusal " +
+		"writes keeps the handed error's code",
+		Beneath: map[string]string{"api.projectIssueKeyFields": "37b0a10e0d25782c", "api.hiddenIssueKeys": "98c47ef4d55d429f",
+			"api.seenIssueKeys": "a57651cedcaef459"}},
 	"api.displayTreeReader.storedTrees": {Code: "9697c0556ba28460", Reason: "it reads only the stored display trees of the texts its caller " +
-		"hands the reader, each by the text's own sum and mode (texttrees.ReadKeys of text_trees, the cache of a text's rendering), and nothing " +
-		"for a reader that is primed or holds no server: the reader shapeBuilt makes (builtDisplayTrees), which writeAmbiguousID's answer uses, " +
-		"holds none. A failed read is logged and the trees are built from the texts. So it decides no refusal and adds to an answer only the " +
-		"rendering of texts the answer already holds"},
+		"hands the reader, each by the text's own sum and mode at the current display parser version (texttrees.Table.ReadKeys of text_trees, " +
+		"the cache of a text's rendering), and nothing for a reader that is primed or holds no server: the reader shapeBuilt makes " +
+		"(builtDisplayTrees), which writeAmbiguousID's answer uses, holds none. A failed read is logged and the trees are built from the texts. " +
+		"So it decides no refusal and adds to an answer only the rendering of texts the answer already holds",
+		Beneath: map[string]string{"texttrees.Table.ReadKeys": "833126b424fbc002"}},
 	"api.writeRecipientWriter.writeJSON": {Code: "04952f15f2a5c9df", Reason: "the answer layer's writer of every write's JSON answer: WriteJSON " +
 		"hands it the answer through jsonAnswerWriter, and its own WriteHeader hands it a 204. It reads rows only for a status from 200 to 299, " +
 		"and hands any other status at once to WriteJSON on the writer it wraps, so it reads nothing for a refusal. For a success it reads only " +
 		"where the answer is an object, the keyed layer keeps it or the request prefers recipients, and then only the recipients of the events " +
 		"the request's own write committed (capture.finish, writeRecipients): through ResolveWriteDestinations (Census.DepsFields' entry), " +
-		"recordedWriteRecipients and, for a restricted member's person recipients, projectNamedPeople under that member's viewer " +
-		"(namedPeopleFilter). The failure of any of these reads marks the recipients unknown (Known false) and refuses nothing, and the error it " +
-		"hands writeHandlerError is json.Marshal's (Census.Sites' entry of it), no read's. So what it reads decides no refusal, is read for no " +
-		"refusal a writer writes, and adds to a success answer only the recipients of the caller's own write"},
+		"recordedWriteRecipients (the deliveries of the write's own comment or message, the people of its thread who replied and see its " +
+		"project, humanWriteRecipients, and the person an ask waits on where the ask is in that person's inbox, read as that person by " +
+		"access.RecordedViewer) and, for a restricted member's person recipients, projectNamedPeople under that member's viewer " +
+		"(namedPeopleFilter.names). The failure of any of these reads marks the recipients unknown (Known false) and refuses nothing, and the " +
+		"error it hands writeHandlerError is json.Marshal's (Census.Sites' entry of it), no read's. So what it reads decides no refusal, is read " +
+		"for no refusal a writer writes, and adds to a success answer only the recipients of the caller's own write",
+		Beneath: map[string]string{"api.server.writeRecipients": "618112ca8faf22d7", "api.server.recordedWriteRecipients": "d08b88053f862856",
+			"api.server.humanWriteRecipients": "68b8cf8ed4bf6c14", "access.RecordedViewer": "8396ead74681b052",
+			"api.namedPeopleFilter.names": "4a6cba88f385df09", "api.projectNamedPeople": "9790c27506b5816a"}},
 }
 
 var judgeStepCalls = map[string]string{

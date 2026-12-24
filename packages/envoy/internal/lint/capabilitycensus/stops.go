@@ -149,17 +149,19 @@ type Census struct {
 	// whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
 	// WriterReads are the functions an error writer (api.handlerErrorWriters) calls that read
-	// rows, by the census's name for each. A writer's stop holds that it answers an error made
-	// elsewhere, and Census.RowIndependent admits a writer before a read check, so a read beneath
-	// a writer is one neither holds: each entry's Reason says why what its function reads decides
-	// no refusal and answers nothing of a row the caller may not read, wherever a writer runs it,
-	// and its Code pins the function's code as a CarryEntry does. The writer's stop counts nothing
-	// in or beneath such a function (Census.Held). The census reports each call an error writer
-	// makes, in its body or a function literal of it, of a function that is no error writer and
-	// reads rows, itself or beneath it, outside the error writers and these functions; each read
-	// of a writer's own; and an entry that no error writer runs, through functions that are
-	// neither, as a function that reads rows.
-	WriterReads map[string]CarryEntry
+	// rows, by the census's name for each (WriterRead). A writer's stop holds that it answers an
+	// error made elsewhere, and Census.RowIndependent admits a writer before a read check, so a
+	// read beneath a writer is one neither holds: each entry's Reason says why what its function
+	// reads decides no refusal and answers nothing of a row the caller may not read, wherever a
+	// writer runs it. The writer's stop counts nothing in or beneath such a function
+	// (Census.Held). A function reads rows where it makes a read call itself, or where a function
+	// it runs reads rows outside the error writers and these functions: one it calls, a method
+	// that renders or unwraps a value (program.Rendering) among them, or a function literal it
+	// declares. The census reports each call an error writer makes, in its body or a function
+	// literal of it, of a function that is no error writer and reads rows; each read of a
+	// writer's own; and an entry that no error writer runs, through functions that are neither,
+	// as a function that reads rows.
+	WriterReads map[string]WriterRead
 	// JudgeStepCalls are the functions and methods judgeStep may call besides its table loop's
 	// calls of a row's applies and judge and its call of the route's judge, each by the full name
 	// the type checker gives it (types.Func.FullName, of the generic function where it is an
@@ -420,12 +422,27 @@ type ResultCarry struct {
 	Reason, Code string
 }
 
-// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts, Rewrites or WriterReads:
-// Reason, why the entry holds, and Code, the hash of the code of the entry's function that the
-// reason reads, which it pins as a Translation does: a helper's own function or literal, and the
-// function that holds a site.
+// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts or Rewrites: Reason, why the
+// entry holds, and Code, the hash of the code of the entry's function that the reason reads,
+// which it pins as a Translation does: a helper's own function or literal, and the function that
+// holds a site.
 type CarryEntry struct {
 	Reason, Code string
+}
+
+// WriterRead is an entry of Census.WriterReads: Reason, why the entry holds; Code, the hash of
+// the code of the entry's function, which it pins as a CarryEntry does; and Beneath, the hash of
+// the code of each function beneath it that its reason rests on, by the census's name for each:
+// each function that the entry's function runs, as Census.WriterReads reads a run, and that
+// reads rows, by the declared function that holds it where it is a function literal. That run
+// goes past no error writer, no other entry and no call of a method of a type that
+// program.DatabaseReceivers names, which is the read itself. The census reports such a function
+// that Beneath does not pin, or pins with a hash its code no longer has, and a pin of any other
+// function, so an edit of a function beneath the entry fails the entry as an edit of its own
+// code does.
+type WriterRead struct {
+	Reason, Code string
+	Beneath      map[string]string
 }
 
 // Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
