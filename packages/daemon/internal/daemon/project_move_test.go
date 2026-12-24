@@ -657,11 +657,12 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")
 	rd := m.beginRelease(t, "late")
-	previous, _ := r.readRelease()
+	// This case can start without a previous release when run in its own target.
+	previous, _ := r.releaseNow()
 	done := m.runRelease(10 * time.Minute)
 	moveEventually(t, "the unfinished release recorded", func() bool {
-		release, _ := r.readRelease()
-		return release.ID > previous.ID
+		release, found := r.releaseNow()
+		return found && release.ID > previous.ID
 	})
 	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.held, m.old, m.unstarted, m.restarting} {
 		m.awaitLine(t, issue.pod, api.ReleaseDeleted)
