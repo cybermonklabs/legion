@@ -61,6 +61,7 @@ go_test(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
@@ -114,6 +115,7 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
     data = [":baseline_history"],
     deadline = 240,
     env = {

@@ -33,7 +33,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphcensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/events",
@@ -116,6 +116,7 @@ go_test(
         "waiting_copies_test.go",
         "writers_rig_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test.tsv",
     data = [
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -135,9 +136,9 @@ go_test(
     # Each shard starts its own PostgreSQL server and CI can place the shards in separate jobs.
     shards = 8,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
