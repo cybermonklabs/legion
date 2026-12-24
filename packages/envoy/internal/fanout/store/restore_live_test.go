@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -110,6 +111,10 @@ func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
 func (a *partitionArm) State() protocol.State { return a.core.State() }
 
 func (a *partitionArm) Partitions() uint32 { return 1 }
+
+func (a *partitionArm) StoreBoundary(context.Context) error { return nil }
+
+func (a *partitionArm) BoundaryWait(time.Duration) {}
 
 // owner is partition 0's owner, acquired as holder through member, and its copy writer.
 func (r *restoreRig) owner(t *testing.T, member int, holder string) (*store.Owner, *store.CopyWriter) {
@@ -934,12 +939,20 @@ func TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 // nothing. Then either the owner goes on, and once its rebuild has ended a commit names the
 // restored identity and the restore's recovery; or it stops there, and the owner that takes the
 // partition over recovers from that checkpoint, still owes the restore, and rebuilds the copies of
-// s2 and s3 the restore lost. Each mailbox ends holding every copy once.
+// s2 and s3 the restore lost. In the last row the owner rebuilds s2 before those commit steps,
+// which store s2 as the open rebuild's progress under the checkpoint at s3, and it stops there: the
+// owner that takes the partition over resumes after s2, not after s3, and rebuilds s3's copy. Each
+// mailbox ends holding every copy once.
 func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		restart bool
-	}{{name: "the owner goes on"}, {name: "the owner stops mid-rebuild", restart: true}} {
+		rebuilt bool
+	}{
+		{name: "the owner goes on"},
+		{name: "the owner stops mid-rebuild", restart: true},
+		{name: "the owner stops after it rebuilt s2", restart: true, rebuilt: true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startRestoreRig(t)
 			o := confirmingOwnerIn(t, r.world, reconnecting()...)
@@ -966,6 +979,13 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 			if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 				t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 			}
+			if row.rebuilt {
+				for o.owner.Seen() < s2 {
+					if _, err := o.owner.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
+						t.Fatalf("a step of the rebuild in place: %v", err)
+					}
+				}
+			}
 			requireOwed := func(what string) {
 				t.Helper()
 				got, ok := r.checkpoint(t, 1)
@@ -981,6 +1001,9 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 				t.Fatalf("the router's commit step during the rebuild in place: %v", err)
 			}
 			requireOwed("the router's commit step")
+			if got, _ := r.checkpoint(t, 1); row.rebuilt && (got.OpenRebuild == nil || got.OpenRebuild.Progress == nil || *got.OpenRebuild.Progress != s2) {
+				t.Fatalf("after the rebuild in place rebuilt s2, partition 1's open rebuild is %+v, want s2, %d, as its progress", got.OpenRebuild, s2)
+			}
 
 			if row.restart {
 				o.owner.Close()

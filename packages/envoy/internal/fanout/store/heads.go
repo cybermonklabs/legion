@@ -820,8 +820,10 @@ type HeadLanding struct {
 }
 
 // Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
-// the bucket's recovery records and ENVOY_NOTIFICATIONS' sources, each at its stream's leader,
-// both reads sent together.
+// the bucket's recovery records, ENVOY_NOTIFICATIONS' sources and the newest message of the bucket's
+// head keys, each at its stream's leader, the three reads sent together. The landing waits for that
+// head message's revision alone: the bucket's other keys, the texts, authority parts and budgets,
+// reach no subject the source lands, so the bucket's last sequence is most often no head's.
 func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
 	l := &HeadLanding{a: a, nonce: id.New()}
 	last, err := l.read(ctx)
@@ -834,16 +836,24 @@ func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
 
 func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 	var bucket, notifications bus.StreamStatus
-	var bucketErr, notificationsErr error
+	var head bus.SubjectMessage
+	var bucketErr, notificationsErr, headErr error
 	var reads sync.WaitGroup
 	reads.Go(func() { bucket, bucketErr = l.a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
 	reads.Go(func() { notifications, notificationsErr = l.a.h.client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Go(func() { head, headErr = l.a.h.client.LastBySubject(ctx, ContextRecordsStream, headKeysFilter) })
 	reads.Wait()
 	if bucketErr != nil {
 		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
 	}
 	if notificationsErr != nil {
 		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+	}
+	switch {
+	case errors.Is(headErr, bus.ErrNoMessage):
+		head = bus.SubjectMessage{}
+	case headErr != nil:
+		return 0, fmt.Errorf("store: read the newest head key of %s: %w", ContextRecordsStream, headErr)
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
 	if err != nil {
@@ -865,7 +875,7 @@ func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 		l.counted[contextstate.SourceHash(ContextHeadsConsumer(n))] = true
 	}
 	l.restored, l.restoredThrough = epochs.Restored, epochs.Restore.RestoredThrough
-	return bucket.LastSequence, nil
+	return head.Sequence, nil
 }
 
 // Await returns once every value of keys has landed: a value at or below the bucket's
@@ -960,52 +970,50 @@ func (l *HeadLanding) sourced(ctx context.Context, subject string) (uint64, bool
 }
 
 // sync puts the landing's sync record, its nonce, to h.sync on the attempt's client, through the
-// bus's key-value put, which takes no publication id, and keeps the revision that stores it. A put
-// the stream refused stored nothing, and is sent again after headLandingPoll; one whose answer did
-// not come is decided by h.sync read again at the leader on the same client: holding the nonce, it
-// stored, and otherwise it is sent again, so the bucket stores one sync record of the landing. The
-// owner's stop, its replica's clock-skew hold and the end of the attempt's connection or of ctx
-// end it with their error.
+// bus's key-value put, which takes no publication id, and keeps the revision that stores it. It
+// makes one attempt: a put the stream or the grant refused stored nothing, and one whose answer did
+// not come is decided by h.sync read again at the leader on the same client, holding the nonce
+// where it stored; where neither stored, synced stays 0 and the landing's next check puts it
+// again, so the bucket stores one sync record of the landing. The owner's stop, its replica's
+// clock-skew hold and the end of the attempt's connection or of ctx end it with their error.
 func (l *HeadLanding) sync(ctx context.Context) error {
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: l.nonce})
 	if err != nil {
 		return err
 	}
-	for {
-		if err := l.a.o.cfg.ClockSkew.Held(); err != nil {
-			return err
-		}
-		if err := l.a.o.Err(); err != nil {
-			return err
-		}
-		attempt, cancel := context.WithTimeout(ctx, l.a.o.h.js.Options().DefaultTimeout)
-		revision, err := l.a.h.client.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
-		cancel()
-		switch {
-		case err == nil:
-			l.synced = revision
-			return nil
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, bus.ErrConnectionEnded):
-			return fmt.Errorf("store: put the sync record: %w", err)
-		case errors.Is(err, bus.ErrUnacknowledged):
-			msg, found, readErr := readLast(ctx, l.a.h, l.a.o.log, ContextRecordsStream, native.ContextSyncKeySubject, native.ContextSyncKey)
-			if readErr != nil {
-				return fmt.Errorf("store: read %s after an unanswered put of the sync record: %w", native.ContextSyncKey, readErr)
-			}
-			if found && nats.Header(msg.Header).Get(kvOperationHeader) == "" {
-				if stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](msg.Data); err == nil && stored.Nonce == l.nonce {
-					l.synced = msg.Sequence
-					return nil
-				}
-			}
-		default:
-			l.a.o.log.Warn("the stream refused the owner's sync record; it is put again",
-				"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
-			if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
-				return err
-			}
-		}
+	if err := l.a.o.cfg.ClockSkew.Held(); err != nil {
+		return err
 	}
+	if err := l.a.o.Err(); err != nil {
+		return err
+	}
+	attempt, cancel := context.WithTimeout(ctx, l.a.o.h.js.Options().DefaultTimeout)
+	revision, err := l.a.h.client.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
+	cancel()
+	switch {
+	case err == nil:
+		l.synced = revision
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, bus.ErrConnectionEnded):
+		return fmt.Errorf("store: put the sync record: %w", err)
+	case errors.Is(err, bus.ErrUnacknowledged):
+		msg, found, readErr := readLast(ctx, l.a.h, l.a.o.log, ContextRecordsStream, native.ContextSyncKeySubject, native.ContextSyncKey)
+		if readErr != nil {
+			return fmt.Errorf("store: read %s after an unanswered put of the sync record: %w", native.ContextSyncKey, readErr)
+		}
+		if found && nats.Header(msg.Header).Get(kvOperationHeader) == "" {
+			if stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](msg.Data); err == nil && stored.Nonce == l.nonce {
+				l.synced = msg.Sequence
+				return nil
+			}
+		}
+		l.a.o.log.Warn("the owner's sync record had no answer and is not stored; the landing's next check puts it again",
+			"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
+	default:
+		l.a.o.log.Warn("the stream refused the owner's sync record; the landing's next check puts it again",
+			"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
+	}
+	return nil
 }

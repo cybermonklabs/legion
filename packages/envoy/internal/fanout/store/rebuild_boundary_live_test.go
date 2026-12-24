@@ -173,13 +173,21 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 // and commits it with its open rebuild, and stops before the boundary; then source n is stored.
 // The partition's next owner, A again after a restart or B after a takeover, rebuilds to the stored
 // boundary: the mailbox holds the stream_replaced marker and the copy of s2 once each, then
-// rebuild_complete once, and n's copy only after it.
+// rebuild_complete once, and n's copy only after it. In the last row A takes no commit step: it
+// passes its boundary and stores rebuild_complete, and then context c2 of the same session
+// registers before B takes the partition over, so B passes the boundary A stored before its
+// rebuild_complete, and c2's mailbox, registered above it, holds no rebuild_complete.
 func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		holder string
 		member int
-	}{{"a restart", holderA, 0}, {"a takeover", holderB, 1}} {
+		passed bool
+	}{
+		{"a restart", holderA, 0, false},
+		{"a takeover", holderB, 1, false},
+		{"a takeover after rebuild_complete before any commit step", holderB, 1, true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startRestoreRig(t)
 			o := confirmingOwnerIn(t, r.world)
@@ -196,40 +204,62 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 			o.decide(t, s2)
 			o.owner.Close()
 			r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+			notifications := r.streamID(t, bus.Stream)
 
 			first, stop := activateStepwise(t, r, holderA, 0)
-			testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
-				done, err := first.RebuildStep(ctx)
-				if err != nil && !errors.Is(err, store.ErrUndecided) {
-					t.Fatalf("a step of A's rebuild: %v", err)
-				}
-				if done {
-					t.Fatal("A passed its boundary before it committed the boundary")
-				}
-				if err := first.CommitStep(ctx); err != nil {
-					t.Fatalf("A's commit during its rebuild: %v", err)
-				}
-				checkpoint, ok := r.checkpoint(t, 1)
-				return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
-			})
+			if row.passed {
+				testwait.Until(t, "A's rebuild to pass its boundary with no commit step", func() (bool, bool) {
+					done, err := first.RebuildStep(ctx)
+					if err != nil && !errors.Is(err, store.ErrUndecided) {
+						t.Fatalf("a step of A's rebuild: %v", err)
+					}
+					return done, done
+				})
+				r.requireLog(t, mailbox,
+					native.MarkerRegistration, copyAt(notifications, s1),
+					"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRebuildComplete)
+			} else {
+				testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+					done, err := first.RebuildStep(ctx)
+					if err != nil && !errors.Is(err, store.ErrUndecided) {
+						t.Fatalf("a step of A's rebuild: %v", err)
+					}
+					if done {
+						t.Fatal("A passed its boundary before it committed the boundary")
+					}
+					if err := first.CommitStep(ctx); err != nil {
+						t.Fatalf("A's commit during its rebuild: %v", err)
+					}
+					checkpoint, ok := r.checkpoint(t, 1)
+					return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
+				})
+			}
 			n := r.publish(t, restoreTopic, bus.Stream)
 			stop()
+			var later string
+			if row.passed {
+				c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
+				c2.Register(restoreTopic)
+				later = mailboxOf(t, c2.SID, c2.Ctx)
+			}
 
 			conn, proxy := r.rig.ConnectFanout(t, row.member)
 			next, err := scan.ActivateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
 			if err != nil {
-				t.Fatalf("activate partition 1 as %s after A stopped before its boundary: %v", row.holder, err)
+				t.Fatalf("activate partition 1 as %s after A stopped: %v", row.holder, err)
 			}
 			t.Cleanup(next.Close)
 			if next.Seen() >= n {
 				t.Fatalf("the next owner's rebuild took the sources through %d, past n, at %d, stored after the boundary's read", next.Seen(), n)
 			}
 			offerFrom(t, r, next, n)
-			notifications := r.streamID(t, bus.Stream)
 			r.requireLog(t, mailbox,
 				native.MarkerRegistration, copyAt(notifications, s1),
 				"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2),
 				native.MarkerRebuildComplete, copyAt(notifications, n))
+			if row.passed {
+				r.requireLog(t, later, native.MarkerRegistration)
+			}
 		})
 	}
 }
@@ -383,17 +413,19 @@ func TestALaggingOwnersRebuildRunsToTheStreamsTailBeforeRebuildComplete(t *testi
 }
 
 // A registration committed under ENVOY_MAILBOXES' old identity above the partition's checkpoint,
-// before the restore, gets its registration marker before rebuild_complete. Context c1 follows a
-// topic; owner A copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted; context c2's
-// registration is stored and A stores its marker, which no checkpoint covers; the stream is
-// restored from the snapshot, which lacks the marker. Owner B recovers from the checkpoint: its
-// rebuild decides the registration again, so c2's mailbox holds its registration marker and then
-// rebuild_complete, and c1's holds rebuild_complete after its stream_replaced marker.
+// and another context's first registration, both before the restore, each get their registration
+// marker before rebuild_complete, in a restarted owner's recovery. Context c1 follows a topic;
+// owner A copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted; context c2's registration is
+// stored and A stores its marker, which no checkpoint covers; context c3's first registration is
+// stored and A has not decided it; the stream is restored from the snapshot, which lacks c2's
+// marker. Owner B recovers from the checkpoint: its rebuild decides both registrations, so c2's
+// and c3's mailboxes each hold a registration marker and then rebuild_complete, and c1's holds
+// rebuild_complete after its stream_replaced marker.
 func TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
-	c1, c2 := ctxN(1), ctxN(2)
+	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
 	r.register(t, aArm, c1, restoreTopic)
 	s1 := r.processNew(t, aArm, restoreTopic)
 	r.commit(t, a, aw, s1)
@@ -403,6 +435,8 @@ func TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete(t *te
 	if got := r.mailboxLog(t, mailboxOf(t, sid(0), c2)); !slices.Equal(got, []string{native.MarkerRegistration}) {
 		t.Fatalf("before the restore c2's mailbox holds %q, want its registration marker", got)
 	}
+	first := r.contextRecord(t, sid(0), c3, registrationOf(restoreTopic))
+	r.records[first.Seq] = *first.Context
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 
 	_, bw := r.owner(t, 1, holderB)
@@ -412,6 +446,49 @@ func TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete(t *te
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
 	r.requireLog(t, mailboxOf(t, sid(0), c2), native.MarkerRegistration, native.MarkerRebuildComplete)
+	r.requireLog(t, mailboxOf(t, sid(0), c3), native.MarkerRegistration, native.MarkerRebuildComplete)
+}
+
+// The same registrations, committed before the restore above the source a live owner had reached,
+// each get their registration marker before rebuild_complete in the owner's recovery in place.
+// Context c1 follows a topic; owner A, on a storage connection that reconnects, copies s1 and
+// checkpoints it; ENVOY_MAILBOXES is snapshotted; context c2's registration and context c3's first
+// registration are stored, and A has decided neither; ENVOY_MAILBOXES is restored from the snapshot
+// while A's connection is held. A recovers in place and rebuilds: c2's and c3's mailboxes each hold
+// a registration marker and then rebuild_complete.
+func TestARegistrationAboveTheReachedSourceGetsItsMarkerBeforeRebuildCompleteInPlace(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
+	aw := writerOf(t, a, 0)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	atCheckpoint := aArm.State()
+	snap := r.snapshot(t, native.MailboxStream)
+	for _, ctx := range []string{c2, c3} {
+		src := r.contextRecord(t, sid(0), ctx, registrationOf(restoreTopic))
+		r.records[src.Seq] = *src.Context
+	}
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	holdWriter(t, aConn, aProxy)
+	ctx := testnats.Context(t)
+	if found, err := aw.Restored(ctx); err != nil || !found {
+		t.Fatalf("A's writer reports a restore since its last read: %t, %v; want one", found, err)
+	}
+	rec, err := aw.RecoverInPlace(ctx)
+	if err != nil {
+		t.Fatalf("A's recovery in place: %v", err)
+	}
+	state := atCheckpoint.Clone()
+	state.Applied = rec.After
+	if err := aw.Rebuild(ctx, rec, r.arm(t, aw, rec.Chain, state)); err != nil {
+		t.Fatalf("A's rebuild in place: %v", err)
+	}
+	for _, c := range []string{c2, c3} {
+		r.requireLog(t, mailboxOf(t, sid(0), c), native.MarkerRegistration, native.MarkerRebuildComplete)
+	}
 }
 
 // A context first registered after a restore, above the checkpoint and at or below the rebuild's
@@ -442,10 +519,11 @@ func TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete(t *testing.T) {
 // A second restore before the partition passes the first one's boundary replaces the open rebuild,
 // and the first restore's rebuild_complete is never written. Context c1 follows a topic; owner A
 // copies s1 and checkpoints it; ENVOY_MAILBOXES is restored under a new identity (restore 1);
-// owner B recovers, stores its open rebuild in the checkpoint as its arm does and stores its gap
-// marker, and stops before its boundary; ENVOY_MAILBOXES is restored again (restore 2). Owner C
-// recovers: its open rebuild names restore 2 alone, and c1's mailbox ends holding restore 2's
-// rebuild_complete and no rebuild_complete of restore 1.
+// owner B recovers, stores its open rebuild in the checkpoint as its arm does, stores its gap
+// marker, reads its boundary and stops before passing it; context c2's registration is stored
+// above that boundary; ENVOY_MAILBOXES is restored again (restore 2). Owner C recovers: its open
+// rebuild names restore 2 alone, c2's mailbox holds its registration marker before restore 2's
+// rebuild_complete, and c1's holds restore 2's rebuild_complete and none of restore 1's.
 func TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -470,8 +548,21 @@ func TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild(t *testing.T) {
 	storeOpenRebuild(t, bw, rec)
 	state := aArm.State().Clone()
 	state.Applied = rec.After
-	if _, err := bw.StartRebuild(ctx, rec, r.arm(t, bw, rec.Chain, state)); err != nil {
+	rebuilding, err := bw.StartRebuild(ctx, rec, r.arm(t, bw, rec.Chain, state))
+	if err != nil {
 		t.Fatalf("B's rebuild start: %v", err)
+	}
+	if _, err := rebuilding.Step(ctx); err != nil {
+		t.Fatalf("B's first rebuild step: %v", err)
+	}
+	if open := rec.OpenRebuild(); open == nil || open.Through == nil {
+		t.Fatalf("B's open rebuild is %+v after its first rebuild step, want one that names its boundary", open)
+	}
+	c2 := ctxN(2)
+	registration := r.contextRecord(t, sid(0), c2, registrationOf(restoreTopic))
+	r.records[registration.Seq] = *registration.Context
+	if registration.Seq <= rec.Through {
+		t.Fatalf("c2's registration is at %d, at or below B's boundary %d", registration.Seq, rec.Through)
 	}
 	r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored-2", second)
 
@@ -481,6 +572,8 @@ func TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild(t *testing.T) {
 		t.Fatalf("C's open rebuild is %+v, want one that owes restore 2's rebuild_complete alone", open)
 	}
 	requireRebuildCompletes(t, r, mailbox, second)
+	r.requireLog(t, mailboxOf(t, sid(0), c2), native.MarkerRegistration, native.MarkerRebuildComplete)
+	requireRebuildCompletes(t, r, mailboxOf(t, sid(0), c2), second)
 }
 
 // A later restore replaces an open rebuild the partition keeps past its boundary, as a held

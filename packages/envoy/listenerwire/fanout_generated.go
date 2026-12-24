@@ -121,7 +121,7 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 3904
+	FanoutCheckpointMaxBytes     = 3932
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -364,6 +364,13 @@ type FanoutOpenRebuild struct {
 	// it waits, and stores rebuild_complete in each mailbox registered at through only once it has
 	// passed through. An owner that recovers the partition before through is stored reads it again.
 	Through *uint64 `json:"through,omitempty"`
+	// The last source under stream_id that the rebuild has settled, every copy and marker of it and of
+	// each source before it stored, as the owner's last commit during the rebuild names it; absent
+	// before any. A commit during a rebuild in place names the source the owner had reached, which may
+	// lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild
+	// after the later of after and progress, never after the checkpoint's position, and owes no gap
+	// marker once progress is above after.
+	Progress *uint64 `json:"progress,omitempty"`
 	// The recovery id of each restore whose rebuild_complete the rebuild owes, the newest of each
 	// stream's chain the recovery recovers from, each once, at most FanoutRebuildRestoresMax.
 	RecoveryIDs []string `json:"recovery_ids"`
@@ -602,10 +609,11 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "positions_seq", goName: "PositionsSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "open_rebuild", goName: "OpenRebuild", kind: fanoutObject, shape: "FanoutOpenRebuild", optional: true},
 	}},
-	"FanoutOpenRebuild": {ordered: [][2]string{{"after", "through"}}, fields: []fanoutField{
+	"FanoutOpenRebuild": {ordered: [][2]string{{"after", "through"}, {"after", "progress"}}, fields: []fanoutField{
 		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
 		{json: "after", goName: "After", kind: fanoutSeq, min: 0},
 		{json: "through", goName: "Through", kind: fanoutSeq, min: 0, optional: true},
+		{json: "progress", goName: "Progress", kind: fanoutSeq, min: 0, optional: true},
 		{json: "recovery_ids", goName: "RecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 0, maxItems: 3},
 		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: "stream_id"},
 	}},

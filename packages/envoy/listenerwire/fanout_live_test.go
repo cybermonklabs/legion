@@ -256,7 +256,7 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 // mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked position,
 // the first withheld source and both readers' buckets), ten sequences of JSONSequenceMax, a
 // recovery id of FanoutRecoveryIDMaxBytes each one JSON writes as two, a last pass time with nine
-// fraction digits, and an open rebuild at its longest: a stream identity, two sequences,
+// fraction digits, and an open rebuild at its longest: a stream identity, three sequences,
 // FanoutRebuildRestoresMax recovery ids as wide as the checkpoint's, and FanoutRebuildGapsMax
 // stream_replaced gaps, each with a stream identity and a sequence. A recovery id one byte longer,
 // a fourth restore and a fourth gap are each refused.
@@ -286,7 +286,7 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 
 // largestFanoutCheckpoint is the checkpoint with every field at its longest.
 func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
-	open := &listenerwire.FanoutOpenRebuild{StreamID: maximalStreamID, After: maximalSeq, Through: &maximalSeq}
+	open := &listenerwire.FanoutOpenRebuild{StreamID: maximalStreamID, After: maximalSeq, Through: &maximalSeq, Progress: &maximalSeq}
 	for i := range listenerwire.FanoutRebuildRestoresMax {
 		open.RecoveryIDs = append(open.RecoveryIDs, wideToken(i, 2, listenerwire.FanoutRecoveryIDMaxBytes))
 	}

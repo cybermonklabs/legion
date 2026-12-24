@@ -213,6 +213,10 @@ type Config struct {
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter
+	// BoundaryWait is the replica's envoy_fanout_boundary_wait_seconds, by partition: how long each
+	// owner's rebuild has waited for its restore boundary, on the owner's clock, 0 once it is read
+	// (Partition.BoundaryWait). nil exports nothing.
+	BoundaryWait *metrics.FixedGauge
 	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
 	// out once it answers nil: a test holds the owner's pulls back with it.
 	BeforePull func(ctx context.Context) error

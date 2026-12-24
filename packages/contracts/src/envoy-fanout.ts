@@ -174,7 +174,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
  *   position, the first withheld source and both readers' buckets), ten sequences, a last pass time
  *   and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an
- *   open rebuild at its longest: a stream identity, two sequences, FANOUT_LIMITS.rebuild_restores
+ *   open rebuild at its longest: a stream identity, three sequences, FANOUT_LIMITS.rebuild_restores
  *   recovery ids of that length and FANOUT_LIMITS.rebuild_gaps gaps, each the kind
  *   `stream_replaced`, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
@@ -191,7 +191,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 3904;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 3932;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
@@ -587,7 +587,10 @@ export const FANOUT_SHAPES = {
   },
   FanoutOpenRebuild: {
     kind: "record_part",
-    ordered: [["after", "through"]],
+    ordered: [
+      ["after", "through"],
+      ["after", "progress"],
+    ],
     doc: "The rebuild a partition's owner decided at a recovery from a restore, which the partition's checkpoint holds from before the rebuild's first marker until the rebuild has passed through: the identity of ENVOY_NOTIFICATIONS its bounds are sequences of, the source it starts after, the restore boundary, the restores whose rebuild_complete it owes and the gap markers it owes before any later copy. An owner that recovers the partition before then, on any replica, keeps all of it and decides none of it again. A later restore replaces it with the later recovery's own decision, and the restores it named write no rebuild_complete: a restore that gave a stream its identity under a recovery id it does not name, or another identity of ENVOY_NOTIFICATIONS than stream_id.",
     fields: [
       {
@@ -608,6 +611,13 @@ export const FANOUT_SHAPES = {
         type: seq(0),
         optional: true,
         doc: "The restore boundary, absent until the owner has read it: ENVOY_NOTIFICATIONS' last sequence, read once every value envoy_context_records held when the rebuild started has landed in the stream, never below after. The owner copies every source in source order, rebuilt or new, while it waits, and stores rebuild_complete in each mailbox registered at through only once it has passed through. An owner that recovers the partition before through is stored reads it again.",
+      },
+      {
+        name: "progress",
+        go: "Progress",
+        type: seq(0),
+        optional: true,
+        doc: "The last source under stream_id that the rebuild has settled, every copy and marker of it and of each source before it stored, as the owner's last commit during the rebuild names it; absent before any. A commit during a rebuild in place names the source the owner had reached, which may lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild after the later of after and progress, never after the checkpoint's position, and owes no gap marker once progress is above after.",
       },
       {
         name: "recovery_ids",
@@ -936,6 +946,7 @@ export interface FanoutOpenRebuild extends Kept {
   readonly stream_id: string;
   readonly after: number;
   readonly through?: number;
+  readonly progress?: number;
   readonly recovery_ids: readonly string[];
   readonly gaps: readonly FanoutRebuildGap[];
 }

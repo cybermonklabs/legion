@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +125,7 @@ type Partition struct {
 	rebuilding bool
 	rec        *store.Recovery
 	rebuild    *store.Rebuilding
+	storedOpen *listenerwire.FanoutOpenRebuild
 	// kept is what a commit names while a rebuild in place runs (RecoverAfterHold), nil outside
 	// one: the source the owner had reached when it recovered in place and its state as of that
 	// source, under the identities before the restore. The checkpoint moves to that source, as the
@@ -324,10 +327,9 @@ func (p *Partition) FinishRebuild(ctx context.Context) error {
 func (p *Partition) rebuildCommitting(ctx context.Context) error {
 	commitAt := p.clock.Now().Add(p.checkpointEvery())
 	for p.rebuild != nil {
-		if _, err := p.RebuildStep(ctx); err != nil {
-			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
-				return err
-			}
+		_, stepErr := p.RebuildStep(ctx)
+		if stepErr != nil && !errors.Is(stepErr, store.ErrUndecided) {
+			return stepErr
 		}
 		if now := p.clock.Now(); !now.Before(commitAt) || p.commitDue() {
 			commitAt = now.Add(p.checkpointEvery())
@@ -336,6 +338,11 @@ func (p *Partition) rebuildCommitting(ctx context.Context) error {
 					return stop
 				}
 				p.log.Warn("the owner could not commit its checkpoint during its rebuild; it commits at its next interval or full window", "error", err)
+			}
+		}
+		if stepErr != nil {
+			if err := p.undecided(ctx, "the rebuild's read", stepErr); err != nil {
+				return err
 			}
 		}
 	}
@@ -496,6 +503,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) error {
 	open := rec.OpenRebuild()
 	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
+		p.storedOpen = open
 		return nil
 	}
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq}
@@ -509,7 +517,28 @@ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) e
 		checkpoint.MailboxStreamID = mailboxes
 	}
 	checkpoint.OpenRebuild = open
-	return p.cw.StoreOpenRebuild(ctx, checkpoint)
+	if err := p.cw.StoreOpenRebuild(ctx, checkpoint); err != nil {
+		return err
+	}
+	p.storedOpen = open
+	return nil
+}
+
+// StoreBoundary stores the rebuild's open rebuild with its boundary in the partition's checkpoint
+// (store.RebuildArm) where the checkpoint does not hold it yet: by a commit, or, at an activation
+// whose owner has settled no source past the rebuild's start and so commits nothing yet, by the
+// checkpoint the activation recovered, carrying it (store.CopyWriter.StoreOpenRebuild).
+func (p *Partition) StoreBoundary(ctx context.Context) error {
+	if p.storedOpen != nil && p.storedOpen.Through != nil {
+		return nil
+	}
+	if err := p.commitProgress(ctx); err != nil {
+		return err
+	}
+	if p.storedOpen != nil && p.storedOpen.Through != nil {
+		return nil
+	}
+	return p.storeOpenRebuild(ctx, p.rec)
 }
 
 // undecided answers err, the error of what, unless it is a read that decides nothing
@@ -820,6 +849,13 @@ func (p *Partition) State() protocol.State { return p.core.State() }
 
 func (p *Partition) Partitions() uint32 { return p.cfg.Partitions }
 
+// BoundaryWait sets the partition's series of Config.BoundaryWait to wait, in seconds
+// (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of its
+// boundary calls it beside the owner's steps.
+func (p *Partition) BoundaryWait(wait time.Duration) {
+	p.cfg.BoundaryWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10))
+}
+
 // Process processes src, a source of the copy writer's rebuild, as CopyStep processes a source it
 // takes, and returns once every write src owes is stored (store.RebuildArm): it decides src,
 // resolves any read the core holds it for, and stores each copy and marker it owes, in order,
@@ -942,7 +978,9 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // a source past the rebuild's start: before that the checkpoint the recovery stored stands
 // (store.CopyWriter.StoreOpenRebuild), from which a recovery takes again the restored mailbox
 // stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
-// the recovery decided (store.Recovery.OpenRebuild), and the first commit after it carries none.
+// the recovery decided (store.Recovery.OpenRebuild) with the last source the rebuild has settled as
+// its progress, which a recovery resumes after even where the commit names the source an owner had
+// reached in place, and the first commit after the rebuild carries none.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
@@ -955,15 +993,21 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	weighed := p.positions.Weighed()
 	var open *listenerwire.FanoutOpenRebuild
-	if p.rec != nil {
-		open = p.rec.OpenRebuild()
-		if p.kept == nil && open != nil && p.rec.Checkpoint != nil && through <= p.rec.After.Seq {
+	if p.rec != nil && p.rec.OpenRebuild() != nil {
+		decided := *p.rec.OpenRebuild()
+		if p.settled > decided.After {
+			progress := p.settled
+			decided.Progress = &progress
+		}
+		open = &decided
+		if p.kept == nil && p.rec.Checkpoint != nil && through <= decided.After {
 			return nil
 		}
 	}
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
 		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
-		open == p.checkpoint.OpenRebuild {
+		reflect.DeepEqual(open, p.checkpoint.OpenRebuild) {
+		p.storedOpen = p.checkpoint.OpenRebuild
 		return nil
 	}
 	if mailboxes == "" {
@@ -995,6 +1039,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}
+	p.storedOpen = open
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
 	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
 		p.noteLag(p.clock.Now())
