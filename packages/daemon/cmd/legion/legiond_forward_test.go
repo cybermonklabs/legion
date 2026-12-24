@@ -193,7 +193,7 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 // A stop sent while the CLI is handing off must kill either the CLI or its daemon. The CLI
 // fixture reads its bounds file in an init function, after every package's init and before main
 // forwards, so a FIFO in that file's place holds the CLI on the near side of exec until the test
-// writes the bounds.
+// writes the bounds. A FIFO at <binary>.exec holds it in main, right before the exec of legiond.
 func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 	t.Parallel()
 	binary := copyLegionForForwardTest(t)
@@ -215,6 +215,20 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 		held.signal(t)
 		if status, out := held.finish(t); !status.Signaled() || status.Signal() != syscall.SIGTERM || out != "" {
 			t.Fatalf("%v held before exec: status %v, output %q; want killed by SIGTERM with no daemon", args, status, out)
+		}
+		handoff := binary + ".exec"
+		if err := syscall.Mkfifo(handoff, 0600); err != nil {
+			t.Fatal(err)
+		}
+		window := startHeldForward(t, binary, hold, args)
+		window.release(t, bounds)
+		window.hold = window.await(t, "the hand-off to legiond", handoff)
+		window.signal(t)
+		if status, out := window.finish(t); !status.Signaled() || status.Signal() != syscall.SIGTERM || out != "" {
+			t.Fatalf("%v signalled at the hand-off to legiond: status %v, output %q; want killed by SIGTERM with no daemon", args, status, out)
+		}
+		if err := os.Remove(handoff); err != nil {
+			t.Fatal(err)
 		}
 		for i := range 466 {
 			trial := startHeldForward(t, binary, hold, args)
@@ -268,16 +282,21 @@ func startHeldForward(t *testing.T, binary, hold string, args []string) *heldFor
 	}
 	go func() { h.err = h.cmd.Wait(); close(h.exited) }()
 	t.Cleanup(h.close)
-	h.hold = testwait.Until(t, fmt.Sprintf("legion %v to open its bounds file", args), func() (*os.File, bool) {
+	h.hold = h.await(t, "its bounds file", hold)
+	return h
+}
+
+func (h *heldForward) await(t *testing.T, what, path string) *os.File {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("legion %v to open %s", h.args, what), func() (*os.File, bool) {
 		select {
 		case <-h.exited:
-			t.Fatalf("legion %v exited before it opened its bounds file: %v", args, h.err)
+			t.Fatalf("legion %v exited before it opened %s: %v", h.args, what, h.err)
 		default:
 		}
-		file, err := os.OpenFile(hold, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		return file, err == nil
 	})
-	return h
 }
 
 func (h *heldForward) close() {

@@ -551,6 +551,12 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 	}()
 
 	refusedAt := func() (time.Time, bool) {
+		select {
+		case r := <-done:
+			slot.Release(context.Background())
+			t.Fatalf("the census exited %d while the slot was held, want it to wait for the slot:\n%s", r.code, r.stdout)
+		default:
+		}
 		var at time.Time
 		err := st.Pool().QueryRow(context.Background(), `select a.query_start from pg_stat_activity a
 			where a.datname = current_database() and a.pid <> pg_backend_pid()
