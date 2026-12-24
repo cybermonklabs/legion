@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -67,7 +66,7 @@ func markerKind(obj types.Object) int {
 
 var netSocketTypes = []string{"Conn", "Listener", "PacketConn", "TCPConn", "UDPConn", "IPConn", "UnixConn", "TCPListener", "UnixListener"}
 
-func socketOp(fn *types.Func) string {
+func (p *program) socketOp(fn *types.Func) string {
 	if fn.Pkg() == nil {
 		return ""
 	}
@@ -99,7 +98,7 @@ func socketOp(fn *types.Func) string {
 	if !operates {
 		return ""
 	}
-	return funcLabel(fn)
+	return p.funcLabel(fn)
 }
 
 func (s *state) inProcess(conn *object) bool {
@@ -134,7 +133,7 @@ func (s *state) onRealConnection(srcs []source) bool {
 }
 
 func (s *state) socketCall(site *callSite, fn *types.Func) string {
-	if label := socketOp(fn); label != "" {
+	if label := s.p.socketOp(fn); label != "" {
 		return label
 	}
 	if fn.Pkg() == nil || !isNATSPackage(fn.Pkg().Path()) {
@@ -153,7 +152,7 @@ func (s *state) socketCall(site *callSite, fn *types.Func) string {
 	default:
 		return ""
 	}
-	return funcLabel(fn)
+	return s.p.funcLabel(fn)
 }
 
 func isNATSFunc(fn *types.Func, name string) bool {
@@ -186,13 +185,11 @@ func recvTypeName(fn *types.Func) string {
 	return types.TypeString(recv.Type(), nil)
 }
 
-var funcLabels sync.Map
-
-func funcLabel(fn *types.Func) string {
-	if label, ok := funcLabels.Load(fn); ok {
+func (p *program) funcLabel(fn *types.Func) string {
+	if label, ok := p.labels.Load(fn); ok {
 		return label.(string)
 	}
-	label, _ := funcLabels.LoadOrStore(fn, formatFuncLabel(fn))
+	label, _ := p.labels.LoadOrStore(fn, formatFuncLabel(fn))
 	return label.(string)
 }
 
@@ -344,7 +341,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 		case objFunc:
 			if body := s.p.decls[o.fn]; body != nil {
 				queue = append(queue, body)
-			} else if label := socketOp(o.fn); label != "" {
+			} else if label := r.s.p.socketOp(o.fn); label != "" {
 				it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
 				read.items = append(read.items, heldItem{it, nil})
 				read.sockets = append(read.sockets, heldItem{it, b.holder})
@@ -945,7 +942,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 		}
 		if onNATS {
-			add(kindSocket, site.call.Pos(), funcLabel(site.method)+" on a NATS value of a connection that is not in-process", site.method.FullName(), "")
+			add(kindSocket, site.call.Pos(), s.p.funcLabel(site.method)+" on a NATS value of a connection that is not in-process", site.method.FullName(), "")
 		}
 	}
 	if s.reachesNoCallee(site) && len(unseen) == 0 {
@@ -981,7 +978,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		case o.kind == objUnknown:
 			outside = "a function value the walk cannot see"
 		case o.kind == objFunc && s.p.decls[o.fn] == nil:
-			outside = funcLabel(o.fn)
+			outside = s.p.funcLabel(o.fn)
 		default:
 			continue
 		}
@@ -1108,18 +1105,16 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 	return taken
 }
 
-var connOrigins sync.Map
-
 func (s *state) socketOrigin(o *object) string {
 	switch {
 	case o.kind == objSocket:
 		return o.why
 	case o.kind == objConn && !s.inProcess(o):
-		if origin, ok := connOrigins.Load(o); ok {
+		if origin, ok := s.p.connOrigins.Load(o); ok {
 			return origin.(string)
 		}
 		at := s.p.fset.Position(o.site.call.Pos())
-		origin, _ := connOrigins.LoadOrStore(o, fmt.Sprintf("the NATS connection made at %s:%d", at.Filename, at.Line))
+		origin, _ := s.p.connOrigins.LoadOrStore(o, fmt.Sprintf("the NATS connection made at %s:%d", at.Filename, at.Line))
 		return origin.(string)
 	}
 	return ""

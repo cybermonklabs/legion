@@ -254,21 +254,23 @@ type program struct {
 	locals map[localKey][]*types.Var
 	ids    typeutil.Map
 
-	vars     map[*types.Var]*node
-	elems    map[types.Type]*node
-	objects  map[objKey]*object
-	typeObjs map[types.Type]*object
-	carriers map[types.Type]bool
-	sockets  []socketDecl
-	altered  []*funcNode
-	nodes    int
-	funcs    int
-	bodies   []*funcNode
-	built    bool
-	nodesMu  sync.RWMutex
-	objMu    sync.RWMutex
-	memoMu   sync.RWMutex
-	idsMu    sync.RWMutex
+	vars        map[*types.Var]*node
+	elems       map[types.Type]*node
+	objects     map[objKey]*object
+	typeObjs    map[types.Type]*object
+	carriers    map[types.Type]bool
+	sockets     []socketDecl
+	altered     []*funcNode
+	labels      sync.Map
+	connOrigins sync.Map
+	nodes       int
+	funcs       int
+	bodies      []*funcNode
+	built       bool
+	nodesMu     sync.RWMutex
+	objMu       sync.RWMutex
+	memoMu      sync.RWMutex
+	idsMu       sync.RWMutex
 }
 
 type socketDecl struct {
