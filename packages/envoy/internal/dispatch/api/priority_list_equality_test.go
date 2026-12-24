@@ -558,6 +558,10 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	if err != nil {
 		t.Fatalf("run the listing statement: %v", err)
 	}
+	roster, now := s.routeRosterOrUnknown(context.Background()), s.clock().Now()
+	for index := range issues {
+		roster.judge(&issues[index], now)
+	}
 	response := httptest.NewRecorder()
 	if page != nil {
 		answer := page.holding(issues, total)

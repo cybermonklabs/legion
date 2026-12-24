@@ -132,7 +132,16 @@ var priorityListShapes = map[bool]map[string]relationShape{
 	},
 }
 
+var priorityListV2PageShape = func() map[string]relationShape {
+	shape := maps.Clone(priorityListShapes[true])
+	shape["issues"] = relationShape{walks: []string{"issues_list_order"}, probes: 2}
+	return shape
+}()
+
 func (request priorityListRequest) shape() map[string]relationShape {
+	if request.v2 {
+		return priorityListV2PageShape
+	}
 	return priorityListShapes[request.paged]
 }
 
