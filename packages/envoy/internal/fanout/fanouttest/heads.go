@@ -263,11 +263,11 @@ type HeadContext struct {
 func (h *Heads) Context(sid, scope string, readOnly bool, projects ...string) *HeadContext {
 	h.t.Helper()
 	projects = slices.Sorted(slices.Values(projects))
-	ctx, err := native.ContextID(sid, scope, readOnly, projects)
+	ctx, err := native.ContextID(sid, native.NewContextAuthority(scope, readOnly, projects, "", 0))
 	if err != nil {
 		h.t.Fatalf("the context id of %s: %v", sid, err)
 	}
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, native.NewContextAuthority(scope, readOnly, projects, "", 0))
 	if err != nil {
 		h.t.Fatalf("the authority parts of %s/%s: %v", sid, ctx, err)
 	}

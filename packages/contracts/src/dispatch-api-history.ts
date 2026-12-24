@@ -3,58 +3,25 @@ import type { GraphNode } from "./dispatch-api.generated";
 import { ActorSchema, DisplayTreeSchema } from "./dispatch-api-core";
 import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools-constants";
 
-/**
- * The issue tree of one view at a stored version of the view's document, as
- * `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical tree
- * contract. This module and `dispatch-api-history-absent.ts` are its one definition. `bun run
- * gen:go` writes its constants and its inventory of the answer's members into Go, and
- * `TestHistoricalTreeFieldInventory` holds Go's `displaymodel.HistoricalIssueTreeRead` to that inventory
- * and writes the Go encoding of five example answers into `fixtures/historical-tree/`.
- *
- * The answer leaves out a member only as its class lets it (`HISTORICAL_TREE_MEMBER_CLASSES`),
- * and names in `Dispatch-As-Of-Absent` (`DISPATCH_AS_OF_ABSENT_HEADER`) each member the version
- * does not record, so a reader reads the body with its pointers
- * (`HistoricalIssueTreeAnswerSchema`). The deployed default schemas (`AnchorSchema`,
- * `CommentSchema`, `ActorSchema` and the event payloads) are not widened for it; every object
- * here is its own strict object.
- */
-
-/** The rule every projection-only identity of a stored version's block follows, and the text that
- *  opens one: the identity of a block whose saved id does not name it alone. */
 export const HISTORY_IDENTITY_RULE = "history:v1";
 
-/** What the block id opens with that the rule chooses for a block whose version saved none: the
- *  block's path follows it, then `-c1`, `-c2` and so on where the version holds that id already. */
 export const HISTORY_BLOCK_ID_PREFIX = "history-v1-p";
 
 const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const PATH_TEXT = "(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*";
 
-/** A whole projection-only identity: the rule, the document's UUID in lower case, the version's
- *  number, and `p` with the block's path in the version's whole parse, decimal indexes joined by
- *  dots. It holds no `#`, which every store address of a block holds, so it names no node a write
- *  can reach. */
 export const HISTORY_PROJECTION_ID_PATTERN = new RegExp(
   `^${HISTORY_IDENTITY_RULE}:${UUID_TEXT}:[1-9][0-9]*:p${PATH_TEXT}$`
 );
 
-/** What a version row records, read from that row alone: Markdown, which is parsed, `""` an empty
- *  document; a file's bytes, never fetched or parsed; nothing, whose type no record gives; or a
- *  node-store version, read at its commit position. */
 export const HISTORICAL_TREE_CONTENTS = ["markdown", "file", "missing", "nodes"] as const;
 
-/** What bounds the version: its own recording event, no event, or a node-store commit position. */
 export const HISTORICAL_TREE_BOUNDARIES = ["recording_event", "none", "commit_position"] as const;
 
-/** Whether every candidate record the reader may see was admitted or excluded. */
 export const HISTORICAL_TREE_MEMBERSHIPS = ["complete", "incomplete"] as const;
 
-/** The parts of an answer whose membership can be incomplete. */
 export const HISTORICAL_TREE_PARTS = ["query", "context", "comments"] as const;
 
-/** Why a part is incomplete: no recording event bounds the version, a write with no event could
- *  change the record's membership, the record belongs to another owner with no pin and no shared
- *  boundary, or membership rests on a relation whose state at the boundary no event records. */
 export const HISTORICAL_TREE_REASONS = [
   "no_recording_event",
   "unrecorded_write",
@@ -62,14 +29,6 @@ export const HISTORICAL_TREE_REASONS = [
   "relation_history",
 ] as const;
 
-/** What an answer does with a member of an object, by the member's class. A `required` member is
- *  always written. An `unknown` one is written where the version records it, and otherwise left
- *  out and named in `Dispatch-As-Of-Absent` by its concrete RFC 6901 pointer, such as
- *  `/nodes/2/rank`, never one with `*`. An `inapplicable` one is never unknown: it is left out,
- *  and named nowhere, where it does not apply. An `unknown_or_inapplicable` one may be either;
- *  where its object shows which, it takes that class there. An `excluded` one is a member of a
- *  reused Go type that the contract never carries. `null`, `false`, `0`, `""` and `[]` are values
- *  the version records, never a member left out. */
 export const HISTORICAL_TREE_MEMBER_CLASSES = [
   "required",
   "unknown",
@@ -78,16 +37,12 @@ export const HISTORICAL_TREE_MEMBER_CLASSES = [
   "excluded",
 ] as const;
 
-/** The views a version is read in. */
 export const HISTORICAL_TREE_VIEWS = ["spec", "verification", "plan", "decisions"] as const;
 
-/** What a node is to the answer: a node of the tree, of the view's query, or context for one. */
 export const HISTORICAL_TREE_ROLES = ["tree", "query", "context"] as const;
 
-/** The members only an issue node carries. */
 export const HISTORICAL_TREE_ISSUE_MEMBERS = ["converted", "tree", "view_of", "documents"] as const;
 
-/** A node's state, as the graph names it. */
 const NODE_STATES = [
   "live",
   "gone",
@@ -112,11 +67,6 @@ export const HistoricalTreeIncompleteSchema = z
   .strictObject({ part: z.enum(HISTORICAL_TREE_PARTS), reason: z.enum(HISTORICAL_TREE_REASONS) })
   .readonly();
 
-/** What the version records (`history`): every answer at a version carries it, and no answer of
- *  the head does. `incomplete` names each part and reason once, sorted by part and then by
- *  reason, and is `[]` exactly where the membership is complete. A node-store version, and only
- *  one, is bounded by its commit position, and only a version no event recorded misses its
- *  recording event. */
 export const HistoricalTreeHistorySchema = z
   .strictObject({
     content: z.enum(HISTORICAL_TREE_CONTENTS),
@@ -158,7 +108,6 @@ export const HistoricalTreeHistorySchema = z
   })
   .readonly();
 
-/** The issue's role documents at the version, by artifact id, each null where it held none. */
 export const HistoricalTreeDocumentsSchema = z
   .strictObject({
     spec: z.string().nullable().optional(),
@@ -171,12 +120,10 @@ export const HistoricalTreeEndSchema = z
   .strictObject({ kind: z.string(), id: z.string() })
   .readonly();
 
-/** One relation between two returned nodes, each end named by its store kind and id. */
 export const HistoricalTreeTupleSchema = z
   .strictObject({ kind: z.string(), from: HistoricalTreeEndSchema, to: HistoricalTreeEndSchema })
   .readonly();
 
-/** The node a node stands under, with its own first line at the version. */
 export const HistoricalTreeParentSchema = z
   .strictObject({
     kind: z.string(),
@@ -187,7 +134,6 @@ export const HistoricalTreeParentSchema = z
   })
   .readonly();
 
-/** Where a block of a role document stands in the version's block list, from 0. */
 export const HistoricalTreeDocumentSchema = z
   .strictObject({ artifact_id: z.string(), slug: z.string(), position: count.optional() })
   .readonly();
@@ -200,9 +146,6 @@ export const HistoricalTreeAskOptionSchema = z
   })
   .readonly();
 
-/** An ask's wording and its answered state at the version; the answer's members are null on an
- *  ask the version proves open or declined, and `answer_tree` stands beside an answer's words
- *  alone. */
 export const HistoricalTreeAskSchema = z
   .strictObject({
     options: z.array(HistoricalTreeAskOptionSchema).readonly().optional(),
@@ -225,13 +168,10 @@ export const HistoricalTreeAskSchema = z
   })
   .readonly();
 
-/** The node a decision link's target stands under: its kind, its id and its address, where it has
- *  one. */
 export const HistoricalTreeLinkParentSchema = z
   .strictObject({ kind: z.string(), id: z.string(), ref: z.string().optional() })
   .readonly();
 
-/** A block reference pinned to a version, compared at the answer's version, never today's. */
 export const HistoricalTreeBlockPinSchema = z
   .strictObject({
     version: sequence,
@@ -242,8 +182,6 @@ export const HistoricalTreeBlockPinSchema = z
   })
   .readonly();
 
-/** A decision link's target as the version's records give it: each member no record gives is left
- *  out. It never carries a run's frames. */
 export const HistoricalTreeGraphNodeSchema = z
   .strictObject({
     kind: z.string(),
@@ -284,8 +222,6 @@ export const HistoricalTreeDecisionLinkSchema = z
   })
   .readonly();
 
-/** The last Keep proved at the version; `kept_at` only where the original kept_by record gives it,
- *  since a Keep event does not. */
 export const HistoricalTreeDecisionKeepSchema = z
   .strictObject({
     artifact_id: z.string(),
@@ -300,8 +236,6 @@ export const HistoricalTreeWaitingChangeSchema = z
   .strictObject({ comment_id: z.string(), created_at: z.string() })
   .readonly();
 
-/** The decision a decision block, or an ask a person answered, is at the version. `unsure` is
- *  whether the uncertainty is high. */
 export const HistoricalTreeDecisionSchema = z
   .strictObject({
     block_id: z.string(),
@@ -335,7 +269,6 @@ export const HistoricalTreeDecisionSchema = z
   })
   .readonly();
 
-/** A result's retraction, recorded within the version's cut. */
 export const HistoricalTreeRetractionSchema = z
   .strictObject({ reason: z.string(), actor: ActorSchema, created_at: z.string() })
   .readonly();
@@ -353,7 +286,6 @@ export const HistoricalTreeCheckSchema = z
   .strictObject({ text_sha256: sha256Hex.optional(), changed_version: sequence.optional() })
   .readonly();
 
-/** A node a plan node needs; `half` names the half an issue's wait reaches, on an issue alone. */
 export const HistoricalTreeNeedSchema = z
   .strictObject({
     kind: z.string(),
@@ -369,9 +301,6 @@ export const HistoricalTreeNeedSchema = z
 
 export type HistoricalTreeNeed = z.output<typeof HistoricalTreeNeedSchema>;
 
-/** What the plan view answers of a node: its place in the one order, null in a cycle or once
- *  overtaken; what it needs; its size, left out where its author gave none; its skills and docs;
- *  whether it stands in a cycle; and an issue's two halves, each a plan of its own. */
 export type HistoricalTreePlan = {
   readonly position?: number | null | undefined;
   readonly needs?: readonly HistoricalTreeNeed[] | undefined;
@@ -398,9 +327,6 @@ export const HistoricalTreePlanSchema: z.ZodType<HistoricalTreePlan> = z.lazy(()
     .readonly()
 );
 
-/** An anchor on a document's text, pinned to a version: the six members of the default anchor
- *  (`AnchorSchema`), whose strict shape it does not change, and beside them the occurrence of the
- *  quote, on an anchor that is not orphaned, and the containing node, on one that is. */
 export const HistoricalTreeDocumentAnchorSchema = z
   .strictObject({
     artifact_id: z.string(),
@@ -434,8 +360,6 @@ export const HistoricalTreeAnchorNodeSchema = z
   .strictObject({ kind: z.string(), id: z.string(), state: nodeState.optional() })
   .readonly();
 
-/** One run a quote covers in one block: the block's store id and the UTF-16 range [from, to) in
- *  its plain words. */
 export const HistoricalTreeSegmentSchema = z
   .strictObject({ block: z.string(), from: count, to: count })
   .refine((segment) => segment.from <= segment.to, {
@@ -443,7 +367,6 @@ export const HistoricalTreeSegmentSchema = z
   })
   .readonly();
 
-/** An anchor on a node's text; its segments only for a reader that opted in. */
 export const HistoricalTreeNodeAnchorSchema = z
   .strictObject({
     node: HistoricalTreeAnchorNodeSchema,
@@ -463,10 +386,6 @@ export const HistoricalTreeBlockAnchorSchema = z
   .strictObject({ artifact_id: z.string(), block_id: z.string() })
   .readonly();
 
-/** One node of an answer at a version. Its `id` is its store id, or the projection-only identity
- *  of a block whose saved id does not name it alone (`HISTORY_PROJECTION_ID_PATTERN`): such a node
- *  is a block, and holds no placement revision a write could name. A block names its block id
- *  apart from its node id, and only an issue node carries the issue's own members. */
 export const HistoricalTreeNodeSchema = z
   .strictObject({
     kind: z.string(),
@@ -542,10 +461,6 @@ export const HistoricalTreeNodeSchema = z
   })
   .readonly();
 
-/** The whole body of an answer at a version. Beside a cursor `remaining` is the exact count of
- *  the nodes after the page where the membership is complete, and is left out where it is
- *  incomplete; it is never on the last page. `comments_before` is null only where the comments are
- *  complete and no older one remains. No two nodes share an id. */
 export const HistoricalIssueTreeReadSchema = z
   .strictObject({
     issue: z.string(),

@@ -79,7 +79,7 @@ func acceptingRegistration(t *testing.T, r *rig, c *contextClient, topics ...str
 	for _, digest := range accepted {
 		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}})
 	}
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +269,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 	case "24a":
 		confirm(true)
 		state.expireRecords(t, r)
+		landSync(t, r)
 		state.want = resolutionWant(1, listenerwire.CatchupResolutionPair, 35, old)
 	case "24b":
 		// The follow carries the registration's change id, so only the change's identity tells its
@@ -352,6 +353,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 		if mode == "24d witness after expiry" {
 			state.want = resolutionWant(1, listenerwire.CatchupResolutionPair, landed, r.writer.RegistrationStream())
 			state.expireRecords(t, r)
+			landSync(t, r)
 			break
 		}
 		restoreStreamFrom(t, r, bus.Stream, archive)

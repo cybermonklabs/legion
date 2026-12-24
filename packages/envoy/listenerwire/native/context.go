@@ -3,21 +3,45 @@ package native
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"unicode/utf8"
 )
 
-// ContextID is the id of a session's authorization context: lowercase hexadecimal SHA-256 of the
-// UTF-8 JSON text of ["envoy-context-v1", sid, scope, readOnly, projects], with projects each once
-// and in bytewise order. scope and readOnly come from the token answer. The text is what
-// ECMAScript's JSON.stringify writes for that array, the rule of contextId in packages/contracts
-// (src/envoy-native-context.ts): encoding/json writes other text, since it escapes <, >, & and
-// U+2028 and U+2029, so the array is written here by hand (AppendJSONString). Text that is not
-// UTF-8 is refused. fixtures/envoy-native/context.json holds both languages to the same ids.
-func ContextID(sid, scope string, readOnly bool, projects []string) (string, error) {
-	text, err := ContextText(sid, scope, readOnly, slices.Compact(slices.Sorted(slices.Values(projects))))
+// The zero value names no owner and no generation on purpose, so Check refuses it: only
+// NewContextAuthority makes an authority.
+type ContextAuthority struct {
+	scope             string
+	readOnly          bool
+	projects          []string
+	owner             string
+	bindingGeneration uint64
+	made              bool
+}
+
+func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64) ContextAuthority {
+	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, made: true}
+}
+
+func (a ContextAuthority) Scope() string { return a.scope }
+
+func (a ContextAuthority) ReadOnly() bool { return a.readOnly }
+
+func (a ContextAuthority) Projects() []string { return slices.Clone(a.projects) }
+
+func (a ContextAuthority) Owner() string { return a.owner }
+
+func (a ContextAuthority) BindingGeneration() uint64 { return a.bindingGeneration }
+
+func ValidContextOwner(owner string) bool {
+	return contextOwnerPattern.MatchString(owner)
+}
+
+func ContextID(sid string, a ContextAuthority) (string, error) {
+	a.projects = slices.Compact(slices.Sorted(slices.Values(a.projects)))
+	text, err := ContextText(sid, a)
 	if err != nil {
 		return "", err
 	}
@@ -25,10 +49,25 @@ func ContextID(sid, scope string, readOnly bool, projects []string) (string, err
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// ContextText is the text ContextID hashes, with projects in the order given, which a context's
-// authority parts hold. Text that is not UTF-8 is refused.
-func ContextText(sid, scope string, readOnly bool, projects []string) ([]byte, error) {
-	for _, texts := range [2][]string{{sid, scope}, projects} {
+// Check refuses a binding generation past JSONSequenceMax because TypeScript cannot hold it
+// exactly.
+func (a ContextAuthority) Check() error {
+	switch {
+	case !a.made:
+		return errors.New("native: a context authority that NewContextAuthority did not make names no owner and binding generation")
+	case a.owner != "" && !ValidContextOwner(a.owner):
+		return fmt.Errorf("native: a context names an owner that is not 1 to %d bytes of [a-z0-9-]: %q", ContextOwnerMaxBytes, a.owner)
+	case a.bindingGeneration > JSONSequenceMax:
+		return fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
+	}
+	return nil
+}
+
+func ContextText(sid string, a ContextAuthority) ([]byte, error) {
+	if err := a.Check(); err != nil {
+		return nil, err
+	}
+	for _, texts := range [2][]string{{sid, a.scope}, a.projects} {
 		for _, text := range texts {
 			if !utf8.ValidString(text) {
 				return nil, fmt.Errorf("native: a context names text that is not UTF-8: %q", text)
@@ -40,15 +79,19 @@ func ContextText(sid, scope string, readOnly bool, projects []string) ([]byte, e
 	text = append(text, ',')
 	text = AppendJSONString(text, sid)
 	text = append(text, ',')
-	text = AppendJSONString(text, scope)
+	text = AppendJSONString(text, a.scope)
 	text = append(text, ',')
-	text = strconv.AppendBool(text, readOnly)
+	text = strconv.AppendBool(text, a.readOnly)
 	text = append(text, ',', '[')
-	for i, project := range projects {
+	for i, project := range a.projects {
 		if i > 0 {
 			text = append(text, ',')
 		}
 		text = AppendJSONString(text, project)
 	}
-	return append(text, ']', ']'), nil
+	text = append(text, ']', ',')
+	text = AppendJSONString(text, a.owner)
+	text = append(text, ',')
+	text = strconv.AppendUint(text, a.bindingGeneration, 10)
+	return append(text, ']'), nil
 }

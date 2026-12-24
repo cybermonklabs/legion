@@ -13,5 +13,6 @@ go_test(
         "bytelru_test.go",
         "github_authority_event_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/bytelru/bytelru_test.tsv",
     embed = [":bytelru"],
 )

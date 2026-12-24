@@ -29,7 +29,7 @@ const ContextRecordsStream = "KV_" + native.ContextRecordsBucket
 
 func ContextID(t testing.TB, sid string, projects ...string) string {
 	t.Helper()
-	cid, err := native.ContextID(sid, native.ProjectScopePerson, false, projects)
+	cid, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, projects, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,8 +269,19 @@ func (w *Writer) WriteKey(key string, value []byte, revision uint64) uint64 {
 }
 
 // WriteHead stores value, a head or a creation record, in session sid's context ctx's head key
-// conditional on revision, and returns the revision it stored.
+// conditional on revision, and returns the revision it stored. A head names revision as its
+// expected_revision, as every head writer names the revision its write expects.
 func (w *Writer) WriteHead(sid, ctx string, value any, revision uint64) uint64 {
+	w.t.Helper()
+	if head, ok := value.(listenerwire.CatchupContextHead); ok {
+		head.ExpectedRevision = revision
+		value = head
+	}
+	return w.writeHead(sid, ctx, value, revision)
+}
+
+// writeHead stores value as WriteHead does, as it stands.
+func (w *Writer) writeHead(sid, ctx string, value any, revision uint64) uint64 {
 	w.t.Helper()
 	var data []byte
 	var err error
@@ -293,18 +304,19 @@ func (w *Writer) WriteHead(sid, ctx string, value any, revision uint64) uint64 {
 }
 
 // Registration is a registration a Writer commits as the catch-up service does: of a context of
-// scope, read-only and projects, accepting topics, with the watermark triple it keeps.
+// authority Authority, accepting topics, with the watermark triple it keeps.
 type Registration struct {
 	SessionID, ContextID string
-	Scope                string
-	ReadOnly             bool
-	Projects             []string
+	Authority            native.ContextAuthority
 	Topics               []string
 	Watermark            listenerwire.CatchupHeadWatermark
 	Transfer             *listenerwire.CatchupHeadTransfer
 	// RegistrationStream is the registration_stream its confirmation names, or, empty, that of
 	// ENVOY_NOTIFICATIONS' identity now.
 	RegistrationStream string
+	// OmitBackPointer writes the registration's commit with no expected_revision, as a writer that
+	// does not know the field writes a head.
+	OmitBackPointer bool
 }
 
 // Register commits r in envoy_context_records as the catch-up service commits a first registration
@@ -330,7 +342,7 @@ func (w *Writer) Register(r Registration) uint64 {
 	}
 	slices.Sort(digests)
 	digests = slices.Compact(digests)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(r.SessionID, r.Scope, r.ReadOnly, r.Projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(r.SessionID, r.Authority)
 	if err != nil {
 		w.t.Fatalf("the authority parts of %s.%s: %v", r.SessionID, r.ContextID, err)
 	}
@@ -372,7 +384,12 @@ func (w *Writer) Register(r Registration) uint64 {
 		Change:       listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:        uint64(len(parts)),
 	}
-	committed := w.WriteHead(r.SessionID, r.ContextID, value, head.Revision)
+	var committed uint64
+	if r.OmitBackPointer {
+		committed = w.writeHead(r.SessionID, r.ContextID, value, head.Revision)
+	} else {
+		committed = w.WriteHead(r.SessionID, r.ContextID, value, head.Revision)
+	}
 	cut := w.Landed(r.SessionID, r.ContextID, committed)
 	return w.confirm(r.SessionID, r.ContextID, value, committed, cut, cmp.Or(r.RegistrationStream, w.RegistrationStream()))
 }

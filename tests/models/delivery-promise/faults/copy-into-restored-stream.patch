@@ -1,7 +1,7 @@
-# copy-into-restored-stream: a restore of ENVOY_NOTIFICATIONS that meets the owner's pass in flight leaves the owner running, so the pass whose copy ENVOY_CONTROL stores is written into the restored stream with the predecessor_seq of the stream before the restore, which can stand at or above its own sequence, which violates passChainsDecode.
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -1188,7 +1188,7 @@
+@@ -825,7 +825,7 @@
        not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
        stream' = if (replace) relanded.append({ ...NO_SRC, kind: "register", ctx: "N", topics: topicsOf(everything, "N", stream.length() + 1), rev: g })
          else relanded,

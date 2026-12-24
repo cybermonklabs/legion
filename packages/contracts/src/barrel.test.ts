@@ -20,12 +20,13 @@ const manifest = (await Bun.file(join(packageDir, "package.json")).json()) as {
 /** The functions of native delivery the barrel reaches. */
 const REACHED = ["legionTokenProject"];
 
-/** Each function that an `envoy-native-*` module `package.json` exports exports, by name: read from
- *  the manifest, so a module of native delivery exported later is held too. */
+/** Each function exported by `package.json`'s `./envoy-native` entry, or by an `envoy-native-*`
+ *  module it exports, by name: read from the manifest, so a module of native delivery exported
+ *  later is held too. */
 async function nativeFunctions(): Promise<string[]> {
   const names = new Set<string>();
   for (const [subpath, entry] of Object.entries(manifest.exports)) {
-    if (!subpath.startsWith("./envoy-native-")) continue;
+    if (subpath !== "./envoy-native" && !subpath.startsWith("./envoy-native-")) continue;
     const module: Record<string, unknown> = await import(join(packageDir, entry.bun));
     for (const [name, value] of Object.entries(module)) {
       if (typeof value === "function") names.add(name);

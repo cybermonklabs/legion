@@ -42,6 +42,27 @@ type ClaimProp = {
   propertyNames?: ClaimProp;
 };
 
+const READ_KEYWORDS: Record<string, true> = {
+  type: true,
+  const: true,
+  minLength: true,
+  minimum: true,
+  exclusiveMinimum: true,
+  maximum: true,
+  $ref: true,
+  properties: true,
+  required: true,
+  additionalProperties: true,
+  propertyNames: true,
+};
+
+function requireReadKeywords(prop: ClaimProp, where: string) {
+  const unread = Object.keys(prop).filter((keyword) => !Object.hasOwn(READ_KEYWORDS, keyword));
+  if (unread.length > 0) {
+    throw new Error(`${where} has ${unread.join(", ")}, which the renderer does not read`);
+  }
+}
+
 type ClaimSchemaDocument = { $defs: Record<string, ClaimProp> };
 
 export function renderRoleClaimSchema() {
@@ -85,6 +106,7 @@ function refName(ref: string | undefined, where: string) {
 }
 
 function goType(prop: ClaimProp, optional: boolean, where: string): string {
+  requireReadKeywords(prop, where);
   if (optional) {
     // An optional string is a pointer, so a present value - the empty one included - is kept
     // apart from an absent key, and validate refuses an empty one the schema refuses.
@@ -113,6 +135,7 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
       if (prop.properties !== undefined || values === undefined || values === false) {
         throw new Error(`${where} is an object that is no map of one shape`);
       }
+      requireReadKeywords(values, `${where}'s values`);
       return `map[string]${refName(values.$ref, `${where}'s values`)}`;
     }
     default:
@@ -153,6 +176,7 @@ function valueChecks(access: string, path: string, prop: ClaimProp, optional: bo
   }
   if (prop.type === "object") {
     const keys = prop.propertyNames;
+    if (keys !== undefined) requireReadKeywords(keys, `${path}'s keys`);
     const entry: string[] = [];
     if (keys !== undefined && (keys.minLength ?? 0) > 0) {
       if (keys.minLength !== 1) throw new Error(`${path}'s key minLength is not 1`);
@@ -170,6 +194,7 @@ function renderShape(name: string, shape: ClaimProp) {
   if (shape.type !== "object" || shape.properties === undefined) {
     throw new Error(`${name} is no object shape`);
   }
+  requireReadKeywords(shape, name);
   if (shape.additionalProperties !== false) {
     throw new Error(`${name} takes keys it does not name, which no reader of it refuses`);
   }

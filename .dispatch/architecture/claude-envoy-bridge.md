@@ -1,6 +1,6 @@
 ---
 title: Claude Code plugin
 parent: legion
-depends_on: [envoy-client, envoy-listener, contracts, pi-shared]
+depends_on: {envoy-client: build, envoy-listener: build, contracts: build, pi-shared: build}
 paths: [packages/claude-envoy]
 ---

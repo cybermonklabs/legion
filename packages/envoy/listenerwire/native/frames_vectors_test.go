@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,38 +27,70 @@ type gapVector struct {
 	MailboxStreamID    string `json:"mailbox_stream_id"`
 }
 
+type buildVector struct {
+	Name  string `json:"name"`
+	Input struct {
+		Kind   string `json:"kind"`
+		Stored struct {
+			Subject    string      `json:"subject"`
+			Sequence   uint64      `json:"sequence,string"`
+			StoredAtNs int64       `json:"stored_at_ns,string"`
+			Headers    [][2]string `json:"headers"`
+		} `json:"stored"`
+		ReadStreamID     string `json:"read_stream_id"`
+		RequestID        string `json:"request_id"`
+		LastSequence     uint64 `json:"last_sequence,string"`
+		RetentionGap     bool   `json:"retention_gap"`
+		Withheld         bool   `json:"withheld"`
+		RetentionGapItem bool   `json:"retention_gap_item"`
+		Holder           string `json:"holder"`
+		HolderGeneration uint64 `json:"holder_generation,string"`
+		HolderEpoch      uint64 `json:"holder_epoch,string"`
+	} `json:"input"`
+	Headers [][2]string   `json:"headers"`
+	Refused *frameRefusal `json:"refused"`
+}
+
+func (v buildVector) serviceFrame() native.ServiceFrame {
+	in := v.Input
+	return native.ServiceFrame{
+		Kind: in.Kind,
+		Stored: native.StoredCopy{
+			Subject:  in.Stored.Subject,
+			Sequence: in.Stored.Sequence,
+			StoredAt: time.Unix(0, in.Stored.StoredAtNs),
+			Headers:  headersOf(in.Stored.Headers).Map(),
+		},
+		ReadStreamID:     in.ReadStreamID,
+		RequestID:        in.RequestID,
+		LastSequence:     in.LastSequence,
+		RetentionGap:     in.RetentionGap,
+		Withheld:         in.Withheld,
+		RetentionGapItem: in.RetentionGapItem,
+		Holder:           in.Holder,
+		HolderGeneration: in.HolderGeneration,
+		HolderEpoch:      in.HolderEpoch,
+	}
+}
+
+type decodeVector struct {
+	Name    string          `json:"name"`
+	Headers [][2]string     `json:"headers"`
+	Body    string          `json:"body"`
+	Frame   json.RawMessage `json:"frame"`
+	Refused *frameRefusal   `json:"refused"`
+}
+
 type frameVectors struct {
-	Builds []struct {
-		Name  string `json:"name"`
-		Input struct {
-			Kind   string `json:"kind"`
-			Stored struct {
-				Subject    string      `json:"subject"`
-				Sequence   uint64      `json:"sequence,string"`
-				StoredAtNs int64       `json:"stored_at_ns,string"`
-				Headers    [][2]string `json:"headers"`
-			} `json:"stored"`
-			ReadStreamID     string `json:"read_stream_id"`
-			RequestID        string `json:"request_id"`
-			LastSequence     uint64 `json:"last_sequence,string"`
-			RetentionGap     bool   `json:"retention_gap"`
-			Withheld         bool   `json:"withheld"`
-			Holder           string `json:"holder"`
-			HolderGeneration uint64 `json:"holder_generation,string"`
-			HolderEpoch      uint64 `json:"holder_epoch,string"`
-		} `json:"input"`
-		Headers [][2]string   `json:"headers"`
-		Refused *frameRefusal `json:"refused"`
-	} `json:"builds"`
-	Decodes []struct {
-		Name    string          `json:"name"`
-		Headers [][2]string     `json:"headers"`
-		Frame   json.RawMessage `json:"frame"`
-		Refused *frameRefusal   `json:"refused"`
-	} `json:"decodes"`
-	SameGapDigest      [][]string `json:"same_gap_digest"`
-	DistinctGapDigests [][]string `json:"distinct_gap_digests"`
-	GapDigests         []struct {
+	Builds                 []buildVector  `json:"builds"`
+	Decodes                []decodeVector `json:"decodes"`
+	WithheldGapBuilds      []buildVector  `json:"withheld_gap_builds"`
+	WithheldGapDecodes     []decodeVector `json:"withheld_gap_decodes"`
+	RetentionGapItemBuilds []buildVector  `json:"retention_gap_item_builds"`
+	GapMarkerDecodes       []decodeVector `json:"gap_marker_decodes"`
+	SameGapDigest          [][]string     `json:"same_gap_digest"`
+	DistinctGapDigests     [][]string     `json:"distinct_gap_digests"`
+	GapDigests             []struct {
 		gapVector
 		CoveredSeq uint64 `json:"covered_seq,string"`
 		Digest     string `json:"digest"`
@@ -110,8 +143,6 @@ type frameVectors struct {
 	} `json:"service_frame_header_bounds"`
 }
 
-// frameJSON is f as a vector writes a decoded frame, byte for byte: the TypeScript twin's field
-// order, sequences as decimal strings.
 func frameJSON(t *testing.T, f native.Frame) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -155,7 +186,6 @@ func optionalSeq(t *testing.T, value *string) *uint64 {
 	return &seq
 }
 
-// contextIDsOf is how many context ids a header block's Envoy-Session-Contexts names, 0 for none.
 func contextIDsOf(headers native.Headers) int {
 	for _, field := range headers {
 		if field.Name == native.HeaderSessionContexts {
@@ -165,49 +195,36 @@ func contextIDsOf(headers native.Headers) int {
 	return 0
 }
 
-// TestFrameVectors runs the committed frame vectors through the frame builder and decoder: a
-// republished, a catch-up and a live role frame, each service frame missing each required header
-// in turn, a live role frame without Envoy-Role-Predecessor, a service frame stamped with the read
-// stream's identity rather than the stored copy's, a catch-up frame carrying its session copy's
-// Envoy-Session-Contexts, role frames carrying the expired, lost and retention gaps (scalar and
-// range), Nats-TTL on a republished and on a service frame, the catch-up answer's gap kinds, a
-// session catch-up frame carrying the read's retention gap, which it gives before its copy, with
-// a refusal of each header alone and of a first sequence other than its own, and a withheld item,
-// a session catch-up frame that stands as a gap of kind withheld at its copy's sequence and
-// carries none of the copy's headers, with a refusal of it on every other frame, beside the
-// retention gap, in the place of a marker, with each copy header and with another first sequence,
-// and of withheld as a stored marker's kind. Each output is byte-equal to the TypeScript twin's,
-// in its field order, and each built frame keeps the bound of the cap its copy's contexts were
-// written under; the largest session frame but its Envoy-Session-Contexts line, which carries the
-// retention gap, is exactly SessionServiceFrameHeaderBaseBytes.
+func checkDecodeVector(t *testing.T, vector decodeVector) {
+	t.Helper()
+	frame, err := native.DecodeFrame(headersOf(vector.Headers).Map(), []byte(vector.Body))
+	if vector.Refused != nil {
+		checkRefusal(t, err, vector.Refused)
+		return
+	}
+	if err != nil {
+		t.Fatalf("DecodeFrame: %v", err)
+	}
+	if got, want := frameJSON(t, frame), compactJSON(t, vector.Frame); !bytes.Equal(got, want) {
+		t.Fatalf("frame = %s,\nwant %s", got, want)
+	}
+	if frame.Item.Type == native.ItemTypeGap && frame.Item.Copy != nil {
+		t.Fatal("a gap decodes with a data copy a reader could take for a handled message")
+	}
+}
+
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	atLeast(t, "builds", len(vectors.Builds), 31)
-	atLeast(t, "decodes", len(vectors.Decodes), 124)
+	atLeast(t, "builds", len(vectors.Builds), 24)
+	atLeast(t, "decodes", len(vectors.Decodes), 94)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
 	largestRole, largestSession, largestSessionBase := 0, 0, 0
 	for _, vector := range vectors.Builds {
 		t.Run("build: "+vector.Name, func(t *testing.T) {
 			in := vector.Input
-			headers, err := native.BuildServiceFrame(native.ServiceFrame{
-				Kind: in.Kind,
-				Stored: native.StoredCopy{
-					Subject:  in.Stored.Subject,
-					Sequence: in.Stored.Sequence,
-					StoredAt: time.Unix(0, in.Stored.StoredAtNs),
-					Headers:  headersOf(in.Stored.Headers).Map(),
-				},
-				ReadStreamID:     in.ReadStreamID,
-				RequestID:        in.RequestID,
-				LastSequence:     in.LastSequence,
-				RetentionGap:     in.RetentionGap,
-				Withheld:         in.Withheld,
-				Holder:           in.Holder,
-				HolderGeneration: in.HolderGeneration,
-				HolderEpoch:      in.HolderEpoch,
-			})
+			headers, err := native.BuildServiceFrame(vector.serviceFrame())
 			if vector.Refused != nil {
 				checkRefusal(t, err, vector.Refused)
 				return
@@ -233,7 +250,7 @@ func TestFrameVectors(t *testing.T) {
 				base := slices.DeleteFunc(slices.Clone(headers), func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
 				largestSessionBase = max(largestSessionBase, encodedSize(t, base))
 			}
-			frame, err := native.DecodeFrame(headers.Map())
+			frame, err := native.DecodeFrame(headers.Map(), nil)
 			if err != nil {
 				t.Fatalf("the built frame does not decode: %v", err)
 			}
@@ -246,17 +263,6 @@ func TestFrameVectors(t *testing.T) {
 				}
 				if got := pairsOf(headers[len(headers)-2:]); !slices.Equal(got, [][2]string{{native.HeaderGapKind, native.GapKindRetention}, {native.HeaderGapFirstSeq, strconv.FormatUint(in.Stored.Sequence, 10)}}) {
 					t.Fatalf("the frame ends with %q, want the retention gap's two headers", got)
-				}
-			}
-			if in.Withheld {
-				gap := frame.Item.Gap
-				if frame.Item.Type != native.ItemTypeGap || gap == nil || gap.Kind != native.GapKindWithheld || gap.FirstSeq == nil || *gap.FirstSeq != in.Stored.Sequence || frame.GapBefore != nil {
-					t.Fatalf("the withheld item decodes as the %s item %+v with the gap %+v before it, want a gap of kind withheld at its copy's sequence %d", frame.Item.Type, gap, frame.GapBefore, in.Stored.Sequence)
-				}
-				for _, name := range []string{native.HeaderPublicationDigest, native.HeaderOriginSubject, native.HeaderOriginProject, native.HeaderSourceStreamID, native.HeaderSourceSeq, native.HeaderSessionContexts} {
-					if _, ok := headers.Map()[name]; ok {
-						t.Fatalf("the withheld item carries the copy's %s", name)
-					}
 				}
 			}
 			if in.Kind == native.FrameKindRole {
@@ -285,20 +291,7 @@ func TestFrameVectors(t *testing.T) {
 
 	for _, vector := range vectors.Decodes {
 		t.Run("decode: "+vector.Name, func(t *testing.T) {
-			frame, err := native.DecodeFrame(headersOf(vector.Headers).Map())
-			if vector.Refused != nil {
-				checkRefusal(t, err, vector.Refused)
-				return
-			}
-			if err != nil {
-				t.Fatalf("DecodeFrame: %v", err)
-			}
-			if got, want := frameJSON(t, frame), compactJSON(t, vector.Frame); !bytes.Equal(got, want) {
-				t.Fatalf("frame = %s,\nwant %s", got, want)
-			}
-			if frame.Item.Type == native.ItemTypeGap && frame.Item.Copy != nil {
-				t.Fatal("a gap decodes with a data copy a reader could take for a handled message")
-			}
+			checkDecodeVector(t, vector)
 		})
 	}
 
@@ -323,15 +316,6 @@ func TestFrameVectors(t *testing.T) {
 	}
 }
 
-// TestGapDigestVectors runs the committed GapDigest vectors of both forms: one message under two
-// gap kinds has one digest, messages that differ in sequence, mailbox_stream_id or mailbox
-// subject have different ones, no GapDigest equals a PublicationDigest, the retention descriptors
-// (10, 30], (15, 30], (10, 35] and (10, 30] under another stream identity and the range (0, 5]
-// have their committed range digests while (30, 30] and (35, 30] are refused, and the range
-// (29, 30] is another digest than the scalar gap for 30. The current-history vectors use a message's
-// own sequence while it is in the current stream history, its lost marker's after a recovery
-// lost it, the same sequence after the role service deletes a settled copy, and refuse a sequence
-// past a recovered stream's tail.
 func TestGapDigestVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -344,7 +328,7 @@ func TestGapDigestVectors(t *testing.T) {
 			if vector.Name != name {
 				continue
 			}
-			frame, err := native.DecodeFrame(headersOf(vector.Headers).Map())
+			frame, err := native.DecodeFrame(headersOf(vector.Headers).Map(), nil)
 			if err != nil || frame.Item.Gap == nil || frame.Item.Gap.Digest == "" {
 				t.Fatalf("%s decodes to no role gap: %v", name, err)
 			}
@@ -433,13 +417,11 @@ func TestGapDigestVectors(t *testing.T) {
 	}
 }
 
-// TestGapMarkerHeaderVectors runs the committed values of the two headers a context_unknown marker
-// alone carries: each is exactly 64 lowercase hexadecimal characters, and upper case, another
-// length, a leading space, a prefix, an empty value and a character past f are refused.
 func TestGapMarkerHeaderVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "gap marker headers", len(vectors.GapMarkerHeaders), 14)
+	atLeast(t, "gap marker decodes", len(vectors.GapMarkerDecodes), 32)
 	taken := map[string]map[bool]bool{native.HeaderGapContext: {}, native.HeaderGapLoss: {}}
 	for _, vector := range vectors.GapMarkerHeaders {
 		t.Run(vector.Header+": "+vector.Name, func(t *testing.T) {
@@ -458,12 +440,13 @@ func TestGapMarkerHeaderVectors(t *testing.T) {
 			t.Errorf("%s has no taken or no refused vector", header)
 		}
 	}
+	for _, vector := range vectors.GapMarkerDecodes {
+		t.Run("decode: "+vector.Name, func(t *testing.T) {
+			checkDecodeVector(t, vector)
+		})
+	}
 }
 
-// TestGapLossRecordKeyVectors runs the committed record keys of the loss form: each loss identity
-// has its key, a later loss of the same context another, a loss identity that is not 64 lowercase
-// hexadecimal characters is refused, and the context_unknown markers of one loss in two mailboxes,
-// whose ids differ, decode to one key.
 func TestGapLossRecordKeyVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -489,7 +472,7 @@ func TestGapLossRecordKeyVectors(t *testing.T) {
 		if vector.Input.Kind != native.GapKindContextUnknown {
 			continue
 		}
-		frame, err := native.DecodeFrame(headersOf(append(slices.Clone(vector.Headers), vector.Republish...)).Map())
+		frame, err := native.DecodeFrame(headersOf(append(slices.Clone(vector.Headers), vector.Republish...)).Map(), nil)
 		if err != nil || frame.Item.Gap == nil {
 			t.Fatalf("%s: decodes to %+v (%v), want a context_unknown gap", vector.Name, frame.Item, err)
 		}
@@ -501,5 +484,151 @@ func TestGapLossRecordKeyVectors(t *testing.T) {
 	}
 	if len(ids) < 2 || len(keys) != 1 {
 		t.Errorf("the context_unknown markers of one loss have %d ids and %d keys, want at least 2 ids and 1 key", len(ids), len(keys))
+	}
+}
+
+func TestWithheldGapItemVectors(t *testing.T) {
+	var vectors frameVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "withheld gap builds", len(vectors.WithheldGapBuilds), 4)
+	atLeast(t, "withheld gap decodes", len(vectors.WithheldGapDecodes), 15)
+	bound, err := native.ServiceFrameHeaderMaxBytes(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vector := range vectors.WithheldGapBuilds {
+		t.Run("build: "+vector.Name, func(t *testing.T) {
+			headers, err := native.BuildServiceFrame(vector.serviceFrame())
+			if vector.Refused != nil {
+				checkRefusal(t, err, vector.Refused)
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildServiceFrame: %v", err)
+			}
+			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
+				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
+			}
+			var envoy []string
+			for _, field := range headers {
+				if strings.HasPrefix(field.Name, "Envoy-") {
+					envoy = append(envoy, field.Name)
+				}
+			}
+			if want := []string{native.HeaderMailboxStreamID, native.HeaderFrame, native.HeaderFrameRequest, native.HeaderGapKind, native.HeaderGapFirstSeq}; !slices.Equal(envoy, want) {
+				t.Fatalf("the withheld gap carries the Envoy- headers %q, want %q", envoy, want)
+			}
+			if size := encodedSize(t, headers); size > bound {
+				t.Fatalf("the withheld gap's header block is %d bytes, past the service frame bound %d", size, bound)
+			}
+			frame, err := native.DecodeFrame(headers.Map(), nil)
+			seq := vector.Input.Stored.Sequence
+			if gap := frame.Item.Gap; err != nil || frame.GapBefore != nil || frame.Item.Type != native.ItemTypeGap || frame.Item.Copy != nil || gap == nil || gap.Kind != native.GapKindWithheld || gap.FirstSeq == nil || *gap.FirstSeq != seq {
+				t.Fatalf("the built withheld gap decodes to %+v after %+v (%v), want a withheld gap at %d", frame.Item, frame.GapBefore, err, seq)
+			}
+		})
+	}
+	for _, vector := range vectors.WithheldGapDecodes {
+		t.Run("decode: "+vector.Name, func(t *testing.T) {
+			checkDecodeVector(t, vector)
+		})
+	}
+	refused := map[string]bool{}
+	for _, vector := range vectors.WithheldGapDecodes {
+		if vector.Refused != nil && vector.Refused.Reason == native.RefusalForbiddenHeader {
+			refused[vector.Refused.Header] = true
+		}
+	}
+	for _, name := range []string{native.HeaderPublicationDigest, native.HeaderOriginSubject, native.HeaderOriginProject, native.HeaderSourceStreamID, native.HeaderSourceSeq, native.HeaderSessionContexts} {
+		if !refused[name] {
+			t.Errorf("no withheld gap vector is refused for the copy's own %s", name)
+		}
+	}
+
+	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	largest, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:         native.FrameKindCatchup,
+		Stored:       native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64)},
+		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
+		RequestID:    strings.Repeat("b", 32),
+		LastSequence: math.MaxUint64 - 1,
+		Withheld:     true,
+	})
+	if err != nil {
+		t.Fatalf("BuildServiceFrame(the largest withheld gap): %v", err)
+	}
+	if size := encodedSize(t, largest); size > bound {
+		t.Errorf("the largest withheld gap's header block is %d bytes, past the service frame bound %d", size, bound)
+	}
+}
+
+// TestRetentionGapItemVectors runs the committed vectors of the retention gap item an inherited
+// read's catch-up frame stands as, in the place of a predecessor's copy not for the successor
+// before which the predecessor check told a retention gap. BuildServiceFrame writes it byte for
+// byte as Envoy-Marker: gap with Envoy-Gap-Kind: retention and none of the copy's own Envoy-
+// headers, within ServiceFrameHeaderMaxBytes, and DecodeFrame gives it as a retention gap with no
+// data copy; one in the place of a marker or a role copy, or beside the read's retention gap or a
+// withheld gap, is refused. Each output is byte-equal to the TypeScript twin's, and the largest
+// item keeps the service frame bound.
+func TestRetentionGapItemVectors(t *testing.T) {
+	var vectors frameVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "retention gap item builds", len(vectors.RetentionGapItemBuilds), 5)
+	bound, err := native.ServiceFrameHeaderMaxBytes(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vector := range vectors.RetentionGapItemBuilds {
+		t.Run(vector.Name, func(t *testing.T) {
+			headers, err := native.BuildServiceFrame(vector.serviceFrame())
+			if vector.Refused != nil {
+				checkRefusal(t, err, vector.Refused)
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildServiceFrame: %v", err)
+			}
+			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
+				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
+			}
+			var envoy []string
+			for _, field := range headers {
+				if strings.HasPrefix(field.Name, "Envoy-") {
+					envoy = append(envoy, field.Name)
+				}
+			}
+			if want := []string{native.HeaderMailboxStreamID, native.HeaderFrame, native.HeaderFrameRequest, native.HeaderMarker, native.HeaderGapKind}; !slices.Equal(envoy, want) {
+				t.Fatalf("the retention gap item carries the Envoy- headers %q, want %q", envoy, want)
+			}
+			if size := encodedSize(t, headers); size > bound {
+				t.Fatalf("the retention gap item's header block is %d bytes, past the service frame bound %d", size, bound)
+			}
+			frame, err := native.DecodeFrame(headers.Map(), nil)
+			if gap := frame.Item.Gap; err != nil || frame.GapBefore != nil || frame.Item.Type != native.ItemTypeGap || frame.Item.Copy != nil || gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != nil {
+				t.Fatalf("the built retention gap item decodes to %+v after %+v (%v), want a retention gap", frame.Item, frame.GapBefore, err)
+			}
+		})
+	}
+
+	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	largest, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:             native.FrameKindCatchup,
+		Stored:           native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64)},
+		ReadStreamID:     strings.Repeat("s", native.StreamIDMaxBytes),
+		RequestID:        strings.Repeat("b", 32),
+		LastSequence:     math.MaxUint64 - 1,
+		RetentionGapItem: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildServiceFrame(the largest retention gap item): %v", err)
+	}
+	if size := encodedSize(t, largest); size > bound {
+		t.Errorf("the largest retention gap item's header block is %d bytes, past the service frame bound %d", size, bound)
 	}
 }

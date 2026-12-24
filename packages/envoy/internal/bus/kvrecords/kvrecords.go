@@ -1,27 +1,3 @@
-// Package kvrecords takes and reads a records-only copy of one KV bucket's stream (KV_<bucket>),
-// format envoy-kv-records-v1: every stored message read one by one with STREAM.MSG.GET, so the
-// copy needs no grant that writes. The operator takes it outside a hold under
-// natsgrant.Operator(OperatorPhaseReleased), whose STREAM.INFO and STREAM.MSG.GET of
-// KV_envoy_session_consumers are the only calls it makes; consumer-names create-bucket --after-loss
-// --backup reads it.
-//
-// It is not a snapshot. Each record keeps the message's sequence, subject, key, time, headers and
-// data, so the bucket's keys, values, delete markers and purge markers survive, but a restore
-// writes each message again, and the restored stream's sequences, first_seq and last_seq start
-// over: it cannot reproduce last_seq. A restore that needs the exact last_seq takes a STREAM.SNAPSHOT
-// under a hold (envoy-infra buckets backup), since a snapshot delivers its chunks to a subject its
-// requester chooses, which outside a hold could be any protected key.
-//
-// The copy is signed with the operator's hold key (signedrecord.RecordsManifest): the manifest
-// names the records file's SHA-256, and the signature covers the manifest, so a copy that anyone
-// who can write its directory rewrites, all three files agreeing with each other, does not read.
-// An older copy the operator signed verifies as well, so a copy is read only under its name, the
-// manifest's SHA-256 (Manifest.ManifestSHA256), which its writer records where the operator signs
-// (the hold's selection record), and a copy put in another's place does not read.
-//
-// Every stored message is in the copy, whatever its key: the sentinel envoy.bucket, each hold's
-// hold.barrier.<hold id>, each listener durable's record durable.<name>, and any other key. A
-// restore writes back only ForRestore's entries.
 package kvrecords
 
 import (
@@ -45,15 +21,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Format is the copy's format, which its manifest names.
 const Format = "envoy-kv-records-v1"
 
-// The four files a copy's directory holds.
 const (
 	RecordsFile   = "records.jsonl"
 	ManifestFile  = "manifest.json"
@@ -61,47 +35,21 @@ const (
 	SignatureFile = "manifest.sig"
 )
 
-// noMessageFound is the err_code nats-server answers a STREAM.MSG.GET of a sequence it no longer
-// stores with: a message deleted, replaced under a bucket's history, or rolled up by a purge.
 const noMessageFound = 10037
 
-// The walk's bounds. A pass walks to the last_seq the stream's info last answered; a put to an
-// existing key during it stores the key again above that last_seq and removes its old message, so
-// the walk reads the info again and walks on, until a pass ends with the last_seq it began with.
-// A bucket written faster than the walk reads it never gets there: the walk stops after
-// maxPasses passes, or once its passes after the first have taken maxCatchUp, and fails naming the
-// bound, writing nothing.
 const (
 	maxPasses  = 10
 	maxCatchUp = 30 * time.Second
 )
 
-// walkClock is the clock a walk times its passes after the first on, against maxCatchUp: the real
-// clock. Only a test of this package replaces it (holdWalkClock), so that the catch-up bound
-// does not end a walk whose pass bound the test reads.
 var walkClock = clock.Real()
 
-// The keys ForRestore knows by name. SentinelKey and HoldBarrierKeyPrefix are the bucket's system
-// keys, which a restore skips: the bucket's re-creation writes its own sentinel, and a barrier key
-// belongs to its hold alone. DurableKeyPrefix begins each listener durable's record, which a
-// restore keeps: consumernames.DurableKey makes those keys ("durable." and the escaped name), and
-// this is its prefix, named here since consumernames keeps its own unexported.
 const (
 	SentinelKey          = "envoy.bucket"
 	HoldBarrierKeyPrefix = "hold.barrier."
 	DurableKeyPrefix     = "durable."
 )
 
-// ForRestore is the records a restore writes back, in file order, each with only the headers a
-// fresh stream takes (restorable). It skips every key skip names, which the restore's caller
-// chooses, and the system keys, SentinelKey and each HoldBarrierKeyPrefix key, by name. It keeps
-// each DurableKeyPrefix key and every key holding no '.', and refuses any other key holding a '.',
-// naming the key and its sequence: such a key may be a system key of a later build, and a restore
-// that guessed could drop a record or write a stale marker. Any client that may send a JetStream
-// request can have the server store its answer under a key of its choosing, a dotted one among
-// them, so the caller that finds one names it in skip rather than lose the whole restore. It
-// decodes no value: each reader of the restored bucket decodes its values strictly and fails
-// closed on one that is not an exact record of its key's kind.
 func ForRestore(records []Record, skip []string) ([]Record, error) {
 	var restore []Record
 	for _, record := range records {
@@ -121,12 +69,6 @@ func ForRestore(records []Record, skip []string) ([]Record, error) {
 	return restore, nil
 }
 
-// restorable is headers without those that bind a message to the stream it was first written to,
-// each matched by name whatever its case: every Nats-Expected-* header, which a write with a
-// revision sends (kv.Create, kv.Update, a delete at a revision) and the server stores, and which a
-// fresh stream refuses as "wrong last sequence"; Nats-Msg-Id, a duplicate window's id; and every
-// Nats-Batch-* header, an atomic batch's. KV-Operation, Nats-Rollup and every other header are
-// kept, in their order. headers is not changed.
 func restorable(headers Headers) Headers {
 	kept := Headers{}
 	for _, header := range headers {
@@ -139,79 +81,43 @@ func restorable(headers Headers) Headers {
 	return kept
 }
 
-// requestTimeout bounds each of Write's requests, inside its caller's context.
 const requestTimeout = 10 * time.Second
 
-// timeLayout is how a record writes its time: RFC 3339 in UTC with all nine digits of nanoseconds.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-// Manifest is a copy's facts, its manifest.json.
 type Manifest struct {
-	// Format is Format.
-	Format string `json:"format"`
-	// Bucket is the KV bucket and Stream its stream, KV_<bucket>.
-	Bucket string `json:"bucket"`
-	Stream string `json:"stream"`
-	// TakenAt is when the stream's info first answered, in UTC, and FirstSeq its first_seq then.
-	// LastSeq is the last_seq the walk ended at, the one the stream's info answered twice in a row:
-	// the copy is the stream as of LastSeq, and a message stored after it is not in it.
-	TakenAt  time.Time `json:"taken_at"`
-	FirstSeq uint64    `json:"first_seq"`
-	LastSeq  uint64    `json:"last_seq"`
-	// Records is the number of lines of records.jsonl, and RecordsSHA256 its hex SHA-256, so the
-	// manifest alone names the records file it describes, and its signature covers the records.
-	Records       int    `json:"records"`
-	RecordsSHA256 string `json:"records_sha256"`
-	// Foreign is each stored message whose subject is no key of the bucket, by sequence and
-	// subject, with no data: it has no record, and Read and ForRestore ignore it. A consumer's
-	// delivery to a reply or deliver subject the bucket's stream captures is stored under the
-	// delivered message's own subject (nats-server v2.15.1 stream.go:8620-8621, client.go:5358-5365),
-	// and any grant that may pull from ENVOY_NOTIFICATIONS (Daemon's) can send one, so a walk that
-	// stopped on it would let that grant block every copy. It is [] when there is none, and the
-	// manifest's signature covers it.
-	Foreign []ForeignMessage `json:"foreign"`
-	// ManifestSHA256 is the hex SHA-256 of manifest.json's bytes, the copy's name: it is in no
-	// file of the copy. Write gives it, its caller records it beside the copy where the operator
-	// signs (the hold's selection record), and Read reads a copy only under it, since an older copy
-	// the operator signed verifies as well as the newest does.
-	ManifestSHA256 string `json:"-"`
+	Format         string           `json:"format"`
+	Bucket         string           `json:"bucket"`
+	Stream         string           `json:"stream"`
+	TakenAt        time.Time        `json:"taken_at"`
+	FirstSeq       uint64           `json:"first_seq"`
+	LastSeq        uint64           `json:"last_seq"`
+	Records        int              `json:"records"`
+	RecordsSHA256  string           `json:"records_sha256"`
+	Foreign        []ForeignMessage `json:"foreign"`
+	ManifestSHA256 string           `json:"-"`
 }
 
-// ForeignMessage is a stored message of the bucket's stream whose subject is no key of the bucket.
 type ForeignMessage struct {
 	Seq     uint64 `json:"seq"`
 	Subject string `json:"subject"`
 }
 
-// Header is one NATS header of a stored message: its name, as the server sent it, and its values
-// in order.
 type Header struct {
 	Name   string
 	Values []string
 }
 
-// Headers are a message's headers in the order its header block holds them. A record writes them
-// as a JSON object of name to values in that order, {} for none.
 type Headers []Header
 
-// Record is one stored message of the bucket's stream, one line of records.jsonl.
 type Record struct {
-	// Seq is the message's stream sequence, strictly increasing down the file.
-	Seq uint64
-	// Subject is the stored subject, $KV.<bucket>.<key>, and Key that subject without its prefix.
+	Seq          uint64
 	Subject, Key string
-	// Time is when the server stored the message.
-	Time time.Time
-	// Headers are the message's NATS headers: a delete marker's KV-Operation: DEL, a purge marker's
-	// KV-Operation: PURGE beside Nats-Rollup: sub.
-	Headers Headers
-	// Data is the payload.
-	Data []byte
+	Time         time.Time
+	Headers      Headers
+	Data         []byte
 }
 
-// line is a record's line of records.jsonl, both as Write writes it and as Read reads it:
-// encoding/json writes its fields in this order, with no space between them, its time as
-// timeLayout writes it and its data as standard base64 with padding.
 type line struct {
 	Seq     uint64  `json:"seq"`
 	Subject string  `json:"subject"`
@@ -221,7 +127,6 @@ type line struct {
 	Data    string  `json:"data"`
 }
 
-// encodeLine is record's line, with no line feed.
 func encodeLine(record Record) ([]byte, error) {
 	headers := record.Headers
 	if headers == nil {
@@ -233,15 +138,8 @@ func encodeLine(record Record) ([]byte, error) {
 	})
 }
 
-// lineFields are the names of line's six fields, each of which a line must hold, and hold as other
-// than null.
 var lineFields = []string{"seq", "subject", "key", "time", "headers", "data"}
 
-// decodeLine is the record raw, one line of records.jsonl, holds, its time and data decoded and
-// nothing else checked. It refuses a line that leaves out one of lineFields, or gives it as null,
-// naming the field: decoded into line alone, such a line would read as the field's zero, a line
-// with no data as an empty value. Its errors name the field and the kind of failure, never the
-// value (jsonFault).
 func decodeLine(raw []byte) (Record, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -270,11 +168,6 @@ func decodeLine(raw []byte) (Record, error) {
 	return Record{Seq: entry.Seq, Subject: entry.Subject, Key: entry.Key, Time: stored, Headers: entry.Headers, Data: payload}, nil
 }
 
-// jsonFault is err, a JSON decoder's, as the kind of failure alone: a syntax error at its byte, a
-// field whose value does not decode to its Go type, or JSON that is not an object. It never holds
-// the value: json's message for a number out of range holds the number's digits, and its message
-// for a syntax error a character of the input, and a records line, a manifest and a server's
-// answer are each a record's data or describe it.
 func jsonFault(err error) string {
 	var syntax *json.SyntaxError
 	var typed *json.UnmarshalTypeError
@@ -291,10 +184,8 @@ func jsonFault(err error) string {
 	return "does not decode as JSON"
 }
 
-// errBadHeaders is a records line whose headers are not an object of names to lists of strings.
 var errBadHeaders = errors.New(`its "headers" do not decode`)
 
-// MarshalJSON writes the headers as an object of name to values, in their order.
 func (h Headers) MarshalJSON() ([]byte, error) {
 	out := []byte{'{'}
 	for index, header := range h {
@@ -314,9 +205,6 @@ func (h Headers) MarshalJSON() ([]byte, error) {
 	return append(out, '}'), nil
 }
 
-// UnmarshalJSON reads the headers object, keeping its order, and refuses a name given twice or a
-// value list that is not a list of strings. Its errors (errBadHeaders) name the header, never its
-// values.
 func (h *Headers) UnmarshalJSON(raw []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -347,8 +235,6 @@ func (h *Headers) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// Block is the headers as a NATS header block, NATS/1.0 and each "name: value" line, or nil for
-// none: the bytes a message carrying them is stored with.
 func (h Headers) Block() []byte {
 	if len(h) == 0 {
 		return nil
@@ -364,9 +250,6 @@ func (h Headers) Block() []byte {
 	return out.Bytes()
 }
 
-// parseBlock reads a stored message's header block: its version line, then each "name: value"
-// line, its names kept as written and grouped in the order each first appears. Its errors name
-// the line, never its text, which holds a header's value.
 func parseBlock(block []byte) (Headers, error) {
 	headers := Headers{}
 	if len(block) == 0 {
@@ -396,25 +279,12 @@ func parseBlock(block []byte) (Headers, error) {
 	return headers, nil
 }
 
-// apiError is a JetStream API answer's error.
 type apiError struct {
 	Code        int    `json:"code"`
 	ErrCode     int    `json:"err_code"`
 	Description string `json:"description"`
 }
 
-// request asks subject with body through nc within requestTimeout, and decodes the answer into out,
-// returning its error when it carries one. It asks through the bus's request helper for a
-// connection no bus client owns (bus.RequestConfirmedOnConn), from an inbox of nc's own, whose
-// prefix is the one the operator's grant subscribes (natsgrant.OperatorInbox): a request the
-// grant refuses fails at once with bus.ErrPublishDenied, and one whose reply the connection's drop
-// or close lost fails at that loss with bus.ErrRequestLostWithConnection, rather than at
-// requestTimeout. Each request subscribes its inbox, flushes its publish and unsubscribes the
-// inbox, where nats.go's own request shares one reply subscription: the walk of
-// TestAKeyRewrittenDuringTheWalkIsInTheCopy, 2,001 sequences in two passes, took 0.58 to 0.62 s
-// through nats.go's request and 1.96 to 2.05 s through the helper, measured on a pod of two CPUs,
-// against maxCatchUp's 30 s for the passes after the first and maxPasses, which counts passes and
-// no time, so neither bound widens.
 func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -437,14 +307,11 @@ func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, ou
 	return nil, nil
 }
 
-// streamInfo is what the walk reads of the stream's info: its first_seq and last_seq now, and when
-// the stream was made, which a stream deleted and made again under the bucket's name changes.
 type streamInfo struct {
 	first, last uint64
 	created     time.Time
 }
 
-// streamState is the stream's info now.
 func streamState(ctx context.Context, nc *nats.Conn, stream string) (streamInfo, error) {
 	var info struct {
 		Created time.Time `json:"created"`
@@ -463,19 +330,6 @@ func streamState(ctx context.Context, nc *nats.Conn, stream string) (streamInfo,
 	return streamInfo{first: info.State.FirstSeq, last: info.State.LastSeq, created: info.Created}, nil
 }
 
-// Write takes the copy of bucket's stream through nc into dir, which must not exist yet, and signs
-// it with key, the operator's hold signing key. It reads the stream's info, asks STREAM.MSG.GET for
-// every sequence from first_seq to last_seq in order, then reads the info again and walks on to
-// the new last_seq, until a pass ends at the last_seq it began with, within the walk's bounds. A
-// sequence answered 10037, no message found, is left out, and a message whose subject is no key of
-// the bucket is listed in the manifest's Foreign and has no record; any other error, a stream made
-// again during the walk (its created time changed between two info reads, or its last_seq fell),
-// or a walk past its bounds, stops the walk, and nothing is written. A writer that keeps last_seq
-// moving, which any grant holding a JetStream request can do by naming a key of the bucket as a
-// request's reply, so makes the walk fail at its bound: it fails closed, with no copy, and the copy
-// is taken again or under a hold. The files are
-// written into a directory of their own beside dir and moved to dir whole. The manifest it answers
-// names the copy by its ManifestSHA256, which a reader passes to Read.
 func Write(ctx context.Context, nc *nats.Conn, bucket, dir string, key ed25519.PrivateKey) (Manifest, error) {
 	if len(key) != ed25519.PrivateKeySize {
 		return Manifest{}, fmt.Errorf("kvrecords: the signing key holds %d bytes, not an Ed25519 private key's %d", len(key), ed25519.PrivateKeySize)
@@ -522,7 +376,6 @@ func Write(ctx context.Context, nc *nats.Conn, bucket, dir string, key ed25519.P
 			return Manifest{}, fmt.Errorf("kvrecords: write %s: %w", file.name, err)
 		}
 	}
-	// A rename replaces an empty directory, so dir is checked once more just before it.
 	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 		return Manifest{}, fmt.Errorf("kvrecords: %s appeared while the copy was taken", dir)
 	}
@@ -532,14 +385,10 @@ func Write(ctx context.Context, nc *nats.Conn, bucket, dir string, key ed25519.P
 	return manifest, nil
 }
 
-// walk is records.jsonl's bytes for manifest's stream, walked from its FirstSeq to the last_seq
-// the walk ends at, which it writes into manifest.LastSeq with the number of records. created is
-// when the stream the walk began on was made: every later info read must name the same stream.
 func walk(ctx context.Context, nc *nats.Conn, manifest *Manifest, created time.Time) ([]byte, error) {
 	stream := manifest.Stream
 	prefix := "$KV." + manifest.Bucket + "."
 	var records bytes.Buffer
-	// A stream that never stored a message has last_seq 0, and sequences start at 1.
 	next := max(manifest.FirstSeq, 1)
 	var caughtUp time.Time
 	for pass := 1; ; pass++ {
@@ -615,16 +464,6 @@ func walk(ctx context.Context, nc *nats.Conn, manifest *Manifest, created time.T
 	}
 }
 
-// Read reads and checks the copy in dir, the one named manifestSHA256, of bucket, against keys, the
-// operator's public hold keys, refusing, naming what failed: a missing file; a SHA256SUMS line that
-// does not match its file; a manifest.json other than the one named, an older copy the operator
-// signed among them, or no name at all; a signature no key of keys verifies over the manifest; a
-// format other than Format; a copy of another bucket than bucket; a stream other than the bucket's,
-// KV_<bucket>; a record count or records sum the manifest gives that disagrees with records.jsonl;
-// a sequence that does not increase or falls outside first_seq..last_seq; a subject that is not one
-// of the manifest's bucket's keys, or whose key disagrees with the record's key; an empty key; a
-// field missing; and data that is not base64. An error names the file and its line, the record's
-// sequence, subject or key, and the field, never a value the copy holds.
 func Read(dir, bucket string, keys []ed25519.PublicKey, manifestSHA256 string) (Manifest, []Record, error) {
 	files := map[string][]byte{}
 	for _, name := range []string{SumsFile, ManifestFile, RecordsFile, SignatureFile} {
@@ -676,8 +515,6 @@ func Read(dir, bucket string, keys []ed25519.PublicKey, manifestSHA256 string) (
 	return manifest, records, nil
 }
 
-// checkSums holds SHA256SUMS to its two lines, manifest.json's then records.jsonl's, each naming
-// its file's sum. Its errors name the line, never its text.
 func checkSums(files map[string][]byte) error {
 	lines := strings.Split(strings.TrimSuffix(string(files[SumsFile]), "\n"), "\n")
 	want := []string{ManifestFile, RecordsFile}
@@ -697,8 +534,6 @@ func checkSums(files map[string][]byte) error {
 	return nil
 }
 
-// readRecords reads records.jsonl's lines, each ending in a line feed, holding each record to the
-// manifest's sequences and bucket.
 func readRecords(data []byte, manifest Manifest) ([]Record, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		return nil, fmt.Errorf("kvrecords: %s's last line ends in no line feed", RecordsFile)

@@ -1,12 +1,21 @@
+// Package api holds seven of the nine reads, with the shared rule declared in inboxsql.
 package api
 
-func listInbox(query func(string, ...any)) {
-	query("select a.id from asks a" + askedOfPersonJoins + " where " + askedOfPersonExpression + " = $1")
+import "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+
+func readInboxAsks(query func(string, ...any)) {
+	query("select a.id from asks a" + inboxsql.AskedOfPersonJoins + " where " + inboxsql.AskedOfPersonExpression + " = $1")
 }
 
 func listOpenAsks(query func(string, ...any)) {
-	query("select a.id from asks a" + askedOfPersonJoins + " where " + askedOfPersonExpression + " is null")
+	query("select a.id from asks a" + inboxsql.AskedOfPersonJoins + " where " + inboxsql.AskedOfPersonExpression + " is null")
 }
 
-// myRepliesNotOpenAsk names the constant in a value.
-var myRepliesNotOpenAsk = " and " + askedOfPersonExpression + " = $1"
+// askWaitingOnPerson names the constant.
+func askWaitingOnPerson(query func(string, ...any)) {
+	query("select " + inboxsql.AskedOfPersonExpression + " from asks a" + inboxsql.AskedOfPersonJoins + " where a.id = $1") // allowed: a read that names the constant
+}
+
+func WaitingPairs() string { return "select " + inboxsql.AskedOfPersonExpression }
+
+func AskWaitsOn() string { return "select true" } // want `^askedofexpr: AskWaitsOn's query does not name AskedOfPersonExpression`

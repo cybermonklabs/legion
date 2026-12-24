@@ -1,6 +1,6 @@
 ---
 title: Coordinator API and CLI
 parent: daemon
-depends_on: [daemon, daemon-state, daemon-supervision, daemon-identity, daemon-workflow, envoy, envoy-listener]
-paths: [packages/daemon/cmd/legion, packages/daemon/internal/api, packages/daemon/internal/config, packages/daemon/internal/daemon]
+depends_on: {daemon: build, daemon-state: build, daemon-supervision: build, daemon-identity: build, daemon-workflow: build, envoy: build, envoy-listener: build}
+paths: [packages/daemon/cmd/legion, packages/daemon/cmd/legiond, packages/daemon/internal/app, packages/daemon/internal/clicmd, packages/daemon/internal/clikit, packages/daemon/internal/versioninfo, packages/daemon/internal/api, packages/daemon/internal/config, packages/daemon/internal/daemon, packages/daemon/internal/statelock, packages/daemon/internal/control]
 ---

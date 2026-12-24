@@ -16,8 +16,8 @@ body: |-
   `accounted`: it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the
   merged view excludes or past a marker that carries nothing for the host, or moves only the
   watermark, keeps the source, and counts as neither a receipt nor a refusal); a native position
-  carries `registration_stream`, the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration
-  landed under, after `registration_seq`, which `registrationStream` computes from that identity's
+  carries `registration_stream`, the SHA-256 of the ENVOY_NOTIFICATIONS identity of its registration's
+  resolved pair, after `registration_seq`, which `registrationStream` computes from that identity's
   bytes with no domain tag and no length prefix, refusing one that is no stream identity
   (`isStreamId`), and its key is `n.<pkey>`, the length-prefixed SHA-256
   of `envoy-position-key-v1`, the session id and the context id (`envoyNativePositionKey`), whose
@@ -45,8 +45,8 @@ body: |-
   catch-up requests and answers. `buildInheritedReadAnswer` uses the stored-read page budget
   and names the first predecessor left out; `acceptFrameMailbox` allows another session's mailbox
   only in a catch-up frame of the pending inherited read that covered it. Decoded session frames
-  expose `mailbox_session` and `mailbox_context`. Role catch-up uses `roleCatchupSubject` under the
-  verb `role`; its answer preserves gap evidence at or below the requested position and computes
+  expose `mailbox_session` and `mailbox_context`. Role catch-up uses `roleCatchupSubject`, the role
+  service's request subject; its answer preserves gap evidence at or below the requested position and computes
   scalar or range gap digests. The tail answer's `restored_through` piece
   (`decodeRestoredThrough`, `encodeRestoredThrough`) accepts an absent field for an unrestored
   identity and refuses a value above the answer's tail;
@@ -57,7 +57,7 @@ body: |-
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
   (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, a session catch-up frame's
   retention gap among them (`Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, its copy's own
-  sequence), decodes frames (a registration marker with the registration record it stands for, and
+  sequence), decodes frames (a registration marker with its registration's resolved pair, and
   the retention gap as `gap_before`, before its copy) and catch-up gaps, and states the copy header
   and service-frame bounds as functions of the context cap and the stage budgets, with
   `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, 87,197 bytes, the least source limit of

@@ -89,11 +89,9 @@ func TestTheProbeStoresTheBuildersLetterUnderItsCompleteID(t *testing.T) {
 			t.Fatalf("%s's envelope does not decode: %v", c.Name, err)
 		}
 		built := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
-		built.TraceID = letter.TraceID
 		if c.Name == "lost-redelivered" {
-			// The stream kept the first case's letter, under its own trace id and issue time.
+			// The stream kept the first case's letter, stored under the same id, with its issue time.
 			built = rolenotice.ServiceDeadLetter(cases[0].notice(), cases[0].NoticeID)
-			built.TraceID = letter.TraceID
 		}
 		want, err := json.Marshal(built)
 		if err != nil {

@@ -18,13 +18,8 @@ import (
 
 const designGateStatesWayBackSQL = "design_gate_states_way_back.sql"
 
-// rollingBackProjectKey is the project the design gate states way back runs for: an operator's
-// key in place of the procedure's rollingBackProject.
 const rollingBackProjectKey = "LEGION"
 
-// stateChangeBeforeTheDesignGates is record.StateChange as the release before this one declares
-// it: every field of this release's shape but a change's Step. It is a copy because that
-// release's type is not in the tree.
 type stateChangeBeforeTheDesignGates struct {
 	Project string `json:"project"`
 	Run     string `json:"run"`
@@ -37,15 +32,9 @@ type stateChangeBeforeTheDesignGates struct {
 	} `json:"changes"`
 }
 
-// stateFieldsBeforeTheDesignGates is every field a state change may name in the release before
-// (its stateevent.Fields): this release's fields but designGate.
 var stateFieldsBeforeTheDesignGates = []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot,
 	record.StateFieldWaitingOn, record.StateFieldClaim, record.StateFieldStepRole}
 
-// refusedBeforeTheDesignGates is the release before's refusal of a queued state change, nil where
-// it takes it: it decodes the payload strictly (record.DecodeOutboxPayload, DisallowUnknownFields),
-// and its check of a state change (stateevent.Change.Validate) refuses a field outside its Fields.
-// A row it refuses fails at every attempt and holds back every later state row of its project.
 func refusedBeforeTheDesignGates(payload []byte) error {
 	var change stateChangeBeforeTheDesignGates
 	if err := decodedStrictly(payload, &change); err != nil {
@@ -60,13 +49,6 @@ func refusedBeforeTheDesignGates(payload []byte) error {
 	return nil
 }
 
-// The way back of the release that publishes each design gate's opening and closing deletes each
-// queued state change of the project that rolls back that names designGate, which the release
-// before refuses at every attempt, holding back every later state row of the project. The control
-// comes first: the release before refuses that row, and takes the project's other state change, so
-// this test sees the row the way back exists for. After the way back the row is gone, the other
-// state change stands as it was and the release before takes it, and a designGate change of another
-// project, whose daemon stays on this release, stands as it was. A second run deletes nothing.
 func TestTheDesignGateStatesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// refusedPublish is an envelope of the shape the publish route builds for a role-lane publish,
-// carrying payload as its machine payload.
 func refusedPublish(payload string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        "evt-refused",
@@ -39,8 +37,6 @@ func refusedPublish(payload string) contracts.Envelope {
 	}
 }
 
-// exceptionPayloadOf decodes the exception's own payload, the shared body the Legion daemon's
-// consumer reads (listenerwire.RoleLaneException, packages/daemon/internal/daemon/notice_exceptions.go).
 func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) listenerwire.RoleLaneException {
 	t.Helper()
 	var payload listenerwire.RoleLaneException
@@ -50,14 +46,6 @@ func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) listenerwire
 	return payload
 }
 
-// The exception carries the refused publish's machine payload, since that is what a consumer
-// re-reads the message from, but only while it fits refusalExceptionBound. A larger payload is
-// left out instead: carrying it would make an envelope past the server's max payload, which NATS
-// refuses whole on every attempt, so a refusal nothing was wrong with would log
-// exceptionPublishFailedLine, which the deployed publish-failure alarm matches. Everything a
-// consumer of a refusal needs beside the payload -- the topic, the reason, the dedupe key and the
-// one-line summary -- is carried whatever the payload's size. The delivery path passes no bound
-// and carries the payload whole, as it always has.
 func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,8 +81,6 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
-// The refusal call returns before a reconnect can finish. The bubble runs the bus client's
-// retry and publish timers without reading the wall clock or opening a real socket.
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -129,7 +115,6 @@ func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 	})
 }
 
-// unavailableRefusalBus starts no sockets. Every dial fails, so the NATS client stays reconnecting.
 type unavailableRefusalBus struct{}
 
 func (unavailableRefusalBus) InProcessConn() (net.Conn, error) {
@@ -144,7 +129,6 @@ func subscribeRefusalFrames(t *testing.T, conn *natsgo.Conn, subject string) (*n
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	// SUB and this publish travel down the same connection, in that order.
 	if err := conn.Publish(subject, nil); err != nil {
 		t.Fatalf("publish the subscription marker on %s: %v", subject, err)
 	}
@@ -152,9 +136,6 @@ func subscribeRefusalFrames(t *testing.T, conn *natsgo.Conn, subject string) (*n
 	return probe, frames
 }
 
-// requireNoRouteException waits 250 ms for a frame that must not come. A flush or a later request
-// can overtake a detached publisher that has not run yet. The route exposes no completion state
-// for that goroutine, and the live NATS transport cannot run under synctest.
 func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subscription, frames <-chan *natsgo.Msg, what string) {
 	t.Helper()
 	testwait.Quiet(t, what, frames, 250*time.Millisecond,
@@ -164,15 +145,11 @@ func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subs
 	}
 }
 
-// A non-live state outside roleholder is not a refusal reason the Legion daemon knows, so it raises
-// no exception. This keeps a third listener state from becoming a malformed role-lane exception.
 func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	t.Parallel()
 	clientLogs := &cmdtest.LockedBuffer{}
 	client := setupPublishTestClient(t, bus.WithLogger(logging.NewWithWriter("test", clientLogs).Slog()))
 	client.Close()
-	// Close returns before nats.go's disconnect and close callbacks. The recovery log comes
-	// after both have signalled the connection change, before the bubble takes that channel.
 	testwait.Until(t, "the closed client's recovery to be cancelled", func() (string, bool) {
 		lines := clientLogs.String()
 		return lines, strings.Contains(lines, `"msg":"envoy nats recovery cancelled"`)
@@ -183,8 +160,6 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 		item := refusedPublish("{}")
 		item.Topic = contracts.RoleTopicPrefix + "unknown-refusal"
 
-		// The closed client does no network I/O. Any detached publish attempt fails and logs
-		// before the bubble settles. A shared reason exercises the same path as a control.
 		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.State("not_live")})
 		synctest.Wait()
 		if lines := logs.String(); lines != "" {
@@ -198,9 +173,6 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	})
 }
 
-// The bound applies where the refusal publishes, not only in the helper: a refused publish past
-// refusalExceptionBound reaches the exception lane of a live bus without its payload, and with the
-// fields a consumer of the refusal needs.
 func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -226,10 +198,6 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 	}
 }
 
-// The route raises the refusal's exception where it writes the 404, and only there. A sender that
-// holds a queue of its own (keep: false) to a role nobody claims is refused `unclaimed` and the
-// exception follows it; a publish whose message the route kept instead is answered 202 and raises
-// nothing, because nothing was refused.
 func TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)

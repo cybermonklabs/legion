@@ -23,13 +23,6 @@ import {
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
-// Every reader of an envelope a listener delivers in this package, given one that carries `role`:
-// the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
-// that role, and echoes in the answer to that send. Each row reads one envelope with the field and
-// without it, and checks that the reader reads every other field as before. No reader here names
-// the field: each one parses with the shared renderer, the shared identity schema or the shared
-// transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
-
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -48,8 +41,6 @@ const withRole = { ...withoutRole, role: ROLE }
 test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it", async () => {
   const written = async (envelope: object) => {
     const notifier = new FakeNotifier()
-    // The session's answer to a delivery on Dispatch, recorded rather than posted: a frame
-    // written as a card is answered by nobody here.
     const replies: DispatchDelivery[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
@@ -95,10 +86,6 @@ test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a fra
   })
 })
 
-// A listener of this release writes `holder_epoch` on each role message it stores for a role's
-// holder on the holder's own agent subject, and a role lease's writer adds `holder_generation`
-// beside it: the pair. A frame with the epoch alone or with the pair is written, listed and
-// identified as the same frame without them: no reader here names either field.
 const { holder_epoch: _epoch, holder_generation: _generation, ...withoutEpoch } = withRole
 const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
 const withPair = { ...withEpoch, holder_generation: 3 }
@@ -131,13 +118,6 @@ test("createChannelDelivery and deliveryIdentity: a role frame with the holder e
   }
 })
 
-// The dead letter `internal/rolenotice` writes to a role message's sender, as
-// `fixtures/role-notices/session.json` holds it: the listener's TestWriteTheRoleDeadLetterFixture
-// writes it through the real builder. A role service's notice carries its complete id,
-// `role-expired:<publication id>:<nonce>`, in both `event_id` and `dedupe_key`, from `source:
-// envoy`, whose key names no event, so the session knows the notice by `event_id` alone.
-// `read_state` is what the writer knows of whether the original message was read: the envelope
-// keeps it as written, and nothing here infers anything from it.
 const SENDER = "ses_infra_sender"
 const sessionNotices = (
   JSON.parse(
@@ -161,7 +141,6 @@ function sessionNotice(name: string) {
   return found
 }
 
-/** What `SENDER`'s channel delivery writes and lists for the frame `raw` on `subject`. */
 async function writtenToSender(subject: string, raw: string) {
   const notifier = new FakeNotifier()
   const replies: DispatchDelivery[] = []
@@ -214,7 +193,6 @@ test("notice-event-id-carrier: deliveryIdentity reads each session notice by the
   }
 })
 
-/** Starts `SENDER`'s channel session on a fake connection, with the notifier it writes to. */
 async function senderSession() {
   const nats = new FakeNats()
   const notifier = new FakeNotifier(nats.order)
@@ -311,7 +289,6 @@ test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-
   }
 })
 
-/** The session the tools act for, following nothing but its own subject. */
 const toolSession: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [AGENT],

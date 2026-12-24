@@ -27,11 +27,11 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), whether it refuses a delete of one
-// message (DenyDelete) and a purge (DenyPurge), the streams it sources (Sources), when the leader
-// built the answer by its own clock (ServerTime, the answer's ts, zero from a server that sends
-// none), and, for a read under a filter, the count of messages it holds on each subject under that
-// filter. A bucket's status is its stream's, KV_<bucket>.
+// max payload), whether it allows a per-message TTL (Nats-TTL), whether it denies the delete of a
+// message (DeniesDeletes) and a purge (DeniesPurges), the streams it sources (Sources), the
+// answering server's clock as it gathered the answer (ServerTime, the reply's ts), and, for a read
+// under a filter, the count of messages it holds on each subject under that filter. A bucket's
+// status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -41,8 +41,8 @@ type StreamStatus struct {
 	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
-	DenyDelete       bool
-	DenyPurge        bool
+	DeniesDeletes    bool
+	DeniesPurges     bool
 	Sources          []StreamSource
 	ServerTime       time.Time
 	Subjects         map[string]uint64
@@ -217,10 +217,10 @@ func (page *subjectsPage) status() StreamStatus {
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
-		DenyDelete:       page.Config.DenyDelete,
-		DenyPurge:        page.Config.DenyPurge,
+		DeniesDeletes:    page.Config.DenyDelete,
+		DeniesPurges:     page.Config.DenyPurge,
 		Sources:          sources,
-		ServerTime:       page.ServerTime,
+		ServerTime:       page.TimeStamp,
 	}
 }
 

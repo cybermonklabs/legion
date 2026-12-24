@@ -1,9 +1,6 @@
-import { hasControlCharacter } from "./dispatch-href";
-import { utf8Bytes } from "./dispatch-text-rules";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { bodyText, RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
-import { isNativeSessionId, roleMailboxSubject } from "./envoy-native-subjects";
-import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-text";
+import { roleMailboxSubject } from "./envoy-native-subjects";
 
 /**
  * The role service's wire that a role holder's library speaks, and its codecs: the request and the
@@ -12,10 +9,12 @@ import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-
  * fixtures/envoy-native/role-lease-read.json is the vector set both run.
  *
  * Each is one JSON object in one field order, its strings written as `JSON.stringify` writes them.
- * A decoder reads the fields, writes them again and takes the text only when it is what it wrote,
- * so white space, another field order, a field twice, an unknown field, a field of another lease
- * result and an escape the writer does not write are each refused, and one value has one text. A
- * number is a whole number from 0 to JSON_SEQUENCE_MAX, read as `readNativeJson` reads one.
+ * A decoder takes the body's bytes or its text and reads it with `RecordReader`, so a body that is
+ * not UTF-8 is refused, as Go refuses it. It reads the fields, writes them again and takes the text
+ * only when it is what it wrote, so white space, another field order, a field twice, an unknown
+ * field, a field of another lease result and an escape the writer does not write are each refused,
+ * and one value has one text. A number is a whole number from 0 to JSON_SEQUENCE_MAX, read as
+ * `readNativeJson` reads one.
  *
  * A lease read's request is the body sent on `envoy.roles.v1.read.<kind>.<caller>`: `protocol`,
  * then `role` and `project`, the tokens of the role's mailbox subject. The caller is the one the
@@ -68,6 +67,15 @@ export type RoleLeaseRead =
   | (RoleLeasePair & { readonly result: "lease"; readonly holder: RoleLeaseHolder | null })
   | { readonly result: "no_lease" };
 
+const ROLE_LEASE_READ_REQUEST = "role lease read request";
+const ROLE_LEASE_READ = "role lease read";
+
+const REQUEST_FIELDS = ["protocol", "role", "project"] as const;
+const NO_LEASE_FIELDS = ["protocol", "result"] as const;
+/** The fields a lease carries after its result, none of which a `no_lease` answer carries. */
+const LEASE_FIELDS = ["holder", "holder_generation", "holder_epoch", "serving_side"] as const;
+const HOLDER_FIELDS = ["session", "client_instance_id", "holder_state"] as const;
+
 /** The text of `request`, whatever its values. */
 function writeRoleLeaseReadRequest(request: RoleLeaseReadRequest): string {
   return `{"protocol":${ROLE_LEASE_READ_PROTOCOL},"role":${JSON.stringify(request.role)},"project":${JSON.stringify(request.project)}}`;
@@ -96,8 +104,14 @@ export function encodeRoleLeaseReadRequest(request: RoleLeaseReadRequest): strin
 }
 
 /** The JSON text of `read`, which `decodeRoleLeaseRead` takes back. Throws a TypeError for a read
- *  the decoder refuses. */
+ *  the decoder refuses, and for a `no_lease` read that carries a field of a lease, which its text
+ *  could not hold. */
 export function encodeRoleLeaseRead(read: RoleLeaseRead): string {
+  if (read.result === "no_lease") {
+    const fields: Record<string, unknown> = read;
+    const carried = LEASE_FIELDS.find((field) => fields[field] !== undefined);
+    if (carried !== undefined) throw new TypeError(`a no_lease role lease read carries ${carried}`);
+  }
   const text = writeRoleLeaseRead(read);
   if (decodeRoleLeaseRead(text) === undefined) {
     throw new TypeError(`not a role lease read: ${text}`);
@@ -105,118 +119,75 @@ export function encodeRoleLeaseRead(read: RoleLeaseRead): string {
   return text;
 }
 
-/** `value` as a JSON object, or undefined for any other value. Its fields are read by
- *  destructuring: claude-envoy compiles this module with `noPropertyAccessFromIndexSignature`,
- *  which refuses a dotted read of an index signature. */
-function asObject(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
-/** The JSON object `text` holds, or undefined for text `readNativeJson` refuses or a value that is
- *  no object. */
-function readObject(text: string): Record<string, unknown> | undefined {
-  try {
-    return asObject(readNativeJson(text));
-  } catch {
-    return undefined;
-  }
-}
-
-function sequence(value: unknown): bigint | undefined {
-  return isWholeNumber(value, JSON_SEQUENCE_MAX) ? BigInt(value) : undefined;
-}
-
-function isWord<T extends string>(words: readonly T[], value: unknown): value is T {
-  return typeof value === "string" && (words as readonly string[]).includes(value);
-}
-
-/** Whether `roleMailboxSubject(project, role)` takes the two. */
-function isRoleMailbox(project: string, role: string): boolean {
-  try {
-    roleMailboxSubject(project, role);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** A holder's client instance id: the presence record's rule (no control character, at most its
- *  bound), empty for the session's connections that sent no instance id. */
-function isClientInstanceId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    isWellFormedText(value) &&
-    !hasControlCharacter(value) &&
-    utf8Bytes(value) <= ENVOY_PRESENCE_LIMITS.client_instance_id
-  );
-}
-
 /**
- * The lease read request `text` holds, or undefined for one the role service must not act on:
- * text `readNativeJson` refuses, not a JSON object, another protocol, a missing or malformed field,
- * a role or project `roleMailboxSubject` refuses, or any text but the one
+ * The lease read request `body` holds, from its bytes or its text, or undefined for one the role
+ * service must not act on: not UTF-8, not a JSON object, another protocol, a missing, unknown or
+ * malformed field, a role or project `roleMailboxSubject` refuses, or any text but the one
  * `encodeRoleLeaseReadRequest` writes for what it holds.
  */
-export function decodeRoleLeaseReadRequest(text: string): RoleLeaseReadRequest | undefined {
-  const fields = readObject(text);
-  if (fields === undefined) return undefined;
-  const { protocol, role, project } = fields;
-  if (protocol !== ROLE_LEASE_READ_PROTOCOL) return undefined;
-  if (typeof role !== "string" || typeof project !== "string" || !isRoleMailbox(project, role)) {
+export function decodeRoleLeaseReadRequest(
+  body: string | Uint8Array
+): RoleLeaseReadRequest | undefined {
+  try {
+    const text = bodyText(ROLE_LEASE_READ_REQUEST, body);
+    const reader = RecordReader.parse(ROLE_LEASE_READ_REQUEST, text).keys(REQUEST_FIELDS);
+    reader.protocol(ROLE_LEASE_READ_PROTOCOL);
+    const request: RoleLeaseReadRequest = {
+      role: reader.string("role"),
+      project: reader.string("project"),
+    };
+    // Throws for a role and project that name no role mailbox.
+    roleMailboxSubject(request.project, request.role);
+    return writeRoleLeaseReadRequest(request) === text ? request : undefined;
+  } catch {
     return undefined;
   }
-  const request: RoleLeaseReadRequest = { role, project };
-  return writeRoleLeaseReadRequest(request) === text ? request : undefined;
 }
 
-/** The holder `value` holds: null for a vacant lease, or undefined for one the library must not
- *  act on: no object, a session that is no session id, a missing or malformed client instance id,
- *  or an unknown holder state. */
-function holderOf(value: unknown): RoleLeaseHolder | null | undefined {
-  if (value === null) return null;
-  const fields = asObject(value);
-  if (fields === undefined) return undefined;
-  const { session, client_instance_id: id, holder_state: state } = fields;
-  if (typeof session !== "string" || !isNativeSessionId(session)) return undefined;
-  if (!isClientInstanceId(id) || !isWord(ROLE_HOLDER_STATES, state)) return undefined;
-  return { session, client_instance_id: id, holder_state: state };
+/** A held lease's holder, an object of exactly its session, a session id; its client instance id,
+ *  the presence record's text (no control character, at most its bound), empty included; and its
+ *  state. */
+function readHolder(holder: RecordReader): RoleLeaseHolder {
+  holder.keys(HOLDER_FIELDS);
+  return {
+    session: holder.session("session"),
+    client_instance_id: holder.text("client_instance_id", ENVOY_PRESENCE_LIMITS.client_instance_id),
+    holder_state: holder.oneOf("holder_state", ROLE_HOLDER_STATES),
+  };
+}
+
+/** The read `reader` holds, refusing one the library must not act on. */
+function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
+  reader.protocol(ROLE_LEASE_READ_PROTOCOL);
+  const result = reader.oneOf("result", ROLE_LEASE_RESULTS);
+  if (result === "no_lease") {
+    reader.keys(NO_LEASE_FIELDS);
+    return { result };
+  }
+  reader.keys([...NO_LEASE_FIELDS, ...LEASE_FIELDS]);
+  return {
+    result,
+    holder: reader.isNull("holder") ? null : readHolder(reader.object("holder")),
+    holder_generation: BigInt(reader.integer("holder_generation")),
+    holder_epoch: BigInt(reader.integer("holder_epoch")),
+    serving_side: reader.oneOf("serving_side", ROLE_SERVING_SIDES),
+  };
 }
 
 /**
- * The read `text` holds, or undefined for one the library must not act on: text `readNativeJson`
- * refuses, not a JSON object, another protocol, an unknown result, holder state or serving side, a
- * missing or malformed field, a holder `holderOf` refuses, a `no_lease` answer that carries a
- * holder, an epoch pair or a serving side, or any text but the one `encodeRoleLeaseRead` writes
- * for what it holds.
+ * The read `body` holds, from its bytes or its text, or undefined for one the library must not act
+ * on: not UTF-8, not a JSON object, another protocol, an unknown result, holder state or serving
+ * side, a missing, unknown or malformed field, a holder whose session is no session id or whose
+ * client instance id the presence record refuses, a `no_lease` answer that carries a holder, an
+ * epoch pair or a serving side, or any text but the one `encodeRoleLeaseRead` writes for what it
+ * holds.
  */
-export function decodeRoleLeaseRead(text: string): RoleLeaseRead | undefined {
-  const fields = readObject(text);
-  if (fields === undefined) return undefined;
-  const { protocol, result } = fields;
-  if (protocol !== ROLE_LEASE_READ_PROTOCOL || !isWord(ROLE_LEASE_RESULTS, result)) {
+export function decodeRoleLeaseRead(body: string | Uint8Array): RoleLeaseRead | undefined {
+  try {
+    const text = bodyText(ROLE_LEASE_READ, body);
+    const read = readRoleLeaseRead(RecordReader.parse(ROLE_LEASE_READ, text));
+    return writeRoleLeaseRead(read) === text ? read : undefined;
+  } catch {
     return undefined;
   }
-  let read: RoleLeaseRead;
-  if (result === "no_lease") {
-    read = { result };
-  } else {
-    const { holder_generation: rawGeneration, holder_epoch: rawEpoch, serving_side: side } = fields;
-    const generation = sequence(rawGeneration);
-    const epoch = sequence(rawEpoch);
-    if (generation === undefined || epoch === undefined || !isWord(ROLE_SERVING_SIDES, side)) {
-      return undefined;
-    }
-    const { holder: rawHolder } = fields;
-    const holder = holderOf(rawHolder);
-    if (holder === undefined) return undefined;
-    read = {
-      result,
-      holder,
-      holder_generation: generation,
-      holder_epoch: epoch,
-      serving_side: side,
-    };
-  }
-  return writeRoleLeaseRead(read) === text ? read : undefined;
 }

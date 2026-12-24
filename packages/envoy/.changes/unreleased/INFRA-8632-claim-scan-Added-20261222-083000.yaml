@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Catch-up settles the claim of a chain record, a term marker or a validation record at X that names
+  Q: a Q other than 0 holds as stored on ENVOY_MAILBOXES and on a stream whose STREAM.INFO denies
+  deletes and message TTLs, and every other record is checked by a scan of its subject at the
+  leader, a filtered STREAM.INFO reading and a second read of each scanned message by sequence. A
+  complete scan with a message between Q and X makes the record a race write, read on from the last
+  message before X; three readings in a row that leave the scan short answer `unavailable` and add 1
+  to `envoy_unreadable_subject_total{writer="catchup"}` of that stream, whose ENVOY_MAILBOXES series
+  the start now declares at 0. A settled claim is kept for the stream's identity and X.
+  `bus.StreamStatus` gains `DeniesDeletes`.
+time: 2026-12-22T08:30:00Z
+custom:
+    Issue: INFRA-8632

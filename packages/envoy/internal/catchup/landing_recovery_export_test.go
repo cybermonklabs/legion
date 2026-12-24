@@ -39,8 +39,6 @@ func WitnessHeadForTest(ctx context.Context, s *Service, sid, cid string, pair n
 
 func SourcedLandingDecisionForTest(ctx context.Context, s *Service, kind string, revision uint64) (uint64, bool, error) {
 	switch kind {
-	case "admission":
-		return s.lastSourcedRevision(ctx, s.store)
 	case "collector":
 		pass := collectionPass{c: s.collector(), scanConn: s.store}
 		got, err := pass.sourcedThrough(ctx, revision)
@@ -52,7 +50,34 @@ func SourcedLandingDecisionForTest(ctx context.Context, s *Service, kind string,
 		}
 		anchor, err := s.syncLanded(ctx, s.store, epoch, revision)
 		return revision, anchor.seq != 0, err
+	case "tail_check":
+		epoch, err := s.currentHeadEpoch(ctx, s.store)
+		if err != nil {
+			return 0, false, err
+		}
+		got, anchor, err := s.sourcedRevision(ctx, s.store, epoch)
+		return got, anchor.seq != 0 && got >= revision, err
 	default:
 		panic("unknown landing decision")
 	}
+}
+
+// TailLandingForTest runs the tail check's landing decision (landedByReads) of the head of context
+// cid of session sid on s's pinned connection, and answers the sequence of the head's own record
+// where the reads found it.
+func TailLandingForTest(ctx context.Context, s *Service, sid, cid string) (uint64, error) {
+	conn, err := s.pinned()
+	if err != nil {
+		return 0, err
+	}
+	h, err := s.readHead(ctx, conn, sid, cid)
+	if err != nil {
+		return 0, err
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return 0, err
+	}
+	landed, err := s.landedByReads(ctx, conn, h, epoch, landingTailCheck)
+	return landed.seq, err
 }

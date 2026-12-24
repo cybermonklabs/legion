@@ -6,7 +6,7 @@ It must fail "a bundle of the barrel defines no function a module of native deli
 
 --- a/packages/contracts/src/subject-project.ts
 +++ b/packages/contracts/src/subject-project.ts
-@@ -20,6 +20,7 @@ import {
+@@ -20,6 +20,7 @@
    ENVOY_TRANSFERS_BUCKET,
    GITHUB_MERGE_STATE_PREFIX,
    legionTokenProject,
@@ -14,9 +14,9 @@ It must fail "a bundle of the barrel defines no function a module of native deli
    PULL_REQUEST_NUMBER_PATTERN,
    SUBJECT_TOKEN_PATTERN,
  } from "./envoy-native-subjects";
-@@ -85,18 +86,8 @@ function roleLaneProject(rest: readonly string[]): string {
-  * undefined for any other subject. It refuses what `parseMergeStateSubject` refuses, through the
-  * constants that parser reads, since the barrel carries no function of native delivery. */
+@@ -65,18 +66,8 @@
+ 
+ // Use the parser's constants without importing native delivery functions into the barrel.
  function mergeStateRepository(subject: string): string | undefined {
 -  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
 -  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
@@ -34,4 +34,4 @@ It must fail "a bundle of the barrel defines no function a module of native deli
 +  return copy === undefined ? undefined : `${copy.owner}/${copy.repo}`;
  }
  
- /** A GitHub name's repository, `owner/name` as the name writes both: its owner and name tokens, or
+ function githubRepository(rest: readonly string[]): string {

@@ -1,0 +1,27 @@
+Control receipt-ignores-registration of fanout-v-ops-replay: the positions reader weighs a handled
+write's read_seq and mailbox_seq against its key's last ones whatever their registration or mailbox
+stream, so a handled write after a registration the reader never read counts no receipt.
+It must fail the first two rows of TestAHandledWriteAfterAReplacedWriteIsWeighedAgainstItsOwnRegistration:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAHandledWriteAfterAReplacedWriteIsWeighedAgainstItsOwnRegistration$/^a_new_(registration|mailbox_stream)_whose_registered_write_was_replaced$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -714,15 +714,9 @@
+ 	}
+ 	switch next.Outcome {
+ 	case native.OutcomeHandled:
+-		sameMailbox := next.MailboxStreamID == before.MailboxStreamID
+-		var readBefore, mailboxBefore uint64
+-		if sameMailbox {
+-			mailboxBefore = before.MailboxSeq
+-			if next.RegistrationSeq == before.RegistrationSeq && next.RegistrationStream == before.RegistrationStream {
+-				readBefore = before.ReadSeq
+-			}
+-		}
+-		if next.ReadSeq > readBefore || next.MailboxSeq > mailboxBefore {
++		// Control receipt-ignores-registration: each cursor is weighed against the key's last one,
++		// whatever its registration or mailbox stream.
++		if next.ReadSeq > before.ReadSeq || next.MailboxSeq > before.MailboxSeq {
+ 			p.receipts.Add(1)
+ 		}
+ 	case native.OutcomeRefused:

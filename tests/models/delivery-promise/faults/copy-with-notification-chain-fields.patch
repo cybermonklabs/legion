@@ -1,7 +1,7 @@
-# copy-with-notification-chain-fields: the writer stores a pass's copy in ENVOY_CONTROL with ENVOY_NOTIFICATIONS' chain field, its predecessor_seq naming the pass subject's last record there rather than the copy before it, so catch-up's walk over the copies breaks, which violates passChainsDecode.
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -689,7 +689,7 @@
+@@ -452,7 +452,7 @@
        if (copyFence.term == t) all {
          fanout' = {
            ...fanout,

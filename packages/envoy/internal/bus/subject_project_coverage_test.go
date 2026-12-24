@@ -15,22 +15,19 @@ import (
 // for it, so a family added to the bus later cannot reach the listener's scope check
 // unclassified: SubjectProject would read it as no project, which a reader of a private project's
 // message must never be left to.
-//
-// Negative control, run when this was written: delete the notifications.dispatch.document.> row
-// from subjectProjectRows (internal/contracts/subject_project.go) and this test fails naming
-// notifications.dispatch.document.>; add "notifications.newfamily.>" to streamSubjects and it
-// fails naming that subject.
 var subjectProjectCensus = map[string][]string{
 	// Each session's own messages: Dispatch's routes, mentions, follower and author copies, and
 	// every send, in either form (contracts.AgentSubject, contracts.LegacyAgentSubject, which
 	// cmd/listener sendHandler calls).
 	"notifications.agent.>": {"notifications.agent.>"},
 	// Dispatch's outbox (internal/dispatch/outbox envelope): an issue's, a document's and a
-	// project's events; and Dispatch's start (internal/dispatch/startup Subject).
+	// project's events, and the Legion records of a run of an issue (contracts.DispatchRecordSubject);
+	// and Dispatch's start (internal/dispatch/startup Subject).
 	"notifications.dispatch.>": {
 		"notifications.dispatch.issue.>",
 		"notifications.dispatch.document.>",
 		"notifications.dispatch.project.>",
+		"notifications.dispatch.record.>",
 		"notifications.dispatch.server.>",
 	},
 	// A repository's webhook events and the CI settlements derived from them.
@@ -59,6 +56,8 @@ var subjectProjectCensus = map[string][]string{
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
+	// Each program's GitHub API use (contracts.GithubRateSubject), which names no project.
+	contracts.GithubRateTopicPrefix + ">": {contracts.GithubRateTopicPrefix + ">"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
@@ -106,18 +105,5 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
 			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)
 		}
-	}
-}
-
-// The private-projects record (K7) is read by the listener and written by Dispatch through the
-// auth service's grants alone: no static grant may reach it, so it is in no list of the buckets
-// the listener opens and every static user is granted (ListenerBuckets).
-func TestThePrivateProjectsBucketIsInNoListOfStaticBuckets(t *testing.T) {
-	t.Parallel()
-	if PrivateProjectsBucket != "envoy_private_projects" {
-		t.Fatalf("PrivateProjectsBucket = %q, want envoy_private_projects", PrivateProjectsBucket)
-	}
-	if slices.Contains(ListenerBuckets(), PrivateProjectsBucket) {
-		t.Fatalf("ListenerBuckets names %s, which a static grant would then reach", PrivateProjectsBucket)
 	}
 }

@@ -3,10 +3,8 @@
 package catchup_test
 
 import (
-	"context"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,23 +53,24 @@ func storageCall(subject string) bool {
 	return false
 }
 
-// A change makes every call on the storage streams on the replica's pinned connection, and on its
-// reconnecting connections none but admission's readings: a registration, a follow in parts, an
+// A change makes every call on the storage streams on the replica's pinned connection, and none on
+// its reconnecting connections: a registration, a follow in parts, an
 // unfollow and a retirement; then, in a moved session at its context cap, a registration that
 // passes the transfer gate of an open transfer and activates it, captures the mailbox tail, and
-// has admission's count collect a retired context whose retirement's record the stream no longer
-// holds; and a follow of that context. Each window closes once the replica runs no handler and
-// both its proxies have passed every publish of its three connections.
+// takes the slot of a retired context, whose head it reads; and a follow of that context. Each
+// window closes once the replica runs no handler and both its proxies have passed every publish of
+// its three connections.
 func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 	const movedSession = "ses_catchup_moved"
 	r := newRig(t, rigConfig{sessions: []string{movedSession}})
 	clock := &collectionClock{}
 	histories := catchuptest.NewHistories()
-	var readings atomic.Int64
-	a := r.start("a", 0, replicaConfig{
-		now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"},
-		hooks: catchup.Hooks{AdmissionReading: func(context.Context) { readings.Add(1) }},
-	})
+	// The follower of the pass records reads ENVOY_NOTIFICATIONS on the reconnecting connection, and
+	// those reads are no change's.
+	hooks := catchup.Hooks{}
+	parked := parkFollower(t, &hooks)
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"}, hooks: hooks})
+	parked()
 	c := r.contextOf(1, rigSession, 0)
 	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
 	if err != nil {
@@ -82,7 +81,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 	transferID := id.New()
 	// prepareMoved makes the moved session's state while it is still a session created native: a
 	// registered context, and a retired one whose head subject's records are deleted; then its
-	// move, an open transfer, and keys old enough for the collection to take the retired context's.
+	// move, an open transfer, and a clock past every key's age.
 	prepareMoved := func() {
 		other.registered(alphaTopic)
 		retired.registered(alphaTopic)
@@ -115,23 +114,19 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 		}},
 		{name: "an unfollow", c: c, run: func() { c.unfollowed(alphaTopic) }},
 		{name: "a retirement", c: c, run: func() { c.retired() }},
-		{name: "a registration at the cap that activates a transfer and collects a retired context", c: activating, prepare: prepareMoved, run: func() {
+		{name: "a registration at the cap that activates a transfer and takes a retired context's slot", c: activating, prepare: prepareMoved, run: func() {
 			result := activating.registered()
 			if result.Transfer == nil || result.Transfer.ID != transferID {
 				t.Errorf("the moved session's registration answered the transfer %+v, want the activation of %s", result.Transfer, transferID)
 			}
-			head, err := native.ContextHeadKey(movedSession, retired.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			collectionDeleted(t, r, head, "72h")
+			listsExactly(t, r, "the registration at the cap", movedSession, other, activating)
 		}},
 		{name: "a follow in the moved session", c: activating, run: func() { activating.followed(betaTopic) }},
 	} {
 		if change.prepare != nil {
 			change.prepare()
 		}
-		before, pinnedBefore, readingsBefore := len(a.subjects(t)), len(a.pinnedSubjects(t)), readings.Load()
+		before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 		change.run()
 		testwait.Until(t, "the replica to run no handler", func() (int64, bool) {
 			running := catchup.HandlersRunning(a.service)
@@ -140,12 +135,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 			t.Fatalf("flush the replica's connections: %v", err)
 		}
-		admissionReadings := readings.Load() - readingsBefore
 		for _, subject := range a.subjects(t)[before:] {
-			if subject == "$JS.API.STREAM.INFO."+bus.Stream && admissionReadings > 0 {
-				admissionReadings--
-				continue
-			}
 			if bucketTraffic(subject) || storageCall(subject) {
 				t.Errorf("%s sent %s on the replica's reconnecting connection, want it on the pinned connection", change.name, subject)
 			}

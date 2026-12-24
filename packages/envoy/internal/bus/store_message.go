@@ -81,9 +81,11 @@ func storeRefusal(err error) error {
 // reconnects the connection (ErrReconnecting). A publish the server refused under the connection's
 // own publish permissions is ErrPublishDenied, answered as soon as the client records the refusal
 // (refusedBy). The stream's refusal is ErrDuplicateInProcess while a clustered stream still stores
-// an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, and
-// ErrStreamRefused for any other (refusedWrite): nothing was stored. A subject no stream captures
-// is ErrNoStreamResponder beside nats.ErrNoResponders, never ErrUnacknowledged: nothing was stored.
+// an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, ErrSubjectHeld
+// beside ErrStreamRefused for a subject that holds its messages on a stream that discards a new one
+// per subject, and ErrStreamRefused for any other (refusedWrite): nothing was stored. A subject no
+// stream captures is ErrNoStreamResponder beside nats.ErrNoResponders, never ErrUnacknowledged:
+// nothing was stored.
 // Every other header of msg goes out as given, and msg is left as it came.
 //
 // ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by the
@@ -108,14 +110,20 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	header.Set(jetstream.MsgIDHeader, string(id))
 	header.Set(jetstream.ExpectedStreamHeader, stream)
 	out := &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}
+	if err := c.checkSend(out); err != nil {
+		return StoredAck{}, named(err)
+	}
 	conn, err := c.liveConnection()
 	if err != nil {
 		return StoredAck{}, named(err)
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
-	if err := checkEnvelopePayload(ctx, conn, out); err != nil {
-		return StoredAck{}, named(err)
+	// nats.go's request waits for the connection's lock with nothing of ctx's to end the wait, so a
+	// send handed to it during a held reconnect handshake would outlive ctx and go out once the lock
+	// is let go. A read under that lock within ctx answers ctx's end first, and nothing is sent.
+	if _, free := readWithin(ctx, conn.Status); !free {
+		return StoredAck{}, named(ctx.Err())
 	}
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return StoredAck{}, named(err)

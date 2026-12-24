@@ -1,0 +1,93 @@
+{
+  "description": "A session's slot record, the value of its slot key s.<sid> of envoy_context_records: v 1 first, then slots, each context of the session that may hold a slot with the change id of the registration whose commit wrote its entry, each context once and at most CatchupSlotsMax entries, and, apart from them, latch, the session's activation latch, the transfer id and the Cipher transition's place of the newest transfer the session activated, absent before its first activation. Its encoding is at most CatchupSlotRecordMaxBytes. A record and each of its parts refuse a field they do not know, and a record refuses any other v.",
+  "type": "CatchupSlotRecord",
+  "valid": [
+    {
+      "name": "two entries and a latch",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"},{\"ctx\":\"27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b\",\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\"}],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":42}}"
+    },
+    {
+      "name": "one entry and no latch, a session that never activated a transfer",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}]}"
+    },
+    {
+      "name": "no entry and a latch at the largest place, a record the collector keeps for its latch",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":9007199254740991}}"
+    },
+    {
+      "name": "its members in another order",
+      "value": "{\"latch\":{\"place\":0,\"transfer\":\"00112233445566778899aabbccddeeff\"},\"slots\":[{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\"}],\"v\":1}",
+      "encoded": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":0}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no v",
+      "value": "{\"slots\":[]}"
+    },
+    {
+      "name": "v 2",
+      "value": "{\"v\":2,\"slots\":[]}"
+    },
+    {
+      "name": "protocol in place of v",
+      "value": "{\"protocol\":1,\"slots\":[]}"
+    },
+    {
+      "name": "no entry list",
+      "value": "{\"v\":1}"
+    },
+    {
+      "name": "an entry list that is an object",
+      "value": "{\"v\":1,\"slots\":{}}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"v\":1,\"slots\":[],\"cap\":2}"
+    },
+    {
+      "name": "a context listed twice",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"},{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\"}]}"
+    },
+    {
+      "name": "an entry with a field it does not know",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"revision\":3}]}"
+    },
+    {
+      "name": "an entry with no change",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\"}]}"
+    },
+    {
+      "name": "an entry whose context id is in upper case",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}]}"
+    },
+    {
+      "name": "an entry whose change id is 31 characters",
+      "value": "{\"v\":1,\"slots\":[{\"ctx\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a\"}]}"
+    },
+    {
+      "name": "a latch with no place",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\"}}"
+    },
+    {
+      "name": "a latch whose transfer id is no random id",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"transfer-1\",\"place\":42}}"
+    },
+    {
+      "name": "a latch with a field it does not know",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":42,\"state\":\"activated\"}}"
+    },
+    {
+      "name": "a latch place past the largest number",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":9007199254740992}}"
+    },
+    {
+      "name": "a latch place of -1",
+      "value": "{\"v\":1,\"slots\":[],\"latch\":{\"transfer\":\"00112233445566778899aabbccddeeff\",\"place\":-1}}"
+    }
+  ]
+}

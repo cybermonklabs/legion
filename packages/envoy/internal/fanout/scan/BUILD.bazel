@@ -14,8 +14,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/fanout/scan",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/metrics",
@@ -58,10 +58,10 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The native subjects gain the secrets broker's wake lane, `notifications.envoy.brokerwake.<sid>`
+  (`ENVOY_BROKER_WAKE_PREFIX`, `brokerWakeSubject`), and the listener's notice to a session,
+  `notifications.envoy.notice.<project>.<sid>` (`ENVOY_NOTICE_PREFIX`, `noticeSubject`, which
+  refuses a project that is neither a project key nor `_`). `subjectProject` has a row for each:
+  a notice answers its project token, `_` for none, and the broker's wake lane answers no project.
+  `fixtures/envoy-native/subjects.json` and `fixtures/subject-project.json` hold the Go twins to
+  the same subjects and answers.
+time: 2026-12-23T06:32:15Z
+custom:
+    Issue: INFRA-8633

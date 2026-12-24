@@ -107,9 +107,11 @@ func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
 
 // emptySourceDecidesTheNextRead fails t unless, over a registration with neither a witness nor a
 // birth pair whose records have all expired, so that the bucket's source holds no record, a
-// classification finds no first current record of the source and answers unavailable by the
-// resolver's sixth row while its landing wait stores h.sync, and the next resolution finds that
-// sync as the source's first current record and answers unknown by the fifth row's fourth way.
+// classification as a tail check makes it finds no first current record of the source, meets a
+// wildcard with no current-epoch record and answers unavailable by the classification's first row,
+// with no resolution, while its replica's sync stores h.sync, and the next resolution, once that
+// sync lands, finds it as the source's first current record and answers unknown by the fifth row's
+// fourth way.
 func emptySourceDecidesTheNextRead(t *testing.T, r *rig, state resolutionState) {
 	t.Helper()
 	found := make(chan uint64, 8)
@@ -122,16 +124,17 @@ func emptySourceDecidesTheNextRead(t *testing.T, r *rig, state resolutionState) 
 	c := state.c
 	before := syncPut(t, r)
 	class, err := catchup.ClassifyForTest(testnats.Context(t), a.service, c.sid, c.ctx)
-	if err != nil || class.Kind != catchup.ClassUnavailable || !reflect.DeepEqual(class.Resolution.CatchupResolutionResult, state.want.CatchupResolutionResult) {
-		t.Fatalf("the classification over the empty source = %+v (%s), %v; want unavailable by the resolution %+v", class, class.Resolution.Cause, err, state.want.CatchupResolutionResult)
+	if err != nil || class.Kind != catchup.ClassUnavailable || class.Row != 1 || class.Resolution.Outcome != "" {
+		t.Fatalf("the classification over the empty source = %+v (%s), %v; want unavailable by the first row, with no resolution", class, class.Resolution.Cause, err)
 	}
 	if first := testwait.Receive(t, "the classification's read of the source", found); first != 0 {
 		t.Fatalf("the classification found the source's first current record at %d, want none", first)
 	}
 	synced := syncPut(t, r)
 	if synced <= before {
-		t.Fatalf("the classification's landing wait stored no h.sync: its revision is %d, as before", synced)
+		t.Fatalf("the classification's tail-check sync stored no h.sync: its revision is %d, as before", synced)
 	}
+	awaitSyncLanded(t, r)
 	got, err := catchup.ResolveForTest(testnats.Context(t), a.service, c.sid, c.ctx)
 	if err != nil || !reflect.DeepEqual(got.CatchupResolutionResult, resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "").CatchupResolutionResult) {
 		t.Fatalf("the read after the sync = %+v (%s), %v; want unknown by the fifth row", got.CatchupResolutionResult, got.Cause, err)
@@ -218,6 +221,9 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 			last := r.writer.Landed(c.sid, c.ctx, revision)
 			if row.row == 4 || row.row == 6 {
 				(resolutionState{c: c, expireThrough: last}).expireRecords(t, r)
+				// The tail check proves a head whose records left only by a later sync's record,
+				// which its replica's shared sync gives the tail check's retry.
+				landSync(t, r)
 			}
 			if fourthWay {
 				landSync(t, r)

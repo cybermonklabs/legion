@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+index e499958c73e9375315741e16f422f71f7fb72f35..a117241ae93c0df40f1634095d332712d6a60704 100644
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -247,7 +247,7 @@
+     .poll(
+       async (): Promise<LoadActivity | null> => {
+         const activity = await activityAfterFrames(page);
+-        return activity === null ? null : { ...activity, inFlight: traffic.inFlight() };
++        return activity === null ? null : { ...activity, inFlight: traffic.inFlight(), owed: 0 };
+       },
+       {
+         message:

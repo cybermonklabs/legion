@@ -37,7 +37,7 @@ func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 	}
 
 	consumer := "listener-long-sender-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 		}
 		return info, info.Delivered.Stream >= storedLetter.Sequence && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if !harness.config.attemptCache.Seen(letter.DedupeKey, sender) {
+	if !harness.config.attemptCache.Seen(bus.MsgIDKey(letter), sender) {
 		t.Fatalf("the durable recorded no attempt to %s, so it decided the letter as a stored forward, not as a message to that session:\n%s", sender, harness.logs.String())
 	}
 }

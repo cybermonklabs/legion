@@ -1,5 +1,4 @@
-// Package brokertokens is Dispatch's session at the secrets broker as the service
-// dispatch-writer, and the grants of GitHub profiles it holds on that session.
+// Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
 // The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
 // which it maps from the identity token of Account. Dispatch's own Kubernetes ServiceAccount may

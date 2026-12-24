@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// indexMatches is the sorted keys of machineID that index matches subject with, each once.
 func indexMatches(x *subjectIndex, machineID, subject string) []string {
 	var keys []string
 	x.match(machineID, subject, func(key string) {
@@ -25,7 +24,6 @@ func indexMatches(x *subjectIndex, machineID, subject string) []string {
 	return keys
 }
 
-// routingMatches is the sorted keys of machineID with a pattern routing.Match matches subject with.
 func routingMatches(items map[string]Interest, machineID, subject string) []string {
 	var keys []string
 	for key, item := range items {
@@ -62,10 +60,8 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 		{"*", "notifications.github", false},
 		{"*.>", "notifications.github", true},
 		{"*.>", "notifications", false},
-		// ">" ends a pattern wherever it stands: what follows it is never compared.
 		{"notifications.>.pr", "notifications.github", true},
 		{"notifications.>.pr", "notifications.github.legion.issue", true},
-		// Tokens split on every ".", an empty one included, as routing.Match splits them.
 		{"notifications..pr", "notifications..pr", true},
 		{"notifications.*.pr", "notifications..pr", true},
 		{"notifications.>", "notifications.", true},
@@ -87,7 +83,6 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 	}
 }
 
-// randomTokens joins one to five tokens drawn from alphabet.
 func randomTokens(rng *rand.Rand, alphabet []string) string {
 	tokens := make([]string, 1+rng.IntN(5))
 	for i := range tokens {
@@ -96,9 +91,7 @@ func randomTokens(rng *rand.Rand, alphabet []string) string {
 	return strings.Join(tokens, ".")
 }
 
-// Over generated interests, patterns and subjects, the index matches exactly the keys a scan with
-// routing.Match does, as interests are added, replaced and removed; and once every one is removed it
-// holds nothing.
+// If this test fails because it is brittle, delete it.
 func TestSubjectIndexAgreesWithRoutingMatchOnGeneratedInterests(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(594, 10))
@@ -152,9 +145,6 @@ func TestSubjectIndexAgreesWithRoutingMatchOnGeneratedInterests(t *testing.T) {
 	}
 }
 
-// The registry's index follows its interest bucket: a subscription another listener writes is
-// matched once the watcher delivers it, a topic removed or an interest deleted stops matching, and a
-// machine's index holds only that machine's interests.
 func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -205,22 +195,38 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", "notifications.agent.ses_idx", 0)
 }
 
-// A CI delivery's copy is matched only by a topic that names its kind, ci: of each machine's live
-// rows and of the stopped rows, by every read the listener decides on (Match, MatchAllMachines,
-// MatchStopped, AnyStopped). A topic with a wildcard at or in the kind's place matches the copy as
-// routing.Match reads it, and is no match here, while it still matches the lane's other subjects,
-// a pull request's among them.
-func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
+func TestANamedOnlySubjectMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 	t.Parallel()
 	copied := contracts.GithubCICopySubject("acme", "widgets", contracts.GithubWorkflowJob, "completed")
+	stream := contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict")
+	for _, row := range []struct {
+		kind, subject string
+		wildcards     []string
+		named         []string
+	}{
+		{"ci", copied, []string{
+			"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
+			"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.workflow_job.completed", "notifications.*.acme.widgets.>",
+		}, []string{
+			"notifications.github.acme.widgets.ci.>", "notifications.github.*.*.ci.>", copied, "notifications.github.acme.*.ci.*.completed",
+		}},
+		{"stream", stream, []string{
+			"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
+			"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.7.merge_conflict", "notifications.*.acme.widgets.>",
+		}, []string{
+			"notifications.github.acme.widgets.stream.>", "notifications.github.*.*.stream.>", stream, "notifications.github.acme.*.stream.*.merge_conflict",
+		}},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			t.Parallel()
+			requireOnlyNamingTopicsMatch(t, row.kind, row.subject, row.wildcards, row.named)
+		})
+	}
+}
+
+func requireOnlyNamingTopicsMatch(t *testing.T, kind, subject string, wildcards, named []string) {
+	t.Helper()
 	pr := contracts.GithubSubject("acme", "widgets", "pr.7")
-	wildcards := []string{
-		"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
-		"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.workflow_job.completed", "notifications.*.acme.widgets.>",
-	}
-	named := []string{
-		"notifications.github.acme.widgets.ci.>", "notifications.github.*.*.ci.>", copied, "notifications.github.acme.*.ci.*.completed",
-	}
 	interests := map[string]Interest{}
 	for index, topic := range slices.Concat(wildcards, named) {
 		interests[fmt.Sprintf("live-%02d", index)] = Interest{SessionID: fmt.Sprintf("live-%02d", index), MachineID: "m1", Topics: []string{topic}}
@@ -229,8 +235,8 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 	r := holding(t, interests)
 	var wantLive, wantStopped, wantPR []string
 	for index, topic := range slices.Concat(wildcards, named) {
-		if !routing.Match(topic, copied) {
-			t.Fatalf("routing.Match does not match %s with %s, so this proves nothing", topic, copied)
+		if !routing.Match(topic, subject) {
+			t.Fatalf("routing.Match does not match %s with %s, so this proves nothing", topic, subject)
 		}
 		if index >= len(wildcards) {
 			wantLive = append(wantLive, fmt.Sprintf("live-%02d", index))
@@ -239,23 +245,23 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 			wantPR = append(wantPR, fmt.Sprintf("live-%02d", index))
 		}
 	}
-	if got := interestIDs(r.Match("m1", copied)); !slices.Equal(got, wantLive) {
-		t.Errorf("Match of the copy = %v, want the live rows that name ci, %v", got, wantLive)
+	if got := interestIDs(r.Match("m1", subject)); !slices.Equal(got, wantLive) {
+		t.Errorf("Match of %s = %v, want the live rows that name %s, %v", subject, got, kind, wantLive)
 	}
-	if got := interestIDs(r.MatchStopped(copied)); !slices.Equal(got, wantStopped) {
-		t.Errorf("MatchStopped of the copy = %v, want the stopped rows that name ci, %v", got, wantStopped)
+	if got := interestIDs(r.MatchStopped(subject)); !slices.Equal(got, wantStopped) {
+		t.Errorf("MatchStopped of %s = %v, want the stopped rows that name %s, %v", subject, got, kind, wantStopped)
 	}
-	if got := interestIDs(r.MatchAllMachines(copied)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
-		t.Errorf("MatchAllMachines of the copy = %v, want every row that names ci", got)
+	if got := interestIDs(r.MatchAllMachines(subject)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
+		t.Errorf("MatchAllMachines of %s = %v, want every row that names %s", subject, got, kind)
 	}
 	var stopped []string
-	r.AnyStopped(copied, func(sessionID string) bool {
+	r.AnyStopped(subject, func(sessionID string) bool {
 		stopped = append(stopped, sessionID)
 		return false
 	})
 	slices.Sort(stopped)
 	if !slices.Equal(stopped, wantStopped) {
-		t.Errorf("AnyStopped weighs the stopped rows %v for the copy, want those that name ci, %v", stopped, wantStopped)
+		t.Errorf("AnyStopped weighs the stopped rows %v for %s, want those that name %s, %v", stopped, subject, kind, wantStopped)
 	}
 	live := interestIDs(r.Match("m1", pr))
 	for _, id := range wantPR {
@@ -265,10 +271,7 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 	}
 }
 
-// ciFollowFixture is packages/contracts/fixtures/github-ci-follow.json, which the client's follow
-// filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts): one table, so the
-// listener never hands a session a frame the client then drops, or drops one the client would take.
-type ciFollowFixture struct {
+type namedOnlyFollowFixture struct {
 	Cases []struct {
 		Topic   string `json:"topic"`
 		Subject string `json:"subject"`
@@ -276,20 +279,18 @@ type ciFollowFixture struct {
 	} `json:"cases"`
 }
 
-// Each row of the shared CI follow table: a live row and a stopped row of its topic are matched
-// by its subject exactly when the row says the topic follows it.
-func TestTheIndexFollowsTheSharedCIFollowTable(t *testing.T) {
+func TestTheIndexFollowsTheSharedNamedOnlyFollowTable(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../../contracts/fixtures/github-ci-follow.json")
+	raw, err := os.ReadFile("../../../contracts/fixtures/github-named-only-follow.json")
 	if err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	var fixture ciFollowFixture
+	var fixture namedOnlyFollowFixture
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the shared cases: %v", err)
 	}
 	if len(fixture.Cases) == 0 {
-		t.Fatal("the shared CI follow table holds no case, so this proves nothing")
+		t.Fatal("the shared named-only follow table holds no case, so this proves nothing")
 	}
 	for _, row := range fixture.Cases {
 		r := holding(t, map[string]Interest{

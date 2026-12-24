@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestHoldExpiryMatchesTheDatabaseClock",
@@ -20,7 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/retry",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -37,9 +36,9 @@ go_test(
         "exclusive_test.go",
         "export_test.go",
         "hold_test.go",
+        "hold_token_test.go",
         "marked_log_helpers_test.go",
         "on_nil_clock_test.go",
-        "parallel_rule_test.go",
         "repair_waits_test.go",
         "run_leased_fired_test.go",
         "run_leased_period_test.go",
@@ -53,19 +52,18 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
     embed = [":duty"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -82,8 +80,8 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_alone_test.tsv",
     deadline = 600,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server duty_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",

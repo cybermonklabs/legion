@@ -10,22 +10,10 @@ import (
 	"path/filepath"
 )
 
-// workflowsDir is the directory of a repository, from its root, that holds its workflows.
 const workflowsDir = ".github/workflows"
 
-// ciDirs are the directories of a repository, from its root, that guard reads: the workflows and
-// their actions, and the scripts of .github/scripts and scripts. A step can run a file outside
-// them, such as a package script or a make target. compare's refusal in a CI job covers that route
-// when the step passes the runner's environment on to the command (compare.go).
 var ciDirs = []string{workflowsDir, ".github/actions", ".github/scripts", "scripts"}
 
-// runGuard is "spec-check guard --root <dir>": it reads every regular file under the CI
-// directories of the repository at dir, and answers 0 when no line of them names the command that
-// compares the files with the approved spec (ciFilesThatCompare), 1 when one does or when it read
-// no workflow, and 2 for a directory or a file it cannot read or arguments it does not take. It
-// follows no symbolic link at or under the four directories (the path to them, --root and .github
-// included, resolves as the system resolves it), and it reads each file whole, with no bound on
-// its size.
 func runGuard(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("guard", flag.ContinueOnError)
 	rootFlag := flags.String("root", "", "the root directory of the repository")
@@ -44,7 +32,7 @@ func runGuard(args []string, stdout, stderr io.Writer) int {
 		err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
 			switch {
 			case errors.Is(err, fs.ErrNotExist) && path == top:
-				return nil // a repository need not have each CI directory
+				return nil
 			case err != nil:
 				return fmt.Errorf("%s: cannot be read: %w", path, err)
 			case !d.Type().IsRegular():
@@ -76,8 +64,6 @@ func runGuard(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case workflows == 0:
-		// An instrument that read no workflow has not passed: it would say the same of a
-		// repository whose workflows run the comparison.
 		say(stderr, "%s: read no workflow", root)
 		return 1
 	case len(hits) > 0:

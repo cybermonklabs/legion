@@ -11,14 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retiredGraphStands reports whether embeddings_cosine is an index of embeddings in database.
 func retiredGraphStands(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var stands bool
@@ -29,8 +28,6 @@ func retiredGraphStands(t *testing.T, database *store.Store) bool {
 	return stands
 }
 
-// rebuildRetiredIndexes builds each retired index again on database, whose template's retirement
-// dropped it, as a rollback's rebuild does, so a test has one to retire.
 func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
@@ -43,8 +40,6 @@ func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	}
 }
 
-// recordedMessages is the message of each record of recorder at level that is one of the lines the
-// retirement writes, in order: the test server's other tasks log through the same default logger.
 func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 	own := []string{indexesRetiredLine, indexRetirementHeldLine, indexRetirementDeferredLine, indexRetirementFailedLine}
 	var messages []string
@@ -56,13 +51,8 @@ func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 	return messages
 }
 
-// The retirement (RunIndexRetirement) tries nothing until the process serves: with serving open,
-// it neither drops the graph nor logs a try. Once serving closes, it tries, finds the retirement's
-// key held by another session, says so, and tries again on its fixed interval: on a fake clock the
-// test moves past one interval it finds the key held again; once the key is free, the next
-// interval's try drops the graph, logs the removal with the index it dropped, and the task ends.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the task's lines.
 	_, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	rebuildRetiredIndexes(t, database)
@@ -137,12 +127,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 	}
 }
 
-// Each try the retirement defers is logged at WARN and each that fails at ERROR, each with its
-// error, and each is tried again an interval later; the try that answers drops nothing more and
-// ends the task, and one that dropped nothing logs no removal. The tries' answers are the test's
-// own, so each kind of try is one the task meets.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the task's lines.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	answers := []error{

@@ -15,6 +15,7 @@ import (
 type envelopeShape struct {
 	kind       string
 	minLength  int
+	bounded    bool
 	minimum    float64
 	required   []string
 	properties map[string]envelopeShape
@@ -25,11 +26,12 @@ type envelopeShape struct {
 var envelopeWireShape = envelopeShape{kind: "object",
 	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
 	properties: map[string]envelopeShape{"format": {kind: "integer",
+		bounded: true,
 		minimum: 1},
 		"event_id": {kind: "string",
 			minLength: 1},
 		"source": {kind: "string",
-			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch"}},
+			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}},
 		"source_event_id": {kind: "string",
 			minLength: 1},
 		"source_session": {kind: "string"},
@@ -43,8 +45,10 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
 		"holder_epoch": {kind: "integer",
+			bounded: true,
 			minimum: 1},
 		"holder_generation": {kind: "integer",
+			bounded: true,
 			minimum: 0},
 		"read_state": {kind: "string"},
 		"mention_dedupe_keys": {kind: "object",
@@ -73,7 +77,33 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"urgency": {kind: "string",
 			values: []string{"low", "med", "high", "blocking"}},
 		"expects_reply": {kind: "enum",
-			values: []string{"false", "\"optional\"", "\"required\""}}}}
+			values: []string{"false", "\"optional\"", "\"required\""}},
+		"github_event": {kind: "string",
+			minLength: 1},
+		"github_body": {kind: "string",
+			minLength: 2},
+		"github_body_omitted": {kind: "object",
+			required: []string{"body_omitted", "body_bytes", "event", "delivery", "repository"},
+			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
+				minLength: 1},
+				"body_bytes": {kind: "integer",
+					bounded: true,
+					minimum: 0},
+				"event": {kind: "string",
+					minLength: 1},
+				"action": {kind: "string"},
+				"delivery": {kind: "string",
+					minLength: 1},
+				"repository": {kind: "string",
+					minLength: 1},
+				"object_id":    {kind: "string"},
+				"object_name":  {kind: "string"},
+				"number":       {kind: "string"},
+				"head_sha":     {kind: "string"},
+				"before":       {kind: "string"},
+				"pusher":       {kind: "string"},
+				"sender":       {kind: "string"},
+				"head_subject": {kind: "string"}}}}}
 
 // statedEnvelopeFields is body's fields where body is a supported envelope as the TypeScript
 // EnvelopeSchema reads it, and nil for any other body. Fan-out and the role service hash the
@@ -203,7 +233,7 @@ func (s envelopeShape) admits(raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax {
 			return false
 		}
-		return s.minimum <= 0 || value >= s.minimum
+		return !s.bounded || value >= s.minimum
 	case "array":
 		var values []json.RawMessage
 		if json.Unmarshal(raw, &values) != nil || values == nil {

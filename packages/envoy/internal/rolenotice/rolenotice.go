@@ -21,27 +21,28 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The caps of the fields a letter copies, each on the bytes json.Marshal writes for the field's
 // value (escapedLen), so a cap allows any character. A field within its cap renders whole, and one
 // past it is cut (render). With the first line's cut (contracts.OneLineSummary) and the Dispatch
-// post line's bound (Named), they keep a letter's encoded body within bodyBound for a sender of at
+// post line's bound (named), they keep a letter's encoded body within bodyBound for a sender of at
 // most senderBound escaped bytes. The sender is never cut: it is the whole of the letter's topic,
-// which the readers of a letter take its session from.
+// which the readers of a letter take its session from. A letter to a daemon's report subject
+// (Notice.ReportTo) carries the key a second time, in source_dedupe_key, at sourceKeyCap.
 const (
 	roleCap        = 128
 	holderCap      = 128
 	sourceEventCap = 128
 	keyCap         = 256
+	sourceKeyCap   = 128
 	modeCap        = 64
 	noticeIDCap    = 192
 	// A read state past readStateCap is told as unknown, which keeps its meaning: Envoy cannot
 	// tell whether a session read the message.
 	readStateCap = 32
 	// dispatchCopiedRunes and dispatchCopiedBytes bound what the Dispatch post line copies from
-	// the event, the post id at each place it appears and the reference's owner (Named).
+	// the event, the post id at each place it appears and the reference's owner (named).
 	dispatchCopiedRunes = 160
 	dispatchCopiedBytes = 960
 	bodyBound           = 4096
@@ -51,11 +52,6 @@ const (
 // cutMark is what a cut field gives after its prefix, before the first 32 hex digits of the
 // SHA-256 of its whole value (render).
 const cutMark = "…~sha256:"
-
-// Ceiling is MaxBody of the longest sender a session can hold, a session id of
-// native.NativeSessionIDMaxBytes characters, none of which json.Marshal escapes: the bound of every
-// letter a session can receive.
-const Ceiling = bodyBound + native.NativeSessionIDMaxBytes - senderBound
 
 // MaxBody is the bound of the encoded body of a letter to sender: bodyBound, plus the bytes
 // json.Marshal writes for sender past senderBound, since the letter's topic carries the sender
@@ -155,7 +151,8 @@ type Drop struct {
 	// forward Envoy never confirmed: the stream may have stored that forward, so the message may
 	// have reached that session. It qualifies a drop of every reason this build knows, since such a
 	// message is dropped at the end of its keep window, inside it because the role's live holder now
-	// does not take its delivery mode, at a key conflict or when it is lost.
+	// does not take its delivery mode, at a key conflict, when it is lost or when a session that held
+	// the role refuses it, which may be another session than the one the forward went to.
 	Forwarded bool
 	// Holder is a session that held the role: for a delivery mode drop, the live session that does
 	// not take the message's delivery mode; for an expired message, the live session a walk for a
@@ -232,15 +229,15 @@ func (d Drop) Summary() string {
 // holder: an expired, lost or refused one.
 const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
 
-// forwardedThen is what the text of a drop for its delivery mode, or of a lost message, adds for a
-// message whose forward may have reached the holder (Forwarded).
+// forwardedThen is what the text of a drop for its delivery mode, of a lost message or of a refused
+// one adds for a message whose forward may have reached the holder (Forwarded).
 const forwardedThen = " Before that, Envoy started to send the message to the session that held the role then. " +
 	"Envoy did not confirm that send. The message may have reached that session."
 
 // Explanation is the reason the dead letter's payload gives, in sentences. A message whose forward
 // may have reached the holder (Forwarded) is told of that forward whichever reason it was dropped
-// for: an expired one in the sentences about its hour, and one dropped for its delivery mode, or
-// lost, after the sentences of its reason. A lost message's text says it is lost and that Envoy
+// for: an expired one in the sentences about its hour, and one dropped for its delivery mode, lost
+// or refused, after the sentences of its reason. A lost message's text says it is lost and that Envoy
 // will not deliver it. A present read state (ReadState) adds that Envoy cannot tell whether a
 // session read or handled the message, and an expired message's text then says only that its hour
 // ended, with the session that holds the role now, if a walk found one, and not that no session
@@ -264,10 +261,14 @@ func (d Drop) Explanation() string {
 		}
 		return text + d.unknownRead() + " " + readRole
 	case RecipientRefused:
+		text := "The session that held the role took the message and refused it."
 		if d.Holder != "" {
-			return "Session " + d.Holder + ", which held the role, took the message and refused it. " + readRole
+			text = "Session " + d.Holder + ", which held the role, took the message and refused it."
 		}
-		return "The session that held the role took the message and refused it. " + readRole
+		if d.Forwarded {
+			text += forwardedThen
+		}
+		return text + " " + readRole
 	}
 	switch {
 	case d.Forwarded:
@@ -323,7 +324,7 @@ type Notice struct {
 	Role string
 	// Copy is the message Envoy dropped, as Envoy kept it: the letter goes to its sender's agent
 	// subject (SourceSession), names its event id, and names the message by its first line or, for
-	// a message from Dispatch, by its reference (Named).
+	// a message from Dispatch, by its reference (named).
 	Copy contracts.Envelope
 	// Key is the key the sender gave the message, which the letter quotes so the sender can send it
 	// again under a new one. Only the caller can read it from how the message was kept: the
@@ -333,6 +334,14 @@ type Notice struct {
 	// UTC and dates itself by (issued_at).
 	KeptAt, DroppedAt time.Time
 	Drop              Drop
+	// ReportTo is the report subject of the Legion daemon whose role publish under its own session
+	// asked for receipts (the listener's daemonReports), "" for every other sender. The letter goes
+	// there in place of the sender's agent subject, with the sender's key in source_dedupe_key, so
+	// the daemon maps the letter onto its notice by a field. The builder takes it only where its
+	// escaped bytes are no more than the agent subject's, so MaxBody holds whatever it holds; a
+	// daemon's report subject, notifications.legion.<project>.reports, is shorter than the agent
+	// subject of its session, legion-daemon:<project>.
+	ReportTo string
 }
 
 // ListenerDeadLetter is the listener's dead letter of n, the copy stored at sequence on n.Role's
@@ -361,8 +370,9 @@ func ServiceDeadLetter(n Notice, noticeID string) contracts.Envelope {
 // letter is the dead letter of n under eventID and dedupeKey. It is a stored envelope from source
 // envoy on the sender's whole agent subject, with no source_session of its own, so the sender's
 // host shows it as a message from Envoy, and source_event_id names the message it is about.
-// issued_at is when Envoy dropped the message, and read_state the drop's where it names one. Its
-// text names the role, the message's event id, the message (Named), when Envoy kept it and
+// issued_at is when Envoy dropped the message, and read_state the drop's where it names one. A
+// letter whose notice names a report subject (ReportTo) goes there instead, with the key in
+// source_dedupe_key. Its text names the role, the message's event id, the message (named), when Envoy kept it and
 // dropped it, in UTC, and why Envoy dropped it (Drop.Explanation). It ends with the message's key
 // and tells the sender to send the message again as a new message under a new key: a send under
 // the same key is the same request, which Envoy can answer as it answered the first one without
@@ -379,17 +389,22 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 		drop.Explanation(),
 		"The key of the message is " + render(n.Key, keyCap) + ". " + NewKeyAdvice,
 	}, "\n")
+	topic, sourceKey := contracts.LegacyAgentSubject(n.Copy.SourceSession), ""
+	if n.ReportTo != "" && escapedLen(n.ReportTo) <= escapedLen(topic) {
+		topic, sourceKey = n.ReportTo, render(n.Key, sourceKeyCap)
+	}
 	return contracts.Envelope{
-		EventID:        eventID,
-		Source:         "envoy",
-		SourceEventID:  source,
-		Topic:          contracts.LegacyAgentSubject(n.Copy.SourceSession),
-		DedupeKey:      dedupeKey,
-		IssuedAt:       n.DroppedAt.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
-		Payload:        text,
-		TraceID:        KeyedEventID(eventID),
-		ReadState:      drop.ReadState,
+		EventID:         eventID,
+		Source:          "envoy",
+		SourceEventID:   source,
+		SourceDedupeKey: sourceKey,
+		Topic:           topic,
+		DedupeKey:       dedupeKey,
+		IssuedAt:        n.DroppedAt.UnixMilli(),
+		PayloadSummary:  "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
+		Payload:         text,
+		TraceID:         KeyedEventID(eventID),
+		ReadState:       drop.ReadState,
 	}
 }
 
@@ -397,11 +412,13 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 const NewKeyAdvice = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
 	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 
-// KeyedEventID is the event id of an envelope several listeners publish under one message id, key:
-// the first 32 hex characters of key's SHA-256, the length of an id.New. The listener's dead letter
-// of a kept copy (ListenerDeadLetter) and its sweep's repeated wake report are each named so, and
-// the stream keeps the first copy that reaches it, so the lines of every listener that sent one
-// name the event id the stream holds.
+// KeyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
+// the length of an id.New, so every envelope built from one key carries one event id. The
+// listener's dead letter of a kept copy (ListenerDeadLetter) and its sweep's repeated wake report,
+// which several listeners publish under one message id, key, are each named so, and the stream
+// keeps the first copy that reaches it, so the lines of every listener that sent one name the
+// event id the stream holds. The listener's too-large notice is named so too, from its stream and
+// sequence.
 func KeyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16])
@@ -415,8 +432,8 @@ const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch b
 // Dispatch message, which the letter names by its event id alone.
 const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 
-// Named is the line that says which message item is, in a dead letter (Notice) and in the
-// listener's receipt of a role message, so both name one message alike. A message from any
+// Named is the line that says which message item is, in a dead letter and in the listener's
+// receipt of a message a holder's session took (cmd/listener keptRoleReceipt). A message from any
 // source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary, the
 // rule the publish route cuts every summary it stores by, so a copy the route kept is quoted as it
 // was stored, and a raw role publish's at the same 160 runes, which also keeps the line within 960

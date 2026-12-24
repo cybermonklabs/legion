@@ -25,13 +25,8 @@ import {
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
-import { goRegexp, goWord } from "./gen-go-words";
+import { goRegexp, goTypedWords, goWord } from "./gen-go-words";
 
-// gen-go's output packages/envoy/listenerwire/native/records_generated.go: the protocol versions,
-// words, patterns and bounds of the presence, position and transfer records, from
-// src/envoy-native-records.ts, which the native package's hand-written codecs use.
-
-/** The Go name of each presence bound. */
 const PRESENCE_LIMIT_NAMES = {
   client_instance_id: "PresenceClientInstanceIDMaxBytes",
   plugin: "PresencePluginMaxBytes",
@@ -40,18 +35,13 @@ const PRESENCE_LIMIT_NAMES = {
   host: "PresenceHostMaxBytes",
   dir: "PresenceDirMaxBytes",
   title: "PresenceTitleMaxBytes",
-  capability: "PresenceCapabilityMaxBytes", // fixture-secret: a Go identifier, no credential
+  capability: "PresenceCapabilityMaxBytes",
   capabilities: "PresenceCapabilitiesMax",
   tmux_name: "PresenceTmuxNameMaxBytes",
   tmux_layout: "PresenceTmuxLayoutMaxBytes",
   tmux_index: "PresenceTmuxIndexMax",
 } as const satisfies Record<keyof typeof ENVOY_PRESENCE_LIMITS, string>;
 
-/**
- * One const line for each bound. No type check reads this script, so a bound added in TypeScript
- * with no Go name, or a Go name whose bound is gone, is refused here when it runs rather than
- * dropped from the Go or rendered as `undefined`.
- */
 function limits(names: Record<string, string>, values: Record<string, number>): string {
   for (const key of Object.keys(values)) {
     if (!(key in names)) throw new Error(`the bound ${key} has no Go name`);
@@ -83,9 +73,19 @@ type DeadLetter struct {
 	Form string \`json:"form"\`
 	Identity DeadLetterCopyIdentity \`json:"identity"\`
 	Recipient DeadLetterRecipient \`json:"recipient"\`
+	*DeadLetterHolder
 	MailboxStreamID string \`json:"mailbox_stream_id"\`
 	Reason DeadLetterReason \`json:"reason"\`
 	SenderRouting DeadLetterSenderRouting \`json:"sender_routing"\`
+}
+
+// DeadLetterHolder is the role lease's holder and epoch pair whose refusal a role-form record
+// records, under the names a role frame's request gives them (RoleFrameRequest). A role-form record
+// carries it and no other form does, so DeadLetter embeds it by pointer: nil, it writes no field.
+type DeadLetterHolder struct {
+	Holder string \`json:"holder"\`
+	HolderGeneration uint64 \`json:"holder_generation"\`
+	HolderEpoch uint64 \`json:"holder_epoch"\`
 }
 
 type DeadLetterCopyIdentity struct {
@@ -144,22 +144,12 @@ const (
 // ENVOY_POSITION_OUTCOMES.
 type PositionOutcome string
 
-const (
-${ENVOY_POSITION_OUTCOMES.map((outcome) => `\tOutcome${goWord(outcome)} PositionOutcome = ${JSON.stringify(outcome)}`).join("\n")}
-)
-
-// positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{${ENVOY_POSITION_OUTCOMES.map((outcome) => `Outcome${goWord(outcome)}`).join(", ")}}
+${goTypedWords("PositionOutcome", "Outcome", "positionOutcomes", ENVOY_POSITION_OUTCOMES, "positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.")}
 
 // TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
 
-const (
-${ENVOY_TRANSFER_STATES.map((state) => `\tTransfer${goWord(state)} TransferState = ${JSON.stringify(state)}`).join("\n")}
-)
-
-// transferStates is every state, in ENVOY_TRANSFER_STATES's order.
-var transferStates = []TransferState{${ENVOY_TRANSFER_STATES.map((state) => `Transfer${goWord(state)}`).join(", ")}}
+${goTypedWords("TransferState", "Transfer", "transferStates", ENVOY_TRANSFER_STATES, "transferStates is every state, in ENVOY_TRANSFER_STATES's order.")}
 
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
@@ -178,12 +168,7 @@ var transferProfiles = []string{${ENVOY_TRANSFER_PROFILES.map((profile) => `Tran
 // ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
 type FloorUnknownReason string
 
-const (
-${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `\tFloorUnknown${goWord(reason)} FloorUnknownReason = ${JSON.stringify(reason)}`).join("\n")}
-)
-
-// floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
-var floorUnknownReasons = []FloorUnknownReason{${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `FloorUnknown${goWord(reason)}`).join(", ")}}
+${goTypedWords("FloorUnknownReason", "FloorUnknown", "floorUnknownReasons", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.")}
 
 // TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
 // domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and

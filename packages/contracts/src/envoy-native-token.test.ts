@@ -18,21 +18,14 @@ import {
 // scope_permits_vectors_test.go), so the two codecs of a token answer and the two scope predicates
 // cannot drift apart. A token answer vector with `sid` names the context id the answer gives that
 // session, which is the id fixtures/envoy-native/context.json gives the same session, scope,
-// read_only and projects.
+// read_only, projects, owner and binding generation.
 const fixtures = path.join(import.meta.dir, "../fixtures/envoy-native");
 
 const { answers } = JSON.parse(readFileSync(path.join(fixtures, "token-answer.json"), "utf8")) as {
   answers: {
     name: string;
     answer: string;
-    decoded?: {
-      admission_profile: string;
-      admission_profile_version: string;
-      scope: string;
-      read_only: boolean;
-      approve_only: boolean;
-      projects: string[];
-    };
+    decoded?: TokenAnswer;
     sid?: string;
     ctx?: string;
     refused?: true;
@@ -42,7 +35,15 @@ const { answers } = JSON.parse(readFileSync(path.join(fixtures, "token-answer.js
 const { vectors: contexts } = JSON.parse(
   readFileSync(path.join(fixtures, "context.json"), "utf8")
 ) as {
-  vectors: { sid: string; scope: string; read_only: boolean; projects: string[]; ctx: string }[];
+  vectors: {
+    sid: string;
+    scope: string;
+    read_only: boolean;
+    projects: string[];
+    owner: string;
+    binding_generation: number;
+    ctx: string;
+  }[];
 };
 
 const { copies } = JSON.parse(readFileSync(path.join(fixtures, "scope-permits.json"), "utf8")) as {
@@ -60,8 +61,8 @@ const { copies } = JSON.parse(readFileSync(path.join(fixtures, "scope-permits.js
 };
 
 test("the shared token answer vectors hold their rows", () => {
-  expect(answers.length).toBeGreaterThanOrEqual(46);
-  expect(answers.filter((vector) => vector.sid !== undefined).length).toBeGreaterThanOrEqual(5);
+  expect(answers.length).toBeGreaterThanOrEqual(67);
+  expect(answers.filter((vector) => vector.sid !== undefined).length).toBeGreaterThanOrEqual(8);
 });
 
 describe("decodeTokenAnswer", () => {
@@ -83,7 +84,9 @@ describe("decodeTokenAnswer", () => {
           row.sid === sid &&
           row.scope === answer.scope &&
           row.read_only === answer.read_only &&
-          JSON.stringify(row.projects) === JSON.stringify(answer.projects)
+          JSON.stringify(row.projects) === JSON.stringify(answer.projects) &&
+          row.owner === (answer.owner ?? "") &&
+          row.binding_generation === answer.binding_generation
       );
       expect(context?.ctx).toBe(vector.ctx as string);
       expect(tokenAnswerContextId(answer, sid)).toBe(vector.ctx as string);
@@ -91,19 +94,23 @@ describe("decodeTokenAnswer", () => {
   }
 
   test("the encoder refuses an answer the decoder refuses", () => {
-    const answer = {
+    const answer: TokenAnswer = {
       admission_profile: "native",
       admission_profile_version: "1",
       scope: "projects",
       read_only: false,
       approve_only: false,
       projects: ["INFRA", "LEGION"],
+      binding_generation: 0,
     };
     expect(() => encodeTokenAnswer({ ...answer, projects: ["LEGION", "INFRA"] })).toThrow(
       TypeError
     );
     expect(() => encodeTokenAnswer({ ...answer, projects: ["INFRA", "INFRA"] })).toThrow(TypeError);
     expect(() => encodeTokenAnswer({ ...answer, scope: "person approve" })).toThrow(TypeError);
+    expect(() => encodeTokenAnswer({ ...answer, owner: "" })).toThrow(TypeError);
+    expect(() => encodeTokenAnswer({ ...answer, owner: "Legion-infra" })).toThrow(TypeError);
+    expect(() => encodeTokenAnswer({ ...answer, binding_generation: 2 ** 53 })).toThrow(TypeError);
   });
 });
 
@@ -133,6 +140,7 @@ describe("scopePermits", () => {
         read_only: copy.read_only,
         approve_only: copy.approve_only,
         projects: copy.projects,
+        binding_generation: 0,
       };
       expect(tokenAnswerScopePermits(answer, ...origin)).toBe(copy.permitted);
     });

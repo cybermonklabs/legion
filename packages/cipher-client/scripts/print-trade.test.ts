@@ -1,9 +1,3 @@
-// packages/cipher-client/scripts/print-trade.test.ts
-//
-// print-trade.ts as scripts/project-secrets-check.sh runs it: one trade from the environment, then
-// the broker's introspection of the token it got, read with the account token
-// AGENT_SECRETS_ACCOUNT_TOKEN_FILE names, printed as one JSON line that never holds the token.
-
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,7 +15,6 @@ interface Seen {
   readonly form: URLSearchParams;
 }
 
-/** A broker that mints ACCESS_TOKEN for any trade and answers introspection with `answer`. */
 function broker(answer: { status: number; body: Record<string, unknown> }) {
   const seen: Seen[] = [];
   const server = Bun.serve({
@@ -48,7 +41,6 @@ function broker(answer: { status: number; body: Record<string, unknown> }) {
   return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
 }
 
-/** Runs print-trade.ts as a pod would, with the account token file when `account` is true. */
 async function run(url: string, account: boolean) {
   const dir = makeDirectory();
   const tokenFile = join(dir, "exchange-token");

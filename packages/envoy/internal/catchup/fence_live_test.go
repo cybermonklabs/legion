@@ -5,10 +5,12 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -56,26 +58,40 @@ func writeKeyOn(r *rig, subject string, value []byte, last uint64) (uint64, erro
 	return ack.Sequence, nil
 }
 
+// leadReadWait bounds each read and each step-down ask of leadOn, as testnats's readWait bounds
+// those of testnats.Cluster.MoveStreamLeader.
+const leadReadWait = 10 * time.Second
+
 // leadOn makes member the leader of stream, through the operator, who may ask a stream's leader to
-// step down, and returns once the stream reports member as its leader with every copy current.
+// step down, and returns once the stream reports member as its leader with every copy current. As
+// testnats.Cluster.MoveStreamLeader does, it asks only while another member leads, and each read and
+// each ask waits leadReadWait for its answer: only the stream's leader answers either, so one sent
+// across a leader change draws no answer and is sent again on the next read.
 func leadOn(t *testing.T, r *rig, stream string, member int) {
 	t.Helper()
 	want := r.cluster.Name(member)
 	testwait.Until(t, stream+" to be led by "+want+" with every copy current", func() (*jetstream.StreamInfo, bool) {
-		s, err := r.js.Stream(testnats.Context(t), stream)
+		read, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
+		s, err := r.js.Stream(read, stream)
 		if err != nil {
 			return nil, false
 		}
 		info := s.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == want {
+		if info.Cluster == nil || info.Cluster.Leader == "" {
+			return info, false
+		}
+		if info.Cluster.Leader == want {
 			current := len(info.Cluster.Replicas) == 2
 			for _, peer := range info.Cluster.Replicas {
 				current = current && peer.Current
 			}
 			return info, current
 		}
+		ask, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
 		request := []byte(`{"placement":{"preferred":"` + want + `"}}`)
-		_, _ = r.operator.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
+		_, _ = r.operator.RequestWithContext(ask, "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
 		return info, false
 	})
 }
@@ -86,7 +102,9 @@ func TestTheTextFence(t *testing.T) {
 	// Another session writes its own head before each of a registration's text and part stores is
 	// sent: none of them is refused, and each is sent once, expecting the context's head. A
 	// collection record written on the head between a follow's two text stores refuses the second,
-	// which is stored again only under the collection record.
+	// which is stored again only under the collection record. A registration in parts of another
+	// context sends each staged part once, through the guard with its own key empty, never
+	// expecting the head, and the other session's head writes refuse none.
 	t.Run("another_session", func(t *testing.T) {
 		const otherSession = "ses_text_fence_other"
 		r := newRig(t, rigConfig{sessions: []string{otherSession}})
@@ -100,6 +118,16 @@ func TestTheTextFence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parted := r.contextOf(1, rigSession, 1)
+		partedCkey, err := native.ContextCkey(parted.sid, parted.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		partedOwn := "$KV." + native.ContextRecordsBucket + "." + partedCkey + "."
+		partedHead, err := native.ContextHeadKeySubject(parted.sid, parted.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		other := r.contextOf(1, otherSession, 0)
 		otherHead, err := native.ContextHeadKeySubject(other.sid, other.ctx)
 		if err != nil {
@@ -109,13 +137,14 @@ func TestTheTextFence(t *testing.T) {
 		var (
 			mu         sync.Mutex
 			sent       = map[string]int{}
+			guarded    = map[string][]string{}
 			otherAt    uint64
 			hookErrors []error
 			collectOn  string
 			collect    func() error
 		)
 		writing := func(_ context.Context, subject string) {
-			if !strings.HasPrefix(subject, own) {
+			if !strings.HasPrefix(subject, own) && !strings.HasPrefix(subject, partedOwn) {
 				return
 			}
 			mu.Lock()
@@ -133,33 +162,33 @@ func TestTheTextFence(t *testing.T) {
 				hookErrors = append(hookErrors, collect())
 			}
 		}
-		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
+		guarding := func(_ context.Context, kind, subject string) {
+			mu.Lock()
+			defer mu.Unlock()
+			guarded[subject] = append(guarded[subject], kind)
+		}
+		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing, GuardWriting: guarding}})
 		const first, second = "notifications.test.fence.first", "notifications.test.fence.second"
 		c.registered(first, second)
 		mu.Lock()
 		if err := errors.Join(hookErrors...); err != nil {
 			t.Fatalf("the other session's head writes: %v", err)
 		}
-		stores := len(sent)
+		stores := make([]string, 0, len(sent))
 		for subject, n := range sent {
+			if !strings.HasPrefix(subject, own) {
+				continue
+			}
+			stores = append(stores, subject)
 			if n != 1 {
 				t.Errorf("the registration sent its store of %s %d times, want once: the other session's write refused it", subject, n)
 			}
 		}
 		mu.Unlock()
-		if stores < 3 || otherAt == 0 {
-			t.Fatalf("the registration stored %d texts and parts, the other session's head at %d; want two texts and a part, each after a write of the other head", stores, otherAt)
+		if len(stores) < 3 || otherAt == 0 {
+			t.Fatalf("the registration stored %d texts and parts, the other session's head at %d; want two texts and a part, each after a write of the other head", len(stores), otherAt)
 		}
 		registered := r.writer.Head(c.sid, c.ctx)
-		for subject := range sent {
-			msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if at := requireFencedOn(t, subject, msg, head, 1); at >= registered.Revision {
-				t.Fatalf("%s expects the head at %d, at or past the registration's commit at %d", subject, at, registered.Revision)
-			}
-		}
 
 		const third, fourth = "notifications.test.fence.third", "notifications.test.fence.fourth"
 		fourthKey := collectionTopic(t, c.ctx, fourth)
@@ -171,6 +200,7 @@ func TestTheTextFence(t *testing.T) {
 			h := r.writer.Head(c.sid, c.ctx)
 			value := *h.Value
 			value.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
+			value.ExpectedRevision = h.Revision
 			body, err := listenerwire.EncodeCatchup(value)
 			if err != nil {
 				return err
@@ -198,6 +228,54 @@ func TestTheTextFence(t *testing.T) {
 			from = msg.Sequence + 1
 		}
 		collectionPresent(t, r, fourthKey)
+		// The registration's expectations are read last, so a store sent with no expectation fails
+		// where it lands after the collection record.
+		for _, subject := range stores {
+			msg, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := requireFencedOn(t, subject, msg, head, 1); at >= registered.Revision {
+				t.Fatalf("%s expects the head at %d, at or past the registration's commit at %d", subject, at, registered.Revision)
+			}
+		}
+
+		authority, err := listenerwire.EncodeCatchupAuthorityParts(parted.sid, parted.authority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collectionMultipartRegister(parted, authority, "notifications.test.fence.parted")
+		stagedPrefix := partedOwn + native.ContextStagedKeyToken + "."
+		mu.Lock()
+		if err := errors.Join(hookErrors...); err != nil {
+			t.Fatalf("the other session's head writes: %v", err)
+		}
+		var staged []string
+		for subject, n := range sent {
+			if !strings.HasPrefix(subject, stagedPrefix) {
+				continue
+			}
+			staged = append(staged, subject)
+			if n != 1 {
+				t.Errorf("the registration in parts sent its staged part %s %d times, want once: the other session's write refused it", subject, n)
+			}
+			if kinds := guarded[subject]; !slices.Equal(kinds, []string{"staged-part"}) {
+				t.Errorf("the guard saw the staged part %s as %v, want one expect-empty write of kind staged-part", subject, kinds)
+			}
+		}
+		mu.Unlock()
+		if len(staged) == 0 {
+			t.Fatalf("the registration in parts sent no staged part")
+		}
+		for _, subject := range staged {
+			msg, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if headerValueOf(msg.Header, jetstream.ExpectedLastSubjSeqSubjHeader) != "" || headerValueOf(msg.Header, jetstream.ExpectedLastSubjSeqHeader) != "0" || headerValueOf(msg.Header, contextHeadHeader) != partedHead {
+				t.Errorf("the staged part %s at %d carries %v; want it to expect its own key empty, name %s in %s and expect nothing of the head", subject, msg.Sequence, msg.Header, partedHead, contextHeadHeader)
+			}
+		}
 	})
 
 	// Two writes of one context that expect its head, a follow's text store and a part request's,

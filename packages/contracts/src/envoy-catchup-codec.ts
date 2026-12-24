@@ -26,6 +26,7 @@ import {
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SETTLE_OUTCOMES,
+  CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_VERBS,
@@ -65,7 +66,13 @@ import {
   type PredecessorMail,
   type ProgressReport,
 } from "./envoy-native-catchup";
-import { contextText, ENVOY_CONTEXT_DOMAIN } from "./envoy-native-context";
+import {
+  contextText,
+  ENVOY_CONTEXT_DOMAIN,
+  ENVOY_CONTEXT_OWNER_MAX_BYTES,
+  type EnvoyContextAuthority,
+  isContextOwner,
+} from "./envoy-native-context";
 import {
   decodeEnvoyContextBinding,
   decodeEnvoyContextChallenge,
@@ -118,7 +125,7 @@ import {
   textBytes,
   wireText,
 } from "./envoy-native-text";
-import { PROJECT_VISIBILITIES } from "./envoy-native-token";
+import { PROJECT_VISIBILITIES, tokenAnswerAuthority } from "./envoy-native-token";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -203,12 +210,34 @@ export interface CatchupFramesResult extends CatchupCapture {
 
 export type CatchupCatchupAnswer = CatchupAnswer<CatchupFramesResult>;
 
-/** A context's authority: the scope, read_only and projects of the token answer its context id
- *  hashes, which a registration names and the context's authority parts hold. */
+/** A context's authority as a registration and a context record carry it on the wire: the scope,
+ *  read_only, projects, owner and binding generation of the token answer its context id hashes.
+ *  `owner` is absent where the session has none, never `""`; `catchupAuthority` and
+ *  `catchupRequestAuthority` turn it to and from the `EnvoyContextAuthority` the hash and the
+ *  authority parts take. */
 export interface CatchupAuthority {
   readonly scope: string;
   readonly read_only: boolean;
   readonly projects: readonly string[];
+  readonly owner?: string;
+  readonly binding_generation: number;
+}
+
+/** The wire form of `authority`, which leaves out an owner of `""`. */
+export function catchupAuthority(authority: EnvoyContextAuthority): CatchupAuthority {
+  return {
+    scope: authority.scope,
+    read_only: authority.read_only,
+    projects: authority.projects,
+    ...(authority.owner === "" ? {} : { owner: authority.owner }),
+    binding_generation: authority.binding_generation,
+  };
+}
+
+/** The authority the wire form `authority` names, an absent owner read as `""`: it holds a token
+ *  answer's fields, which `tokenAnswerAuthority` reads. */
+export function catchupRequestAuthority(authority: CatchupAuthority): EnvoyContextAuthority {
+  return tokenAnswerAuthority(authority);
 }
 
 export interface CatchupRegisterRequest extends CatchupAuthority {
@@ -471,6 +500,27 @@ export interface CatchupBudgetRecord {
   readonly e: readonly CatchupBudgetEntry[];
 }
 
+/** One entry of a session's slot record: a context that may hold a slot, and the change id of the
+ *  registration whose commit wrote the entry. */
+export interface CatchupSlot {
+  readonly ctx: string;
+  readonly change: string;
+}
+
+/** A session's activation latch: the transfer id and the transition place of the newest transfer
+ *  the session activated. */
+export interface CatchupSlotLatch {
+  readonly transfer: string;
+  readonly place: number;
+}
+
+/** A session's slot record, the value of its slot key `s.<sid>`: its entries and, once the session
+ *  has activated a transfer, its latch. */
+export interface CatchupSlotRecord {
+  readonly slots: readonly CatchupSlot[];
+  readonly latch?: CatchupSlotLatch;
+}
+
 /** A registration's captured triple: native's watermark, held flat beside the identity of the
  *  mailbox stream it was captured under. */
 export interface CatchupHeadWatermark extends EnvoyContextWatermark {
@@ -700,6 +750,7 @@ export interface CatchupWireTypes {
   CatchupDispatchFollowsAnswer: CatchupDispatchFollowsAnswer;
   CatchupVisibilityConfirmation: CatchupVisibilityConfirmation;
   CatchupWitness: CatchupWitness;
+  CatchupSlotRecord: CatchupSlotRecord;
 }
 
 /** The words of each closed list a field names. */
@@ -829,6 +880,11 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       );
     case "segment":
       return text(isSubjectToken, "one subject token");
+    case "context_owner":
+      return text(
+        isContextOwner,
+        `a session's owner, 1 to ${ENVOY_CONTEXT_OWNER_MAX_BYTES} bytes of [a-z0-9-]`
+      );
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
     case "repository_owner":
@@ -907,8 +963,8 @@ function decodeNativeField(
 }
 
 /** The version field a stored value of `shape` carries first, with the one value a decoder takes:
- *  a record's protocol (its own, else CATCHUP_RECORD_PROTOCOL), a context value's or a budget
- *  record's v, and a confirmation record's form. */
+ *  a record's protocol (its own, else CATCHUP_RECORD_PROTOCOL), a context value's, a budget
+ *  record's or a slot record's v, and a confirmation record's form. */
 function versionOf(shape: CatchupShape): readonly [string, number] | undefined {
   switch (shape.kind) {
     case "record":
@@ -917,6 +973,8 @@ function versionOf(shape: CatchupShape): readonly [string, number] | undefined {
       return ["v", CATCHUP_CONTEXT_VALUE_VERSION];
     case "budget_record":
       return ["v", CATCHUP_BUDGET_RECORD_VERSION];
+    case "slot_record":
+      return ["v", CATCHUP_SLOT_RECORD_VERSION];
     case "confirmation_record":
       return ["form", CATCHUP_CONFIRMATION_RECORD_FORM];
   }
@@ -1278,24 +1336,27 @@ function catchupJson(type: string, text: string): unknown {
 }
 
 /**
- * The catch-up value of type `type` that JSON `text` holds. Throws for text its type refuses: not
- * one JSON value, a missing or malformed field, a value past its bound, an answer with neither or
- * both of result and refusal, a form its type does not allow, and for a record or a context value
- * a field it does not know, another protocol or `v`, or an encoding past its shape's bound, or past
- * its shape's refusal bound for an answer that carries a refusal. A confirmation record's form is
- * read first, its byte bound after it, and any other form throws CatchupUnknownFormError.
+ * The catch-up value of type `type` that JSON `body` holds, as text or as bytes, which must be
+ * UTF-8. Throws for a body its type refuses: bytes that are not UTF-8, not one JSON value, a
+ * missing or malformed field, a value past its bound, an answer with neither or both of result and
+ * refusal, a form its type does not allow, and for a record or a context value a field it does not
+ * know, another protocol or `v`, or an encoding past its shape's bound, or past its shape's refusal
+ * bound for an answer that carries a refusal. A confirmation record's form is read first, its byte
+ * bound after it, and any other form throws CatchupUnknownFormError.
  */
 export function decodeCatchup<K extends CatchupWireTypeName>(
   type: K,
-  text: string
+  body: string | Uint8Array
 ): CatchupWireTypes[K] {
   const shape: CatchupShape = CATCHUP_SHAPES[type];
+  const text = typeof body === "string" ? body : utf8Text(type, body);
   let value: unknown;
   if (shape.kind === "confirmation_record") {
     value = catchupJson(type, text);
     refuseOtherVersion(type, shape, asObject(type, value));
   }
-  if (shape.maxBytes !== undefined && utf8Bytes(text) > shape.maxBytes) {
+  const size = typeof body === "string" ? utf8Bytes(body) : body.length;
+  if (shape.maxBytes !== undefined && size > shape.maxBytes) {
     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
   }
   value ??= catchupJson(type, text);
@@ -1581,16 +1642,18 @@ function registrationField(name: keyof CatchupAuthority): CatchupFieldType {
  * `<ckey>.authority.<n>` in order (or of a change's staged parts, `<ckey>.staged.<change>.<n>`,
  * which hold the same bytes): bytes n × CATCHUP_AUTHORITY_PART_MAX_BYTES up to (n + 1) ×
  * CATCHUP_AUTHORITY_PART_MAX_BYTES of the UTF-8 JSON text `contextId` hashes,
- * `["envoy-context-v1", sid, scope, read_only, projects]`. Throws for no part, an empty part, a
- * part past CATCHUP_AUTHORITY_PART_MAX_BYTES or one before the last short of it, parts whose
- * SHA-256 is not `ctx`, and for any text but that array's one encoding with another session or
- * domain, or a scope, read_only or projects a registration refuses.
+ * `["envoy-context-v1", sid, scope, read_only, projects, owner, binding_generation]`. Throws for no
+ * part, an empty part, a part past CATCHUP_AUTHORITY_PART_MAX_BYTES or one before the last short
+ * of it, parts whose SHA-256 is not `ctx`, and for any text but that array's one encoding with
+ * another session or domain, a scope, read_only or projects a registration refuses, an owner that
+ * is neither `""` nor `isContextOwner`'s, or a binding generation that is not a whole number from 0
+ * to JSON_SEQUENCE_MAX.
  */
 export function decodeCatchupAuthorityParts(
   sid: string,
   ctx: string,
   parts: readonly Uint8Array[]
-): CatchupAuthority {
+): EnvoyContextAuthority {
   const what = "CatchupAuthorityParts";
   if (!isNativeSessionId(sid)) fail(what, "not a session id of the native path");
   if (!isContextId(ctx)) fail(what, "not a context id");
@@ -1621,13 +1684,19 @@ export function decodeCatchupAuthorityParts(
     if (error instanceof CatchupRefused) throw error;
     fail(what, `not JSON: ${(error as Error).message}`);
   }
-  if (!Array.isArray(members) || members.length !== 5) {
-    fail(what, "not the array [domain, sid, scope, read_only, projects]");
+  if (!Array.isArray(members) || members.length !== 7) {
+    fail(
+      what,
+      "not the array [domain, sid, scope, read_only, projects, owner, binding_generation]"
+    );
   }
-  const [domain, named, scope, readOnly, projects] = members;
+  const [domain, named, scope, readOnly, projects, owner, generation] = members;
   if (domain !== ENVOY_CONTEXT_DOMAIN) fail(what, `not under ${ENVOY_CONTEXT_DOMAIN}`);
   if (named !== sid) fail(what, "the authority of another session");
-  const authority: CatchupAuthority = {
+  // The owner takes its own rule, not a registration's: a registration leaves out an owner it has
+  // none of, where the hashed text writes "". contextText refuses any other owner.
+  if (typeof owner !== "string") fail(what, "owner is not text");
+  const authority: EnvoyContextAuthority = {
     scope: decodeValue(`${what} scope`, registrationField("scope"), scope) as string,
     read_only: decodeValue(
       `${what} read_only`,
@@ -1635,8 +1704,19 @@ export function decodeCatchupAuthorityParts(
       readOnly
     ) as boolean,
     projects: decodeValue(`${what} projects`, registrationField("projects"), projects) as string[],
+    owner,
+    binding_generation: decodeValue(
+      `${what} binding_generation`,
+      registrationField("binding_generation"),
+      generation
+    ) as number,
   };
-  const canonical = contextText(sid, authority.scope, authority.read_only, authority.projects);
+  let canonical: Uint8Array;
+  try {
+    canonical = contextText(sid, authority);
+  } catch (error) {
+    fail(what, `not the encoding of an authority: ${(error as Error).message}`);
+  }
   if (!sameBytes(canonical, bytes)) {
     fail(what, "not the one encoding of its authority");
   }
@@ -1648,9 +1728,9 @@ export function decodeCatchupAuthorityParts(
  *  the context id. It refuses what that decoder refuses. */
 export function encodeCatchupAuthorityParts(
   sid: string,
-  authority: CatchupAuthority
+  authority: EnvoyContextAuthority
 ): Uint8Array[] {
-  const bytes = contextText(sid, authority.scope, authority.read_only, authority.projects);
+  const bytes = contextText(sid, authority);
   const parts: Uint8Array[] = [];
   for (let at = 0; at < bytes.length; at += CATCHUP_AUTHORITY_PART_MAX_BYTES) {
     parts.push(bytes.slice(at, at + CATCHUP_AUTHORITY_PART_MAX_BYTES));

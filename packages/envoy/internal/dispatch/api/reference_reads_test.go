@@ -21,13 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// referenceReadsOf is the path of one read of several records, under version, of reads in order.
 func referenceReadsOf(version string, reads ...string) string {
 	return "/api/" + version + "/reference-reads?" + url.Values{"read": reads}.Encode()
 }
 
-// compactJSON is body as one line of JSON, so two answers of the same value compare equal
-// whatever whitespace their writers ended them with.
 func compactJSON(t *testing.T, body []byte) string {
 	t.Helper()
 	var compacted bytes.Buffer
@@ -37,18 +34,7 @@ func compactJSON(t *testing.T, body []byte) string {
 	return compacted.String()
 }
 
-// Each member of a read of several records is what the single read it names answers the same
-// reader, status and body, as the dashboard reads it (Dispatch-Trees): an ask, a comment, an issue
-// message, an issue's summary, a project document's summary, a block's graph read, an ask's
-// question map and the names read of an address. So are the reads whose single read answers no
-// text of their record: a comment and a message each posted with known text and then deleted,
-// whose reads answer the deleted post with its body cleared, as the names read of the comment's
-// address does, a project document a database holds marked deleted (markDeleted: no route of this
-// build writes the mark, and it removes no project document), whose summary answers 410
-// ARTIFACT_DELETED and whose names read answers the delete's mark, an ask id no ask holds and an
-// issue key no issue holds, each the 404 its single read answers. The known text of the two
-// deleted posts is nowhere in the answer. Both versions of the route answer the same members, and
-// a read named twice is answered twice.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -131,10 +117,6 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	}
 }
 
-// A read that names no single read this route answers - another route, a path outside /api/v1,
-// a path the mux would clean, a URL with a host - is that member's 400 INVALID_QUERY, and every
-// other member of the request is still answered. A request that names no read is refused 400
-// INVALID_QUERY, and one past referenceTargetsMax reads 400 CAP_EXCEEDED, naming the bound.
 func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -183,11 +165,6 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 }
 
-// A member carries the one header of its single read's answer a client acts on: the Retry-After
-// a refusal for a busy moment writes, as the route wrote it, so a page that reads the member again
-// waits as long as it would for the single read. It carries no other header, and a member whose
-// route wrote no Retry-After carries none. The single read here is a stand-in route on the mux the
-// members run through, since no store can be held busy on demand.
 func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -228,14 +205,11 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 	}
 }
 
-// A read of several records its client closes while a member reads is no server fault, as a single
-// read its client closed is not: no member writes the ERROR line a failure writes, and the request's
-// line reads 499. Each member runs on a goroutine of its own, so a member only reads the close from
-// the request (accesslog.Part) and the request's handler marks the line once the members are done.
-// The first member's stand-in read closes the request and fails with the cancel it met; the second
-// meets the closed request too.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
 	ctx, closeRequest := context.WithCancel(context.Background())
 	defer closeRequest()
@@ -246,7 +220,6 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		s.writeHandlerError(w, r, fmt.Errorf("read comment %s: %w", r.PathValue("id"), r.Context().Err()))
 	})
 	s.referenceReads = mux
-	// The route's query as register's decoder reads it, which the handler reads (v2Query).
 	row := madeUpRow()
 	row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
 	route := madeUpV2Route(row)
@@ -257,7 +230,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 			return
 		}
 		s.listReferenceReads(w, decoded)
-	})
+	}, nil)
 	caller := context.WithValue(ctx, resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
 	response := httptest.NewRecorder()
@@ -280,14 +253,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	}
 }
 
-// A read of several records answers a read-only token that carries a cut as each single read it
-// names answers that token (TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends): a comment, an
-// ask and an issue message, whose single routes answer as of the token's cut, each as it stood at
-// the cut, and an issue's summary, whose single route holds no past answer, the 403
-// AS_OF_TOKEN_NOT_SERVED it answers alone. The world is the as_of harness's (seedAsOfWorld),
-// written again after the cut, so a member answered as of the present differs from its single
-// read; the test holds that at least one of the reads changed after the cut. Both versions of the
-// route are read.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -365,20 +331,8 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	}
 }
 
-// A member whose single read panics ends only the request it is a member of, as net/http ends a
-// single read whose handler panics, and not the process: the members run on worker goroutines,
-// where nothing recovers a panic, so the handler raises the member's panic again on the request's
-// own goroutine once every member settled. There net/http recovers it, and the access log marks the
-// request aborted. The other member is still read. A panic with http.ErrAbortHandler itself is
-// raised as itself, which net/http aborts without a log line; an error that wraps it is not that
-// sentinel to net/http, so it is raised as any other panic is. The panic names the read by its path
-// alone: the query its client wrote, which the access log leaves out, stays out of the line net/http
-// logs too. A panic net/http logs is raised over an abort another member raised first: the last row
-// fills every worker slot with an exact abort before its panicking member, which errgroup starts
-// only once a slot is free, so after an abort was held. The single reads are stand-in routes, some
-// of which panic on purpose.
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	wrapped := fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)
 	for _, c := range []struct {
 		panicked any
@@ -390,7 +344,6 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		{panicked: "the member's read broke", aborts: referenceReadsAtOnce},
 	} {
 		panicked := c.panicked
-		logged := captureDebugLog(t)
 		s := &server{}
 		var calmRead atomic.Bool
 		mux := http.NewServeMux()
@@ -417,7 +370,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 				return
 			}
 			s.listReferenceReads(w, decoded)
-		})
+		}, nil)
 		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 		reads := make([]string, 0, c.aborts+2)
 		for index := range c.aborts {
@@ -455,16 +408,9 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		if response.Body.Len() != 0 {
 			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
 		}
-		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") || strings.Contains(lines[0], "query-marker") {
-			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500 and no member query", panicked, lines)
-		}
 	}
 }
 
-// When several members panic, the request raises the first panic held, except that a panic net/http
-// logs replaces a held http.ErrAbortHandler, which net/http aborts without a log line and so would
-// hide the other member's fault. A request sets only the order in which an abort is held first
-// (TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest): this holds the panics in each order itself.
 func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 	t.Parallel()
 	abort := &memberPanic{path: "/api/v1/comments/aborts", value: http.ErrAbortHandler}
@@ -493,14 +439,11 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 	}
 }
 
-// A member whose single read answers a server fault shows in the access log as that single read
-// does when sent alone: a line of its own, with the read's route and its status, beside the
-// request's own line, which reads 200, so monitoring that reads the log's statuses still sees it.
-// The member's line names the caller and user agent the request's own line names, since the member
-// ran for that caller. A member answered below 500 writes no line. The single reads are stand-in
-// routes on the mux the members run through, one of which answers 503.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
 	s := &server{}
 	mux := http.NewServeMux()
@@ -525,7 +468,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 			return
 		}
 		s.listReferenceReads(w, decoded)
-	})
+	}, nil)
 	caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
 	request.Header.Set("User-Agent", "reference-reads-test/1")

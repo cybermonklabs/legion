@@ -3,14 +3,10 @@ package outbox
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An entry of the held-copy record that no pass has found waiting for fallbackClaim - its hold
-// moved to another process - leaves the gauges at once and leaves the record at the next pass
-// that holds a copy, with no scrape of the gauges: reading them changes nothing, and the record
-// keeps only what this process's passes last found waiting.
 func TestAHandedOverHeldCopyLeavesTheRecordWithoutAScrape(t *testing.T) {
 	t.Parallel()
 	moment := clocktest.New(fixtureTime)

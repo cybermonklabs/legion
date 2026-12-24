@@ -1,6 +1,6 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome and TestTheDaemonAppliesAStoredExpiryNoticeOnce publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome, TestTheDaemonAppliesAStoredExpiryNoticeOnce, TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine, TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo and TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
 
 import (
 	"bytes"
@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -133,12 +134,10 @@ func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	if err != nil {
 		t.Fatalf("the architect token of INFRA-12: %v", err)
 	}
-	_, release, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
-		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, "")
-	if err != nil {
+	if _, _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
+		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, ""); err != nil {
 		t.Fatalf("create the architect claim of INFRA-12: %v", err)
 	}
-	t.Cleanup(release)
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	r := &storedNoticeRig{t: t, pool: isolatedOutboxPool(t), url: url, admin: admin, stream: stream, logs: logs, clock: time.Now()}
@@ -537,13 +536,18 @@ func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake
 }
 
 // The daemon applies each stored notice once by the complete id its Nats-Msg-Id header carries.
-// For an expired notice with the read state absent, unknown and a value this daemon does not know,
-// in turn: the notice's fact commits its end and marks its id processed, and the daemon stops
-// before its acknowledgement reaches the server. A restarted daemon is delivered the same notice,
-// under the same id, after the acknowledgement window, finds the id processed and drops it as
-// already applied: one warning line in all, no copy, and the notice acknowledged. Then a notice of
-// the same publication, its id differing in its nonce alone, is a notice of its own and ends
-// again. The read state neither passes the id's mark nor asks for a copy.
+// For an expired notice with the read state absent, unknown, a value this daemon does not know and
+// the empty string, and the unknown state of a recovered unsettled admission and of a rebuilt
+// orphan, and for a lost notice with a value this daemon does not know, in turn: the notice's fact
+// commits its outcome and marks its id processed, and the daemon stops before its acknowledgement
+// reaches the server. A restarted daemon is delivered the same notice, under the same id, after the
+// acknowledgement window, finds the id processed and drops it as already applied, and the notice
+// is acknowledged. The outcome is the one the first delivery applied: an expired notice's one
+// warning line and no copy, a lost notice's one info line and one copy, which carries the original
+// payload whole. The line names the payload's kind and the read state as the producer wrote it, a
+// present empty string included, and none where it wrote none. Then a notice of the same
+// publication, its id differing in its nonce alone, is a notice of its own and ends again. The read
+// state neither passes the id's mark nor asks for another copy.
 func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -553,9 +557,39 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 			return line["source"] != intake.KeptNoticeSource || line["event_id"] != id || delivered < 2
 		})
 	}
-	for _, name := range []string{"expired", "expired-read-state-unknown", "expired-read-state-unfamiliar"} {
+	appliedOnce := func(c storedNoticeCase, when string) {
+		t.Helper()
+		body := c.body(t)
+		var original record.Notice
+		decoder := json.NewDecoder(strings.NewReader(body.Payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&original); err != nil {
+			t.Fatalf("decode the original payload of %s: %v", c.Name, err)
+		}
+		row := rowOf(t, c)
+		level, copies := "WARN", []storedCopy{}
+		if body.Reason == storedLost {
+			copied := original
+			copied.Resends, copied.ResendOf = original.Resends+1, row
+			level, copies = "INFO", []storedCopy{{issue: "INFRA-12", notice: copied, of: row}}
+		}
+		lines := r.keyed(level, record.OutboxKey(row))
+		if len(lines) != 1 || lines[0]["reason"] != body.Reason || lines[0]["kind"] != string(original.Kind) {
+			t.Errorf("%s %s wrote the %s lines %v, want one naming its reason %s and its payload's kind %s", c.Name, when, level, lines, body.Reason, original.Kind)
+		}
+		for _, line := range lines {
+			if state, named := readStateOf(line); named != (body.ReadState != nil) || named && state != *body.ReadState {
+				t.Errorf("%s %s wrote the line %v naming the read state %q (%t), want it as the producer wrote it, %v", c.Name, when, line, state, named, body.ReadState)
+			}
+		}
+		if got := r.copiesOf(row); len(got) != len(copies) || len(copies) != 0 && !reflect.DeepEqual(got, copies) {
+			t.Errorf("%s %s queued %+v, want %+v", c.Name, when, got, copies)
+		}
+	}
+	names := []string{"expired", "expired-read-state-unknown", "expired-read-state-unfamiliar", "expired-read-state-empty", "expired-recovered-unsettled",
+		"expired-rebuilt-orphan", "lost-read-state-unfamiliar"}
+	for _, name := range names {
 		c := storedNoticeNamed(t, name)
-		key := record.OutboxKey(rowOf(t, c))
 		seq := r.publish(c)
 
 		conn := r.connect()
@@ -563,9 +597,10 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		if err := testwait.Receive(t, "the daemon's consumers ending as its connection closes after "+name+"'s commit", done); err == nil {
 			t.Fatalf("the consumers whose connection closed ended with no error")
 		}
-		if warnings := r.keyed("WARN", key); len(warnings) != 1 || !slices.Contains(r.processed(), c.NatsMsgID) {
-			t.Fatalf("after %s's commit the warnings are %v and the processed ids %q, want its end and its id", name, warnings, r.processed())
+		if !slices.Contains(r.processed(), c.NatsMsgID) {
+			t.Fatalf("after %s's commit the processed ids are %q, want its id", name, r.processed())
 		}
+		appliedOnce(c, "applied")
 		if info := r.keptInfo(); info.AckFloor.Stream >= seq {
 			t.Fatalf("%s's acknowledgement reached the server (floor %d at sequence %d), want it lost with the connection", name, info.AckFloor.Stream, seq)
 		}
@@ -573,9 +608,7 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		_, stop := r.run(r.connect(), r.handler())
 		r.acknowledged(seq)
 		stop()
-		if warnings := r.keyed("WARN", key); len(warnings) != 1 {
-			t.Errorf("%s delivered again wrote the warnings %v, want its one end", name, warnings)
-		}
+		appliedOnce(c, "delivered again")
 		if dropped := duplicateOf(c.NatsMsgID); len(dropped) != 1 {
 			t.Errorf("%s's second delivery wrote %v, want one line dropping it as applied under its complete id", name, dropped)
 		}
@@ -593,11 +626,212 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	if warnings := r.keyed("WARN", record.OutboxKey(rowOf(t, first))); len(warnings) != 2 {
 		t.Errorf("a notice of the same publication under another nonce wrote the warnings %v, want an end of its own beside the first", warnings)
 	}
+	if copies := r.copiesOf(rowOf(t, first)); len(copies) != 0 {
+		t.Errorf("the notice of the same publication under another nonce queued %+v, want no copy", copies)
+	}
+	want := []string{again.NatsMsgID}
+	for _, name := range names {
+		want = append(want, storedNoticeNamed(t, name).NatsMsgID)
+	}
+	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Errorf("the stored notices marked processed are %q, want each complete id whole, %q", got, want)
+	}
+}
+
+// A stored notice of a reason this daemon does not know, about a message its outbox sent to the
+// project's controller, not to an architect, is not one the daemon settles (exceptionNotice
+// declines it at its role check), and its reason is no loss, end or refusal the daemon could warn
+// of (unsettledOwnSend). It is applied as a fact, so its complete id is marked processed and its
+// message is acknowledged at its first delivery; it writes no line, queues no copy and leaves no
+// give-up record.
+func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	controller := notify.RoleTopicPrefix + storedNoticeProject + "." + string(claim.ControllerToken("infra"))
+	c := storedNoticeNamed(t, "expired").with(t, "a controller notice of a later writer's reason", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000082:8d1b5f3a7c9e0246",
+		func(body *listenerwire.RoleLaneException) {
+			body.OriginalTopic, body.DedupeKey, body.Reason = controller, "legion-outbox:82", "a_later_reason"
+		})
+	last := r.publish(c)
+	r.run(r.connect(), r.handler())
+	testwait.Eventually(t, fmt.Sprintf("%s acknowledging the controller notice or delivering it again", r.keptConsumer()), func() bool {
+		info := r.keptInfo()
+		return info.NumRedelivered > 0 || info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
+	})
+
+	if info := r.keptInfo(); info.NumRedelivered != 0 {
+		t.Errorf("%s delivered the controller notice again %d times, want it acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	}
+	body := c.body(t)
+	for _, line := range r.lines() {
+		for _, value := range line {
+			if text := fmt.Sprint(value); strings.Contains(text, c.NatsMsgID) || strings.Contains(text, body.DedupeKey) ||
+				strings.Contains(text, body.OriginalTopic) {
+				t.Errorf("%s wrote the line %v, want none", c.Name, line)
+				break
+			}
+		}
+	}
 	if copies := r.copies(); len(copies) != 0 {
 		t.Errorf("queued %+v, want no copy", copies)
 	}
-	want := []string{first.NatsMsgID, storedNoticeNamed(t, "expired-read-state-unknown").NatsMsgID, storedNoticeNamed(t, "expired-read-state-unfamiliar").NatsMsgID, again.NatsMsgID}
-	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
-		t.Errorf("the stored notices marked processed are %q, want each complete id whole, %q", got, want)
+	if got := r.processed(); !slices.Equal(got, []string{c.NatsMsgID}) {
+		t.Errorf("the stored notices marked processed are %q, want its id %q", got, c.NatsMsgID)
+	}
+	if n := r.givenUp(); n != 0 {
+		t.Errorf("the intake kept %d failure records of the controller notice, want none", n)
+	}
+}
+
+// keptBack keeps key as a key the outbox published a notice under (store.KeepPublishedNoticeKey),
+// then moves its keeping back by interval on Postgres's clock, which the key's retention reads.
+func (r *storedNoticeRig) keptBack(key, interval string) {
+	r.t.Helper()
+	if err := store.KeepPublishedNoticeKey(r.t.Context(), r.pool, key); err != nil {
+		r.t.Fatalf("keep the published notice key %s: %v", key, err)
+	}
+	moved, err := r.pool.Exec(r.t.Context(), `update processed_events set processed_at = processed_at - $2::interval
+		where source = 'outbox-notice-published' and event_id = $1`, key, interval)
+	if err != nil || moved.RowsAffected() != 1 {
+		r.t.Fatalf("UNKNOWN: moved %d kept keys %s back (%v), want the one key %s", moved.RowsAffected(), interval, err, key)
+	}
+}
+
+// The role service ends a copy that has not landed after 73 hours, and stores its lost notice later
+// still while a store is full, so a lost notice can reach the daemon long after Envoy's 72-hour
+// stream has dropped the message. A stored lost notice whose key the outbox kept 100 hours, or 167
+// hours, before it arrives is this daemon's own, and is queued again as any lost notice is: one
+// copy of its row, due at once, and one info line. The outbox keeps another notice's key after
+// them, as it does before each publish, and that keep's sweep of old keys leaves both.
+func TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	rows := []struct {
+		row   int64
+		hours int
+		id    string
+	}{
+		{91, 100, "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000091:4c8e2a6f0b3d5719"},
+		{96, 167, "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000096:2e8c6a0f4b9d1735"},
+	}
+	var notices []storedNoticeCase
+	for _, row := range rows {
+		key := record.OutboxPublishKey(row.row, r.clock.Add(-time.Duration(row.hours+1)*time.Hour))
+		notices = append(notices, storedNoticeNamed(t, "lost").with(t, fmt.Sprintf("lost, its key kept %d hours ago", row.hours), row.id,
+			func(body *listenerwire.RoleLaneException) { body.DedupeKey = key }))
+		r.keptBack(key, fmt.Sprintf("%d hours", row.hours))
+	}
+	if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(97, r.clock)); err != nil {
+		t.Fatalf("keep the next notice's key: %v", err)
+	}
+	var last uint64
+	for _, c := range notices {
+		last = r.publish(c)
+	}
+	r.run(r.connect(), r.handler())
+	r.acknowledged(last)
+
+	for i, row := range rows {
+		want := storedCopy{issue: "INFRA-12", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: row.row}, of: row.row}
+		if copies := r.copiesOf(row.row); len(copies) != 1 || !reflect.DeepEqual(copies[0], want) {
+			t.Errorf("the lost notice whose key was kept %d hours ago queued %+v, want one copy %+v", row.hours, copies, want)
+		}
+		if reheld := r.keyed("INFO", record.OutboxKey(row.row)); len(reheld) != 1 || reheld[0]["reason"] != storedLost {
+			t.Errorf("%s wrote the lines %v, want one naming its copy and the reason lost", notices[i].Name, reheld)
+		}
+	}
+}
+
+// A stored notice of a loss, an end or a refusal about a send of this daemon's own that it does not
+// settle applies nothing: an architect's notice whose key is past its retention, an answer of the
+// answer loop, an update ask, and the outbox's notices to the controller. Only an architect's notice
+// within that retention is queued again. Each writes one warning line naming its dedupe key, its
+// reason and its lane, the issue and kind where its summary names them as the outbox's notices do,
+// and the read state where it carries one. A notice of a key of no send of this daemon's writes
+// nothing. Every fact commits, so each
+// notice is acknowledged at its first delivery, and the intake keeps no failure record.
+func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	lost, expired := storedNoticeNamed(t, "lost"), storedNoticeNamed(t, "expired")
+	controller := notify.RoleTopicPrefix + storedNoticeProject + "." + string(claim.ControllerToken("infra"))
+	architect, err := claim.NewToken("infra", "INFRA-12", claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("the architect token of INFRA-12: %v", err)
+	}
+	pastRetention := record.OutboxPublishKey(92, r.clock.Add(-8*24*time.Hour-time.Hour))
+	r.keptBack(pastRetention, "8 days")
+	rows := []struct {
+		c          storedNoticeCase
+		warns      bool
+		issueNamed bool
+	}{
+		{lost.with(t, "lost, an architect's notice whose key was kept 8 days ago", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000092:7a1e5c9b3f2d0846",
+			func(body *listenerwire.RoleLaneException) { body.DedupeKey = pastRetention }), true, true},
+		{lost.with(t, "lost, an answer of the answer loop", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000093:3b7d1f5a9c2e6048",
+			func(body *listenerwire.RoleLaneException) {
+				body.DedupeKey, body.PayloadSummary, body.Payload = "legion-answer:q_infra_12", "an answer to your question", `{"answer":"yes"}`
+			}), true, false},
+		{lost.with(t, "lost, an update ask", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000094:6e0a4c8f2b1d5937",
+			func(body *listenerwire.RoleLaneException) {
+				body.DedupeKey, body.PayloadSummary, body.Payload = record.UpdateAskKey(architect, 94, r.clock), "an update ask", `{"round":"r1"}`
+			}), true, false},
+		{expired.with(t, "expired, an outbox notice to the controller", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000081:2f6a8c0e4b1d3957",
+			func(body *listenerwire.RoleLaneException) {
+				unknown := "unknown"
+				body.OriginalTopic, body.DedupeKey, body.ReadState = controller, "legion-outbox:81", &unknown
+			}), true, true},
+		{expired.with(t, "refused, an outbox notice to the controller", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000083:9c3e7a1d5f0b2468",
+			func(body *listenerwire.RoleLaneException) {
+				body.OriginalTopic, body.DedupeKey, body.Reason = controller, record.OutboxPublishKey(83, r.clock), storedRecipientRefused
+			}), true, true},
+		{lost.with(t, "lost, a key of no send of this daemon's", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000095:1d5b9f3c7a0e4826",
+			func(body *listenerwire.RoleLaneException) { body.DedupeKey = "dispatch-comment:01a26a0e-0095" }), false, false},
+	}
+	var last uint64
+	var ids []string
+	for _, row := range rows {
+		last = r.publish(row.c)
+		ids = append(ids, row.c.NatsMsgID)
+	}
+	r.run(r.connect(), r.handler())
+	r.acknowledged(last)
+
+	if info := r.keptInfo(); info.NumRedelivered != 0 {
+		t.Errorf("%s delivered %d notices again, want each acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	}
+	for _, row := range rows {
+		body := row.c.body(t)
+		named := slices.DeleteFunc(r.lines(), func(line map[string]any) bool {
+			return line["key"] != body.DedupeKey && line["notice"] != row.c.NatsMsgID
+		})
+		if !row.warns {
+			if len(named) != 0 {
+				t.Errorf("%s wrote the lines %v, want none", row.c.Name, named)
+			}
+			continue
+		}
+		kind, issue, _ := parseNoticeSummary(body.PayloadSummary)
+		if len(named) != 1 || named[0]["level"] != "WARN" || named[0]["key"] != body.DedupeKey || named[0]["reason"] != body.Reason ||
+			named[0]["lane"] != body.OriginalTopic {
+			t.Errorf("%s wrote the lines %v, want one warning naming its key %s, its reason %s and its lane %s", row.c.Name, named, body.DedupeKey, body.Reason, body.OriginalTopic)
+			continue
+		}
+		if gotIssue, gotKind := named[0]["issue"], named[0]["kind"]; row.issueNamed && (gotIssue != issue || gotKind != string(kind)) ||
+			!row.issueNamed && (gotIssue != nil || gotKind != nil) {
+			t.Errorf("%s's warning names the issue %v and the kind %v, want them named (%t) as its summary %q names them", row.c.Name, gotIssue, gotKind, row.issueNamed, body.PayloadSummary)
+		}
+		if state, present := readStateOf(named[0]); present != (body.ReadState != nil) || present && state != *body.ReadState {
+			t.Errorf("%s's warning names the read state %q (%t), want it as the producer wrote it, %v", row.c.Name, state, present, body.ReadState)
+		}
+	}
+	if copies := r.copies(); len(copies) != 0 {
+		t.Errorf("queued %+v, want no copy", copies)
+	}
+	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(ids))) {
+		t.Errorf("the stored notices marked processed are %q, want each id, %q", got, ids)
+	}
+	if n := r.givenUp(); n != 0 {
+		t.Errorf("the intake kept %d failure records of the notices, want none", n)
 	}
 }

@@ -24,7 +24,11 @@ import {
   CATCHUP_CONTEXT_VALUE_VERSION,
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
+  CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
   CATCHUP_DISPATCH_ASKER_KINDS,
   CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
@@ -72,6 +76,11 @@ import {
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SESSION_STREAM_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
+  CATCHUP_SLOT_ENTRY_MAX_BYTES,
+  CATCHUP_SLOT_LATCH_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_VERSION,
+  CATCHUP_SLOTS_MAX,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_TOPIC_REFUSALS,
@@ -224,6 +233,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   text: "catchupText",
   word: "catchupWord",
   segment: "catchupSegment",
+  context_owner: "catchupContextOwner",
   project: "catchupProject",
   repository_owner: "catchupRepositoryOwner",
   repository_name: "catchupRepositoryName",
@@ -245,6 +255,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   record: "catchupRecord",
   context_value: "catchupContextValue",
   budget_record: "catchupBudgetRecord",
+  slot_record: "catchupSlotRecord",
   confirmation_record: "catchupConfirmationRecord",
   record_part: "catchupRecordPart",
   recovery_record: "catchupRecoveryRecord",
@@ -278,17 +289,19 @@ function comment(text: string, indent = ""): string {
 }
 
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
-  body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
+  body: "Compatibility: a field added later is optional, except a field added before any sender of the body deployed, which the body's doc names required, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
     "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field takes a new protocol version, which may require that field, since a decoder of an earlier protocol refuses the record.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first context value is stored in production stays in v 2, whose readers merge before or with its writers, and after that first value a value that gains a field, which is optional, takes a new v.",
   budget_record:
     "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
+  slot_record:
+    "Compatibility: it carries v, CatchupSlotRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   confirmation_record:
     "Compatibility: it carries form, CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not know; a record that gains a field takes a new form.",
   record_part:
-    "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
+    "Compatibility: that of the record, context value, budget record or slot record that holds it, which refuses a field it does not know.",
   recovery_record:
     "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
   native:
@@ -579,16 +592,17 @@ const (
 
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
-// CatchupBudgetRecordVersion the v a sender's budget record carries,
-// CatchupConfirmationRecordForm the form catch-up's confirmation record carries, and
-// CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
-// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
-// CATCHUP_BUDGET_RECORD_VERSION, CATCHUP_CONFIRMATION_RECORD_FORM and
+// CatchupBudgetRecordVersion the v a sender's budget record carries, CatchupSlotRecordVersion the
+// v a session's slot record carries, CatchupConfirmationRecordForm the form catch-up's confirmation
+// record carries, and CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers
+// unavailable with. Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
+// CATCHUP_BUDGET_RECORD_VERSION, CATCHUP_SLOT_RECORD_VERSION, CATCHUP_CONFIRMATION_RECORD_FORM and
 // CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = ${CATCHUP_RECORD_PROTOCOL}
 	CatchupContextValueVersion     = ${CATCHUP_CONTEXT_VALUE_VERSION}
 	CatchupBudgetRecordVersion     = ${CATCHUP_BUDGET_RECORD_VERSION}
+	CatchupSlotRecordVersion       = ${CATCHUP_SLOT_RECORD_VERSION}
 	CatchupConfirmationRecordForm  = ${CATCHUP_CONFIRMATION_RECORD_FORM}
 	CatchupUnavailableRetryAfterMs = ${CATCHUP_UNAVAILABLE_RETRY_AFTER_MS}
 )
@@ -683,6 +697,18 @@ const CatchupServedKey = ${JSON.stringify(CATCHUP_SERVED_KEY)}
 // CATCHUP_SERVED_MARKER_MAX_BYTES; catchup_live_test.go builds the longest.
 const CatchupServedMarkerMaxBytes = ${CATCHUP_SERVED_MARKER_MAX_BYTES}
 
+// The bounds of a session's slot record (CatchupSlotRecord): the most entries it holds, the largest
+// context cap envoy-catchup takes; the bytes one entry and the latch encode in at most; and its
+// encoded maximum, past which a decoder refuses. Generated from CATCHUP_SLOTS_MAX,
+// CATCHUP_SLOT_ENTRY_MAX_BYTES, CATCHUP_SLOT_LATCH_MAX_BYTES and CATCHUP_SLOT_RECORD_MAX_BYTES, whose
+// comment gives the derivation; catchup_live_test.go builds the largest record.
+const (
+	CatchupSlotsMax           = ${CATCHUP_SLOTS_MAX}
+	CatchupSlotEntryMaxBytes  = ${CATCHUP_SLOT_ENTRY_MAX_BYTES}
+	CatchupSlotLatchMaxBytes  = ${CATCHUP_SLOT_LATCH_MAX_BYTES}
+	CatchupSlotRecordMaxBytes = ${CATCHUP_SLOT_RECORD_MAX_BYTES}
+)
+
 // The index keys of a topic text, each 131 bytes: the first token of its follower index key,
 // f.<topic>.<ckey> (CatchupFollowerIndexKey), and of its pattern index key, w.<ckey>.<topic>
 // (CatchupPatternIndexKey); the byte between the fields of an index key's value; and the encoded
@@ -766,6 +792,22 @@ const CatchupAuthorityValidationHeader = ${JSON.stringify(CATCHUP_AUTHORITY_VALI
 const (
 	CatchupDeadLetterNoticeSource = ${JSON.stringify(CATCHUP_DEAD_LETTER_NOTICE_SOURCE)}
 	CatchupDeadLetterDedupePrefix = ${JSON.stringify(CATCHUP_DEAD_LETTER_DEDUPE_PREFIX)}
+)
+
+// The encoded maxima of a dead letter's record, of its notice's payload and of the notice's whole
+// envelope as json.Marshal writes it, past which catch-up refuses to send either; the record's and
+// the payload's decoders refuse an encoding past theirs. CatchupDeadLetterSourceEventIDMaxBytes is
+// the most UTF-8 bytes of a refused copy's event_id that the notice names as its source_event_id,
+// a longer one giving way to the copy's publication digest; the envelope's maximum counts that
+// field at six bytes for each, the escape json.Marshal writes for a control character. Generated
+// from CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES, CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+// CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES and CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
+// whose comments give each derivation; catchup_live_test.go builds the largest of each.
+const (
+	CatchupDeadLetterRecordMaxBytes         = ${CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES}
+	CatchupDeadLetterNoticeMaxBytes         = ${CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES}
+	CatchupDeadLetterNoticeEnvelopeMaxBytes = ${CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES}
+	CatchupDeadLetterSourceEventIDMaxBytes  = ${CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES}
 )
 
 // CatchupExport is one service export of the store account: its subject and the setting that

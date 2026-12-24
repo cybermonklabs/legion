@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -177,7 +178,7 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 		}
 		spec := consumerSpec(&lockedBuffer{})
 		spec.Project = project
-		consumers, err := OpenConsumers(ctx, own, countedFixturePool(migratedPool(t)), spec)
+		consumers, err := OpenConsumers(ctx, own, testpg.ForProject(migratedPool(t)), spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers of %s: %v", project, err)
 		}
@@ -272,7 +273,7 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 
 	first := connect("first")
-	if _, err := OpenConsumers(ctx, first, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
 	created, err := stream.Consumer(ctx, name)
@@ -286,7 +287,7 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	awaitWaiting(t, stream, name, 1)
 	first.Conn().Close()
 
-	consumers, err := OpenConsumers(ctx, connect("restarted"), countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, connect("restarted"), testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers on a new connection, over the durable the first made: %v\n%s", err, refusals())
 	}
@@ -334,7 +335,7 @@ func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testin
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock, spec.Project = clock, keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

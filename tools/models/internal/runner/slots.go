@@ -6,9 +6,6 @@ import (
 	"sync"
 )
 
-// slots is the one --jobs pool that every checker of a model draws from, whichever stage starts
-// it: a TLC run takes its workers, any other checker one slot. Waiters are served in arrival
-// order, so a TLC run waiting for its workers is not overtaken by smaller checkers.
 type slots struct {
 	mu      sync.Mutex
 	size    int
@@ -25,8 +22,6 @@ func newSlots(jobs int) *slots {
 	return &slots{size: max(1, jobs)}
 }
 
-// weight is what a checker that wants n slots takes: a TLC run with more workers than --jobs
-// still runs, alone.
 func (s *slots) weight(n int) int {
 	return min(max(1, n), s.size)
 }
@@ -47,7 +42,7 @@ func (s *slots) acquire(ctx context.Context, n int) error {
 	case <-ctx.Done():
 		s.mu.Lock()
 		select {
-		case <-w.ready: // Granted while the context ended: give the slots back.
+		case <-w.ready:
 			s.used -= n
 		default:
 			s.waiters.Remove(elem)
@@ -65,7 +60,6 @@ func (s *slots) release(n int) {
 	s.mu.Unlock()
 }
 
-// grant serves waiters in order while the first one fits.
 func (s *slots) grant() {
 	for e := s.waiters.Front(); e != nil; e = s.waiters.Front() {
 		w := e.Value.(*slotWaiter)

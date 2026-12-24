@@ -6,26 +6,22 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectrepos",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
     ],
 )
 
 go_test(
     name = "projectrepos_test",
-    srcs = [
-        "projectrepos_refusal_code_test.go",
-        "projectrepos_test.go",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
+    size = "small",
+    srcs = ["projectrepos_test.go"],
     deps = [
         ":projectrepos",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
-        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
 )

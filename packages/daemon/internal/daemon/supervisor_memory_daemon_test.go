@@ -13,15 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The ordinary fake retains every Release call; that history is not supervisor memory.
 type memoryRuntime struct{ *fake.Runtime }
 
 func (r memoryRuntime) Release(_ context.Context, known runtime.Known) error {
 	return known.Validate()
 }
 
-// The normal daemon fixture retains every log line for a failed test. The heap test must not
-// count that buffer as memory retained by the supervisor.
 func startMemoryDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	t.Helper()
 	if o.githubAPI == "" {
@@ -43,7 +40,7 @@ func startMemoryDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 		d.stopped.Store(true)
 		t.Fatalf("the daemon exited before serving: %v", err)
 	case <-wait.Done():
-		t.Fatal("the daemon did not start before the test deadline")
+		t.Fatal("the daemon did not start before its testwait bound expired")
 	}
 	req, err := http.NewRequestWithContext(wait, http.MethodGet, d.base+"/healthz", nil)
 	if err != nil {

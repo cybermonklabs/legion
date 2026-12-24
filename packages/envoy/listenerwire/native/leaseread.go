@@ -56,7 +56,7 @@ func EncodeRoleLeaseReadRequest(r RoleLeaseReadRequest) ([]byte, error) {
 }
 
 // DecodeRoleLeaseReadRequest reads a lease read's request, refusing one the role service must not
-// act on: text CheckJSONText refuses, not a JSON object, another protocol, a missing, unknown or
+// act on: text checkJSONText refuses, not a JSON object, another protocol, a missing, unknown or
 // malformed field, a role or project RoleMailboxSubject refuses, and any text but the one
 // EncodeRoleLeaseReadRequest writes for what it holds.
 func DecodeRoleLeaseReadRequest(data []byte) (RoleLeaseReadRequest, error) {
@@ -147,7 +147,7 @@ func EncodeRoleLeaseRead(r RoleLeaseRead) ([]byte, error) {
 }
 
 // DecodeRoleLeaseRead reads a lease read, refusing one the library must not act on: text
-// CheckJSONText refuses, not a JSON object, another protocol, an unknown result, holder state or
+// checkJSONText refuses, not a JSON object, another protocol, an unknown result, holder state or
 // serving side, a missing, unknown or malformed field (a holder's client_instance_id among them),
 // a no_lease answer that carries a holder, an epoch pair or a serving side, a holder whose session
 // is no session id, a client instance id the presence record refuses, and any text but the one

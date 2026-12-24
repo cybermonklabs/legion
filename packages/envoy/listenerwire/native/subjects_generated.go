@@ -5,13 +5,13 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the broker's wake lane, the
-// listener's notice to a session and the merge-state copy, the catch-up and reply prefixes, the
-// sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
-// GITHUB_MERGE_STATE_PREFIX, ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and
-// ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
+// broker's wake lane and the listener's notice to a session, the catch-up, role service and reply
+// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CONTROL_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
@@ -19,22 +19,24 @@ const (
 	SessionLivePrefix        = "envoy.live.session."
 	AuthorityRecordPrefix    = "notifications.envoy.authority.repository."
 	AuthorityPassSubject     = "notifications.envoy.authority.pass"
+	ControlPassSubject       = "notifications.envoy.control.fanout.pass"
 	AuthorityIndexSubject    = "notifications.envoy.authority.index"
-	CatchupVisibilitySubject = "notifications.envoy.catchup.visibility"
-	CatchupWitnessSubject    = "notifications.envoy.catchup.witness"
 	ContextPrefix            = "notifications.envoy.context."
 	ContextSyncToken         = "sync"
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
+	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
+	RoleServicePrefix        = "envoy.roles.v1."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
+	CatchupVisibilitySubject = "notifications.envoy.control.catchup.visibility"
+	CatchupWitnessSubject    = "notifications.envoy.control.catchup.witness"
 	BrokerWakePrefix         = "notifications.envoy.brokerwake."
 	NoticePrefix             = "notifications.envoy.notice."
-	GithubMergeStatePrefix   = "notifications.github._._.merge_state."
 	PresenceBucket           = "envoy_presence"
 	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"
@@ -48,6 +50,12 @@ const (
 	kvStreamPrefix           = "KV_"
 	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
 )
+
+// GithubMergeStatePrefix begins every merge-state copy, the copy of a pull request's merge state
+// that names one session: GitHub's prefix, owner and name tokens that are each _, so no follow of a
+// repository's events holds it, and its kind, then <sid>.<owner>.<repo>.<n>. Generated from
+// GITHUB_MERGE_STATE_PREFIX.
+const GithubMergeStatePrefix = "notifications.github._._.merge_state."
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
 // session id for which every session subject and every reply subject of a session's request fits
@@ -83,10 +91,35 @@ const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
 
-// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
-// service subject of the context that sends it (RoleCatchupSubject). Generated from
-// ENVOY_ROLE_CATCHUP_VERB.
-const RoleCatchupVerb = "role"
+// RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
+// envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
+const RoleChainVerb = "successors"
+
+// The callers of the chain endpoint, each a token of its request subject and reply prefix.
+// Generated from ENVOY_ROLE_CHAIN_CALLERS.
+const (
+	RoleChainCallerCatchup = "catchup"
+	RoleChainCallerFanout  = "fanout"
+)
+
+// roleChainCallers is every caller, in ENVOY_ROLE_CHAIN_CALLERS's order.
+var roleChainCallers = []string{RoleChainCallerCatchup, RoleChainCallerFanout}
+
+// callerInboxPrefix is the reply prefix of a chain caller's requests:
+// <prefix><caller>.<identity>. It is unexported because natsgrant.ReplyRoot already names the
+// root it opens. Generated from ENVOY_CALLER_INBOX_PREFIX.
+const callerInboxPrefix = "_INBOX_envoy."
+
+// RoleChainIdentityMaxBytes is the most bytes a chain caller's identity holds: the largest
+// identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
+// HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
+// verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
+// HPUB <subject> <reply> <header size> <total size>\r\n with the request subject, 34 bytes besides
+// the identity (envoy.roles.v1.successors.catchup., of the longer caller), the reply subject, 87
+// besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
+// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+const RoleChainIdentityMaxBytes = 1973
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
@@ -145,6 +178,13 @@ var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRe
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
+
+// ContextOwnerMaxBytes is the most bytes a session's owner holds, which a context id binds, and
+// contextOwnerPattern is an owner: 1 to that many bytes of lowercase ASCII letters, digits and -.
+// Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
+const ContextOwnerMaxBytes = 64
+
+var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // The words of other contracts the builders read: the Legion lane's prefix
 // (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key

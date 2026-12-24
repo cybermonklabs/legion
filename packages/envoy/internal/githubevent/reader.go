@@ -27,7 +27,7 @@ func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
 // its top-level fields in order - the key's token as written, its quotes and escapes included, and
 // the value's raw text - and answers the index just past the object's closing brace. It is the one
 // reader of a frame's top-level fields: the relay's (EachTopLevelField, under cmd/listener's
-// readRoleFrame) and the edge's (exactJSONField, cmd/listener's exactJSONObject) both read through
+// readRoleFrame) and the edge's (ExactJSONField, cmd/listener's exactJSONObject) both read through
 // it, so the two cannot split a frame's fields differently. It finds each value's end by its
 // brackets and strings alone, at any depth: encoding/json refuses a document nested deeper than
 // 10,000 and JSON.parse does not, so a reader with that limit would tell a role message with a

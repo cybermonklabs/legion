@@ -10,8 +10,6 @@ type Property = {
   "x-go-type"?: string;
 };
 
-// The root's format is read as the format-first decoders read it: any whole number of at least its
-// minimum, so a higher format past Number.MAX_SAFE_INTEGER, which zod's int() refuses, is one too.
 function zodFormat(prop: Property): string {
   return `z.number().refine(Number.isInteger).min(${prop.minimum})`;
 }
@@ -77,7 +75,7 @@ export function decodeEnvelope(body: string): Envelope & { format: number } {
 function goShape(prop: Property): string {
   const fields = [`kind: ${JSON.stringify(prop.type ?? "enum")}`];
   if (prop.minLength !== undefined) fields.push(`minLength: ${prop.minLength}`);
-  if (prop.minimum !== undefined) fields.push(`minimum: ${prop.minimum}`);
+  if (prop.minimum !== undefined) fields.push(`bounded: true`, `minimum: ${prop.minimum}`);
   if (prop.required)
     fields.push(`required: []string{${prop.required.map((key) => JSON.stringify(key)).join(",")}}`);
   if (prop.enum)
@@ -96,9 +94,6 @@ function goShape(prop: Property): string {
   return fields.join(",\n");
 }
 
-// One traversal of envelopeWireShape, read by two sets of value rules: listenerwire's
-// DecodeEnvelope's legacy rules, and native's stated sender's, which are the generated TypeScript
-// EnvelopeSchema's.
 type ShapeReading = {
   method: string;
   enumValue: string;
@@ -126,10 +121,6 @@ const legacyReading: ShapeReading = {
   recordKeyCheck: "",
 };
 
-// zod's int() takes the double JSON.parse reads when it is whole and safe, at most JSONSequenceMax
-// (Number.MAX_SAFE_INTEGER) from zero, whatever the token's spelling; the reply takes only the
-// schema's literals; objects are read by JSON.parse's keys; and zod's record passes over a
-// __proto__ key, which JSON.parse keeps as an own key.
 const schemaReading: ShapeReading = {
   method: "admits",
   enumValue: `
@@ -140,7 +131,7 @@ const schemaReading: ShapeReading = {
   integerValue: `
   var value float64
   if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax { return false }
-  return s.minimum <= 0 || value >= s.minimum`,
+  return !s.bounded || value >= s.minimum`,
   objectValue: `
   fields, ok := jsObjectMembers(raw)
   return ok && s.admitsFields(fields)`,
@@ -246,6 +237,7 @@ function renderEnvelopeShapeGo(schema: Property): string {
 type envelopeShape struct {
  kind string
  minLength int
+ bounded bool
  minimum float64
  required []string
  properties map[string]envelopeShape

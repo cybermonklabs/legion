@@ -183,7 +183,7 @@ func TestEveryFanoutMarkerDecodesWithTheContractsDecoder(t *testing.T) {
 			} {
 				republished = append(republished, native.HeaderField{Name: name, Value: value})
 			}
-			frame, err := native.DecodeFrame(republished.Map())
+			frame, err := native.DecodeFrame(republished.Map(), nil)
 			if err != nil {
 				t.Fatalf("DecodeFrame(the republished %s marker): %v", kind, err)
 			}
@@ -199,7 +199,7 @@ func TestEveryFanoutMarkerDecodesWithTheContractsDecoder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BuildServiceFrame(the stored %s marker): %v", kind, err)
 			}
-			frame, err = native.DecodeFrame(service.Map())
+			frame, err = native.DecodeFrame(service.Map(), nil)
 			if err != nil {
 				t.Fatalf("DecodeFrame(the catch-up frame of the %s marker): %v", kind, err)
 			}

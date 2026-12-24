@@ -97,7 +97,7 @@ func (s *scriptedLeader) StreamStatus(_ context.Context, _, filter string) (bus.
 			count++
 		}
 	}
-	return bus.StreamStatus{ID: s.identity, LastSequence: last, DenyDelete: s.denyDelete, DenyPurge: s.denyPurge, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
+	return bus.StreamStatus{ID: s.identity, LastSequence: last, DeniesDeletes: s.denyDelete, DeniesPurges: s.denyPurge, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
 }
 
 // unreadableCount is what registry's envoy_unreadable_subject_total holds for ENVOY_NOTIFICATIONS

@@ -6,9 +6,9 @@ It must fail "each family's message name is read for its project", its merge-sta
 
 --- a/packages/contracts/src/subject-project.ts
 +++ b/packages/contracts/src/subject-project.ts
-@@ -103,8 +103,10 @@ function mergeStateRepository(subject: string): string | undefined {
-  * for a merge-state copy, whose owner and name tokens are `_`, the ones after its session. A name
-  * with fewer tokens, or with `_` for both and no merge-state copy, names none, never `_/_`. */
+@@ -80,8 +80,10 @@
+ }
+ 
  function githubRepository(rest: readonly string[]): string {
 +  // Control merge-state-subject-project-tokens-ts: the row reads a merge-state copy's third and
 +  // fourth tokens.

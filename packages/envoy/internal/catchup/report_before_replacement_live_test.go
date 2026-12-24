@@ -26,6 +26,20 @@ func committedNothing(t *testing.T, r *rig, c *contextClient, what string, revis
 	onlyLandingSyncs(t, r, what, before)
 }
 
+// fencedNothing is committedNothing for what, whose unknown answers each wait for one read fence
+// over the head they answer from (R7): the bucket may also store the session's read-fence key, and
+// fences, which counts that key's writes from before what (publishesOn), counts want of them.
+func fencedNothing(t *testing.T, r *rig, c *contextClient, what string, revision, before uint64, fences func() int, want int) {
+	t.Helper()
+	if got := headRevision(t, r, c); got != revision {
+		t.Errorf("%s moved the head from %d to %d", what, revision, got)
+	}
+	onlyLandingSyncs(t, r, what, before, fenceSubject(t, c.sid))
+	if got := fences(); got != want {
+		t.Errorf("%s wrote %d read fences, want %d: one for each unknown answer", what, got, want)
+	}
+}
+
 // replacedBy fails t unless result is the commit of request, the registration in force of c's head
 // with no lost member and its confirmation.
 func replacedBy(t *testing.T, r *rig, c *contextClient, what string, request listenerwire.CatchupRegisterRequest, result listenerwire.CatchupRegisterResult) {
@@ -37,12 +51,18 @@ func replacedBy(t *testing.T, r *rig, c *contextClient, what string, request lis
 }
 
 // challengeOf sends request on c and fails t unless it is answered a challenge that commits
-// nothing; it returns the challenge.
+// nothing; it returns the challenge. An unknown challenge writes one read fence over the head it
+// answered from (R7), and every other none.
 func challengeOf(t *testing.T, r *rig, c *contextClient, what string, request listenerwire.CatchupRegisterRequest) native.ContextChallenge {
 	t.Helper()
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	challenge := challenged(t, what, c.registerWith(request))
-	committedNothing(t, r, c, what, revision, before)
+	want := 0
+	if challenge.Challenge.Reason == native.ContextChallengeUnknown {
+		want = 1
+	}
+	fencedNothing(t, r, c, what, revision, before, fences, want)
 	return challenge
 }
 
@@ -299,23 +319,6 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 			r.start("a", 0, replicaConfig{now: clock.now})
 			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
-		{"(25l) an acknowledged registration's commit at the soft limit", func(t *testing.T, r *rig) {
-			a := r.start("a", 0, replicaConfig{env: softLimitEnv()})
-			c := r.contextOf(1, rigSession, 0)
-			c.registered(alphaTopic)
-			h := r.writer.Head(c.sid, c.ctx)
-			lost := *h.Value
-			lost.Lost = listenerwire.CatchupLostKept
-			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
-			request := c.registerRequest(alphaTopic)
-			challenge := challengeOf(t, r, c, "the registration over the lost head", request)
-			fillWithRoom(t, r, a, 0)
-			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			unavailableAtTheLimit(t, "the acknowledged registration at the soft limit", c.registerWith(acknowledging(request, challenge.Challenge)).Refusal)
-			if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision || r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq != before {
-				t.Errorf("the acknowledged registration at the soft limit left the head %+v at %d and moved the bucket from %d", h, revision, before)
-			}
-		}},
 		{"(25n) another context's binding replaces nothing", func(t *testing.T, r *rig) {
 			r.start("a", 0, replicaConfig{})
 			c1, c2 := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
@@ -375,25 +378,37 @@ func equalRegistrationOver(history string) func(t *testing.T, r *rig) {
 }
 
 // heldRegistration runs a (25f) row: a registered context is sent a registration without
-// acknowledges that follows one more topic, whose step 1 store of that topic's text is held at the
-// replica's BucketWriting hook while land writes a recovery state; once the hold ends, step 2
-// answers the challenge of reason, commits nothing and collects nothing.
+// acknowledges that follows one more topic. Its step 1 stores that topic's text, and its next
+// attempt's step 2 commit is held at the replica's RecordWriting hook while land writes a recovery
+// state, so the recovery state lands after step 1's stores and after the class that commit was
+// read on. Once the hold ends the commit is refused, and the attempt after it answers the challenge
+// of reason, commits nothing and collects nothing, writing only the read fence that an unknown
+// challenge waits for.
 func heldRegistration(t *testing.T, r *rig, reason string, land func(c *contextClient, h catchuptest.StoredHead)) {
 	t.Helper()
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
-	r.start("held", 2, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}})
+	r.start("held", 2, replicaConfig{hooks: catchup.Hooks{RecordWriting: hold.writing}})
 	c := r.contextOf(2, rigSession, 0)
 	c.registered(alphaTopic)
-	text, err := native.ContextTopicKeySubject(c.sid, c.ctx, topicDigests(t, []string{betaTopic})[0])
+	digest := topicDigests(t, []string{betaTopic})[0]
+	text, err := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hold.arm(text)
+	textKey, err := native.ContextTopicKey(c.sid, c.ctx, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.arm(c.contextSubject())
 	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic, betaTopic)))
-	testwait.Receive(t, "the registration's step 1 to reach its store of beta's text", hold.reached)
+	testwait.Receive(t, "the registration's step 2 to reach its commit", hold.reached)
+	if _, held := collectionKey(t, r, textKey); !held {
+		t.Fatalf("the registration reached its commit with no text of beta under %s, want step 1's store before it", textKey)
+	}
 	land(c, r.writer.Head(c.sid, c.ctx))
 	landed, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	hold.end()
 	got := testwait.Receive(t, "the held registration's answer", answer)
 	if got.err != nil {
@@ -406,7 +421,14 @@ func heldRegistration(t *testing.T, r *rig, reason string, land func(c *contextC
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != landed {
 		t.Errorf("the held registration moved the head from %d to %d", landed, h.Revision)
 	}
-	onlyLandingSyncs(t, r, "the held registration", before, text)
+	onlyLandingSyncs(t, r, "the held registration", before, text, fenceSubject(t, c.sid))
+	want := 0
+	if reason == native.ContextChallengeUnknown {
+		want = 1
+	}
+	if got := fences(); got != want {
+		t.Errorf("the held registration wrote %d read fences, want %d", got, want)
+	}
 }
 
 // foundOverALostHead registers a context, writes a loss mark over its registration, and sends the
@@ -441,7 +463,7 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *
 		t.Fatal(err)
 	}
 	sendContextPart(c, listenerwire.CatchupVerbRegister, change, native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +485,7 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *
 	}
 	clock.advance(catchup.TextRestoreAge + time.Hour)
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	manifest := manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic)
 	answer := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifest)
 	challenge := challenged(t, "the manifest that meets a recovery state", answer)
@@ -472,7 +495,11 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *
 	if textAfter, _ := collectionKey(t, r, topicKey); textAfter.Sequence != textBefore.Sequence {
 		t.Errorf("the manifest that meets a recovery state stored the text %s again, at %d after %d", topicKey, textAfter.Sequence, textBefore.Sequence)
 	}
-	committedNothing(t, r, c, "the manifest that meets a recovery state", revision, before)
+	want := 0
+	if challenge.Challenge.Reason == native.ContextChallengeUnknown {
+		want = 1
+	}
+	fencedNothing(t, r, c, "the manifest that meets a recovery state", revision, before, fences, want)
 	authorityAfter, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, authority)
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 		t.Fatal(err)

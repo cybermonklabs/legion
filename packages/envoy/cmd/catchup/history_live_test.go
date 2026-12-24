@@ -33,6 +33,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 		SessionIDs:        sessions,
 	})
 	catchuptest.CreateStores(t, cluster)
+	catchuptest.FanoutOwned(t, cluster)
 	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
@@ -45,7 +46,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 	var registrations []registration
 	for _, sid := range sessions {
 		for _, projects := range [][]string{{catchuptest.CopyProject}, {catchuptest.CopyProject, "OTHER"}} {
-			ctx, err := native.ContextID(sid, "person", false, projects)
+			ctx, err := native.ContextID(sid, native.NewContextAuthority("person", false, projects, "", 0))
 			if err != nil {
 				t.Fatalf("the context id: %v", err)
 			}

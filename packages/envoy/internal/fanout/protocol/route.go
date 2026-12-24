@@ -113,12 +113,13 @@ func follows(topics []string, subject string) bool {
 }
 
 // TopicHolds reports whether topic, the text of a followed topic, holds subject: its tokens match
-// subject's, and a subject under GitHub's CI kind is held only by a topic that names the kind, as
-// the listener's subject index holds it, so a native session takes the CI copies the listener path
-// hands it and no other. Each of fan-out's decisions whether a followed topic holds a source's
-// subject is this one.
+// subject's, and a subject under a kind of GitHub's lane a subscriber gets only by naming it (its
+// CI copies and Event Streams events) is held only by a topic that names that kind, as the
+// listener's subject index holds it, so a native session takes the copies the listener path hands
+// it and no other. Each of fan-out's decisions whether a followed topic holds a source's subject
+// is this one.
 func TopicHolds(topic, subject string) bool {
-	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubCIKindSubject(subject) || contracts.NamesGithubCI(topic))
+	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(topic))
 }
 
 // permits asks the contracts' predicate whether st's scope permits a copy of project and subject.

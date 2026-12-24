@@ -55,7 +55,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			}
 			return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Challenge: &challenge}, true
 		}
-		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.class.Pair.Seq, c.head.value.Registration)
+		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.head.revision, c.class.Pair.Seq, c.head.value.Registration)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
@@ -113,12 +113,25 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 // tailClass classifies context cid of session sid for the tail check on conn, its landing wait
 // counted under the tail check's path. A registered class that asks a confirmation or a witness
 // record (Class.Confirms) writes it first, and the context is classified again, so the class the
-// check answers asks no write; a write another came before is found by that classification.
+// check answers asks no write; a write another came before is found by that classification. An
+// unknown class is answered only after the read fence over the head it classified, and a fence a
+// newer head refused classifies again.
 func (s *Service) tailClass(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
 	for {
 		c, err := s.classify(ctx, conn, sid, cid, landingTailCheck)
-		if err != nil || c.class.Kind != ClassRegistered || !c.class.Confirms() {
+		if err != nil {
 			return c, err
+		}
+		if c.class.Kind == ClassUnknown {
+			if err := s.readFence(ctx, conn, c.head, readFenceUnknown); errors.Is(err, errHeadMoved) {
+				continue
+			} else if err != nil {
+				return classification{}, err
+			}
+			return c, nil
+		}
+		if c.class.Kind != ClassRegistered || !c.class.Confirms() {
+			return c, nil
 		}
 		if err := s.settle(ctx, conn, c); err != nil && !errors.Is(err, errHeadMoved) {
 			return classification{}, err
