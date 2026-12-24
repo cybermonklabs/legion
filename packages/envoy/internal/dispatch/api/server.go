@@ -499,13 +499,13 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
-// live socket and document socket close later: the answer each check reuses
-// (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
-// five seconds, after the revoke, and the check at that answer's end asks the broker again
-// (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a not-live answer
-// closes the socket as a revoke, and no answer by then closes it for a reopen, which asks the
-// broker afresh (brokerTokenStillLive). So it closes within about six seconds of the revoke when
-// the broker answers at once, and at most about 11 seconds after it.
+// live socket and document socket close later: the answer each check reuses holds until its
+// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
+// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
+// not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
+// the revoke when the broker answers at once, and at most about nine seconds after it.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -3429,8 +3429,11 @@ type actorInput struct {
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
-// where it stands (unstorableJSON).
+// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
+// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
+// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
+// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
+// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
