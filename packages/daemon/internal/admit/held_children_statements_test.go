@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Every pass looks at every child a blocker holds: admission's promotion hands the workflow the
-// project's records and the mirror rows, and the workflow judges the tree of each child nothing
-// holds any longer (StartUnblockedChildren). That judgement reads what every one of those trees
-// is: a project whose trees each hold such a child paid a root, a slot list, a record list and a
-// design gate per tree, on every pass (the pass rule, Admission.Apply) of every consumer, the API
-// and the boot's replay, under the one fact lock. It now reads the slots once and the gates of
-// those trees once, whatever their number.
-//
-// Each tree here is a root of the waiting line that waits on an unfinished issue, so promotion
-// starts nothing and writes nothing, and no tree holds an open gate, so no child starts: the
-// statements counted are the judgement itself.
 func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, trees int) int64 {
@@ -70,11 +59,6 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 	}
 }
 
-// One judgement covers several trees, and each tree's own state decides its own children: the
-// child of a live tree whose design gate is open starts, and the child of a live tree whose gate
-// is closed waits for that gate, in the very same fact. The closed tree sorts first and holds the
-// first slot, so a judgement that stops at the first tree or child it does not start leaves the
-// open tree's child behind and fails here.
 func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

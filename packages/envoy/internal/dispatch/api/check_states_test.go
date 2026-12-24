@@ -5,7 +5,7 @@
 // The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
 // (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
 // repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from the listener's record).
+// open pull request) and check_states_ci_test.go (CI from Dispatch's CI record).
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
 // reads the events one write caused before it makes the next. The tests of the loop run it as
@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,13 +35,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -93,19 +92,19 @@ func (g *gitHubTrap) logged() []string {
 	return slices.Clone(g.requests)
 }
 
-type settlerServerOptions struct {
-	ciRecords         delivery.CIRecords
-	currentHeadExpiry bool
-}
-
-func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
+func newSettlerServer(t *testing.T, database *store.Store) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
-		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
 	return served, trap
+}
+
+type failingCIReader struct{ err error }
+
+func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, error) {
+	return cievents.Head{}, r.err
 }
 
 type checkStatesRig struct {
@@ -120,23 +119,11 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
-type checkStatesRigOptions struct {
-	currentHeadExpiry bool
-	ciVerify          bool
-	noSummaryLoop     bool
-}
-
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
-	return newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
-}
-
-func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
-	t.Helper()
-	ci := newCIRecordRigOf(t, options.ciVerify)
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	ci.reader = ci.settlerReader()
-	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
+	ci := newCIRecordRig(t)
+	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
+	served, trap := newSettlerServer(t, database)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
@@ -159,11 +146,23 @@ const ciJobProject = "ACME"
 
 func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSettler {
 	t.Helper()
+	return r.settlerOf(t, r.served.deps, caller, checkStatesHooks{})
+}
+
+func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks checkStatesHooks) *checkStatesSettler {
+	t.Helper()
 	leases, err := r.callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
+}
+
+func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {
+	t.Helper()
+	counter := &statementCounter{}
+	served, _ := newSettlerServer(t, storetest.TracedStore(t, r.database, counter))
+	return r.settlerOf(t, served.deps, caller, checkStatesHooks{}), counter
 }
 
 func (r *checkStatesRig) fileIssue(t *testing.T, title string) string {
@@ -611,26 +610,4 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
-}
-
-func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint64 {
-	r.t.Helper()
-	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
-	if err != nil {
-		r.t.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
-	}
-	return entry.Revision()
-}
-
-func (r *ciRecordRig) settlerReader() *cistore.Reader {
-	r.t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
-	if err != nil {
-		r.t.Fatalf("jetstream: %v", err)
-	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
-	if err != nil {
-		r.t.Fatalf("open the settler's CI reader: %v", err)
-	}
-	return reader
 }

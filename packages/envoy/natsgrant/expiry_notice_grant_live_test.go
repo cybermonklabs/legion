@@ -54,7 +54,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
 	edge := edge(t, "m", "PRIV")
-	_, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, hub.uri = testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
@@ -71,30 +71,6 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	return hub
 }
 
-// An expiry notice (notifications.envoy.kept.expired.<role>) is written only by a NATS user whose
-// grant publishes every notification topic - a listener's (natsgrant.Listener), Dispatch's own
-// (natsgrant.Dispatch), whose envoy-listener writes it beside envoy-dispatch, and the two legacy
-// sets built on the listener's, natsgrant.ListenerHost and natsgrant.Host - and read by
-// Dispatch's stored-message read and by the subscription to every notification topic that
-// ListenerHost and Host hold, and by neither of a session's own sets (natsgrant.Session,
-// natsgrant.SessionPattern). A legacy host's sessions that share its Host user share that user's
-// reach. On the hub's image, with the stream a listener's user owns:
-//   - the listener's user stores a message on the subject, and Dispatch's user reads it back with
-//     the stored-message read its outbox makes;
-//   - a publish on the subject by the listener's, Dispatch's, a listener host's and a host's users
-//     is accepted, and the same publish by a session's user, the users every session on a host
-//     shares, the Legion daemon's and an edge listener's is each refused naming the subject;
-//   - a listener host's and a host's users receive a notice on their subscription to every
-//     notification topic;
-//   - a subscription to the subject by each of the four refused users is refused naming it, and so
-//     is a session's stored-message read of the stream, so no session's user reads a notice by
-//     either road.
-//
-// These rows use only what a tree with no expiry notice has (expiryNoticeSubject), so they run at
-// legion main as well: there they show that the grant this change relies on is the grant main
-// already deploys, which is why this change adds none. The reader that tells an accepted publish
-// from a refused one subscribes every notification topic on a user of its own; the listener's
-// accepted publishes are the control that it sees one.
 func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	subject := expiryNoticeSubject

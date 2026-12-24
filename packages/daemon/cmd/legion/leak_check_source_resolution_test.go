@@ -34,20 +34,6 @@ const (
 	sourceAmbiguous
 )
 
-// A push over smart HTTP names its source a second time after the pre-push hook returns: git's
-// remote helper hands send-pack the source the hook was given, and send-pack matches that name
-// against the local refs before it reads it as an object name, as git's push did for the hook.
-// `legion leak-check pre-push` reads each source the same way once more, after every check and
-// after the trusted destination's push step, and refuses one that names another object then:
-// the refusal names the source's object when checked and now, says nothing was sent and to push
-// again, and the remote receives nothing. A source that names what it named when checked goes
-// out as checked, and a source that two refs of the class that decides now match, which git's
-// push refuses as well, is refused as a setup failure. Each row pushes its source to
-// refs/heads/result while a check, or the push step of a trusted destination, holds the push, and
-// changes the repository in that time, after which it expects one outcome of the reread
-// (sourceOutcome). The pre-push hook runs this test binary as `legion` (TestMain), and a trusted
-// row names it a push step and a trusted list of the row's own (testPrepushListEnv,
-// testPrepushCheckEnv).
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }

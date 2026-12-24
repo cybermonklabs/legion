@@ -34,21 +34,11 @@ const (
 
 const actRead specform.Act = "read"
 
-// SpecForm is the form of The Spec that a process judges with: the roots that DISPATCH_SPEC_ROOTS
-// names, and the server's origins, against which a judgment reads links (baseContext). The zero
-// SpecForm names no root, so only the read route judges anything with it.
 type SpecForm struct {
 	roots   []string
 	origins text.Origins
 }
 
-// NewSpecForm builds the form of The Spec from specRoots, as DISPATCH_SPEC_ROOTS writes them, and
-// the server's origins (text.ServerOrigins), and sets its gate on documents (carryBreaksForm):
-// each carry of an approval that service writes is then judged as the person's own Approve is. It
-// is the one setter of a document service's gate. The server builds its form once, before the
-// boot's restoration schedules a settlement, and builds its API with it; each backfill command
-// builds one for the service it writes through. A value that is no list of issue keys refuses
-// startup.
 func NewSpecForm(specRoots string, origins text.Origins, documents docs.API) (SpecForm, error) {
 	roots, err := parseSpecRoots(specRoots)
 	if err != nil {
@@ -361,7 +351,6 @@ func (r *specFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes()...)
 }
 
-// Error is the refusal's words, whole.
 func (r *specFormRefusal) Error() string {
 	return r.words().String()
 }
@@ -468,6 +457,13 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 }
 
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
+	if _, read := cachedViewerFrom(ctx, false); !read && len(f.roots) != 0 {
+		var err error
+		ctx, err = deferredCarryViewer(ctx, tx, request, document)
+		if err != nil {
+			return false, err
+		}
+	}
 	_, err := f.approvalDocuments(ctx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
@@ -477,14 +473,15 @@ func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 }
 
 type specFormJudge struct {
-	form      SpecForm
-	q         queryer
-	lock      bool
-	skip      map[string]bool
-	base      *specform.Context
-	approved  map[string]approvedSpec
-	defined   map[string][]requestTerm
-	governing map[string][]requestTerm
+	form           SpecForm
+	q              queryer
+	lock           bool
+	skip           map[string]bool
+	base           *specform.Context
+	namesByProject map[string][]string
+	approved       map[string]approvedSpec
+	defined        map[string][]requestTerm
+	governing      map[string][]requestTerm
 }
 
 type requestTerm struct {
@@ -518,7 +515,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 }
 
 func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, extracted specform.Extracted) error {
-	context, err := j.baseContext(ctx)
+	context, err := j.baseContext(ctx, document.artifact.Project)
 	if err != nil {
 		return err
 	}
@@ -584,23 +581,46 @@ func documentPages(artifact model.Artifact) []string {
 	return text.DocumentPages(owner)
 }
 
-func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, error) {
+func (j *specFormJudge) baseContext(ctx context.Context, project string) (specform.Context, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
 	if j.base == nil {
-		projects, err := specFormStrings(ctx, j.q, `select key from projects`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
-		}
-		people, err := specFormStrings(ctx, j.q, `select email from people`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the people: %w", err)
+		projects := viewer.Sees
+		if !restricted {
+			var err error
+			projects, err = specFormStrings(ctx, j.q, `select key from projects`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
+			}
 		}
 		j.base = &specform.Context{
 			IsProjectKey: func(key string) bool { return slices.Contains(projects, key) },
-			PersonNames:  people,
 			Origins:      j.form.origins,
 		}
+		if !restricted {
+			people, err := specFormStrings(ctx, j.q, `select email from people`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the people: %w", err)
+			}
+			j.base.PersonNames = people
+		}
 	}
-	return *j.base, nil
+	base := *j.base
+	if restricted {
+		names, read := j.namesByProject[project]
+		if !read {
+			var err error
+			names, err = projectNamedPeople(ctx, j.q, viewer, project, nil)
+			if err != nil {
+				return specform.Context{}, err
+			}
+			if j.namesByProject == nil {
+				j.namesByProject = make(map[string][]string)
+			}
+			j.namesByProject[project] = names
+		}
+		base.PersonNames = names
+	}
+	return base, nil
 }
 
 func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, int, error) {

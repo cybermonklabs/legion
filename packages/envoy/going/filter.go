@@ -60,10 +60,6 @@ func (f *answerFilter) reset() {
 	*f = *newAnswerFilter(f.citations, f.emit)
 }
 
-// Write takes one content delta, of any size and on any boundary, and emits the text of it that
-// is cleared. The word the delta ends in is held until the next whitespace completes it, which
-// is what lets every word be judged before a reader sees it; the words before it go out at once,
-// so the answer still reaches the reader while the model is writing it.
 func (f *answerFilter) Write(delta string) error {
 	if delta == "" {
 		return nil
@@ -81,7 +77,6 @@ func (f *answerFilter) Write(delta string) error {
 	return f.flush()
 }
 
-// Close settles the answer (Settle) and ends the stream with what it came to.
 func (f *answerFilter) Close() error {
 	if err := f.Settle(); err != nil {
 		return err
@@ -89,10 +84,6 @@ func (f *answerFilter) Close() error {
 	return f.emit(End(f.words, len(f.named)))
 }
 
-// Cite names hit as a source the whole answer rests on, once Settle has said what the answer came
-// to: an item frame of its own, after every frame of the answer's text, which the end counts as
-// it counts the items the answer linked. A hit whose href the answer already named is not named
-// again.
 func (f *answerFilter) Cite(hit Hit) error {
 	if f.named[hit.Href] {
 		return nil
@@ -101,16 +92,10 @@ func (f *answerFilter) Cite(hit Hit) error {
 	return f.emit(Item(hit))
 }
 
-// Shown is the words of the answer a reader was given, as they read them: none the filter dropped
-// and none past the cut.
 func (f *answerFilter) Shown() string {
 	return string(f.shown)
 }
 
-// Settle decides what the model's last span and last word left held, then says what the whole
-// answer came to short of its end: what the server changed, and the absence of an answer. It is
-// what lets a frame that follows the answer's text, such as the block, follow every frame of
-// it. Only its first call emits anything.
 func (f *answerFilter) Settle() error {
 	if f.settled {
 		return nil

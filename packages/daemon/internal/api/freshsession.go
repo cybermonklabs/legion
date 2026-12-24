@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// FreshSessionResponse confirms the claim left the session it recorded behind: the daemon
-// started it again here, its start ended or under way, or the phase's restart it queued will,
-// and where none of those ran the sentence in PhaseNotRestarted says so. The controller is told
-// nothing else, since what it does next it reads in the state.
 type FreshSessionResponse struct {
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 }
@@ -32,11 +28,12 @@ const askAgainLater = "Ask again later; `read_state` (`legion claims list`) show
 const freshSessionReason = "a fresh session was asked for"
 
 var freshSessionOp = agentAction{
-	name:        "a fresh session",
-	invalidRole: "its own agent takes no fresh session",
-	cutsTheTurn: "a fresh session would cut that turn off",
-	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind",
-	liveStates:  "registered, ready or idle",
+	name:               "a fresh session",
+	invalidRole:        "its own agent takes no fresh session",
+	checksStepStanding: true,
+	cutsTheTurn:        "a fresh session would cut that turn off",
+	reaches:            "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind",
+	liveStates:         "registered, ready or idle",
 }
 
 func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {

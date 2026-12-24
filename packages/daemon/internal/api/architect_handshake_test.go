@@ -60,11 +60,6 @@ func entryTimesServed(t *testing.T, body []byte) map[string]struct {
 	return served
 }
 
-// The state route serves a root the handshake between the daemon and its architect: the entry its
-// architect's work stands at, the entry its claim was queued, the time a task of that entry was
-// first queued and the time a turn of its worker first confirmed one. A root whose claim recorded
-// no handshake is served the two numbers and neither time, which is what a root of the release
-// before this one reads as.
 func TestTheStateRouteServesARootsArchitectHandshake(t *testing.T) {
 	t.Parallel()
 	queued := time.Date(2026, 11, 12, 9, 15, 0, 0, time.UTC)

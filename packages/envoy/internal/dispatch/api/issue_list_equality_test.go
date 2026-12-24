@@ -150,11 +150,6 @@ const mainProjectList = `
 		order by p.key
 	`
 
-// The listing's four statements answer, row for row, what main's one statement answered over the
-// same rows: the unpaged read whole, and the paged read the slice of it the caller asked for,
-// with the count beside it. The paged read carries two columns of its own ahead of the issue's,
-// which is what those rows are compared without. Main's statement has no closed window, so the
-// listing's are passed none.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
@@ -290,24 +285,6 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
-// No shape of the listing reads more than main's text of the same request, or answers other bytes:
-// R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
-// dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
-// every kind (attachListCorpusComponents), each request below is made of the server, its answer is
-// held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
-// main's text of the same request (mainListing) are each read with the arguments each takes,
-// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
-// no more shared buffers than main's, so the byte-order component terms are counted against main's
-// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
-// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
-// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
-// open issues, and the three a priority's page sends, the page of 50 by its own statement
-// (priorityPageQuery) against main's paged text of the same request.
-//
-// The same connection also counts each request with per-row shared-resolution joins
-// (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
-// the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
-// use the same database with its component attachments, not separate seeds.
 // If this test fails because it is brittle, delete it.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
@@ -317,11 +294,6 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
 	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-	connection, err := corpus.database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take a connection of the corpus: %v", err)
-	}
-	defer connection.Release()
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string
@@ -338,38 +310,42 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
 		main := mainListing(t, listing)
 		perRow := listingWithPerRowResolution(t, listing)
-		for _, generic := range []bool{false, true} {
-			plan := "the plan made for its arguments"
-			if generic {
-				plan = "the generic plan"
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			connection, err := corpus.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("take a connection of the corpus: %v", err)
 			}
-			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
-			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
-				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-			if today.buffers > then.buffers {
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
-					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-			}
-			previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
-			t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
-				shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
-			if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
-				want := "no more"
-				if shape.cheaper {
-					want = "strictly fewer"
+			defer connection.Release()
+			for _, generic := range []bool{false, true} {
+				plan := "the plan made for its arguments"
+				if generic {
+					plan = "the generic plan"
 				}
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
-					shape.name, shape.target, plan, today.buffers, previous.buffers, want)
+				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
+				t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				if today.buffers > then.buffers {
+					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				}
+				previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
+				t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
+					shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
+				if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
+					want := "no more"
+					if shape.cheaper {
+						want = "strictly fewer"
+					}
+					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
+						shape.name, shape.target, plan, today.buffers, previous.buffers, want)
+				}
 			}
-		}
+		})
 	}
 }
 
-// A closed issue reports no open ask however many it holds, which is main's own rule
-// (`count(a.id) filter (where i.closed_at is null)`) and the one the counting join must keep.
-// The comparison above only proves it while such an issue is in the listing, so this says the
-// fixture holds one.
 func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -389,10 +365,6 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	}
 }
 
-// The three other reads that resolve an issue's components or repository answer what main's
-// laterals answered for every issue of the fixture: the issue read, the architecture tree and
-// the delivery timeline's facts. Each is read through the code's own function, so the
-// comparison covers the statement the server runs rather than a copy of it.
 // If this test fails because it is brittle, delete it.
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
@@ -501,9 +473,6 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	}
 }
 
-// The project list's grouped join counts each project's open asks as main's subquery per project
-// counted them, 0 for a project with no open ask included: a left join answers that one null,
-// which is what the coalesce is for.
 // If this test fails because it is brittle, delete it.
 func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	t.Parallel()
@@ -541,9 +510,6 @@ func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	}
 }
 
-// A route_status request keeps main's read and main's page cut, since that filter runs after the
-// Envoy roster answers: its page is the same slice of its own unpaged listing, and its total the
-// length of that listing.
 func TestARouteStatusPageIsStillCutAfterTheRosterFilter(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -577,10 +543,6 @@ func TestARouteStatusPageIsStillCutAfterTheRosterFilter(t *testing.T) {
 	}
 }
 
-// A parent chain that loops has no repository to answer, so a read of an issue on it fails
-// (500). A paged request resolves its own page alone, so it fails only when the bad issue is on
-// the page it asked for; the unpaged listing still fails for any issue it matches, which is what
-// it did before this change.
 func TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

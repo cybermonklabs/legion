@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -51,7 +52,7 @@ func delayReply(ctx context.Context, reply *nats.Msg) (*nats.Msg, error) {
 
 func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	stores := []topology.Store{row}
 	var cases []hubRow
 	for _, tc := range []struct {
@@ -65,7 +66,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
 		{name: "durable update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
-			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 		}},
 	} {
 		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
@@ -95,7 +96,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 					return reply, nil
 				})
 				start := time.Now()
-				changes, err := reconcile.Apply(t.Context(), conn, stores, reconcile.FixedNames)
+				changes, err := reconcile.Apply(t.Context(), conn, stores)
 				if err != nil || !slices.Equal(changes, made) {
 					t.Fatalf("Apply with delayed %s: changes %v, error %v; want %v", tc.name, changes, err, made)
 				}
@@ -131,7 +132,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
 			start := time.Now()
-			changes, err := reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)
+			changes, err := reconcile.Apply(ctx, conn, stores)
 			if !sent || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
 				t.Fatalf("Apply with create unanswered: sent %v, changes %v, error %v; want deadline naming %s", sent, changes, err, row.Name())
 			}
@@ -157,9 +158,9 @@ func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject stri
 
 func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	stores := []topology.Store{row}
-	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.DispatchCIRevisionsDurable}
+	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.ClickHouseCIDurable}
 	var cases []hubRow
 	for _, tc := range []struct {
 		name, prefix, contains string
@@ -173,8 +174,9 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
 		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, prepare: func(t *testing.T, h *hub) {
-			if _, err := h.applyIn(t, stores, reconcile.FreshNames); err != nil {
-				t.Fatalf("Apply in the fresh mode returned %v, want the stream without its durable", err)
+			h.applied(t, stores)
+			if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("delete %s's durable: %v", row.Name(), err)
 			}
 		}},
 	} {
@@ -206,7 +208,7 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 
 func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	info := "$JS.API.STREAM.INFO." + row.Name()
 	for _, tc := range []struct {
 		name       string
@@ -239,7 +241,7 @@ func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 					defer cancel()
 				}
 				began := time.Now()
-				_, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+				_, err := reconcile.Apply(ctx, conn, []topology.Store{row})
 				var read *reconcile.UnansweredRead
 				if errors.As(err, &read) != tc.unanswered || reconcile.IsMomentary(err) != tc.unanswered || !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("Apply whose read ended by %s = %v, want deadline, unanswered and momentary: %v", tc.name, err, tc.unanswered)

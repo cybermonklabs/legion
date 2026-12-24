@@ -1,16 +1,15 @@
-from contextlib import contextmanager
 import io
 import json
 import os
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, OpenerDirector
 from urllib.response import addinfourl
-
 
 DIRECTOR_OPEN = OpenerDirector.open
 BASE = 'https://gateway.example.invalid'
@@ -72,7 +71,12 @@ class WireTest(unittest.TestCase):
 class GatewayTest(WireTest):
     def setUp(self):
         super().setUp()
-        from unseen_gateway import GatewayStop, ReviewGateway, ReviewReply, message_params
+        from unseen_gateway import (
+            GatewayStop,
+            ReviewGateway,
+            ReviewReply,
+            message_params,
+        )
 
         self.stop = GatewayStop
         self.from_environment = ReviewGateway.from_environment
@@ -121,7 +125,7 @@ class GatewayTest(WireTest):
         self.assertEqual(self.gateway.live(FIRST, self.params), self.reply({'answer': SECRET_REPLY}, MODEL))
         requests = [{'custom_id': ident, 'params': self.params} for ident in (FIRST, SECOND)]
         self.assertEqual(self.gateway.create_batch(requests), BATCH)
-        # Batch collection can take place in a later process.
+
         gateway = self.from_environment(self.trace)
         self.assertEqual(gateway.batch_status(BATCH), 'ended')
         self.assertEqual(gateway.batch_results(BATCH), {
@@ -430,6 +434,71 @@ class GatewayTest(WireTest):
         self.assertEqual(results[FIRST], self.reply({}, MODEL, 'invalid_output_schema'))
         self.assertEqual(results[SECOND], self.reply({'findings': []}, MODEL))
 
+    def test_batch_framing_is_opt_in_and_records_recovery_without_a_failure_reason(self):
+        framed = 'Here is the review:\n```json\n{"answer":"' + SECRET_REPLY + '"}\n```'
+        rows = batch_rows(row(type='succeeded', message=message(content=[{'type': 'text', 'text': framed}])),
+                          row(SECOND))
+        self.responses[:] = [(200, rows), (200, rows)]
+
+        strict = self.gateway.batch_results(BATCH)
+        self.assertEqual(strict[FIRST], self.reply({}, MODEL, 'invalid_json'))
+        self.assertNotIn('framing_status', self.records()[-3])
+
+        readings = self.gateway.batch_results(BATCH, framing_validator=lambda value: 'answer' in value,
+                                               expected_model=MODEL)
+        self.assertEqual(readings, {
+            FIRST: self.reply({'answer': SECRET_REPLY}, MODEL, framing_status='framing_recovered'),
+            SECOND: self.reply({'answer': SECRET_REPLY}, MODEL, framing_status='direct'),
+        })
+        trace = self.records()[-3]
+        self.assertEqual((trace['status'], trace['framing_status'], trace['custom_id'], trace['output_tokens']),
+                         ('succeeded', 'framing_recovered', FIRST, 4))
+        self.assertNotIn(SECRET_REPLY, self.trace.read_text())
+
+    def test_batch_framing_rejects_schema_invalid_objects_even_without_framing(self):
+        invalid = message(content=[{'type': 'text', 'text': '{}'}])
+        self.responses[:] = [(200, batch_rows(row(type='succeeded', message=invalid)))]
+        readings = self.gateway.batch_results(BATCH, framing_validator=lambda value: 'answer' in value,
+                                               expected_model=MODEL)
+        self.assertEqual(readings[FIRST], self.reply({}, MODEL, 'invalid_output_schema', 'invalid_output_schema'))
+
+    def test_batch_framing_does_not_validate_an_unread_message(self):
+        text = {'type': 'text', 'text': '```json\n{"answer":"ready"}\n```'}
+
+        def reject_validation(_value):
+            self.fail('validator received text from an unread envelope')
+
+        for envelope, model, reason in (
+            (message(model='claude-other-1', content=[text]), 'claude-other-1', 'model_mismatch'),
+            (message(stop_reason='max_tokens', content=[text]), MODEL, 'max_tokens'),
+            (message(stop_reason='refusal', content=[text]), MODEL, 'model_refusal'),
+            (message(content=[text, {'type': 'refusal', 'text': 'No.'}]), MODEL, 'model_refusal'),
+        ):
+            with self.subTest(reason=reason, envelope=envelope):
+                self.responses[:] = [(200, batch_rows(row(type='succeeded', message=envelope)))]
+                readings = self.gateway.batch_results(BATCH, framing_validator=reject_validation,
+                                                       expected_model=MODEL)
+                self.assertEqual(readings[FIRST], self.reply({}, model, reason))
+                trace = self.records()[-2]
+                self.assertEqual(trace['status'], reason)
+                self.assertNotIn('framing_status', trace)
+
+        missing_type = message(content=[text])
+        del missing_type['type']
+        missing_role = message(content=[text])
+        del missing_role['role']
+        for incomplete in (message(stop_reason=None, content=[text]), missing_type, missing_role,
+                           message(role='user', content=[text])):
+            with self.subTest(incomplete=incomplete):
+                self.responses[:] = [(200, batch_rows(row(type='succeeded', message=incomplete)))]
+                with self.assertRaisesRegex(self.stop, '^invalid_response$'):
+                    self.gateway.batch_results(BATCH, framing_validator=reject_validation, expected_model=MODEL)
+
+    def test_batch_framing_requires_an_expected_model_before_any_request(self):
+        with self.assertRaisesRegex(self.stop, '^invalid_model$'):
+            self.gateway.batch_results(BATCH, framing_validator=lambda _: True)
+        self.assertEqual(self.calls, [])
+
     def test_invalid_json_keeps_only_redacted_body_and_envelope_status(self):
         from pathlib import Path
         for raw, outer_parsed in (
@@ -546,10 +615,12 @@ class GatewayTest(WireTest):
             response.msg = 'synthetic redirect'
             return response
 
-        with patch.object(OpenerDirector, 'open', DIRECTOR_OPEN), \
-                patch.object(HTTPSHandler, 'https_open', side_effect=redirect) as open_https:
-            with self.assertRaises(self.stop) as raised:
-                self.gateway.live(FIRST, self.params)
+        with (
+            patch.object(OpenerDirector, 'open', DIRECTOR_OPEN),
+            patch.object(HTTPSHandler, 'https_open', side_effect=redirect) as open_https,
+            self.assertRaises(self.stop) as raised,
+        ):
+            self.gateway.live(FIRST, self.params)
         self.assertEqual(raised.exception.reason, 'http_307')
         self.assertEqual(open_https.call_count, 1)
 

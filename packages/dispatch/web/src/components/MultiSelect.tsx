@@ -39,7 +39,7 @@ import {
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { focusLost } from "./focus-place";
+import { armPickFrom, focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
@@ -86,6 +86,7 @@ const ON_PAGE = {
 } as const;
 
 interface SharedProps {
+  readonly afterOptions?: ReactNode;
   readonly children?: ReactNode;
   readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
@@ -100,6 +101,7 @@ interface SharedProps {
   readonly marks?: ListMarks;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
+  readonly onScrollEnd?: (() => void) | undefined;
   readonly onTriggerFocus?: (from: Element | null) => void;
   readonly open: boolean;
   readonly options: readonly string[];
@@ -230,7 +232,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
       props.onPick(value);
       return;
     }
@@ -248,7 +252,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
     }
   };
 
@@ -528,6 +534,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
+          onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
         >
           <div
@@ -632,6 +639,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               </button>
             )}
           </div>
+          {props.afterOptions}
           {error === null ? null : (
             <p
               className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}

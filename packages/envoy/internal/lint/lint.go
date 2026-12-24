@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
+	"github.com/sjawhar/envoy/internal/lint/dispatchboundary"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
@@ -52,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
+	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
@@ -76,6 +78,7 @@ var Analyzers = []*analysis.Analyzer{
 	decisionblock.Analyzer,
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
+	dispatchboundary.Analyzer,
 	errorbody.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
@@ -102,6 +105,7 @@ var Analyzers = []*analysis.Analyzer{
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
 	searchlabel.Analyzer,
+	sessiontopics.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,

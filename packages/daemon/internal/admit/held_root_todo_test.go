@@ -22,27 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon applies one Dispatch event through both handlers, the engine first and admission
-// after it, so a todo on a held root is read here as the daemon reads it. The engine releases the
-// hold and records the event with the recorded status kept (workflow's releaseHeldRoot), and
-// admission, reaching that same event, stops at its sequence fence: it writes no `status: todo`
-// over the release, which is the pair — status todo beside phase held — this issue measures.
-//
-// The re-admissions a todo does make stand beside it unchanged, since the release's own test is
-// the complement of readmittable: a lingering root starts a new generation, and a held child
-// comes back into its tree at phase admitted on a generation of its own, which is the non-goal
-// the spec protects.
-//
-// A held child a hand-over carries out of a finished tree becomes a root of its own, still held
-// (admission's readmit with carry), and waits in the line at todo with the tree it left recorded
-// (record.Issue.HandedOverFrom), which is what makes it a queued root (record.QueuedRoot). Its
-// promotion opens its tree, writes it in_progress, clears that mark and tells its architect of the
-// hold (startMidPhaseMembers, workflow.HeldNotice). From then on it is a held root like any other:
-// once Dispatch shows the in_progress the promotion wrote, a person's todo releases it into the
-// phase the hold is from. While it waits in the line it reads todo already, so a todo event is
-// no status change and releases nothing, and the promotion that a freed slot makes is what starts
-// it. No writer leaves a root held at todo in a tree that opened: the record reads todo only while
-// the carried root waits, and its promotion is the write that opens the tree.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"

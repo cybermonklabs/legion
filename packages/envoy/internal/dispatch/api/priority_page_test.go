@@ -20,14 +20,6 @@ import (
 
 const priorityPageRows = 200
 
-// TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
-// reading only its own rows. On the corpus of production's counts (seedListCorpus), after a vacuum
-// of priority_members, the largest priority's open issues are read 200 at a time, the first page
-// at offset 0 and the page after it from the first page's next_after, each on a server whose one
-// connection runs every statement under the plan made for its arguments and then under the
-// generic plan (newForcedPlan). Its plan, read under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) on that
-// connection, must read at most the page's 200 rows and the one past it that says more follow of
-// priority_members in all (`CTE priority_page`), the rows a filter threw away counted.
 func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,38 +104,6 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
-// TestAPriorityPageAnswersAsTheGeneralListing holds the page of one priority's issues to the answer
-// of the listing's text of the same request, row for row: on the corpus of production's counts
-// (seedListCorpus), for each of its three largest priorities, open issues alone and all of them,
-// 50 and 200 at a time, every page by offset, the one past the end included, and every page by
-// cursor from the first page's next_after until a page answers none, against a server that sends
-// the listing's text for every request (server.priorityPageOff). Each page must carry the same
-// issues, in the same order and bytes, and the same total and limit as the general text's page at
-// the same place, and next_after exactly where more rows follow it (holdPage); the walk by cursor
-// must reach every page. holdPage compares no offset, since a page read by cursor answers offset
-// 0 where the general text's page at its place answers that place; the boundary pages below check
-// their offsets themselves. The statement each server sent is held to its own: the page's
-// (priorityPageQuery) and the listing's paged text.
-//
-// Then the largest priority's open issues are read at math.MaxInt, the largest offset the listing
-// takes, and at the least offset whose sum with the limit passes math.MaxInt. Each page must hold
-// no issue and carry the same total and limit as the general text's page, a total above 0, an
-// offset equal to the one requested from both servers, and no next_after.
-//
-// Then a transaction writes the largest priority's members as the board does, a rank moved, a
-// member closed into done and another reopened, and commits, and the pages of that priority are
-// compared again. Last, three members of the third priority are given a status the lifecycle does
-// not hold, as only a direct write of the database leaves one, which sorts after every status of
-// it; the pages from four rows before the end, one at a time, are compared, so the walk crosses a
-// cursor of a row in the lifecycle and two of rows outside it, whose status's place is
-// issueStatusOutsidePlace on the page and null in the listing's text.
-//
-// The complete listing is compared with that same general statement before and after the writes,
-// for the three priorities with and without open, so the shared builder must not truncate it.
-//
-// Negative control: priorityPageQuery ordering the page by `m.created_at` before the rank, which no
-// row of the corpus ties, answers its pages in another order than the listing's, and the test fails
-// naming the first page whose bytes part.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	t.Parallel()
@@ -157,9 +117,9 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 
 	for _, priority := range corpus.priorities[:3] {
 		for _, open := range []bool{false, true} {
-			both.compareWhole(t, priority, open)
+			whole := both.compareWhole(t, priority, open)
 			for _, limit := range []int{50, priorityPageRows} {
-				both.compareEveryPage(t, priority, open, limit)
+				both.compareEveryPage(t, priority, open, limit, whole)
 			}
 		}
 	}
@@ -213,9 +173,9 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	}
 	t.Logf("after %s's rank moved, %s closed and %s reopened in one transaction", moved, closed, reopened)
 	for _, open := range []bool{false, true} {
-		both.compareWhole(t, largest, open)
+		whole := both.compareWhole(t, largest, open)
 		for _, limit := range []int{50, priorityPageRows} {
-			both.compareEveryPage(t, largest, open, limit)
+			both.compareEveryPage(t, largest, open, limit, whole)
 		}
 	}
 
@@ -232,7 +192,7 @@ type priorityPageServers struct {
 	pageTrace, generalTrace *speedTrace
 }
 
-func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) {
+func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) []json.RawMessage {
 	t.Helper()
 	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
 	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
@@ -243,11 +203,15 @@ func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bo
 	if general.sql != listingTextsV1.stored.unpaged && general.sql != listingTextsV1.resolved.unpaged {
 		t.Fatalf("%s sent a statement that is not the complete general listing", target)
 	}
-	got, want := answerOf(t, response.Body.Bytes(), false), answerOf(t, oracle.Body.Bytes(), false)
-	if want.total == 0 {
-		t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
+	if !bytes.Equal(response.Body.Bytes(), oracle.Body.Bytes()) {
+		holdToAnswer(t, target, "the indexed listing's answer", "the general statement's",
+			answerOf(t, response.Body.Bytes(), false), answerOf(t, oracle.Body.Bytes(), false))
 	}
-	holdToAnswer(t, target, "the indexed listing's answer", "the general statement's", got, want)
+	var whole []json.RawMessage
+	if err := json.Unmarshal(oracle.Body.Bytes(), &whole); err != nil || len(whole) == 0 {
+		t.Fatalf("%s: decode nonempty general listing: %d rows, %v", target, len(whole), err)
+	}
+	return whole
 }
 
 func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAnswer {
@@ -294,38 +258,46 @@ func holdPage(t *testing.T, target string, got, want priorityPageAnswer, offset 
 	return got.NextAfter
 }
 
-func (s priorityPageServers) compareEveryPage(t *testing.T, priority string, open bool, limit int) {
+func (s priorityPageServers) compareEveryPage(t *testing.T, priority string, open bool, limit int, whole []json.RawMessage) {
 	t.Helper()
 	base := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t&limit=%d", priority, open, limit)
-	generalAt := map[int]priorityPageAnswer{}
+	total := len(whole)
+	pages := (total + limit - 1) / limit
+	want := make([]priorityPageAnswer, pages+1)
 	var first string
-	total := -1
-	for offset := 0; total < 0 || offset < total+limit; offset += limit {
-		target := fmt.Sprintf("%s&offset=%d", base, offset)
-		want := s.generalOf(t, target)
-		generalAt[offset] = want
-		next := holdPage(t, target, s.pageOf(t, target), want, offset)
-		if offset == 0 {
-			first, total = next, want.Total
+	for page := range want {
+		offset := page * limit
+		rows := whole[min(offset, total):min(offset+limit, total)]
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatalf("%s: encode the general listing's page at %d: %v", base, offset, err)
 		}
-	}
-	if total == 0 {
-		t.Fatalf("%s lists no issue, so its comparison proves nothing", base)
+		expected := priorityPageAnswer{Issues: raw, Total: total, Limit: limit, Offset: offset}
+		want[page] = expected
+		target := fmt.Sprintf("%s&offset=%d", base, offset)
+		if page <= 1 || page >= pages-1 {
+			general := s.generalOf(t, target)
+			if !bytes.Equal(general.Issues, expected.Issues) || general.Total != total || general.Limit != limit || general.Offset != offset {
+				t.Fatalf("%s: the general page does not match the complete general listing at offset %d", target, offset)
+			}
+		}
+		next := holdPage(t, target, s.pageOf(t, target), expected, offset)
+		if page == 0 {
+			first = next
+		}
 	}
 	walked := 1
-	for after, offset := first, limit; after != ""; offset += limit {
-		target := base + "&after=" + url.QueryEscape(after)
-		want, read := generalAt[offset]
-		if !read {
-			t.Fatalf("%s's walk by cursor reaches offset %d, past the %d its total %d holds", base, offset, (total-1)/limit*limit, total)
+	for after := first; after != ""; walked++ {
+		if walked >= pages {
+			t.Fatalf("%s's cursor walk reached page %d of %d", base, walked+1, pages)
 		}
-		after = holdPage(t, target, s.pageOf(t, target), want, offset)
-		walked++
+		target := base + "&after=" + url.QueryEscape(after)
+		after = holdPage(t, target, s.pageOf(t, target), want[walked], walked*limit)
 	}
-	if pages := (total + limit - 1) / limit; walked != pages {
-		t.Fatalf("%s's walk by cursor read %d pages of %d issues, want the %d its total %d holds", base, walked, limit, pages, total)
+	if walked != pages {
+		t.Fatalf("%s's walk by cursor read %d pages of %d issues, want the %d its total %d holds", base, walked, total, pages, total)
 	}
-	t.Logf("%s: %d pages of %d issues by offset and by cursor answer as the listing's text", base, walked, total)
+	t.Logf("%s: %d pages of %d issues by offset and by cursor match the general listing", base, walked, total)
 }
 
 func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail int) {
@@ -355,13 +327,6 @@ func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail 
 	t.Logf("%s: the last %d issues, standing in %v after the first, answer as the listing's text one at a time by cursor", base, tail, statuses)
 }
 
-// TestAPriorityPageRefusesAnAfterItCannotAnswer holds `after` to the pages that take it: a page of
-// one priority's issues and nothing else, on a server that sends that page's own statement. Each
-// other is 400 INVALID_QUERY, with a message that says which: after beside an offset other than 0,
-// after beside a second `advances` id or a key the page does not take (a `q` search), after on a
-// listing read at a past time (as_of), a value that is no cursor such a page answered, and a page
-// of one priority's issues on a server that still sends the listing's text for it, whose fills
-// have not recorded themselves done. cursor is refused as it always was.
 func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

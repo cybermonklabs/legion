@@ -1,13 +1,7 @@
-// results_ci_ok_test.go holds the results read to the end of ci-ok's evidence
-// (contracts.CIOKEvidenceEnd): from that instant a ci-ok check run proves no check, since a check
-// names the job or the test target that proves it and ci-ok, which judges every job of its run,
-// names neither. So a ci-ok check run that started at or after it derives no result for a check CI
-// proves, one that started before it derives as before, and the newest of those decides at a head
-// whatever later ci-ok runs the head holds.
 package api
 
 import (
-	"net/http"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -16,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const ciOKTestHead = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+func ciOKHead(index int) string {
+	return fmt.Sprintf("c0%038x", index)
+}
 
 func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[string]any {
 	run := completedRun(id, name, conclusion)
@@ -27,14 +24,12 @@ func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[st
 	return run
 }
 
-func ciOKServed(t *testing.T) (*server, *ciEachHeadGitHub, string) {
+func ciOKServed(t *testing.T) (*server, *store.Store, *ciEachHeadGitHub, string) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "CIOK", "acme/widgets", "A check CI proves after ci-ok's evidence ends")
-	writeHead(t, database, "acme/widgets", 70, ciOKTestHead, "open", issue.Key)
-	return served, github, issue.Key
+	return served, database, github, issue.Key
 }
 
 func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
@@ -45,9 +40,9 @@ func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
 func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
-	reader := newComparisonReader(t.Context(), served, noCommitNamed)
+	reader := newComparisonReader(t.Context(), served, noCommitNamed, map[string]repositoryAnswer{})
 	reader.learn(t.Context(), checks)
-	if _, _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
+	if _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)
 	}
 	if checks[0].CI == nil {
@@ -56,37 +51,28 @@ func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.
 	return checks[0]
 }
 
-func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state, ciCase, verdict string, runID int64) {
+func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, head, state, ciCase, verdict string, runID int64) {
 	t.Helper()
 	ci := derived.CI
-	if ci.State != state || ci.Case != ciCase || ci.Commit != ciOKTestHead {
-		t.Fatalf("%s: ci is %s for %q at %s (%s), want %s for %q at %s", what, ci.State, ci.Case, ci.Commit, ci.Detail, state, ciCase, ciOKTestHead)
+	if ci.State != state || ci.Case != ciCase || ci.Commit != head {
+		t.Fatalf("%s: ci is %s for %q at %s (%s), want %s for %q at %s", what, ci.State, ci.Case, ci.Commit, ci.Detail, state, ciCase, head)
 	}
 	switch {
 	case verdict == "" && len(derived.Results) != 0:
 		t.Fatalf("%s: the read derived %+v, want no result", what, derived.Results)
-	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != ciOKTestHead ||
+	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != head ||
 		derived.Results[0].ID != ciResultIDPrefix+strconv.FormatInt(runID, 10)):
-		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, ciOKTestHead, runID)
+		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, head, runID)
 	}
 }
 
-// From the end of ci-ok's evidence on, a ci-ok check run proves nothing: one that started at the
-// end or after it derives no result, the case absent, whatever its conclusion, and so do a run of
-// another name ci-ok's job posts its verdict under and a run GitHub gives no start. One that started
-// before the end derives as before, a pass or a fail, even where it completed after the end:
-// GitHub's started_at is when the run began, and a check run carries no created_at. Where the head
-// holds both, the newest run from before the end decides, though a later run of the name has the
-// higher id: the plain ci-ok a pull request's run posts at a head it tested before keeps that pass
-// standing. Another job's run after the end derives as before.
-// If this test fails because it is brittle, delete it.
 func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	t.Parallel()
-	served, github, issue := ciOKServed(t)
+	served, database, github, issue := ciOKServed(t)
 	end := contracts.CIOKEvidenceEnd
 	noStart := ciOKRunStarted(108, "ci-ok", "success", end.Add(-time.Hour))
 	delete(noStart, "started_at")
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name                   string
 		ciCheck                string
 		runs                   []map[string]any
@@ -148,7 +134,9 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 			runs:  []map[string]any{ciOKRunStarted(107, "go-checks", "success", end.Add(time.Hour))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},
 	} {
-		github.set("acme/widgets", ciOKTestHead, row.runs...)
-		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), row.state, row.ciCase, row.verdict, row.runID)
+		head := ciOKHead(index)
+		writeHead(t, database, "acme/widgets", 70, head, "open", issue)
+		github.deliver(t, "acme/widgets", head, row.runs...)
+		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), head, row.state, row.ciCase, row.verdict, row.runID)
 	}
 }

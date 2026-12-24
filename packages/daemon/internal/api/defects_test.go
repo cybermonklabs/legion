@@ -191,10 +191,6 @@ func closeWaitRequestsOn(t *testing.T, h *harness, issue string) []string {
 	return record.CloseWaitOf(record.CloseFacts{Defects: open}).Requests
 }
 
-// report_defect answers each case of the shared contract (the plan's "Shared contract with the
-// texts piece"): before the last step of the task it is refused, and after it the call records the
-// defect and moves no phase. Two reports of one text are one defect, and a report naming a check
-// that is already a reason joins it. Every refusal records nothing.
 func TestReportDefectAnswersEachCase(t *testing.T) {
 	t.Parallel()
 
@@ -449,11 +445,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-// withdraw_defect answers each case of the shared contract: the owning architect withdraws a
-// reported defect, or a request the controller or an architect made, with a reason, which
-// close-wait.md's next version names; anyone else, an id the issue does not hold, a check's or a
-// production check's reason, a defect a merged change carried, and a request a person made are
-// refused, and every refusal changes nothing.
 func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	t.Parallel()
 
@@ -626,14 +617,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-// A withdrawal is said in close-wait.md's next version (D8), and the row that writes the document
-// renders the wait the record holds when it runs, so the stored wait keeps each withdrawal until a
-// version holding it is uploaded (daemon's closeWaitPublish clears it then): whatever writes the
-// wait before that row runs keeps the withdrawals it already holds. Two withdrawals back to back
-// and a report after them, in retro, and the same in verifying, where each write is the close's
-// own judgement, leave both withdrawals, each with its reason, in the wait and in the document
-// rendered from it. A reason that runs over lines is indented under its item, so no line of it
-// stands as a heading of the document.
 func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -707,9 +690,6 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 	return document
 }
 
-// The goldens of the two calls' answers are real answers of their routes: the implementer's
-// report in retro, the first defect of a fresh record, and the owning architect's withdrawal of
-// it (`defect-report.json` and `defect-withdraw.json`, which the contracts package parses).
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
 	t.Parallel()
 	h, _, _ := statusHarness(t)
@@ -733,10 +713,6 @@ func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
 	golden(t, "defect-withdraw.json", withdrawn)
 }
 
-// Both calls refuse a key that is no issue key before they read anything (INVALID_ISSUE), and an
-// issue the record does not hold under the fact lock (ISSUE_NOT_FOUND). Neither records nor
-// withdraws anything. The architect's grant drives both, since a phase worker's names its own
-// issue and the route refuses it any other DEFECT_CALLER_NOT_ALLOWED before the record is read.
 func TestTheDefectCallsRefuseAKeyThatIsNoIssueAndAnIssueTheRecordLacks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

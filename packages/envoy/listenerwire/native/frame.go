@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// FrameError is the refusal of a frame, or of the stored copy a service frame is built from: its
-// Reason (RefusalMissingHeader, RefusalForbiddenHeader, RefusalDuplicateHeader or
-// RefusalInvalidHeader) and the header it names.
 type FrameError struct {
 	Reason string
 	Header string
@@ -21,7 +18,6 @@ func (e *FrameError) Error() string {
 	return fmt.Sprintf("native: frame refused: %s %s", e.Reason, e.Header)
 }
 
-// Frame is a frame DecodeFrame took.
 type Frame struct {
 	Kind             string            `json:"kind"`
 	Mailbox          string            `json:"mailbox"`
@@ -39,22 +35,16 @@ type Frame struct {
 	Item             FrameItem         `json:"item"`
 }
 
-// StoredAt is the frame's Nats-Time-Stamp.
 func (f Frame) StoredAt() time.Time {
 	return time.Unix(0, f.StoredAtNs).UTC()
 }
 
-// RoleFrameRequest is the role lease's holder and epoch pair a role frame names in
-// Envoy-Frame-Request as "<holder>.<holder_generation>.<holder_epoch>".
 type RoleFrameRequest struct {
 	Holder           string `json:"holder"`
 	HolderGeneration uint64 `json:"holder_generation,string"`
 	HolderEpoch      uint64 `json:"holder_epoch,string"`
 }
 
-// FrameItem is what a frame carries: a data copy (ItemTypeCopy), a registration or rebuild marker
-// (ItemTypeMarker), a registration marker with its registration's resolved pair (MarkerSource), or
-// a gap (ItemTypeGap).
 type FrameItem struct {
 	Type         string        `json:"type"`
 	Copy         *FrameCopy    `json:"copy,omitempty"`
@@ -63,17 +53,11 @@ type FrameItem struct {
 	Gap          *FrameGap     `json:"gap,omitempty"`
 }
 
-// MarkerSource is the resolved pair a registration marker carries, the pair ResolveRegistration
-// returns for its registration: a position in ENVOY_NOTIFICATIONS, from the marker's
-// Envoy-Source-Stream-Id and Envoy-Source-Seq. The marker's id derives from that pair, so a library
-// knows the marker of its registration in force by it.
 type MarkerSource struct {
 	StreamID string `json:"stream_id"`
 	Seq      uint64 `json:"seq,string"`
 }
 
-// FrameCopy is a data copy as a frame carries it. A session copy names its source and its
-// Envoy-Session-Contexts, which every session copy carries; a role copy names neither.
 type FrameCopy struct {
 	PublicationDigest string   `json:"publication_digest"`
 	OriginSubject     string   `json:"origin_subject"`
@@ -83,16 +67,6 @@ type FrameCopy struct {
 	SessionContexts   []string `json:"session_contexts,omitempty"`
 }
 
-// FrameGap is a gap as a frame carries it, which names no publication digest, so no reader can
-// take it for a handled message. A session mailbox's gap names only its kind, but for a
-// context_unknown gap, which also names the context it reports by its ctx (Context, from
-// Envoy-Gap-Context) and its loss identity (Loss, from Envoy-Gap-Loss), whose record key
-// (GapLossRecordKey) the report is kept under. A session catch-up frame's retention gap before its
-// copy (Frame.GapBefore) names its kind and FirstSeq, the copy's own sequence, and so does the
-// withheld gap a session catch-up frame stands as, as its Item, in the place of a copy that
-// catch-up withholds, FirstSeq being the withheld copy's sequence. A role gap names its form and
-// its gap digest: a scalar gap its covered sequence (a lost gap's is its own marker's sequence), a
-// range gap the descriptor's interval (From, Through].
 type FrameGap struct {
 	Kind       string  `json:"kind"`
 	Form       string  `json:"form,omitempty"`
@@ -579,26 +553,6 @@ func (r *frameReader) frame(body []byte) (Frame, error) {
 	return f, nil
 }
 
-// DecodeFrame is the frame a received message's headers (a nats.Header) and body describe, or a
-// *FrameError refusing it. A frame with no Envoy-Frame is republished: it may carry the stored
-// copy's Nats-TTL, Nats-Msg-Id and expectations, and no Envoy-Frame-Request. A service frame
-// carries Envoy-Frame (catchup or role) and its request, and none of those four. Every frame
-// carries Nats-Stream ENVOY_MAILBOXES, a mailbox Nats-Subject, Nats-Sequence, Nats-Time-Stamp,
-// Nats-Last-Sequence and Envoy-Mailbox-Stream-Id; a role mailbox's item its Envoy-Role-Predecessor,
-// which a live role frame's Nats-Last-Sequence equals. A session mailbox's frame gives the session
-// and context its Nats-Subject names, as MailboxSession and MailboxContext, which a predecessor's
-// mailbox in an inherited read's frame names too; whether the context may read that mailbox is
-// AcceptFrameMailbox's to decide. A session catch-up frame of a data copy may carry the read's
-// retention gap, Envoy-Gap-Kind: retention with Envoy-Gap-First-Seq equal to its own
-// Nats-Sequence, which it gives as GapBefore, before its Item; either header alone is refused. A
-// session catch-up frame may instead stand as a withheld gap in the place of a copy catch-up
-// withholds, Envoy-Gap-Kind: withheld with Envoy-Gap-First-Seq equal to its own Nats-Sequence and
-// none of the copy's own Envoy- headers, which it gives as its Item, a gap at that sequence;
-// withheld on any other frame is refused, and so is a body on a withheld gap
-// (RefusalForbiddenBody). The body is judged for that alone: a copy's body is its envelope, which
-// the envelope's decoder reads. A header of neither family is refused; an Envoy- header the
-// contract does not name is passed over, so a writer can add one without breaking a deployed
-// reader.
 func DecodeFrame(headers map[string][]string, body []byte) (Frame, error) {
 	r, err := newFrameReader(headers)
 	if err != nil {
@@ -607,7 +561,6 @@ func DecodeFrame(headers map[string][]string, body []byte) (Frame, error) {
 	return r.frame(body)
 }
 
-// StoredCopy is a stored copy as a service read it.
 type StoredCopy struct {
 	Subject  string
 	Sequence uint64
@@ -615,7 +568,6 @@ type StoredCopy struct {
 	Headers  map[string][]string
 }
 
-// ServiceFrame is what a service frame is built from.
 type ServiceFrame struct {
 	Kind             string
 	Stored           StoredCopy
@@ -629,23 +581,6 @@ type ServiceFrame struct {
 	HolderEpoch      uint64
 }
 
-// BuildServiceFrame is the header block of a service frame of in.Stored, in this order:
-// Nats-Stream ENVOY_MAILBOXES, Nats-Subject, Nats-Sequence, Nats-Time-Stamp, Nats-Last-Sequence,
-// Envoy-Mailbox-Stream-Id (the read stream's), Envoy-Frame, Envoy-Frame-Request, then the stored
-// copy's own Envoy- headers this contract names, unchanged, in itemHeaders' order, a session
-// copy's Envoy-Session-Contexts among them, and last, on a catch-up frame that carries the read's
-// retention gap (RetentionGap), Envoy-Gap-Kind: retention and Envoy-Gap-First-Seq, the copy's own
-// sequence. A catch-up frame that stands as a withheld gap (Withheld) carries none of the stored
-// copy's Envoy- headers and ends with Envoy-Gap-Kind: withheld and Envoy-Gap-First-Seq, the
-// withheld copy's sequence; its message has an empty body. A catch-up frame's Nats-Last-Sequence
-// is the request chain's previous frame; a role frame's is the copy's stored
-// Envoy-Role-Predecessor, so a role frame of a copy without one is refused. The stored copy's
-// Nats- headers and its own Envoy-Mailbox-Stream-Id are not carried, nor an Envoy- header the
-// contract does not name, so the block keeps ServiceFrameHeaderMaxBytes of the cap the copy was
-// written under. A stored copy the frame's decoder would refuse is refused here with the same
-// *FrameError, and so is a retention gap or a withheld gap on any frame but a catch-up frame of a
-// session mailbox's data copy: a withheld gap in the place of a role mailbox's copy is refused for
-// its Nats-Subject, and one in the place of a marker for its Envoy-Marker.
 func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	stored, err := newFrameReader(in.Stored.Headers)
 	if err != nil {
@@ -716,16 +651,11 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	return headers, nil
 }
 
-// CatchupGap is a catch-up answer's gap: its kind (catchupGapKinds) and the first sequence it
-// covers.
 type CatchupGap struct {
 	Kind     string `json:"kind"`
 	FirstSeq uint64 `json:"first_seq"`
 }
 
-// DecodeCatchupGap reads a catch-up answer's gap from its JSON, which checkJSONText takes: nil
-// for null, else {kind, first_seq} with a kind of catchupGapKinds and a first sequence from 1 to
-// JSONSequenceMax (wholeNumber).
 func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 	if err := checkJSONText(raw); err != nil {
 		return nil, fmt.Errorf("native: a catch-up gap: %w", err)
@@ -748,15 +678,6 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
 }
 
-// DecodeRestoredThrough reads a catch-up tail answer's restored_through (RestoredThroughField),
-// the last sequence of ENVOY_MAILBOXES that a restore recovered while writers were held, from the
-// restore's recovery record, so the library knows which copies the restore kept: every copy at or
-// below it. A tail answer carries it only where its mailbox_stream_id is an identity that a restore
-// created. The tail answer's decoder reads its identity and tail and passes them with the field's
-// JSON text, raw, which is nil where the answer carries no such field, as for an identity no
-// restore created: then it is nil. Otherwise it is a whole number from 0 to the tail, read from text
-// checkJSONText takes. A restored_through above the tail is refused, as is any other value, JSON
-// null among them, and an identity ValidStreamID refuses.
 func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMessage) (*uint64, error) {
 	if !ValidStreamID(mailboxStreamID) {
 		return nil, fmt.Errorf("native: restored_through of %q, which is no stream identity", mailboxStreamID)
@@ -777,9 +698,6 @@ func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMess
 	return &restoredThrough, nil
 }
 
-// EncodeRestoredThrough is the JSON text of a tail answer's restored_through for an identity a
-// restore created, which DecodeRestoredThrough takes back, refusing what it refuses: a
-// restored_through above the tail, or an identity that is no stream identity.
 func EncodeRestoredThrough(mailboxStreamID string, tail, restoredThrough uint64) ([]byte, error) {
 	raw, err := appendJSONSequence(nil, restoredThrough)
 	if err != nil {

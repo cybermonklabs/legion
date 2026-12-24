@@ -1,7 +1,3 @@
-// post_corrections_actor_test.go is who the four correction routes read as the caller. The
-// author of a post is a session or a person, and a person acts through two credentials: their
-// browser's cookie, which the author test of each route holds, and a personal token of their
-// own, which this file holds.
 package api
 
 import (
@@ -12,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A person's own personal token, holding the person scope and naming no session, corrects the
-// posts that person wrote: their comment and their issue message, each edited and each
-// deleted. The token proves no session of its own, so without correctionActor
-// (comment_actions.go) bearerSessionActor asks its body to name one - 400 ACTOR_KIND - and a
-// body naming one makes the write that session's, which the author is not - 403 NOT_AUTHOR.
-// Somebody else's post is refused to that same token, because it carries its owner's
-// authorship and nobody else's.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	t.Parallel()

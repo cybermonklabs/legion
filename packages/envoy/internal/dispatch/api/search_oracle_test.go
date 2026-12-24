@@ -2653,69 +2653,6 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	return answers
 }
 
-// TestSearchAnswersMainsRowsOrderTotalAndReachable holds R3: each keyword arm ranks and counts
-// every match whatever its age, and a search answers what main's statements at 497581c7 answer,
-// which are main's statements at 588af9ce byte for byte, for every set of kinds it names. The
-// fixture (newSearchResultsFixture) gives each of the five kinds 1,500 items holding the kind's
-// word, the oldest of them the best match by ts_rank_cd and by vector, and each kind's word is a
-// query.
-//
-// For each query, each of the four statements of the present - the keyword statement, and the
-// meaning statements over every project, one project's column and the joined owners, over the
-// vector the fake embedder answers for the word - runs for each project form its caller binds it
-// with (every project and one), with no filter and with each of status, author, updated_since and
-// kinds alone, at offsets 0 and 50, this build's text and main's over the same search, each bound
-// to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
-// with main's own (mainAt4975Arguments). The live statement uses the route's settings
-// (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
-// (D3). The meaning reference drops the approximate indexes in its own transaction
-// (searchWithoutApproximateIndexes) and lifts its SQL timeout, so it finds candidates exactly; the
-// test harness still bounds the whole test.
-// The kinds are no kind named, each of the five kinds alone, and two
-// pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
-// its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. A search of the present
-// ranks by BM25 and reciprocal rank fusion, so its order and scores differ from main's. Its
-// answer is held to main's as far as requirePresentAnswer says it still answers it: kinds, words,
-// total and the same hits wherever both answers end on the page. A search narrowed by nothing, or
-// by kinds that include the word's own, must count all 1,500 matches up to searchTotalCap, or the
-// 750 of one project; a search naming only other kinds must count and page none. The first page
-// of a search whose filters keep the oldest item must hold it.
-//
-// This build's meaning statements of the present leave out the document and comment arms
-// (searchMeaningUnindexedKinds) and give each document and comment its kind's keyword arm keeps,
-// within the kind's window budget, the meaning of its own windows (searchOwnWindowLegs), where
-// main's arms read every window of the kind. So main's meaning statement is read with every
-// document and comment window deleted in its transaction but those of exactly those candidates
-// (searchWithoutUnkeptWindows, searchKeptByKeywords): there main's document and comment arms find
-// them alone, each by its nearest window, well inside their window limit and their depth, which is
-// where this build is to score and rank each of them as main does. For wombat, quokka and tapir no
-// document or comment holds the word, and the deletion changes nothing, since those windows are
-// orthogonal to the query; for ibex and okapi the candidates are the best match and the newest
-// items of 1,500, and main over the whole corpus ranks the 100 nearest by meaning, most of which
-// are no candidate and this build does not find at the present. So every arm this build runs, the
-// meaning term and block of every candidate, the fusion, the totals and the page are held to
-// main's, and the items only main's two arms find by meaning are not: this build finds no such
-// item by meaning, since at the present it scores only its keyword arms' candidates by their own
-// windows, and at a cut it leaves both arms out and finds documents and comments by their words
-// alone (TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable). A set that ranks documents,
-// comments or both and no other kind is held so too.
-//
-// Main's answer to a search read at both offsets is read once, from offset 0, and each page's
-// answer is cut from it (statementAnswer.page): main's texts read the limit ($3) and the offset
-// ($6) only in the page's `limit $3 offset $6`, its totals never read the page, and the page's
-// order ends in the id, so main's page at either offset is that slice of its answer. A second read
-// would run main's exact candidate scans again for the same answer. So main's keyword answer of a
-// search, read through every row it reaches to find the meaning statements' candidates
-// (searchKeywordCandidates), is also the keyword statement's reference at both offsets; and main's
-// meaning statements of every search whose candidates keep the same documents and comments, which
-// read the same corpus, are read in one transaction that deletes the unkept windows once
-// (readMeaningReferences). For wombat, quokka and tapir every search keeps none, so all the kind's
-// meaning references are read in one.
-//
-// Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
-// (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
-// and on one database those deletions would wait on each other's row locks.
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
@@ -2746,6 +2683,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
+			drainSearchItems(t, ctx, fixture.database)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2872,7 +2810,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
 						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
@@ -2902,55 +2840,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's
-// statements at a cut, searchAsOfQuery, searchAsOfKeywordQuery with q inlined,
-// searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery, built for a search that ranks each post
-// kind first and for one that reads them whole, answers the rows, the order, the total and the
-// reachable of main's statement of the same shape at 88530c67 (mainAt8853AsOfText,
-// mainAt8853AsOfStatement), for each set of kinds a filter row names, over the same arguments, at
-// the same cut and under the settings the route runs them under (searchScanSettings over
-// searchKeywordScan or searchMeaningScan), the 15-second bound among them, each sent in an Exec of
-// its own as beginSearchScan sends them at a cut. Each meaning statement answers as main's of the
-// same project scope does less exactly its document and comment meaning arms
-// (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), which a search at a past time leaves out,
-// with every keyword leg kept; the scoped one runs only for the filter rows that name the project,
-// since with $2 empty its walks keep no window and no search naming no project runs it
-// (meaningStatementAtACut). A search whose kinds are documents, comments or both runs no meaning
-// statement at a cut (runSearch): for those filter rows the route sends searchAsOfKeywordQuery with
-// q inlined, and keywords_only sends searchAsOfQuery, and both are held to main's keyword
-// statement.
-//
-// The corpus is written through the routes, so each item has the events the keyword table and
-// the shadows read at a cut: an issue whose title and spec hold the word, with a second version of
-// its spec before the cut, two comments, a message and an ask that hold it, a window of each
-// comment and of the message embedded before the cut, and two documents that hold it, one marked
-// deleted before the cut (markDeleted). A second project holds an issue with a message that holds
-// no word of the query and whose window, embedded before the cut, is near the query: a search of
-// every project finds that message by meaning, and a search of the first project leaves it out.
-// After the cut one comment is edited to drop the word and another is written with it, the other
-// document is marked deleted, the spec gets a third version, and the keyword table is filled past
-// the cut. A statement that ranks first serves only a search that narrows by no status, author or
-// time, so it runs with no filter, with a project and with each kinds row; one that reads whole
-// runs with every filter row. The scoped statement runs only for a row that names the project, so
-// each set of kinds that keeps a meaning arm has a row of its own that names the project too, which
-// only the scoped statement runs. Each runs for two pages: the first of the default limit, and two
-// rows from the second. The unfiltered first page of each must hold the comment edited after the
-// cut, by the word it held then, and not the comment written after the cut, and must hold the
-// document marked deleted after the cut and not the one marked before it, so each pair compared is
-// of statements that read the cut, the deletion mark at the cut among it.
-//
-// The window of the comment that stays as it was is above searchMeaningFloor and was embedded
-// before the cut, so main's comment arm ranks that comment by meaning. On the unfiltered first page
-// of each meaning statement, main's statement with both arms must answer otherwise than the
-// oracle: a head that still ranked a comment by meaning at a cut would fail the comparison.
-//
-// It runs in two phases, so that this build's answer on the table after the keyword fill's
-// background pass narrows it is held to main's answer on the table as the fill wrote it. First the
-// table is filled with no sweep, every row whole, and main's answer is read for every statement,
-// filter and page. Then one whole sweep of the pass runs (textversions.SweepToEnd), which must
-// narrow at least one issue row, the issue's version at the cut among them, since the spec's third
-// version replaced it; and this build's answer for each statement, filter and page on the table
-// under the rule must be main's.
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
@@ -3033,6 +2922,38 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
+	var reading pgx.Tx
+	var applied []string
+	endReads := func() {
+		if reading != nil {
+			if err := reading.Rollback(ctx); err != nil {
+				t.Errorf("finish the oracle reads: %v", err)
+			}
+			reading = nil
+		}
+	}
+	defer endReads()
+	read := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
+		t.Helper()
+		if reading == nil || !slices.Equal(applied, settings) {
+			endReads()
+			var err error
+			reading, err = w.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the oracle reads: %v", err)
+			}
+			for _, setting := range settings {
+				if _, err := reading.Exec(ctx, setting); err != nil {
+					t.Fatalf("set up the oracle reads: %v", err)
+				}
+			}
+			applied = settings
+		}
+		answer := statementAnswer{rows: []string{}}
+		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
+		return answer
+	}
+
 	type cutCase struct {
 		name       string
 		unfiltered bool
@@ -3072,14 +2993,14 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
-				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
 					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
 				}
 				if statement.meaning && unfiltered {
-					both := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
+					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))
@@ -3096,6 +3017,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 	}
+	endReads()
 
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
@@ -3117,8 +3039,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
+		if passed := t.Run(c.name, func(t *testing.T) {
+			got := read(t, c.live, c.arguments, c.settings)
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3131,6 +3053,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
 					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
-		})
+		}); !passed {
+			endReads()
+		}
 	}
 }
