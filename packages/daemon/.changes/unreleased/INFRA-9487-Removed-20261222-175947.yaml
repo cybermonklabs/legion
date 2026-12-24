@@ -2,10 +2,12 @@ kind: Removed
 body: |-
   Legion no longer reads worker checkouts or asks for release confirmation before it closes,
   releases or replaces an issue pod. The daemon still checks the authorized pod and the applicable
-  lifecycle and activity conditions. Update rounds and project release still ask running roles
-  to push when their operation calls for it. Work left on an ephemeral volume goes with the pod.
-  The pod release confirmation and records commands are removed. Project release reports whether
-  a Sandbox was deleted or left, without reporting checkout contents or read failures.
+  lifecycle and activity conditions. Update rounds still ask running roles to push before their pod
+  is replaced. Project release asks no role to push: it stops and deletes each pod once its roles
+  are out of their turns and report no background work, or at its bound. Work left on an ephemeral
+  volume goes with the pod. The pod release confirmation and records commands are removed. Project
+  release reports whether a Sandbox was deleted or left, without reporting checkout contents or
+  read failures.
 time: 2026-12-22T17:59:47Z
 custom:
   Issue: INFRA-9487

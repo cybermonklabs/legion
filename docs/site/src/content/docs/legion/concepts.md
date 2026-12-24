@@ -193,9 +193,12 @@ at the same time; a step that shares an agent with another task waits for that a
 The table below lists the default steps. A role keeps its session between its assignments, and also
 after its issue leaves the workflow, so its next task reaches
 the same session.
-Under Kubernetes a role can outlive its pod. Idle time alone does not release a pod that a live claim holds.
-A separate cleanup can end a quiet pod when no claim can use it. The next role start makes a pod and resumes the session.
-A replacement or workflow close can also end a pod. Each role pushes its own work because local files go with an ephemeral volume.
+Under Kubernetes a role can outlive its pod.
+No idle time ends the pod of an issue still in the workflow, whether or not a claim of it is live.
+When a child leaves the workflow while its tree runs on, the daemon closes the child's pod once no turn, delivery or background work of it is left.
+The next role start makes a pod and resumes the session.
+A replacement or workflow close can also end a pod.
+Each role pushes its own work because local files go with an ephemeral volume.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |

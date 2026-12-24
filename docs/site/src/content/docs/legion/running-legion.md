@@ -785,7 +785,8 @@ Dispatch read them, delete the files, then install every App from
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
-  The daemon does not release pods merely because live roles are idle. A separate cleanup can end a pod with no live claim.
+  No idle time ends the pod of an issue still in the workflow, whether or not a claim of it is live.
+  The daemon closes the pod of a child that left the workflow while its tree runs on, once no turn, delivery or background work of it is left.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
