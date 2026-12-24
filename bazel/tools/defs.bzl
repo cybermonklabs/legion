@@ -37,7 +37,9 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner.
+comes from the runner. go_stdlib and go_stdlib_cgo seed that GOCACHE from a build action
+(bazel/go/stdlib_cache.bzl), so a test that compiles a temporary module reuses the standard
+library that action compiled; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
@@ -113,6 +115,16 @@ TOOLS = {
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+    ),
+    # A test that runs `go test -trimpath` on a cgo package, named with cc and go: with-tools.sh
+    # seeds its Go build cache with the standard library built with cgo, and zig-cc.sh's global
+    # cache with the Zig runtime libraries those links build (bazel/go/stdlib_cache.bzl).
+    "go_stdlib_cgo": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_STDLIB": "//bazel/tools:go_cgo_stdlib_cache",
+            "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
+        },
     ),
     # External builds of historical checkouts resolve the modules those checkouts name.
     "go_sdk": struct(path = ["//bazel/tools:go"]),

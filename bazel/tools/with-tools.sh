@@ -47,8 +47,20 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
     stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
     cp -Rs "$stdlib_cache/." "$GOCACHE/"
+    # Bazel makes a tree artifact's directories read-only too, and cp keeps their mode; go writes
+    # its new entries into them. chmod -R skips the links, so Bazel's own files stay read-only.
+    chmod -R u+w "$GOCACHE"
     date +%s > "$GOCACHE/trim.txt"
   fi
+fi
+
+if [ -n "${LEGION_ZIG_CACHE:-}" ]; then
+  # zig-cc.sh's global cache. Zig creates and rewrites manifests there, so the seed is a writable
+  # copy of the files. -L: a sandboxed test sees each file of a tree output as its own link.
+  zig_cache=${TEST_TMPDIR:?the cc tool runs under bazel test, which sets TEST_TMPDIR}/zig-cache/global
+  mkdir -p "$zig_cache"
+  cp -RL "$LEGION_ZIG_CACHE/." "$zig_cache/"
+  chmod -R u+w "$zig_cache"
 fi
 
 if [ -n "${LEGION_MOVES_TYPESCRIPT_KEY:-}" ]; then
