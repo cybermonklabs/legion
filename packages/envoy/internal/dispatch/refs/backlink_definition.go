@@ -285,8 +285,9 @@ func (b *backlinkBroadcast) signal() {
 // the mark loop that counted an issue) and every pass of the fill that found no free slot
 // (CountCommitted); each round of the fill that finds the fill ended wakes a sweep loop whose last
 // attempt the unended fill held (RunBacklinkFill); and each count the mark loop or the fill finds
-// refused because the catalog moved, and each stored read of its definition that finds a function
-// it calls gone, wakes the identity loop (catalogMovedBy, BacklinkDefinition.ReadFailed).
+// refused because the catalog moved, each stored read of its definition that finds a function it
+// calls gone, and each report that finds no row of its definition, wakes the identity loop
+// (catalogMovedBy, BacklinkDefinition.ReadFailed, RunBacklinkReport).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -339,12 +340,12 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 // and it logs `dispatch: backlink count definition unverifiable` once for each object and
 // installed definition it sees. Otherwise it registers the build's definition over that catalog
 // where the process holds none, holds one over another fingerprint, or holds one whose row is gone
-// (retired by a distribution, or deleted by a test's reset), logs `dispatch: backlink count
-// definition registered`, and wakes the mark loop and the fill at once, without waiting for
-// either, so both start under the definition then. An unchanged fingerprint refreshes a moved G2
-// stamp on the same registered row without waking either loop or refilling; an unchanged stamp
-// writes nothing. The fingerprint and stamp used for a refresh come from the same observation,
-// whose stamp the identity loop's fallback compares G2 with (RunBacklinkIdentity).
+// (retired by a distribution, or deleted), logs `dispatch: backlink count definition registered`,
+// and wakes the mark loop and the fill at once, without waiting for either, so both start under
+// the definition then. An unchanged fingerprint refreshes a moved G2 stamp on the same registered
+// row without waking either loop or refilling; an unchanged stamp writes nothing. The fingerprint
+// and stamp used for a refresh come from the same observation, whose stamp the identity loop's
+// fallback compares G2 with (RunBacklinkIdentity).
 func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -472,6 +473,9 @@ func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker
 //     ReadStoredBacklinkCount, that fails because a function it calls does not exist (SQLSTATE
 //     42883, BacklinkDefinition.ReadFailed): the refresh finds the function gone and holds no
 //     definition, so the next read answers through the live statement;
+//   - a report of the process's reporter that finds no row of its definition to refresh seen_at
+//     on (RunBacklinkReport): with no row, distribution queues the definition no mark, so no count
+//     of the mark loop meets ErrBacklinkCatalogMoved, and a fill that has ended runs no round;
 //   - after a read that failed, which it logs when it follows one that did not fail, and only
 //     then, a wait that starts at backlinkRetryFirst and doubles with each failure in a row up to
 //     backlinkRetryMax;

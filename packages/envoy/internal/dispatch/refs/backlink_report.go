@@ -79,7 +79,8 @@ func (r *BacklinkReporter) reach(ctx context.Context, point backlinkPoint, tx pg
 // RunBacklinkReport logs once that the reporter started, with the process it writes into its rows
 // (docs.Service.ProcessID) and the definition the process holds then, so each row can be named to
 // the process that wrote it; then it reports at each signal of tick (a BacklinkReportTick ticker in
-// a process) until ctx ends.
+// a process) until ctx ends. A report whose refresh of seen_at finds no row of the definition wakes
+// the process's identity loop (RunBacklinkIdentity), which registers the definition again.
 func RunBacklinkReport(ctx context.Context, reporter *BacklinkReporter, tick <-chan time.Time) {
 	definition, _ := reporter.identity.Current()
 	reporter.logger().Info("dispatch: backlink count reporter started", "process", reporter.identity.process, "definition", definition.ID)
@@ -193,11 +194,15 @@ func (r *BacklinkReporter) refresh(ctx context.Context, definition string) error
 	`, definition); err != nil {
 		return fmt.Errorf("delete the old report rows of backlink count definition %s: %w", definition, err)
 	}
-	if _, err := tx.Exec(ctx, `update public.issue_backlink_count_definitions set seen_at = pg_catalog.now() where id = $1`, definition); err != nil {
+	sighted, err := tx.Exec(ctx, `update public.issue_backlink_count_definitions set seen_at = pg_catalog.now() where id = $1`, definition)
+	if err != nil {
 		return fmt.Errorf("record the sight of backlink count definition %s: %w", definition, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("refresh backlink count definition %s: %w", definition, err)
+	}
+	if sighted.RowsAffected() == 0 {
+		r.identity.catalogMoved.signal()
 	}
 	return nil
 }
