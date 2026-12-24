@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { handoffsQuery } from "../../../api/queries";
 import { HandoffFields } from "../../conversation/HandoffFields";
+import { placeInView } from "../../doc/readers-place";
 import { AgentName } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { Timestamp } from "../../refs/Timestamp";
@@ -67,8 +68,10 @@ export function ThreadHandoff({
   const handoff = handoffs.data?.find((entry) => entry.id === handoffId);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (handoff !== undefined && addressActs?.current?.signal.aborted !== true) {
-      heading.current?.focus();
+    const target = heading.current;
+    if (handoff !== undefined && target !== null && addressActs?.current?.signal.aborted !== true) {
+      placeInView(target, { block: "nearest" });
+      target.focus({ preventScroll: true });
     }
   }, [addressActs, handoff]);
   if (handoffs.isPending) return <p role="status">{THREADS_WORDS.handoffs_loading}</p>;
