@@ -1,0 +1,2 @@
+id	group	items	record	why
+R01	5701/early-413;5734/early-413	all	dispatch://INFRA-8446/artifact/row950-1011-result-tar-gz@v2 (`row950-1011-result/reading-v3/verdict.json`)	The one builds Job at #8937's merge M 1e3411a725aa (dispatch://INFRA-7852/comment/2ec9b86e-3e98-4c3b-8590-b6f7a6158e04): with only #8937's production hunks reverted, the forced oversized publish and send answered 503 3 of 3, and at M 413 3 of 3, so main's refuseTooLargeToPublish answers the 413 before the route's bus work, the fault #5701's and #5734's early-413 hunks fix.
