@@ -96,23 +96,37 @@ func TestDirectoryRecordsListedTextsOnlyForFilesItHolds(t *testing.T) {
 
 func TestDirectoryRefusesAFileThatDoesNotNameItsListedTextBeforeApplying(t *testing.T) {
 	t.Parallel()
-	files := fstest.MapFS{
-		"0001_directory_probe.up.sql": {Data: []byte("create table directory_probe (id integer);\n")},
-		directoryListedFile:           {Data: []byte("select 1;\n")},
-	}
-	store := openEmptyTestStore(t)
-	err := store.MigrateVersions(t.Context(), files, []int{1, directoryListedVersion})
-	if err == nil {
-		t.Error("MigrateVersions accepted a file that does not name its listed text")
-	} else {
-		for _, want := range []string{directoryListedFile, "neither is nor names in a replaces line"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("migration error = %q, want it to contain %q", err, want)
+	listed := earlierTexts.Versions[directoryListedVersion]
+	for _, tc := range []struct {
+		name    string
+		file    []byte
+		refused bool
+	}{
+		{name: "no replaces line", file: []byte("select 1;\n"), refused: true},
+		{name: "names the listed text", file: fmt.Appendf(nil, "-- replaces: %s sha256:%s\nselect 1;\n", directoryListedFile, listed)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			files := fstest.MapFS{
+				"0001_directory_probe.up.sql": {Data: []byte("create table directory_probe (id integer);\n")},
+				directoryListedFile:           {Data: tc.file},
 			}
-		}
-	}
-	if found := existingTables(t, store, "schema_migrations", "directory_probe"); len(found) != 0 {
-		t.Errorf("refused directory left tables %v, want none", found)
+			store := openEmptyTestStore(t)
+			err := store.MigrateVersions(t.Context(), files, []int{1, directoryListedVersion})
+			found := existingTables(t, store, "schema_migrations", "directory_probe")
+			if !tc.refused {
+				if err != nil || len(found) != 2 {
+					t.Fatalf("MigrateVersions = %v with tables %v, want both tables and no error", err, found)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), directoryListedFile) {
+				t.Errorf("MigrateVersions = %v, want a refusal naming %s", err, directoryListedFile)
+			}
+			if len(found) != 0 {
+				t.Errorf("refused directory left tables %v, want none", found)
+			}
+		})
 	}
 }
 
