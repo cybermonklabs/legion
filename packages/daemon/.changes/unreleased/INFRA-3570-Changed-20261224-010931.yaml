@@ -1,6 +1,6 @@
 kind: Changed
 body: >-
-  The A2 architect prompt shows how to decide overdue child admission and follow the recorded experiment group.
+  The A2 architect prompt follows the recorded workflow experiment group.
   Old daemon YAML accepts admission_p0_bound and blocker_merge_ends_wait without applying them.
 time: 2026-12-24T01:09:31Z
 custom:
