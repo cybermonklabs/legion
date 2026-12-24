@@ -20689,13 +20689,14 @@ describe("envoy OMP extension", () => {
 
     test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
       const session = "ses_delivery";
-      let slow = false;
+      let slowFor = 0;
       const held = (entry: Record<string, unknown>) =>
         new Proxy(entry, {
           get(target, key, receiver) {
-            if (key === "type" && slow) {
-              const end = performance.now() + 0.1;
-              while (performance.now() < end);
+            if (key === "type" && slowFor > 0) {
+              const start = performance.now();
+              while (performance.now() < start + 0.1);
+              slowFor -= performance.now() - start;
             }
             return Reflect.get(target, key, receiver);
           },
@@ -20723,12 +20724,12 @@ describe("envoy OMP extension", () => {
         last = now;
         if (handling) setImmediate(tick);
       };
-      slow = true;
+      slowFor = 10 * LOOP_SLICE_MS;
       setImmediate(tick);
       await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
       longest = Math.max(longest, performance.now() - last);
       handling = false;
-      slow = false;
+      expect(slowFor).toBeLessThanOrEqual(0);
       expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
@@ -20781,9 +20782,9 @@ describe("envoy OMP extension", () => {
       slow = true;
       setImmediate(() => {
         host = "ses_moved";
+        slow = false;
       });
       await request("moved-card");
-      slow = false;
       expect(host).toBe("ses_moved");
       expect(delivered()).toEqual([]);
 
