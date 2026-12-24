@@ -74,7 +74,7 @@ head_image() {
     return
   fi
   kind_sandbox_worker_image "$head" ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
+    fail "ghcr.io/cybermonklabs/legion-worker has neither test-$head nor sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or dispatch worker-image-build.yaml on a ref at it"
 }
 
 address_of() {
@@ -116,7 +116,7 @@ if [ -n "$old_commit" ]; then
   { stale_plugin_before_repair "$root" "$old" && stale_plugin_ancestor "$root" "$old"; } ||
     fail "--old-commit $old is no older side for this control; see the baseline diagnostic above"
   old_image=$(kind_sandbox_worker_image "$old") ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${old:0:12} for --old-commit $old; run worker-image.yaml on a branch at it, or name a commit that has one"
+    fail "ghcr.io/cybermonklabs/legion-worker has neither test-$old nor sha-${old:0:12} for --old-commit $old; name a commit that has one, or, where its tree holds worker-image-build.yaml, dispatch that workflow on a ref at it"
   old_source="given by --old-commit"
 else
   for commit in $(git -C "$root" rev-list --first-parent --max-count="$candidates" "$base"); do
@@ -124,8 +124,8 @@ else
       old=$commit
       break
     fi
-    echo "candidate $commit: ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}" >>"$evidence/images.txt"
-    note "ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}"
+    echo "candidate $commit: ghcr.io/cybermonklabs/legion-worker has neither test-$commit nor sha-${commit:0:12}" >>"$evidence/images.txt"
+    note "ghcr.io/cybermonklabs/legion-worker has neither test-$commit nor sha-${commit:0:12}"
   done
   [ -n "$old" ] || fail "none of the $candidates first-parent ancestors of $base, the merge base of HEAD and origin/main, has a published worker image (images.txt names each)"
 fi

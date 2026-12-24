@@ -23,14 +23,14 @@ Every `kubectl` call names the cluster's own kubeconfig and its `kind-…` conte
 Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 
 The run takes two worker images.
-The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`.
-The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
-The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 200 commits, the merge base first.
+The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the image [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_worker_image` finds for `HEAD`: the digest of its `test-<full commit SHA>` tag, else of its `sha-<first 12 hex>` tag.
+The older one is the newest first-parent ancestor of the head's merge base with `origin/main` that has such an image, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
+The script fetches the head's history and main's without blobs for that, as `worker-image-build.yaml` does, and asks at most 200 commits, the merge base first.
 A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
-Each commit with no image costs two registry requests.
-With `--old-commit <rev>` the older one is exactly that commit instead, an ancestor of `HEAD` whose tree does not hold the repair's contract entry yet, as [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_before_repair` and `stale_plugin_ancestor` hold it, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
+Each commit with no image costs three registry requests: the token and one lookup of each tag.
+With `--old-commit <rev>` the older one is exactly that commit instead, an ancestor of `HEAD` whose tree does not hold the repair's contract entry yet, as [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_before_repair` and `stale_plugin_ancestor` hold it, and the step fails where the registry holds no image of it under either tag; an empty value or any other argument is refused with exit 2 before anything runs.
 Either commit still fails at the driver's seed, after its build, where its store lacks a column HEAD's seed writes or reads (below).
-A branch's head gets an image from a dispatch of `worker-image.yaml` on that branch.
+A commit whose tree holds `worker-image-build.yaml` gets an image from a dispatch of that workflow on a ref at it, which publishes its `test-<full commit SHA>` tag.
 Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract, its image by digest and whether `--old-commit` gave it.
