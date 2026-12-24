@@ -99,7 +99,6 @@ func census(t *testing.T, c Case, targets []string) {
 	}
 }
 
-// judge fails t where the run's outcome is not its expectation.
 func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
 	t.Helper()
 	for _, p := range problems(run, want, out, asks.Asks, natsversion.CurrentHubRule()) {
