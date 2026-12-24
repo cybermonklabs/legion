@@ -40,13 +40,13 @@ a failed query, an unreadable deadline or ci-leg.sh, or an answer in which no te
 deadline (UNKNOWN: nothing was compared).
 """
 
-import re
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).absolute().parents[2]
 sys.path.insert(0, str(REPO / "bazel"))
 from bazel_patterns import QueryFailed, RuleGraph  # noqa: E402
+from size_ratchet import image_test_timeouts  # noqa: E402
 
 # Bazel's timeout categories, shortest first, with the seconds .bazelrc's --test_timeout gives each.
 TIMEOUT_SECONDS = {"short": 60, "moderate": 300, "long": 900, "eternal": 4200}
@@ -95,21 +95,14 @@ def deadline_of(graph, name):
 
 
 def invocation_seconds(path):
-    """{label: seconds} of each target ci-leg.sh's build_image runs with one --test_timeout value: the
-    label its `<NAME>_TARGET=<label>` line gives the "$<NAME>_TARGET" the call names."""
+    """{label: seconds} of each image target ci-leg.sh runs with its own --test_timeout, read as
+    size_ratchet.image_test_timeouts reads them; a flag that reader refuses is unreadable."""
     try:
-        text = path.read_text()
+        found = image_test_timeouts(path)
     except OSError as error:
         raise Unreadable(f"cannot read {path}, which says the --test_timeout of each image step: {error}") from None
-    labels = dict(re.findall(r"^([A-Z_]+_TARGET)=(//\S+)$", text, re.M))
-    found = {}
-    for call in text.replace("\\\n", " ").splitlines():
-        if not call.lstrip().startswith("build_image "):
-            continue
-        seconds = re.search(r"--test_timeout=(\d+)(?![\d,])", call)
-        target = re.search(r'"\$([A-Z_]+_TARGET)"', call)
-        if seconds and target and target.group(1) in labels:
-            found[labels[target.group(1)]] = int(seconds.group(1))
+    except ValueError as error:
+        raise Unreadable(str(error)) from None
     if not found:
         raise Unreadable(f"{path} builds no image with one --test_timeout value, so no image step's bound was read")
     return found
