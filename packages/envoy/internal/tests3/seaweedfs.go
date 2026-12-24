@@ -1,14 +1,3 @@
-// Package tests3 runs an S3-compatible server for the tests that need a real one: the file store's
-// own tests, which drive the AWS SDK's real client against it so what the store sends and how it
-// reads the answers are exercised end to end, and the e2e harness when a run asks for one.
-// SeaweedFS stands in for S3: MinIO's image left Docker Hub, and SeaweedFS answers the calls the
-// store makes (HeadBucket, HeadObject, PutObject with a SHA-256 checksum, GetObject with checksum
-// validation, and S3's own 404 and NoSuchKey shapes). A test that needs the fake's failure shapes
-// uses files/filestest instead.
-//
-// The default server is the existing SeaweedFS container. A target can opt into its own service
-// with TESTS3_ENDPOINT, or into a process started from the pinned weed in runfiles with
-// TESTS3_WEED. Neither opt-in changes a caller that supplies neither variable.
 package tests3
 
 import (
@@ -40,11 +29,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
-// declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
-// reaches the registry mid-run; keep it a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
+const Image = "docker.io/chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 const (
 	weedEnv            = "TESTS3_WEED"
@@ -83,12 +68,6 @@ type server struct {
 	container                    testcontainers.Container
 }
 
-// Start runs an S3-compatible server holding the empty bucket, removed when t ends, points this
-// process's AWS SDK at it for the rest of t (filestest.PointSDKAt), so files.NewS3(ctx, bucket)
-// reaches it exactly as a deployment's reaches its bucket, and returns the endpoint for a caller
-// that hands it to another process. The default is the container; TESTS3_ENDPOINT or TESTS3_WEED
-// explicitly opts into a runfiles route (serverFor). t.Setenv makes it unusable in a parallel test.
-// A bucket named as the server's own collection fails prepare by name.
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()

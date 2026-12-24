@@ -57,5 +57,4 @@ harness_test(
         ":architecture-check",
         "//:dispatch_architecture",
     ],
-    tags = ["x86_64"],
 )
