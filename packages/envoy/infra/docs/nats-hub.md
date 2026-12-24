@@ -1129,7 +1129,7 @@ no write.
 Whether a NATS release carries the fix is decided by the test that each service's go-live read
 applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
 of an earlier published release of its line, where its notes name the closing or a backport pull
-request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+request, or its tag holds the closing pull request's merge commit". The fault cases' judge reads
 no release notes and checks the records below only against each other, so each statement that
 this test decides is checked by a reviewer.
 
@@ -1153,8 +1153,9 @@ this test decides is checked by a reviewer.
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
-- The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The pin pull
+- The regression run: the module pull request's `ci` run of the `lastseqfault_*` and
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), which its change
+  of nats-server reaches through the build graph. The pin pull
   request is approved only once that pull request merged with a clean run. Where the run's linked
   nats-server is at or above the rule's minimum, or, with no minimum set, at or above a release
   that a shipped-fix record in
@@ -1195,7 +1196,7 @@ this test decides is checked by a reviewer.
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
-  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  minimum is set. In that window `ci` runs the fault cases on two hooked builds: the
   linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
   the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
   cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,

@@ -1126,9 +1126,8 @@ Every trial starts three servers of its own, and a target holds one trial becaus
 A run waits for its members to agree on the stream's leader and its current copies, read from each member's own state (`testnats.Cluster.AwaitAgreedStreamLeader` and `MoveAgreedStreamLeader`), not by polling `STREAM.INFO`, which draws no answer while the stream elects a leader.
 Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack a quarter of it, 15 s, before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
 Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target runs it.
-The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
-They run in the checkout, where the report reads `HEAD`.
-The merge group requires them from the merge that adds them on.
+The targets are tagged `no-sandbox`, and so `external`, whose result Bazel never caches: the listener's trials open their store on a Postgres server outside the sandbox (`DISPATCH_TEST_DATABASE_URL`'s, or a container `testpg` starts), and every trial's report reads the checkout's `HEAD`, inputs no sandbox declares.
+`ci` runs them on a pull request whose change reaches them through the build graph, and the full run after each merge runs them all.
 The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the slice targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel each target's report goes to its test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
