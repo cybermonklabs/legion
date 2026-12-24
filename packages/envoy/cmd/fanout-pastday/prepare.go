@@ -191,23 +191,25 @@ func prepare(run prepareRun, stderr io.Writer) error {
 			switch {
 			case !line.at.Before(run.from) && line.at.Before(run.to):
 				s.lineInDay = s.lineInDay || marks
-			case line.at.Before(run.from) && line.kind == reapedKind:
+			case line.at.Before(run.from) && line.kind == reapedKind && line.at.After(s.reapBeforeDay):
 				s.reapBeforeDay = line.at
-			case line.at.Before(run.from) && marks:
+			case line.at.Before(run.from) && marks && line.at.After(s.lastBeforeDay):
 				s.lastBeforeDay = line.at
 			}
 			if !line.at.Before(cutoff) {
 				keep(line)
 				continue
 			}
-			copied := line
+			newest := &s.newestBefore
 			switch line.kind {
 			case reapedKind:
-				s.reapedBefore = &copied
+				newest = &s.reapedBefore
 			case keptKind:
-				s.keptBefore = &copied
-			default:
-				s.newestBefore = &copied
+				newest = &s.keptBefore
+			}
+			if *newest == nil || line.at.After((*newest).at) || line.at.Equal((*newest).at) && line.kind >= (*newest).kind {
+				copied := line
+				*newest = &copied
 			}
 		}
 	})
@@ -456,9 +458,10 @@ func eachLine(path string, each func(line []byte) error) error {
 	return nil
 }
 
-// eachSpan hands each span of the log read to each, in time order: the span's subscribe, refusal
+// eachSpan hands each span of the log read to each, in name order: the span's subscribe, refusal
 // and reaper lines in order of time and kind, each line once however often the read repeated it.
-// The reads share their spans (`fanout-pastday logs`), so the lines of one span all lie in it.
+// The reads can be made with different -split, so one span of a read can hold lines of many spans
+// of another, and the spans are in no order of time with each other.
 func eachSpan(logs string, each func([]sessionLine)) error {
 	files := map[string]map[string]int{}
 	for name, kind := range kindReads {

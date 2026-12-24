@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -441,5 +443,63 @@ func TestTheProvenWindowIsTheStartLinesLiveWindowLessTheLag(t *testing.T) {
 	}
 	if got, err := variables(2*time.Minute, "5m0s", "4m0s"); err != nil || got["proven_window"] != "115.25" {
 		t.Errorf("-live-window 2m0s gives proven_window %q (%v), want 115.25", got["proven_window"], err)
+	}
+}
+
+// The reads can be made with different -split, so a span's file of one read can hold the lines of
+// many spans of another; prepare keeps each session's newest lines by time, not by the order it
+// reads the spans in. ses_z's refusal at 12-22 follows its reap at 12-15, which follows its
+// subscribe line at 12-10, so it can be a candidate in the day; ses_y's newest line before the 72
+// hours is its refusal at 12-18, not its older subscribe line.
+func TestPrepareKeepsTheNewestLinesWhateverTheSpansOfTheReads(t *testing.T) {
+	logs, prepared := t.TempDir(), t.TempDir()
+	row := func(at, session string, topics ...string) map[string]any {
+		r := map[string]any{"timestamp": at, "namespace": "ns", "pod": pod1, "container": "listener", "session_id": session}
+		if topics != nil {
+			r["topics"] = topics
+		}
+		return r
+	}
+	writeLines(t, filepath.Join(logs, "refused-principal-2026-11-24T00-00-00Z.jsonl"),
+		row("2026-12-18T00:00:00Z", "ses_y"), row("2026-12-22T12:00:00Z", "ses_z"))
+	writeLines(t, filepath.Join(logs, "reaped-2026-11-24T00-00-00Z.jsonl"), row("2026-12-15T00:00:00Z", "ses_z"))
+	writeLines(t, filepath.Join(logs, "subscribe-2026-12-10T00-00-00Z.jsonl"),
+		row("2026-12-10T00:10:00Z", "ses_z", "notifications.team.alpha"), row("2026-12-10T00:20:00Z", "ses_y", "notifications.team.beta"))
+	if err := prepare(prepareRun{stream: t.TempDir(), logs: logs, out: prepared, from: dayStart, to: dayStart.Add(24 * time.Hour), filterOf: listenerFilter}, io.Discard); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	var epochs []string
+	if err := eachLine(filepath.Join(prepared, "epochs.jsonl"), func(data []byte) error {
+		var e epoch
+		if err := json.Unmarshal(data, &e); err != nil {
+			return err
+		}
+		epochs = append(epochs, e.SessionID+" "+strings.Join(e.Topics, ","))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(epochs, []string{"ses_y notifications.team.beta", "ses_z notifications.team.alpha"}) {
+		t.Errorf("prepare gave the epochs %q, want ses_y's and ses_z's, each with its topics", epochs)
+	}
+	var kept []string
+	if err := eachLine(filepath.Join(prepared, "lines.jsonl"), func(data []byte) error {
+		var line struct {
+			Timestamp time.Time `json:"timestamp"`
+			SessionID string    `json:"session_id"`
+			Kind      string    `json:"kind"`
+		}
+		if err := json.Unmarshal(data, &line); err != nil {
+			return err
+		}
+		if line.SessionID == "ses_y" {
+			kept = append(kept, line.Kind+" "+line.Timestamp.Format(time.RFC3339))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(kept, []string{"refusal 2026-12-18T00:00:00Z"}) {
+		t.Errorf("lines.jsonl holds ses_y's %q, want its newest line before the 72 hours, the refusal at 12-18", kept)
 	}
 }
