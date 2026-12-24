@@ -533,11 +533,12 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 	var registry *legionAgentRegistry
 	var opens atomic.Int32
 	logs := &lockedBuffer{}
+	conn := unavailableConn(t)
 	testwait.Bubble(t, func(t testing.TB) {
 		fourthOpen := make(chan struct{})
 		var failing atomic.Bool
 		failing.Store(true)
-		registry = startLegionAgentRegistry(unavailableConn(t), logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+		registry = startLegionAgentRegistry(conn, logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
 			if opens.Add(1) == 4 {
 				close(fourthOpen)
 			}
@@ -581,8 +582,8 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	t.Parallel()
 	latestStore := new(legionagents.Store)
 	var registry *legionAgentRegistry
+	first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
 	testwait.Bubble(t, func(t testing.TB) {
-		first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
 		firstStore := new(legionagents.Store)
 		started := make(chan struct{})
 		thirdOpen := make(chan struct{})
