@@ -15,3 +15,6 @@ import Engine.NativeDrainControls
 import Engine.Proofs.R12a
 import Engine.Proofs.R12a2.OwnerCertificates
 import Engine.Proofs.R12a2.DirectWorkingOriginal
+import Engine.StockCheck09
+import Engine.StockCheck11
+import Engine.StockCheck13
