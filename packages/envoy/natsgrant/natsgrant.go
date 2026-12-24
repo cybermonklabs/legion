@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -136,6 +137,7 @@ func ConsumerRepairs() []string {
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
@@ -707,7 +709,7 @@ func DispatchDurables() []string {
 // which the hub's duplicate-durable check reserves for one Dispatch user: DispatchDurables, then
 // the CI intake's and the merge bot's runner durable, which Dispatch binds and never deletes.
 func DispatchReservedDurables() []string {
-	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchMergeBotRunnerDurable)
+	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
@@ -795,6 +797,23 @@ func Dispatch(machineID string) Permissions {
 		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAck+bus.Stream+"."+bus.DispatchCIDurable+".>",
+	)
+	copyConsumer := topology.CICopiesStream + "." + bus.DispatchCIDurable
+	receiptConsumer := topology.CIReceiptsStream + "." + cievidence.ReceiptsDurable
+	notificationConsumer := bus.Stream + "." + bus.DispatchCINotificationsDurable
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
+		jsAPI+"CONSUMER.INFO."+copyConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+copyConsumer,
+		jsAck+copyConsumer+".>",
+		jsAPI+"STREAM.INFO."+topology.CIReceiptsStream,
+		jsAPI+"CONSUMER.INFO."+receiptConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+receiptConsumer,
+		jsAck+receiptConsumer+".>",
+		jsAPI+"CONSUMER.INFO."+notificationConsumer,
+		jsAPI+"CONSUMER.CREATE."+notificationConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
+		jsAck+notificationConsumer+".>",
 	)
 	durable := bus.DispatchMergeBotRunnerDurable
 	publish = append(publish,
@@ -1465,6 +1484,8 @@ func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
 		jsAPI + "STREAM.INFO." + bus.Stream,
+		jsAPI + "STREAM.INFO." + topology.CICopiesStream,
+		jsAPI + "CONSUMER.INFO." + topology.CICopiesStream + "." + bus.DispatchCIDurable,
 		jsAPI + "STREAM.INFO." + kvStream + consumernames.SessionBucket,
 	}
 	for _, bucket := range copiedBuckets() {
@@ -1522,7 +1543,8 @@ func operatorHeld() []string {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
-	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream, jsAPI+"STREAM.PURGE."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,
 			jsAPI+"STREAM.SNAPSHOT."+stream,

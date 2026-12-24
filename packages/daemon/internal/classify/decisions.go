@@ -763,11 +763,13 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 }
 
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+	cleanFrom, _ := pr.ReviewForward()
+	return reviewed != "" && (reviewed == pr.HeadSHA || reviewed == cleanFrom) && !CodeOnItsWay(pr)
 }
 
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
+	cleanFrom, pendingFrom := pr.ReviewForward()
+	return reviewed != "" && reviewed != pr.HeadSHA && reviewed != cleanFrom && reviewed != pendingFrom && !CodeOnItsWay(pr)
 }
 
 func CodeOnItsWay(pr record.PullRequest) bool {
@@ -890,145 +892,8 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
 }
 
-func MergeForwardStands(implementation, place record.TaskPlace) bool {
-	return implementation.Started() && place.Started() && place.Rank() >= implementation.Rank()
-}
-
-func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
-	at := record.StandsAtOf(current, hold)
-	return at == phase.Testing || at == phase.Reviewing
-}
-
 func MergeStateReadOnce(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
-}
-
-func ConflictNeedsMerge(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
-	switch {
-	case record.StandsAtOf(current, hold) == phase.Merging:
-		return record.ConflictMergeNext
-	case reviewOpen(current, hold, reviewerRuns) && ReviewedConflictingHead(reviewer, pr):
-		return technicalReviewNeedsMerge(pr, rules)
-	case !conflictDecidedByBaseRules(current, hold, line):
-		return ""
-	case rules == nil || rules.Unread != "":
-		return record.ConflictRulesUnread
-	case rules.Strict:
-		return record.ConflictRequiresCurrent
-	}
-	for _, required := range rules.Required {
-		if notGreen(green, required) {
-			if pr != nil && pr.HeadChecks == record.HeadChecksRunning {
-				return ""
-			}
-			return record.ConflictCheckNotGreen
-		}
-	}
-	return ""
-}
-
-func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool {
-	return current == phase.Reviewing || hold == nil && reviewerRuns
-}
-
-func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line)
-}
-
-func ConflictReadsHeadChecks(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
-	if conflictDecidedByBaseRules(current, hold, line) {
-		return true
-	}
-	pr.ConflictingHead = pr.HeadSHA
-	return reviewOpen(current, hold, reviewerRuns) && ReviewedConflictingHead(reviewer, &pr)
-}
-
-func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
-	if rules == nil {
-		return nil
-	}
-	var missing []string
-	for _, required := range rules.Required {
-		if notGreen(green, required) {
-			missing = append(missing, required)
-		}
-	}
-	return missing
-}
-
-func notGreen(green []string, context string) bool {
-	at := sort.SearchStrings(green, context)
-	return at == len(green) || green[at] != context
-}
-
-func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) record.ConflictWhy {
-	switch {
-	case pr.HeadChecks != record.HeadChecksConcluded:
-		return ""
-	case rules == nil || rules.Unread != "":
-		return record.ConflictRulesUnread
-	}
-	for _, required := range rules.Required {
-		if !hasCheckResultAtHead(pr, required) {
-			return record.ConflictCheckNotGreen
-		}
-	}
-	return ""
-}
-
-func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) bool {
-	return reviewer != nil && pr != nil && pr.State == record.PullRequestOpen && ConflictRound(*pr) &&
-		reviewer.HandoffRecord != "" && reviewer.HandoffCommit == pr.HeadSHA &&
-		(reviewer.Decision == nil || reviewer.Decision.State == "")
-}
-
-func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
-	for _, run := range pr.CheckRuns {
-		if run.Name == required && run.Head == pr.HeadSHA {
-			return true
-		}
-	}
-	for _, status := range pr.Statuses {
-		if status.Context == required && status.StampedWith(pr.HeadSHA) {
-			return true
-		}
-	}
-	return false
-}
-
-func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	switch record.StandsAtOf(current, hold) {
-	case phase.Retro, phase.Merging:
-		return true
-	case phase.Accepting:
-		steps := record.LineSteps(line)
-		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
-	}
-	return false
-}
-
-func GreenContexts(pr record.PullRequest) []string {
-	var green []string
-	for _, run := range HeadRuns(pr) {
-		if run.Conclusion == record.RunSucceeded || run.Conclusion == record.RunSkipped {
-			green = append(green, run.Name)
-		}
-	}
-	if Settled(pr) {
-		for _, status := range pr.Statuses {
-			if status.StampedWith(pr.HeadSHA) && status.State == record.CommitStatusSuccess {
-				green = append(green, status.Context)
-			}
-		}
-	}
-	sort.Strings(green)
-	once := green[:0]
-	for _, name := range green {
-		if len(once) == 0 || once[len(once)-1] != name {
-			once = append(once, name)
-		}
-	}
-	return once
 }
 
 func ConflictRound(pr record.PullRequest) bool {
