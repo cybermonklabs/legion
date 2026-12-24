@@ -37,9 +37,8 @@ private theorem fleetParentFinalsExtend {s t : Fleet.State} {p e} (step : Fleet.
     ParentFinalsExtend s.engine t.engine := by
   cases step <;> try exact noFinalChanges rfl rfl
   case engine => exact engineParentFinalsExtend (by assumption)
-  case admission => cases ‹Admission.Step _ _ _ _› <;> exact noFinalChanges rfl rfl
-  case work => cases ‹WorkStep _ _ _ _› <;> exact noFinalChanges rfl rfl
-  case terminal => cases ‹TerminalStep _ _ _ _› <;> exact noFinalChanges rfl rfl
+  case work => cases ‹WorkStep _ _ _ _› <;> first | exact noFinalChanges rfl rfl | contradiction
+  case terminal => cases ‹TerminalStep _ _ _ _› <;> first | exact noFinalChanges rfl rfl | contradiction
 
 private theorem timedParentFinalsExtend {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
     ParentFinalsExtend s.fleet.engine t.fleet.engine := fleetParentFinalsExtend (TimedFleet.projectsFleet step)
@@ -48,20 +47,20 @@ private theorem parentFinalsObserved {s t : TimedFleet.State} {e} (step : Admiss
     ParentFinalsExtend s.fleet.engine t.fleet.engine := by
   cases step <;> exact noFinalChanges rfl rfl
 
-private theorem parentFinalsNativeDuties {s t : NativeDuties.State} {a b za zb p e}
-    (step : NativeDuties.Step s a za p e t b zb) : ParentFinalsExtend a.fleet.engine b.fleet.engine := by
-  cases step <;> try exact noFinalChanges rfl rfl
-  case delivery => cases ‹NativeDuties.Duty› <;> exact noFinalChanges rfl rfl
-  case finalized =>
-    cases ‹NativeFinalization.Step _ _ _ _ _ _›
-    unfold NativeFinalization.recordFleet
-    split <;> exact noFinalChanges rfl rfl
-
 private theorem parentFinalsFinalization {allow} {s t : NativeFinalization.State} {a b p e}
     (step : NativeFinalization.StepWith allow s a p e t b) : ParentFinalsExtend a.fleet.engine b.fleet.engine := by
   cases step <;> try exact noFinalChanges rfl rfl
   case observeOpen => unfold NativeFinalization.observeOpenFleet; split <;> exact noFinalChanges rfl rfl
   case record => unfold NativeFinalization.recordFleet; split <;> exact noFinalChanges rfl rfl
+
+private theorem parentFinalsNativeDuties {s t : NativeDuties.State} {a b za zb p e}
+    (step : NativeDuties.Step s a za p e t b zb) : ParentFinalsExtend a.fleet.engine b.fleet.engine := by
+  cases step <;> try exact noFinalChanges rfl rfl
+  case delivery => cases ‹NativeDuties.Duty› <;> exact noFinalChanges rfl rfl
+  case finalized =>
+    expose_names
+    have keeps := parentFinalsFinalization recorded
+    exact keeps
 
 private theorem parentFinalsNativeStep {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     ParentFinalsExtend s.fleet.fleet.engine t.fleet.fleet.engine := by
@@ -77,14 +76,14 @@ private theorem parentFinalsNativeStep {s t : RuleRunner.State} {p e} (step : Ru
     · exact timedParentFinalsExtend actual
     · exact parentFinalsObserved observed
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> first | exact noFinalChanges rfl rfl | exact timedParentFinalsExtend (by assumption)
-  case acceptReady | recoverReady =>
-    expose_names
-    cases receives
-    unfold NativeTiming.acceptReady
-    split <;> exact noFinalChanges rfl rfl
+    cases ‹GapControls.Step _ _ _ _ _› <;> first
+      | exact noFinalChanges rfl rfl | exact timedParentFinalsExtend (by assumption) | contradiction
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact noFinalChanges rfl rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact noFinalChanges rfl rfl | exact timedParentFinalsExtend (by assumption)
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact noFinalChanges rfl rfl
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try
+      first | exact noFinalChanges rfl rfl | exact timedParentFinalsExtend (by assumption) | contradiction
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact noFinalChanges rfl rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
       first | exact noFinalChanges rfl rfl | exact parentFinalsNativeDuties (by assumption)
@@ -95,8 +94,9 @@ private theorem parentFinalsNativeStep {s t : RuleRunner.State} {p e} (step : Ru
     · exact parentFinalsFinalization actual
     · rw [same]; exact noFinalChanges rfl rfl
   case eligibility =>
-    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact timedParentFinalsExtend (Audit.originalStep (by assumption))
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact timedParentFinalsExtend (Audit.originalStep publish)
     · exact noFinalChanges rfl rfl
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
@@ -116,14 +116,16 @@ cancellation. Such a row excludes a later opening of the same duty. -/
 theorem parentOpenExcludesEarlierFinals (r : Runner Original) {first last : Nat} {id : ParentDutyKey}
     (ordered : first ≤ last) (openLater : DutyOpen (r.state last) id.parent (.parent id)) :
     (fleet (r.state first)).engine.decisions id = none ∧ (fleet (r.state first)).engine.cancelledChoices id = none := by
-  have persistent : ParentFinalsExtend (fleet (r.state first)).engine (fleet (r.state last)).engine := by
-    obtain ⟨delta, rfl⟩ := Nat.exists_eq_add_of_le ordered
+  have keeps (delta : Nat) : ParentFinalsExtend (fleet (r.state first)).engine (fleet (r.state (first + delta))).engine := by
     induction delta with
     | zero => exact noFinalChanges rfl rfl
     | succ delta ih =>
       have next := parentFinalsAt r (first + delta)
       exact ⟨fun key row saved => next.1 key row (ih.1 key row saved),
         fun key row saved => next.2 key row (ih.2 key row saved)⟩
+  obtain ⟨delta, atLast⟩ := Nat.exists_eq_add_of_le ordered
+  have persistent : ParentFinalsExtend (fleet (r.state first)).engine (fleet (r.state last)).engine :=
+    atLast.symm ▸ keeps delta
   refine ⟨?_, ?_⟩
   · cases prior : (fleet (r.state first)).engine.decisions id with
     | none => rfl
@@ -133,7 +135,6 @@ theorem parentOpenExcludesEarlierFinals (r : Runner Original) {first last : Nat}
     | some value => cases (persistent.2 id value prior).symm.trans openLater.2.2.2.2
 
 #print axioms parentOpenExcludesEarlierFinals
-
 
 private theorem noParentCancellationForCurrentRun {rules : Rules} (r : Runner rules) (k : Nat)
     {key : EscalationKey} {parent : ParentDutyKey} (unreplaced : ¬ IssueReplaced r k key)
@@ -169,12 +170,14 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
   cases saved : (r.state last).native.dutyDrain.dispositions (parent.parent.issue, old, .parent parent) with
   | none => rfl
   | some record =>
+    exfalso
     obtain ⟨k, after, before, _, noncarry, allowed, final⟩ :=
       exactA2DrainFinalHasFirstWriter r boot configured fenced later draining (.parent parent) record saved
     obtain ⟨undecided, uncancelled⟩ := parentOpenExcludesEarlierFinals r (Nat.le_of_lt before) openAtConclusion
-    have notInvalid := noParentCancellationForCurrentRun r k (noReplace k after before) uncancelled
-    have captured := (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot k parent.parent.issue old)).trans
-      (same k after (Nat.le_of_lt before))
+    have captured : (r.state k).native.dutyDrain.cut (timed (r.state k)) parent.parent.issue .a2 old
+        (.parent parent) = some snapshot :=
+      (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot k parent.parent.issue old)).trans
+        (same k after (Nat.le_of_lt before))
     rcases allowed.2.2.2.2 with ⟨_, _, ⟨_, direct⟩ | ⟨prior, proposed, carry, _, resolved⟩⟩
     · cases direct with
       | carry => exact noncarry rfl
@@ -182,7 +185,7 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
       | cancelled capturedDebt stored invalid =>
         have exact := Option.some.inj (stored.symm.trans captured)
         subst capturedDebt
-        exact notInvalid sameKey invalid
+        exact noParentCancellationForCurrentRun r k (noReplace k after before) uncancelled sameKey invalid
     · have actual : DutyFenceAt r parent.parent.issue old fence := ⟨fenced.1, fenced.2.1, target, fenced.2.2⟩
       obtain ⟨m, sinceFence, beforeFinal, _, label, _, _, _⟩ := carryProposalBelongsToFence r boot configured actual proposed
       have step := r.nativeStepAt m _ label (by intro _ h; cases h)
@@ -200,7 +203,7 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
         exact handled undecided
       · split at resolved
         · rename_i cancelled
-          exact notInvalid proposalKey cancelled
+          exact noParentCancellationForCurrentRun r k (noReplace k after before) uncancelled proposalKey cancelled
         · cases eligible : (NativeDutyDrain.eligible (timed (r.state k)) parent.parent.issue (.parent parent)) with
           | none => simp [eligible] at resolved
           | some newest =>
