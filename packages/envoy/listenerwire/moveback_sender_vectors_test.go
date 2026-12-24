@@ -14,11 +14,12 @@ import (
 )
 
 type headerBlockRow struct {
-	Name    string              `json:"name"`
-	Allowed []string            `json:"allowed"`
-	Block   string              `json:"block"`
-	Refused bool                `json:"refused"`
-	Header  map[string][]string `json:"header"`
+	Name    string                    `json:"name"`
+	Allowed []string                  `json:"allowed"`
+	Block   string                    `json:"block"`
+	Refused bool                      `json:"refused"`
+	Header  map[string][]string       `json:"header"`
+	Lines   []listenerwire.HeaderLine `json:"lines"`
 }
 
 type headerBlockVectors struct {
