@@ -126,12 +126,14 @@ class SizeRatchetTest(unittest.TestCase):
         self.read_base_graph = size_ratchet.base_graph
         self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
-    def check(self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES):
+    def check(
+        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None
+    ):
         self.head_list.write_text(rows)
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            size_ratchet.check(RuleGraph(rules), self.work)
+            size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
         actual = (self.work / "test-size-problems").read_text().splitlines()
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
@@ -429,6 +431,53 @@ class SizeRatchetTest(unittest.TestCase):
                 "comparison UNKNOWN: cannot read the rule graph at change base x",
             ),
         )
+
+    def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
+        base_rules = self.work / "captured-base.jsonl"
+        base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")
+        with patch(
+            "bazel_patterns.query_lines", side_effect=AssertionError("unexpected Bazel query")
+        ):
+            self.check(
+                (rule(deadline=180),),
+                row(),
+                errors=(f"{LABEL}: deadline rose from 120 to 180",),
+                base_rules=base_rules,
+            )
+        self.base_graph.assert_not_called()
+
+    def test_unusable_saved_base_graph_is_unknown_without_fallback(self):
+        for case, content in (
+            ("missing", None),
+            ("malformed-json", BASE_RULES[0] + "\n{\n"),
+            ("missing-rule", '{"type":"RULE"}\n'),
+            ("non-object", "null\n"),
+            ("no-tests", '{"type":"RULE","rule":{"name":"//pkg:lib","ruleClass":"sh_library"}}\n'),
+        ):
+            with (
+                self.subTest(case=case),
+                patch("bazel_patterns.query_lines", side_effect=AssertionError("unexpected Bazel query")),
+            ):
+                base_rules = self.work / f"{case}-base.jsonl"
+                if content is not None:
+                    base_rules.write_text(content)
+                self.check(
+                    (rule(size="small"),),
+                    errors=(f"comparison UNKNOWN: {base_rules}:",),
+                    base_rules=base_rules,
+                )
+                self.base_graph.assert_not_called()
+
+    def test_saved_base_graph_requires_a_declared_change_base(self):
+        os.environ.pop("LEGION_BASE_SHA")
+        base_rules = self.work / "undeclared-base.jsonl"
+        base_rules.write_text(BASE_RULES[0] + "\n")
+        self.check(
+            (rule(size="small"),),
+            errors=("comparison UNKNOWN: a saved base rule graph requires LEGION_BASE_SHA",),
+            base_rules=base_rules,
+        )
+        self.base_graph.assert_not_called()
 
     def test_listed_shard_reduction_still_requires_removing_a_stale_row(self):
         base = [rule(SHORT, size="small", deadline=30, shards=2)]

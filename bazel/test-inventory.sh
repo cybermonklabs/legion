@@ -2,11 +2,21 @@
 set -euo pipefail
 
 rules=""
-case "$#:${1:-}" in
-  0:) ;;
-  2:--rules) case $2 in /*) rules=$2 ;; *) rules=$PWD/$2 ;; esac ;;
-  *) echo "usage: bazel/test-inventory.sh [--rules FILE]" >&2; exit 2 ;;
-esac
+base_rules=""
+usage() {
+  echo "usage: bazel/test-inventory.sh [--rules FILE] [--base-rules FILE]" >&2
+  exit 2
+}
+while (( $# > 0 )); do
+  [[ $# -ge 2 && -n $2 ]] || usage
+  case $2 in /*) file=$2 ;; *) file=$PWD/$2 ;; esac
+  case $1 in
+    --rules) [[ -z $rules ]] || usage; rules=$file ;;
+    --base-rules) [[ -z $base_rules ]] || usage; base_rules=$file ;;
+    *) usage ;;
+  esac
+  shift 2
+done
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -145,7 +155,7 @@ def record_errors(output, *, multiline=False):
 
 
 try:
-    graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
+    graph = RuleGraph.load(sys.argv[2] or None)
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
           "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
@@ -244,7 +254,7 @@ else:
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
-base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
+base = check_test_sizes(graph, scratch, check_cases=check_test_cases, base_rules=Path(sys.argv[3]) if sys.argv[3] else None)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
@@ -277,7 +287,7 @@ elif deadline_status != 0:
     sys.exit(deadline_status)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "$rules" "$base_rules" || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

@@ -109,9 +109,10 @@ PY
 
 run_inventory() {
   local tree=$1 where=$2 name=$3 format=$4 result_dir=$5 status=0 started=$SECONDS
+  shift 5
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout --kill-after=10s 360 bash bazel/test-inventory.sh) > "$log" 2>&1 || status=$?
+    timeout --kill-after=10s 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -130,6 +131,27 @@ run_inventory() {
   inventory_status=$status
 }
 
+capture_graph() {
+  local tree=$1 output=$2
+  (cd "$tree" && python3 -I - "$scratch/base-graph-reader.py" "$output") <<'PY'
+import runpy
+import sys
+
+reader = runpy.run_path(sys.argv[1])["RuleGraph"]
+if not reader.load(sys.argv[2]).tests():
+    raise SystemExit("the rule graph contains no runnable tests")
+PY
+}
+
+finish_jobs() {
+  local failed=0 pid
+  for pid in "${replay_pids[@]}"; do
+    wait "$pid" || failed=1
+  done
+  replay_pids=()
+  return "$failed"
+}
+
 unknown() {
   printf '::error::The checker of the change base: %s; comparison UNKNOWN.\n' "$1" >&2
   exit 1
@@ -146,12 +168,32 @@ checker_changed=false
 if [[ -s $scratch/changed ]]; then
   checker_changed=true
   head_tree=$scratch/head-tree
+  graph_for_head=$scratch/candidate.rules
+  graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
   snapshot=$(git -c user.name=inventory -c user.email=inventory@example.invalid stash create) ||
     unknown 'could not snapshot the candidate'
   git worktree add --quiet --detach "$head_tree" "${snapshot:-$head}" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
   tar --null -T "$scratch/untracked" -cf - | tar -xf - -C "$head_tree" || unknown 'could not copy untracked input files'
+  git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
+  own_trees+=("$base_tree")
+  git show "$base:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
+    unknown "the comparison base has no graph reader"
+  graph_started=$SECONDS
+  capture_graph "$PWD" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
+  replay_pids+=("$!")
+  capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
+  replay_pids+=("$!")
+  if ! finish_jobs; then
+    cat "$scratch/candidate-query.log" "$scratch/comparison-query.log"
+    unknown "could not capture the candidate and comparison rule graphs"
+  fi
+  printf 'test inventory: captured both rule graphs in %s s\n' "$((SECONDS - graph_started))"
+  graph_compatible=false
+  if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
+    graph_compatible=true
+  fi
   {
     git ls-tree -rz --name-only "$base" -- bazel/ &&
       git ls-files -z --cached -- bazel/ &&
@@ -171,8 +213,6 @@ if [[ -s $scratch/changed ]]; then
     git show "$base:$path" > "$head_tree/$path" || unknown "could not read $path at $base"
     [[ $mode != 100755 ]] || chmod +x "$head_tree/$path"
   done < "$scratch/checkers"
-  git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
-  own_trees+=("$base_tree")
   base_blob=$(git rev-parse --verify "$base:bazel/test-inventory.sh") ||
     unknown "the inventory of $base has no committed script"
   git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $base"
@@ -199,23 +239,25 @@ readonly checker_changed
 new_findings=
 if [[ $checker_changed == true ]]; then
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
-    > "$scratch/base-checker-tree.output" 2>&1 &
+    --rules "$graph_for_head" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
   run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
-    > "$scratch/base-checker-base.output" 2>&1 &
+    --rules "$graph_for_base" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
-  for pid in "${replay_pids[@]}"; do
-    wait "$pid" || replay_failed=1
-  done
-  replay_pids=()
+  finish_jobs || replay_failed=1
   cat "$scratch/base-checker-tree.output" "$scratch/base-checker-base.output"
   ((replay_failed == 0)) || exit 1
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
 candidate_scratch=$(mktemp -d)
-run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch"
+head_arguments=()
+if [[ $checker_changed == true && $graph_compatible == true ]]; then
+  mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
+  head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+fi
+run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
 head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"

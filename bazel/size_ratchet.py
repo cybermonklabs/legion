@@ -645,8 +645,7 @@ def compare_timeout_pins(rc, pins, old_rc, old_pins, problems):
                 )
 
 
-def earlier_state(base, before, caps, scratch):
-    earlier_graph = base_graph(base, scratch)
+def earlier_state(earlier_graph, before, caps):
     unknown = []
     budgets = graph_budgets(earlier_graph, unknown)
     shards = {}
@@ -660,7 +659,8 @@ def earlier_state(base, before, caps, scratch):
     return Earlier(before, budgets, shards, caps)
 
 
-def check(graph, scratch, *, check_cases=None):
+def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
+    """Compare budgets using a rule graph captured at the declared change base if supplied."""
     problems = []
     budgets = graph_budgets(graph, problems)
     head = caps = None
@@ -680,6 +680,8 @@ def check(graph, scratch, *, check_cases=None):
     try:
         base = change_base()
         if not base:
+            if base_rules is not None:
+                raise ValueError("a saved base rule graph requires LEGION_BASE_SHA")
             print(
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
@@ -691,7 +693,15 @@ def check(graph, scratch, *, check_cases=None):
             old_pins = workflow_timeout_pins(files / CI_WORKFLOW, required=False)
             compare_timeout_pins(rc, pins, old_rc, old_pins, relative)
             before, source = base_exceptions(base, files)
-            earlier = earlier_state(base, before, caps, scratch)
+            if base_rules is None:
+                earlier = earlier_state(base_graph(base, scratch), before, caps)
+            else:
+                try:
+                    with base_rules.open() as answer:
+                        saved_graph = RuleGraph(line for line in answer if line.strip())
+                    earlier = earlier_state(saved_graph, before, caps)
+                except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+                    raise ValueError(f"{base_rules}: {error}") from error
             compare(head, budgets, before, caps, relative, earlier.budgets)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
