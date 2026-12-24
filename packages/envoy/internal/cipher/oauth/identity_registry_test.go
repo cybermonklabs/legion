@@ -62,7 +62,7 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 			return exchangeForm(mint(s.githubIssuer, s.githubKey, claims, byStranger), oauthwire.SubjectTokenTypeGitHub, "release-bot")
 		}},
 		{"a machine's", func(spoil func(map[string]any), byStranger bool) url.Values {
-			claims := googleClaims("machine-subject", signInMachine, machineAudience)
+			claims := googleClaims(fixtureMachineUniqueID, signInMachine, machineAudience)
 			spoil(claims)
 			return exchangeForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), oauthwire.SubjectTokenTypeGoogle, "example-machine")
 		}},
