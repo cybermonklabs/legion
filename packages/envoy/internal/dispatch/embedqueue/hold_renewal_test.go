@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,11 +16,12 @@ import (
 // A queue write that waits for its issue's owner lock, held as a block-index pass holds it for
 // longer than the queue hold's margin, leaves the hold renewing (writeHeld): the write checks the
 // holder with no lock before its work and takes its share lock of the hold's row only after the
-// work, just before it commits, so the renewal's update of that row never queues behind the
-// write. The hold's renewals carry it past the deadline it had when the write queued, the write
-// commits once the owner lock is let go, and the hold is never lost.
+// work, just before it commits, so the renewal's update of that row does not queue behind the
+// write's wait. The hold's renewals carry its deadline past the one it had when the write queued,
+// the write commits once the owner lock is let go, and the hold is never lost.
+//
+//nolint:paralleltest // its verdict rests on 300 ms renewals keeping a 2 s hold deadline moving, a wall-clock bound parallel tests' load could push past.
 func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	activateTestQueue(t, database)
@@ -40,9 +40,9 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	if err != nil || hold == nil {
 		t.Fatalf("take the queue's hold: %v", err)
 	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	t.Cleanup(func() { releaseTestQueue(t, hold) })
 
-	writing := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MinConns, config.MaxConns = 0, 1 })
+	writing := storetest.SingleConnection(t, database)
 	connection, err := writing.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take the write's one connection: %v", err)
@@ -73,13 +73,14 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 		t.Fatalf("the write answered %+v before it queued behind the owner lock", answer)
 	}
 	past := hold.Deadline().Add(renew)
-	testwait.Until(t, "the hold's renewals to carry it past the deadline it had when the write queued", func() (time.Time, bool) {
+	testwait.Until(t, "the hold's renewals to carry its deadline past the one it had when the write queued", func() (time.Time, bool) {
 		select {
 		case <-hold.Lost():
 			t.Fatal("the queue's hold was lost while its write waited for the owner lock")
 		default:
 		}
-		return hold.Deadline(), time.Now().After(past)
+		deadline := hold.Deadline()
+		return deadline, time.Now().After(past) && deadline.After(past)
 	})
 
 	if err := owner.Commit(ctx); err != nil {
