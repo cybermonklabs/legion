@@ -42,4 +42,4 @@ A server gets its address in one of three ways, by what it is:
   CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine.
   A script whose `DOCKER_HOST`, or with none set the current Docker context's endpoint, is not a local socket, whose context's endpoint cannot be read, or whose dial of that address fails, fails by name.
 
-`//packages/envoy/internal/dockercanary:dockercanary_test` holds CI's test Docker to the bridge form: its declared image's container shows no published host port and answers at its address on the default bridge ([Tests that start containers](running-tests-with-bazel.md#tests-that-start-containers)).
+`//packages/envoy/internal/dockercanary:dockercanary_test` holds a test Docker to the bridge form: its declared image's container shows no published host port and answers at its address on the default bridge ([Tests that start containers](running-tests-with-bazel.md#tests-that-start-containers)).
