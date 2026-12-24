@@ -67,8 +67,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
-	store.locking = threeAttempts
-	store.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, 0)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {

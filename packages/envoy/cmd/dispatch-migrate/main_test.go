@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -19,6 +20,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	pgmigrate.DefaultDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 

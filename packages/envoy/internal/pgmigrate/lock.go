@@ -645,7 +645,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.cuttingBound != nil {
 		opts = append(slices.Clip(opts), l.cuttingBound)
 	}
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.Deadline, opts...)
+	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
@@ -661,7 +661,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
 	if wait != nil {
-		c, d, holders := l.clock(), l.Deadline, wait.Holders
+		c, d, holders := l.clock(), l.deadline(), wait.Holders
 		timedOut.diagnose = func(ctx context.Context) []string {
 			if outlives {
 				ctx = context.WithoutCancel(ctx)
@@ -1045,9 +1045,40 @@ func withStopDecided(decided func()) watchOption {
 	return func(w *watch) { w.stopDecided = decided }
 }
 
-const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking, or its startWatch, the test's give-up, clock.DeadlineAt(testwait.GiveUpAt(t)), or state the reason for another bound with withCuttingBound"
+const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking (a store's through its SetLockingDeadlineForTest), or its startWatch, the test's give-up, clock.DeadlineAt(testwait.GiveUpAt(t)), or, in pgmigrate's own tests, state the reason for another bound with withCuttingBound"
 
 var zeroDeadlineCutsPanic bool
+
+const guardAndDefault = "pgmigrate: PanicOnZeroDeadlineCutsForTest and DefaultDeadlineForTest exclude each other in one binary, since the default fills every zero Deadline the guard looks for"
+
+// PanicOnZeroDeadlineCutsForTest is for a test binary's TestMain, before any test runs: startWatch
+// reads the switch without a lock, and production never sets it, so a deploy's zero Deadline keeps
+// its one-second cutting readings.
+func PanicOnZeroDeadlineCutsForTest() {
+	if !defaultDeadline.IsZero() {
+		panic(guardAndDefault)
+	}
+	zeroDeadlineCutsPanic = true
+}
+
+var defaultDeadline clock.Deadline
+
+// DefaultDeadlineForTest gives each Locking whose Deadline is zero d in its place, for a test
+// binary whose code under test builds a Locking the test cannot reach, as a command's run does. Its
+// TestMain calls it before any test runs; production never calls it.
+func DefaultDeadlineForTest(d clock.Deadline) {
+	if zeroDeadlineCutsPanic {
+		panic(guardAndDefault)
+	}
+	defaultDeadline = d
+}
+
+func (l Locking) deadline() clock.Deadline {
+	if l.Deadline.IsZero() {
+		return defaultDeadline
+	}
+	return l.Deadline
+}
 
 func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, deadline clock.Deadline, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)

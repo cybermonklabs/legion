@@ -467,6 +467,11 @@ func emptySchemaStore(t *testing.T, params ...string) *Store {
 	if _, err := s.Pool.Exec(ctx, "create schema "+schema); err != nil {
 		t.Fatalf("create schema %s: %v", schema, err)
 	}
+	return withTestDeadline(t, s)
+}
+
+func withTestDeadline(t testing.TB, s *Store) *Store {
+	s.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	return s
 }
 

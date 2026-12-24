@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -235,6 +236,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
+	st.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}

@@ -32,7 +32,7 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
+	return WithTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {

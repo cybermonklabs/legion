@@ -29,6 +29,7 @@ go_test(
     embed = [":dispatch-migrate_lib"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",

@@ -16,5 +16,5 @@ func SecondProcess(t testing.TB, database *store.Store) *store.Store {
 
 func TracedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
+	return WithTestDeadline(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
 }

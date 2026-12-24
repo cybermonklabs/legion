@@ -238,7 +238,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 	}
 
-	db.locking = threeAttempts
+	db.locking.RetryBudget = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string

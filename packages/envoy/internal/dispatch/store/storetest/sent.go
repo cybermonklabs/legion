@@ -111,7 +111,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store
 			return newSendingConn(conn, sent), nil
 		}
 	})}
-	return withTestDeadline(t, sending)
+	return WithTestDeadline(t, sending)
 }
 
 const (
