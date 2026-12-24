@@ -60,7 +60,7 @@ esac
 `
 
 const fakeTailnetSleep = `#!/bin/sh
-d=FAKE
+d=FAKE; REALSLEEP 0.2
 IFS= read -r now <"$d/clock"
 now=$(( $now + ${1%%.*} ))
 echo $now >"$d/clock.$$" && mv "$d/clock.$$" "$d/clock"
@@ -134,7 +134,7 @@ func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServic
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
 	q := core.ShellQuote
-	fill := strings.NewReplacer("FAKE", q(r.fake), "READY", q(r.host.paths.ready()), "REALDATE", q(realDate),
+	fill := strings.NewReplacer("FAKE", q(r.fake), "READY", q(r.host.paths.ready()), "REALDATE", q(realDate), "REALSLEEP", q(func() string { p, err := exec.LookPath("sleep"); require.NoError(t, err); return p }()),
 		"SVC", r.host.service(), "CERT", tailnetRigCertificate)
 	for name, body := range map[string]string{
 		"tailscale": fakeTailnetTailscale, "sleep": fakeTailnetSleep,
