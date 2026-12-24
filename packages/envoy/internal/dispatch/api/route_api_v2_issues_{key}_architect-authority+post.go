@@ -29,7 +29,8 @@ func (s *server) postArchitectAuthority(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, apicode.InvalidJSON, "Name the request, architect attempt and positive authority epoch.")
 		return
 	}
-	req := engineRequest{ID: in.RequestID, Kind: "architect_authority", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
+	req := engineRequest{ID: in.RequestID, Kind: "architect_authority", RunEpoch: in.RunEpoch,
+		ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, PublishEngineAnswer: true}
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}

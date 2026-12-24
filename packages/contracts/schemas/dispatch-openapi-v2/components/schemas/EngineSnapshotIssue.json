@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "a1_close_write_id": {
+      "type": "string"
+    },
     "basis_revision": {
       "format": "int64",
       "type": "integer"

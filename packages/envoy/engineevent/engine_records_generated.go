@@ -17,6 +17,7 @@ type EngineSnapshotIssue struct {
 	Mode                EngineMode        `json:"mode"`
 	ModeEpoch           int64             `json:"mode_epoch"`
 	ModeState           string            `json:"mode_state"`
+	A1CloseWriteID      *UUID             `json:"a1_close_write_id,omitempty"`
 	Legion              bool              `json:"legion"`
 	Eligible            bool              `json:"eligible"`
 	EligibilityRevision int64             `json:"eligibility_revision"`

@@ -87,6 +87,13 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 	accepted := postAuthority("daemon")
 	requireWorkEngineStatus(t, accepted, http.StatusOK)
 	requireSameWorkAnswer(t, accepted, postAuthority("daemon"))
+	var answers int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
+		where issue_key=$1 and type='request.answered' and engine_payload->'payload'->>'request_id'=$2
+		and engine_payload->'payload'->>'request_kind'='architect_authority'
+		and engine_payload->'payload'->>'answer'='committed'`, key, authority.RequestID).Scan(&answers); err != nil || answers != 1 {
+		t.Fatalf("engine journal has %d committed answers for %s, want one after replay (%v)", answers, authority.RequestID, err)
+	}
 	post := func(body map[string]any) *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", body))
 	}
@@ -118,6 +125,10 @@ func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set labels=array['LEGION'] where key=$1`, issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into delivery_rank_project_revisions (project_key, revision)
+		values ($1, 8) on conflict (project_key) do update set revision=excluded.revision`, project); err != nil {
+		t.Fatal(err)
+	}
 	appendFact := func(kind, payload string) {
 		t.Helper()
 		_, err := rig.database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, engine_payload, notify)
@@ -143,6 +154,9 @@ func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.
 		return got
 	}
 	got := read()
+	if got.Rank.RankRevision != 0 || got.Rank.OrderedKeys == nil || len(got.Rank.OrderedKeys) != 0 {
+		t.Fatalf("snapshot included board rank before the admission rank slice: %+v", got.Rank)
+	}
 	if !got.Issues[0].Legion || got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 0 ||
 		got.Issues[0].GoalID != nil || got.Issues[0].GoalOpenedAt != nil || got.Plans == nil || len(got.Plans) != 0 {
 		t.Fatalf("snapshot treated later-slice facts as current data or lost the case-folded label: %+v", got)
@@ -172,5 +186,62 @@ func TestEngineSnapshotReadsTheStoredModeState(t *testing.T) {
 	}
 	if got := readModeState(); got != "draining" {
 		t.Fatalf("snapshot mode state = %q, want the stored draining state", got)
+	}
+}
+
+func TestEngineSnapshotCarriesOnlyTheCurrentMarkedA1Close(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	daemon := "daemon-" + project
+	makeIssue := func(title string) string {
+		t.Helper()
+		issue := rig.issue(t, project, title, map[string]any{"labels": []string{"legion"}})
+		requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+issue.Key,
+			map[string]any{"status": "in_progress"}), http.StatusOK)
+		return issue.Key
+	}
+	marked, person, unmarked, earlier := makeIssue("Marked close"), makeIssue("Person close"),
+		makeIssue("Unmarked daemon close"), makeIssue("Earlier marked close")
+	markClose := func(issue string) string {
+		t.Helper()
+		id := uuid.NewString()
+		reply := rig.send(t, daemon, http.MethodPost, markedStatusWritePath("v2", issue), map[string]any{
+			"status": "done", "expected_sequence": issueLastSeq(t, rig.database, issue), "write_id": id,
+		})
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+		return id
+	}
+	id := markClose(marked)
+	markClose(earlier)
+	closeAsPerson := func(issue string) {
+		t.Helper()
+		requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+issue,
+			map[string]any{"status": "done"}), http.StatusOK)
+	}
+	closeAsPerson(person)
+	requireWorkEngineStatus(t, rig.send(t, daemon, http.MethodPatch, "/api/v2/issues/"+unmarked,
+		map[string]any{"status": "done"}), http.StatusOK)
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+earlier,
+		map[string]any{"status": "todo"}), http.StatusOK)
+	closeAsPerson(earlier)
+
+	reply := rig.send(t, daemon, http.MethodGet, "/api/v2/engine/snapshot?project="+project, nil)
+	requireWorkEngineStatus(t, reply, http.StatusOK)
+	view := decodeBody[struct {
+		Issues []struct {
+			Key     string  `json:"issue_key"`
+			Status  string  `json:"status"`
+			WriteID *string `json:"a1_close_write_id"`
+		} `json:"issues"`
+	}](t, reply)
+	if len(view.Issues) != 4 {
+		t.Fatalf("snapshot includes %d issues, want all four: %s", len(view.Issues), reply.Body)
+	}
+	for _, issue := range view.Issues {
+		if issue.Status != "done" || (issue.Key == marked && (issue.WriteID == nil || *issue.WriteID != id)) ||
+			(issue.Key != marked && issue.WriteID != nil) {
+			t.Errorf("snapshot of %s answered %+v, want done with only %s carrying %s", issue.Key, issue, marked, id)
+		}
 	}
 }

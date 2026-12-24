@@ -60,15 +60,15 @@ func (s *server) getEngineSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func readEngineSnapshot(ctx context.Context, pool *store.Pool, project string) (engineevent.EngineSnapshot, error) {
-	result := engineevent.EngineSnapshot{Project: project, Plans: []engineevent.EngineSnapshotPlan{}}
+	result := engineevent.EngineSnapshot{Project: project, Plans: []engineevent.EngineSnapshotPlan{},
+		Rank: engineevent.EngineSnapshotRank{OrderedKeys: []engineevent.IssueKey{}}}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, `select coalesce((select last from project_event_seq where project = $1 for share), 0),
-		`+store.ProjectRankRevisionOf("$1")+`, array(select key from issues where project_key = $1 order by rank collate "C", key)`, project).
-		Scan(&result.Watermark, &result.Rank.RankRevision, &result.Rank.OrderedKeys); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select last from project_event_seq where project = $1 for share), 0)`, project).
+		Scan(&result.Watermark); err != nil {
 		return result, err
 	}
 	if err := readEngineSnapshotIssues(ctx, tx, &result); err != nil {
