@@ -142,10 +142,12 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
 // event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back for model.IntentMaxRetryAge from its commit and no longer. An intent held behind a
-// newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
-// waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
-// after it in that order, is sent at once beside it.
+// lane back until its bound and no longer: its commit plus model.IntentMaxRetryAge where a relay
+// first tried it inside that day, and otherwise the earlier of its commit and its attempt's
+// creation plus model.IntentSendWindow, the 72-hour window. An intent held behind a newer pending
+// attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it waits for that
+// attempt, not for its back-off or its event, and a person's Retry, which comes after it in that
+// order, is sent at once beside it.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
@@ -173,11 +175,13 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		  )`
 }
 
-// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound: its
-// commit lies model.IntentMaxRetryAge or more behind the database's clock, whether or not the
-// relay ever tried it. The interval is written from that constant, which the relay's give-up on a
-// retried failure reads too (intentShouldRetry in internal/dispatch/api), so the two cannot
-// differ.
+// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound: the
+// earlier of its commit and its attempt's creation lies model.IntentSendWindow (72 hours) or more
+// behind the database's clock, tried or not (intentPastWindowOf), or a relay first tried it within
+// model.IntentMaxRetryAge (a day) of its commit and that commit lies a day or more behind. An
+// intent no relay tried in its first day stays inside its bound until its window ends. The
+// intervals are written from those constants, which the relay's check of the clock before a send
+// reads too (model.DeliveryIntent.RetryDeadline), so the two cannot differ.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
 	return `(` + intentPastWindowOf(row) + `
@@ -275,7 +279,8 @@ type intentLane struct {
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
 //     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (model.IntentMaxRetryAge from its commit), which settles failed without a send.
+//     (intentPastBoundOf: its commit's first day for one a relay first tried in it, the 72-hour
+//     window otherwise), which settles failed without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -535,10 +540,12 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
 // (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
 // eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent whose commit lies model.IntentMaxRetryAge or more
-//     behind the database's clock is read whatever its back-off, its event's state, D2's newest
-//     rule or the intents ahead of it in its lane, and carries PastBound: the relay settles it
-//     failed with no send, and the lane's later intents go on behind it;
+//   - the bound (intentPastBoundOf): an intent past it - the earlier of its commit and its
+//     attempt's creation model.IntentSendWindow or more behind the database's clock, or its commit
+//     model.IntentMaxRetryAge or more behind where a relay first tried it inside that day - is read
+//     whatever its back-off, its event's state, D2's newest rule or the intents ahead of it in its
+//     lane, and carries PastBound: the relay settles it failed with no send, and the lane's later
+//     intents go on behind it;
 //   - D2's newest rule: skips any other intent while a newer pending intent of the same
 //     (post_kind, post_id, target, dedupe_id) exists;
 //   - the owner's order across passes and across events recorded published out of their order:

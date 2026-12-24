@@ -95,7 +95,7 @@ func seedLaterCarriedPost(t *testing.T, db *store.Store) string {
 		                              dedupe_id, claimed_at)
 		select 'comment', $1, $2, 2, 'issue:' || $3, $4, 'mention', 'steer', $5, d.claimed_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, post, target, relayIssue, laterCarried, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, relayIssue, laterCarried, model.MessageIdempotencyKey(post, "steer"))
 	return post
 }
 
@@ -113,7 +113,7 @@ func seedLaterCarriedPostClaimFree(t *testing.T, db *store.Store) string {
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', $1, $2, 1, 'issue:' || $3, $4, 'mention', 'steer', $5, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, relayIssue, laterCarried, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, relayIssue, laterCarried, model.MessageIdempotencyKey(post, "steer"))
 	return post
 }
 
@@ -144,12 +144,13 @@ func seedLaterMovedRetry(t *testing.T, db *store.Store, rig *relayRig, session, 
 		       ($1, 2, 'steer', $2, 'pending', null, now() - interval '10 minutes', now() - interval '10 minutes', $3)
 	`, post, session, author)
 	laterCopyAttempts(t, db, post, target)
+	key := model.MessageIdempotencyKey(post, "steer")
 	laterExec(t, db, "the carried direct message's new attempt's comment intent", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at)
 		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, post, target, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, session, key)
 	what := "the Retry of this build in steer of " + session + "'s carried message"
 	if attempt := createdAttempt(t, what, dispatchAs(t, rig.handler, http.MethodPost,
 		"/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "steer"})); attempt != 2 {
@@ -161,15 +162,15 @@ func seedLaterMovedRetry(t *testing.T, db *store.Store, rig *relayRig, session, 
 			committed = append(committed, intent)
 		}
 	}
-	key := model.MessageIdempotencyKey(post, "steer")
 	if len(committed) != 1 || committed[0].PostKind != kind || committed[0].Reason != reason || committed[0].Attempt != 2 ||
 		committed[0].EventOwner != "agent:"+session || committed[0].State != model.IntentPending || committed[0].DedupeID != key {
 		t.Fatalf("%s committed the intents %+v, want one %s intent of attempt 2 on agent:%s, pending under %s",
 			what, committed, kind, session, key)
 	}
-	laterClaimAttempt(t, db.Pool, "the Retry's claim, aged past the claims' renewal, on the message side and as the mirror copies it",
-		post, target, 2, "now() - make_interval(secs => $4)",
-		`update delivery_intents set claimed_at = (select at from claim) where id = $5`, laterAgedClaim.Seconds(), committed[0].ID)
+	claim := laterClaimAttempt(t, db.Pool, "the Retry's claim, aged past the claims' renewal, on the message side and as the "+
+		"mirror copies it", post, 2, laterAgedClaim, target)
+	laterExec(t, db, "that claim on the Retry's intent", `update delivery_intents set claimed_at = $2 where id = $1`,
+		committed[0].ID, claim)
 	return post
 }
 
@@ -212,12 +213,13 @@ func seedLaterRetriedByBoth(t *testing.T, db *store.Store, rig *relayRig, thread
 		from message_deliveries d where d.message_id = $1 and d.attempt = 2
 	`, post, target, relayIssue, session, model.MessageIdempotencyKey(post, "steer"))
 	laterCopyAttempts(t, db, post, target)
-	laterClaimAttempt(t, db.Pool, "the later release's comment Retry of the mirrored attempt 2: its claim, aged past the "+
-		"claims' renewal, on both sides and its comment intent", post, target, 2, "now() - make_interval(secs => $4)", `
+	claim := laterClaimAttempt(t, db.Pool, "the later release's comment Retry of the mirrored attempt 2: its claim, aged past "+
+		"the claims' renewal, on both sides", post, 2, laterAgedClaim, target)
+	laterExec(t, db, "that comment Retry's comment intent of attempt 2, under its claim", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at)
-		select 'comment', $1, $2, $3, 'issue:' || $5, $6, 'mention', 'steer', $7, at from claim
-	`, laterAgedClaim.Seconds(), relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
+		values ('comment', $1, $2, 2, 'issue:' || $3, $4, 'mention', 'steer', $5, $6)
+	`, post, target, relayIssue, session, model.MessageIdempotencyKey(post, "steer"), claim)
 	if backedOff != laterBothDue {
 		laterExec(t, db, "the "+backedOff+" intent of attempt 2, backed off", `
 			update delivery_intents
@@ -323,7 +325,7 @@ func seedLaterReply(t *testing.T, db *store.Store, rig *relayRig, thread string)
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterReplied)}},
 		}},
 	})
-	key := model.CommentMentionIdempotencyKey(reply, target, "steer")
+	key := model.MessageIdempotencyKey(reply, "steer")
 	laterExec(t, db, "the reply's intent", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
 		                              reason, delivery, dedupe_id, claimed_at)
@@ -365,35 +367,31 @@ func retryLaterReplyInOrder(t *testing.T, db *store.Store, rig *relayRig, reply 
 		select message_id, $2, attempt, delivery, session_id, state, claimed_at, created_at, requested_by
 		from message_deliveries where message_id = $1 and attempt = 2
 	`, reply, target)
-	laterClaimAttempt(t, db.Pool, "the lapse of both claims of attempt 2 and of its opening, its intent's claim with them",
-		reply, target, 2, "now() - interval '10 minutes'",
-		`update delivery_intents set claimed_at = (select at from claim) where id = $4`, retry.ID)
+	claim := laterClaimAttempt(t, db.Pool, "the lapse of both claims of attempt 2 and of its opening", reply, 2,
+		10*time.Minute, target)
+	laterExec(t, db, "the lapse of its intent's claim with them", `update delivery_intents set claimed_at = $2 where id = $1`,
+		retry.ID, claim)
 	requireLaterInStep(t, db, "the reply's attempt 2", reply, target, 2, retry.ID)
 	return retry.ID
 }
 
-type laterQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-func laterClaimAttempt(t *testing.T, q laterQuerier, what, post, target string, attempt int, at, carry string, args ...any) time.Time {
+func laterClaimAttempt(t *testing.T, q store.Queryer, what, post string, attempt int, ago time.Duration, mirroredTo ...string) time.Time {
 	t.Helper()
 	var claimed time.Time
 	if err := q.QueryRow(context.Background(), `
-		with claim as (select `+at+` as at),
+		with claim as (select now() - make_interval(secs => $3) as at),
 		message_side as (
 			update message_deliveries
 			set claimed_at = (select at from claim), created_at = least(created_at, (select at from claim))
-			where message_id = $1 and attempt = $3
+			where message_id = $1 and attempt = $2
 		),
 		comment_side as (
 			update comment_deliveries
 			set claimed_at = (select at from claim), created_at = least(created_at, (select at from claim))
-			where comment_id = $1 and target = $2 and attempt = $3
-		),
-		carried as (`+carry+`)
+			where comment_id = $1 and attempt = $2 and target = any($4::text[])
+		)
 		select at from claim
-	`, append([]any{post, target, attempt}, args...)...).Scan(&claimed); err != nil {
+	`, post, attempt, ago.Seconds(), mirroredTo).Scan(&claimed); err != nil {
 		t.Fatalf("write %s: %v", what, err)
 	}
 	return claimed
@@ -458,7 +456,7 @@ func seedLaterCommentRetryOfAMirror(t *testing.T, db *store.Store, rig *relayRig
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', $1, $2, 2, 'issue:' || $5, $3, 'mention', 'aside', $6, claimed_at, created_at from attempt
-	`, post, target, laterRaced, author, relayIssue, model.CommentMentionIdempotencyKey(post, target, "aside"))
+	`, post, target, laterRaced, author, relayIssue, model.MessageIdempotencyKey(post, "aside"))
 	laterExec(t, db, "the later release's mirror of that attempt on the message side", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
 		select comment_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by
@@ -515,7 +513,7 @@ func seedLaterNamedMessageAttempts(t *testing.T, db *store.Store, count int) []s
 	posts := seedLaterBatchPosts(t, db, count, "s-named, a message the later release carried, ", laterNamed)
 	keys := make([]string, len(posts))
 	for i, post := range posts {
-		keys[i] = model.CommentMentionIdempotencyKey(post, target, "steer")
+		keys[i] = model.MessageIdempotencyKey(post, "steer")
 	}
 	laterExec(t, db, "the carried messages' attempts, pending", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)

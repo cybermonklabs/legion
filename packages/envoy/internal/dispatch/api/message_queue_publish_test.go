@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -772,26 +770,7 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 		t.Fatalf("hold the attempt's row: %v", err)
 	}
 	answerSend()
-	testwait.UntilBeforeAnswer(t, "the relay's claim renewal to queue behind the held attempt", "the relay", relayed, func() ([]uint32, bool) {
-		rows, err := database.Pool.Query(ctx, `
-			select pid from pg_stat_activity where datname = current_database() and query = $1
-		`, lockMessageAttemptSQL)
-		if err != nil {
-			t.Fatalf("read the sessions that lock a message attempt: %v", err)
-		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("read the sessions that lock a message attempt: %v", err)
-		}
-		for _, pid := range pids {
-			if queued, err := storetest.QueuedBehind(ctx, holder, pid); err != nil {
-				t.Fatal(err)
-			} else if queued {
-				return pids, true
-			}
-		}
-		return pids, false
-	})
+	storetest.WaitForStatementBehind(t, database, holder, lockMessageAttemptSQL)
 	fake.Set(bound.Add(time.Minute))
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the attempt's row: %v", err)

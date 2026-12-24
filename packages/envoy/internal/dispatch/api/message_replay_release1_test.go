@@ -85,12 +85,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		return row{name: version + " " + name, version: version, key: version + "-" + key, pattern: "/api/" + version + "/broadcasts",
 			target: "/api/" + version + "/broadcasts", body: broadcastBody, recovery: recovery}
 	}
-	codeOf := func(r row, code apicode.Code) string {
-		if r.version == "v1" {
-			return code.V1Name()
-		}
-		return code.Name()
-	}
 	replaying := func(r row, answer resource) row {
 		r.want, r.answer = replays, answer
 		return r
@@ -113,7 +107,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			name := row.name + ", " + phase
 			before := release1Fingerprint(t, database)
 			repeat := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
-			unreadable := codeOf(row, apicode.RecoveryUnreadable)
+			_, unreadable := codeAnsweredOn("/api/"+row.version, apicode.RecoveryUnreadable)
 			refused := repeat.Code == http.StatusServiceUnavailable && refusalCode(repeat.Body.Bytes()) == unreadable
 			switch row.want {
 			case unread:
@@ -153,12 +147,12 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 						name, repeat.Code, replayed(repeat), repeat.Body.String(), row.answer.id, row.answer.body, row.answer.excluded, row.answer.copies)
 				}
 			case asBefore:
-				internal := codeOf(row, apicode.InternalError)
+				_, internal := codeAnsweredOn("/api/"+row.version, apicode.InternalError)
 				if repeat.Code != http.StatusInternalServerError || refusalCode(repeat.Body.Bytes()) != internal || !replayed(repeat) {
 					t.Errorf("%s: status=%d replayed=%v body=%s, want 500 %s replayed", name, repeat.Code, replayed(repeat), repeat.Body.String(), internal)
 				}
 			case reusedKey:
-				keyReused := codeOf(row, apicode.KeyReused)
+				_, keyReused := codeAnsweredOn("/api/"+row.version, apicode.KeyReused)
 				if repeat.Code != http.StatusUnprocessableEntity || refusalCode(repeat.Body.Bytes()) != keyReused || replayed(repeat) {
 					t.Errorf("%s: status=%d replayed=%v body=%s, want 422 %s, not replayed", name, repeat.Code, replayed(repeat), repeat.Body.String(), keyReused)
 				}

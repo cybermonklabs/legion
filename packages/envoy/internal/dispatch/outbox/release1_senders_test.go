@@ -5,16 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -52,10 +49,8 @@ const (
 	laterNextPassRead    = "min(d.next_attempt_at)"
 	laterDueReadMark     = "false as past_bound"
 	laterRenewalMark     = "upd_intents as ("
-	laterRelayLockedRead = "%d.requested_by, d.claimed_at + %"
+	laterRelayLockedRead = "d.requested_by, d.claimed_at + "
 	laterAgedClaim       = 3 * intentClaimRenewEvery
-	laterEveryPost       = ""
-	laterMessageSideOnly = ""
 )
 
 var laterAuthor = model.Actor{Kind: "user", ID: "alice"}
@@ -71,7 +66,8 @@ var laterPlanSizes = []int{1000, 16000}
 //
 // The later release's rows are written by SQL, comments_one_owner dropped in the test's own
 // database and T-1 routed to s-edited, each with an intent of this build behind it on its lane
-// where it has an intent:
+// where it has an intent, and each comment intent of that release on a post with a message side
+// under the message's own key (model.MessageIdempotencyKey), as that release commits it:
 //   - a direct post (a comment with no issue and no document) to s-direct whose two attempts have no
 //     claim, the first opened 30 hours ago and the second, a Retry's, 10 minutes ago, each with
 //     its intent on agent:s-direct: the first's committed 30 hours ago and first tried in its
@@ -105,11 +101,11 @@ var laterPlanSizes = []int{1000, 16000}
 //     to be published;
 //   - a reply in the carried thread (a message and a comment of one id, with its comment.created,
 //     still to be published), whose thread s-replied follows, whose comment intent the outbox
-//     relays; then, with this build's relay of its message intents and its claims' renewal held,
-//     the later release mirrors that attempt, sent, to the message side, a Retry of this build in
-//     aside through the route opens message attempt 2 under a message intent, that release
-//     mirrors attempt 2 to the comment side in step, both claims and the opening of attempt 2
-//     lapse, an adoption pass takes nothing, and the hold ends;
+//     relays under its own key; then, with this build's relay of its message intents and its
+//     claims' renewal held, the later release mirrors that attempt, sent, to the message side, a
+//     Retry of this build in aside through the route opens message attempt 2 under a message
+//     intent, that release mirrors attempt 2 to the comment side in step, both claims and the
+//     opening of attempt 2 lapse, an adoption pass takes nothing, and the hold ends;
 //   - two full batches (batchSize each), older than any attempt an older build left and owed but
 //     for an intent that names each, which only the adoption's read leaves out: replies on T-1 to
 //     s-mirrored, each with a Retry of this build as a message, pending under a claim that lapsed
@@ -117,12 +113,12 @@ var laterPlanSizes = []int{1000, 16000}
 //     release mirrored to the comment side in step; and posts on T-1 the later release carried
 //     into comments, to s-named, whose message attempt and its comment side are pending in step
 //     under a claim that lapsed 65 hours ago, named by a comment intent that waits out a back-off;
-//   - two posts to the role later-kept that it carried into comments, one on T-2 and one on no
-//     issue and no document, each with its attempt on both sides queued with no session and no
+//   - two posts to the role later-kept that it carried into comments, one on no issue and no
+//     document and one on T-2, each with its attempt on both sides queued with no session and no
 //     reply under the copy of its delivery kept on the role's kept lane, which names it as a
-//     comment; the expiry notice of each, the second's with its forward unconfirmed, comes just
-//     before the notice of a post of this build on T-1 to the role, a message behind the first and
-//     a comment behind the second, its attempt queued under a copy of its own.
+//     comment; their expiry notices come in that order, the first's with its forward unconfirmed,
+//     and then the notices of two posts of this build on T-1 to the role, a comment's and then a
+//     message's, each with its attempt queued under a copy of its own.
 //
 // Beside them go a carried message to s-moved whose pending attempt, its claim lapsed and its
 // comment side copied in step, no comment intent names, which this build adopts and sends, leaving
@@ -148,21 +144,22 @@ var laterPlanSizes = []int{1000, 16000}
 // Once the adopted message's attempt is past its 72 hours, its intent is failed by a relay that
 // read it past its bound and sent nothing. With the holder at rest the edit's event is published,
 // to T-1's topic and to s-edited's, with no relay destination for its intent, and the reply's
-// event is published with no copy to s-replied, which its mention reached. Each intent of this
-// build and the reply's is settled. Then, after three more passes, each run to its end and
-// followed by a claim renewal, and a read of when the intent pass is next due, every one of the
-// later release's rows reads as it did - the comment side it mirrored of this build's Retries, the
-// comment side of the carried message to s-moved, and the reply's comment, mention and message
-// and the message side of its attempt 1 among them -, the stand-in listener took one send of each
-// intent of this build, its Retry of the reply in aside among them, and of the reply's, and nothing
-// else but the failed tries of the messages to s-flaky and to s-adopted, this build's Retries of
-// the carried direct message and broadcast copy were neither tried nor sent and keep their aged
-// claims, no send went under either key of the comment-side pair's attempt or of the rollback
-// shape's, the pass names its next wake at the back-off of this build's Retries of the mirrored
-// replies and none earlier for the back-offs of the later release's intents, the abandoned attempt
-// is not settled, and, with comments, messages and events at the row counts of the package's plan
-// test and every table they and their delivery rows are in analyzed, none of the outbox's reads
-// scans them whole or reads them by no index condition.
+// event is published with no copy to s-replied, which its mention reached, and no fallback copy
+// held of it. Each intent of this build and the reply's is settled. Then, after three more passes,
+// each run to its end and followed by a claim renewal, and a read of when the intent pass is next
+// due, every one of the later release's rows reads as it did - the mirrored replies' posts and
+// comment attempts, the carried message to s-moved but for the attempt this build adopts, and the
+// reply's comment, mention, message, fallback copies and the message side of its attempt 1 among
+// them -, the stand-in listener took one send of each intent of this build, its Retry of the reply
+// in aside among them, and of the reply's, and nothing else but the failed tries of the messages
+// to s-flaky and to s-adopted, this build's Retries of the carried direct message and broadcast
+// copy were neither tried nor sent and keep their aged claims, no send went under either key of
+// the comment-side pair's attempt or of the rollback shape's, the pass names its next wake at the
+// back-off of this build's Retries of the mirrored replies and none earlier for the back-offs of
+// the later release's intents, the abandoned attempt is not settled, and, with comments, messages
+// and events at the row counts of the package's plan test and every table they and their delivery
+// rows are in analyzed, none of the outbox's reads scans them whole or reads them by no index
+// condition.
 // The adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may
 // read messages whole as the inner side of its message arm's join, a choice of main's join that a
 // fixture this small makes cheap, so its row shows that each of its reads of the posts tables has
@@ -174,27 +171,27 @@ var laterPlanSizes = []int{1000, 16000}
 // intent, the comment intent's own claim older - is reached by the pass's relay and neither
 // claimed nor sent, and the post's rows read as they did; so is one whose relay's locked read
 // queues behind a transaction that takes the attempt with a new claim and commits such a message
-// intent, its back-off, claim and tries left as they were; with no Retry it is sent once. With
-// only the later release's intents waiting out a back-off, each one the pass may take, beside a
-// pending message attempt that only a comment intent names, the intent pass names no time to wake
-// and no adoption; once an intent of this build waits out one, it names that back-off. Each of the
-// three renewals moves a claim of this build aged past the renewal threshold, beside the aged
-// claims it leaves.
+// intent, its back-off, claim and tries left as they were; with no Retry it is sent once, under
+// its own key. With only the later release's intents waiting out a back-off, each one the pass may
+// take, beside a pending message attempt that only a comment intent names, the intent pass names
+// no time to wake and no adoption; once an intent of this build waits out one, it names that
+// back-off. Each of the three renewals moves a claim of this build aged past the renewal
+// threshold, beside the aged claims it leaves.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("a comment intent whose attempt a message intent comes to name after the due read is neither claimed nor sent", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
-			name        string
-			named, held bool
+			name string
+			race laterRace
 		}{
-			{"a Retry of this build commits its message intent between the due read and the relay", true, false},
-			{"the relay's locked read waits for a take that commits a message intent", false, true},
-			{"no message intent names the attempt", false, false},
+			{"a Retry of this build commits its message intent between the due read and the relay", laterRetryCommits},
+			{"the relay's locked read waits for a take that commits a message intent", laterTakeQueuesTheRelay},
+			{"no message intent names the attempt", laterNoRace},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				laterRelayAcrossTheRetry(t, row.named, row.held)
+				laterRelayAcrossTheRetry(t, row.race)
 			})
 		}
 	})
@@ -355,9 +352,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, takenOver, rolled, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
-	mirroredBefore := storetest.LaterReleaseRows(t, db, mirrors, laterMirroredReads...)
-	movedBefore := storetest.LaterReleaseRows(t, db, []string{moved}, storetest.PostCommentSideReads...)
-	replyBefore := laterReplyRows(t, db, reply)
+	mirroredBefore := laterPostRows(t, db, mirrors, laterPostTables, laterMirrorsReads...)
+	movedBefore := laterPostRows(t, db, []string{moved}, laterMovedTables)
+	replyBefore := laterPostRows(t, db, []string{reply}, laterPostTables, laterReplyReads...)
 
 	statements := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
@@ -476,10 +473,10 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}) {
 		if now, sends := intentByID(t, db, replyIntent.ID), listener.sendsUnder(replyKey); now.State != model.IntentSent || len(sends) != 1 {
 			t.Errorf("before this build's Retry of the reply its comment intent reads %+v (last error %v), the stand-in "+
-				"taking %v under %s, want it sent once", now, now.LastError, sends, replyKey)
+				"taking %v under %s, want it sent once under that key, its own", now, now.LastError, sends, replyKey)
 		}
 	}
-	release := relays.hold(reply)
+	releaseRelay, releaseRenewal := relays.holdRelayOf(reply), relays.holdRenewal()
 	replyRetry := retryLaterReplyInOrder(t, db, rig, reply)
 	intents["the Retry of this build of the reply as a message"] = intentByID(t, db, replyRetry)
 	replyMirrorBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
@@ -488,7 +485,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t.Errorf("an adoption pass once both claims of the reply's attempt 2 and its opening lapsed took %d attempts "+
 			"(error %v), want none", adoption.took, err)
 	}
-	release()
+	releaseRelay()
+	releaseRenewal()
 
 	driven.awaitPass(t, "the intent pass a wake runs while the earlier message to s-late waits for its event")
 	if sends := listener.sendsUnder(oldIntent.DedupeID); len(sends) > 0 {
@@ -565,9 +563,12 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		}
 	}
 	replyEvent := eventOfPost(t, db, "comment.created", reply)
-	if publishedAt(t, db, replyEvent) == nil {
-		t.Errorf("the reply's comment.created %d is unpublished with the holder at rest, want it published: the copy "+
-			"s-replied's follow of the thread gives it waits", replyEvent)
+	replyPublished := publishedAt(t, db, replyEvent)
+	replyFallbacks := storetest.LaterReleaseRows(t, db, []string{reply}, storetest.PostFallbackCopiesRead)["fallback copies"]
+	if replyPublished == nil || replyFallbacks != "0" {
+		t.Errorf("the reply's comment.created %d is published at %v with the holder at rest, the outbox holding %s "+
+			"fallback copies of the reply, want it published with none: the copy s-replied's follow of the thread "+
+			"gives it waits, or is kept as a fallback once its wait ends", replyEvent, replyPublished, replyFallbacks)
 	}
 	if rig.published.tookOn(contracts.LegacyAgentSubject(laterReplied), replyEvent) {
 		t.Errorf("the reply's comment.created %d went to %s's own subject, want no copy there: its mention reached it",
@@ -579,12 +580,12 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	reference := mirrors[0]
 	for pass := range 3 {
 		driven.awaitPass(t, fmt.Sprintf("intent pass %d after the rest", pass+1))
-		aged := laterClaimAttempt(t, db.Pool, "the aged claim of this build's Retry of a mirrored reply", reference,
-			laterMessageSideOnly, 2,
-			"now() - make_interval(secs => $4)", `
-			update delivery_intents set claimed_at = (select at from claim)
-			where post_kind = 'message' and post_id = $1 and attempt = $3 and state = 'pending'
-		`, laterAgedClaim.Seconds())
+		aged := laterClaimAttempt(t, db.Pool, "the aged claim of this build's Retry of a mirrored reply on its message side",
+			reference, 2, laterAgedClaim)
+		laterExec(t, db, "that claim on the Retry's message intent", `
+			update delivery_intents set claimed_at = $2
+			where post_kind = 'message' and post_id = $1 and attempt = 2 and state = 'pending'
+		`, reference, aged)
 		if err := outbox.renewPendingIntentClaims(ctx, outbox.instance); err != nil {
 			t.Fatalf("renew the pending intents' claims: %v", err)
 		}
@@ -650,7 +651,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			model.MessageIdempotencyKey(shape.post, "steer"), model.CommentMentionIdempotencyKey(shape.post, "session:"+shape.session, "steer"),
 		} {
 			if taken := listener.sendsUnder(key); len(taken) > 0 {
-				t.Errorf("the stand-in took %v under %s, a key of both builds' intents of %s", taken, key, shape.name)
+				t.Errorf("the stand-in took %v under %s, a key of %s: the message's own, which both builds' intents "+
+					"carry, or its mention's", taken, key, shape.name)
 			}
 		}
 	}
@@ -681,21 +683,21 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	if after := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...); !maps.Equal(after, before) {
 		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 	}
-	if after := storetest.LaterReleaseRows(t, db, mirrors, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
-		t.Errorf("the comment attempts the later release mirrored of this build's Retries changed:\n%s",
+	if after := laterPostRows(t, db, mirrors, laterPostTables, laterMirrorsReads...); !maps.Equal(after, mirroredBefore) {
+		t.Errorf("the posts and comment attempts the later release mirrored of this build's Retries changed:\n%s",
 			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
 	if after := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...); !maps.Equal(after, replyMirrorBefore) {
 		t.Errorf("the comment attempt the later release mirrored of this build's Retry of the reply changed:\n%s",
 			storetest.LaterReleaseDiff(replyMirrorBefore, after))
 	}
-	if after := storetest.LaterReleaseRows(t, db, []string{moved}, storetest.PostCommentSideReads...); !maps.Equal(after, movedBefore) {
-		t.Errorf("the comment side the later release copied of the carried message's attempt changed:\n%s",
+	if after := laterPostRows(t, db, []string{moved}, laterMovedTables); !maps.Equal(after, movedBefore) {
+		t.Errorf("the carried message's message, or the comment side the later release copied of its attempt, changed:\n%s",
 			storetest.LaterReleaseDiff(movedBefore, after))
 	}
-	if after := laterReplyRows(t, db, reply); !maps.Equal(after, replyBefore) {
-		t.Errorf("the reply's comment, mention or message, or the message side the later release mirrored of its "+
-			"attempt 1, changed:\n%s", storetest.LaterReleaseDiff(replyBefore, after))
+	if after := laterPostRows(t, db, []string{reply}, laterPostTables, laterReplyReads...); !maps.Equal(after, replyBefore) {
+		t.Errorf("the reply's comment, mention, message or fallback copies, or the message side the later release "+
+			"mirrored of its attempt 1, changed:\n%s", storetest.LaterReleaseDiff(replyBefore, after))
 	}
 
 	reads := []struct {
@@ -734,81 +736,6 @@ type laterExpiryPass struct {
 	cursor int64
 }
 
-func laterSettled(t *testing.T, db *store.Store, intents map[string]model.DeliveryIntent) func() (string, bool) {
-	return func() (string, bool) {
-		var reading []string
-		settled := true
-		for _, name := range slices.Sorted(maps.Keys(intents)) {
-			now := intentByID(t, db, intents[name].ID)
-			reading = append(reading, name+": "+now.State)
-			settled = settled && now.State != model.IntentPending
-		}
-		return strings.Join(reading, "; "), settled
-	}
-}
-
-type laterOutbox struct {
-	outbox     *Outbox
-	timers     *clocktest.Fake
-	statements *storetest.StatementArgsRecorder
-	atRest     func(what string)
-}
-
-func (o laterOutbox) passesSince(mark int) (ended bool, passes int) {
-	all := o.statements.Matching()
-	for index := mark; index < len(all); index++ {
-		switch {
-		case !slices.ContainsFunc(laterPassRead, func(fragment string) bool { return !strings.Contains(all[index].SQL, fragment) }):
-			passes++
-		case passes > 0 && strings.Contains(all[index].SQL, laterNextPassRead):
-			ended = true
-		}
-	}
-	return ended, passes
-}
-
-func (o laterOutbox) awaitPassEnd(t *testing.T, mark int, what string) bool {
-	t.Helper()
-	var ended bool
-	passes := testwait.Until(t, what+" to end", func() (int, bool) {
-		var passes int
-		ended, passes = o.passesSince(mark)
-		return passes, ended || passes >= laterPassChain
-	})
-	if !ended {
-		t.Errorf("%s: the intent pass ran %d passes and read when it is next due after none", what, passes)
-	}
-	return ended
-}
-
-func (o laterOutbox) awaitPass(t *testing.T, what string) bool {
-	t.Helper()
-	mark := len(o.statements.Matching())
-	o.outbox.signalIntents()
-	o.outbox.signal()
-	return o.awaitPassEnd(t, mark, what)
-}
-
-func (o laterOutbox) await(t *testing.T, what string, done func() (string, bool)) bool {
-	t.Helper()
-	for round := 1; ; round++ {
-		reading, held := done()
-		if held {
-			return true
-		}
-		if round > laterRounds {
-			t.Errorf("%s: not so after %d rounds of the outbox, each run until its intent pass and its holder came to rest: %s",
-				what, laterRounds, reading)
-			return false
-		}
-		fireArmed(o.timers)
-		if !o.awaitPass(t, fmt.Sprintf("round %d's intent pass, for %s,", round, what)) {
-			return false
-		}
-		o.atRest(fmt.Sprintf("round %d's holder to rest, for %s", round, what))
-	}
-}
-
 func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {
 	t.Helper()
 	ends := keptDeliveryEnds(t, db)
@@ -841,145 +768,11 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 	}
 }
 
-type laterRelay struct {
-	pass      int
-	pastBound bool
-	sends     int
-	settled   bool
-}
-
-type laterRelays struct {
-	t          *testing.T
-	listener   *standInListener
-	statements *storetest.StatementArgsRecorder
-	database   *store.Store
-	parked     string
-
-	mu       sync.Mutex
-	held     string
-	gate     chan struct{}
-	made     map[string][]laterRelay
-	renewals atomic.Int64
-}
-
-func (r *laterRelays) hold(post string) (release func()) {
-	gate := make(chan struct{})
-	r.mu.Lock()
-	r.held, r.gate = post, gate
-	r.mu.Unlock()
-	return sync.OnceFunc(func() { close(gate) })
-}
-
-func (r *laterRelays) holding(post string) <-chan struct{} {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.gate == nil || (post != laterEveryPost && post != r.held) {
-		return nil
-	}
-	return r.gate
-}
-
-func (r *laterRelays) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, laterRenewalMark) {
-		return ctx
-	}
-	r.renewals.Add(1)
-	if gate := r.holding(laterEveryPost); gate != nil {
-		select {
-		case <-gate:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (r *laterRelays) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *laterRelays) wrap(relay model.RelayFunc) model.RelayFunc {
-	return func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
-		if gate := r.holding(intent.PostID); gate != nil && intent.PostKind != model.IntentPostComment {
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				return model.IntentOutcome{}, ctx.Err()
-			}
-		}
-		made := laterRelay{pass: len(r.statements.Matching(laterPassRead...)), pastBound: intent.GivesUp()}
-		sendsBefore := len(r.listener.sendsUnder(intent.DedupeID))
-		outcome, err := relay(ctx, intent, turn, fence)
-		made.sends, made.settled = len(r.listener.sendsUnder(intent.DedupeID))-sendsBefore, err == nil && outcome.Settled
-		if err == nil && outcome.Retry && intent.PostID == r.parked {
-			if _, parkErr := r.database.Pool.Exec(context.Background(), `
-				update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 and state = 'pending'
-			`, intent.ID); parkErr != nil {
-				r.t.Errorf("hold the next try of the intent %s an hour out: %v", intent.ID, parkErr)
-			}
-		}
-		r.mu.Lock()
-		r.made[intent.ID] = append(r.made[intent.ID], made)
-		r.mu.Unlock()
-		return outcome, err
-	}
-}
-
-func (r *laterRelays) of(id string) []laterRelay {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.made[id])
-}
-
-func (r *laterRelays) passesOf(id string) []int {
-	var passes []int
-	for _, relay := range r.of(id) {
-		passes = append(passes, relay.pass)
-	}
-	return passes
-}
-
-type laterLockAsks struct {
-	key  string
-	mu   sync.Mutex
-	pids []uint32
-}
-
-func (l *laterLockAsks) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != store.OwnerLockStatement || len(data.Args) < 2 {
-		return ctx
-	}
-	if keys, ok := data.Args[1].([]string); ok && slices.Contains(keys, l.key) {
-		l.mu.Lock()
-		if pid := conn.PgConn().PID(); !slices.Contains(l.pids, pid) {
-			l.pids = append(l.pids, pid)
-		}
-		l.mu.Unlock()
-	}
-	return ctx
-}
-
-func (l *laterLockAsks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (l *laterLockAsks) queuedBehind(ctx context.Context, holder pgx.Tx) ([]uint32, error) {
-	l.mu.Lock()
-	asked := slices.Clone(l.pids)
-	l.mu.Unlock()
-	var queued []uint32
-	for _, pid := range asked {
-		behind, err := storetest.QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			return nil, err
-		}
-		if behind {
-			queued = append(queued, pid)
-		}
-	}
-	return queued, nil
-}
-
-func laterReplyRows(t *testing.T, db *store.Store, reply string) map[string]string {
+func laterPostRows(t *testing.T, db *store.Store, posts, tables []string, reads ...string) map[string]string {
 	t.Helper()
-	rows := storetest.LaterReleaseRows(t, db, []string{reply}, slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)...)
-	maps.DeleteFunc(rows, func(name, _ string) bool { return !slices.Contains(laterReplyTables, name) })
-	maps.Copy(rows, storetest.LaterReleaseRows(t, db, []string{reply}, laterSentMirrorRead))
+	rows := storetest.LaterReleaseRows(t, db, posts, slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)...)
+	maps.DeleteFunc(rows, func(name, _ string) bool { return !slices.Contains(tables, name) })
+	maps.Copy(rows, storetest.LaterReleaseRows(t, db, posts, reads...))
 	return rows
 }
 
@@ -994,9 +787,14 @@ var (
 		`select 'its comment receipts', count(*)::text from events
 		 where type = 'comment.delivery' and payload ->> 'comment_id' = any($1::text[]) and payload ->> 'attempt' = '2'`,
 	}
-	laterReplyTables    = []string{"comments", "comment_mentions", "messages"}
+	laterPostTables      = []string{"comments", "comment_mentions", "messages"}
+	laterMovedTables     = []string{"comments", "comment_mentions", "comment_deliveries", "comment receipts", "messages"}
+	laterFirstMirrorRead = `select 'mirrored comment attempt 1', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id), '')
+		 from comment_deliveries r where r.comment_id = any($1::uuid[]) and r.attempt = 1`
+	laterMirrorsReads   = slices.Concat(laterMirroredReads, []string{laterFirstMirrorRead})
 	laterSentMirrorRead = `select 'its message attempt 1', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.message_id), '')
 		 from message_deliveries r where r.message_id = any($1::uuid[]) and r.attempt = 1`
+	laterReplyReads = []string{laterSentMirrorRead, storetest.PostFallbackCopiesRead}
 )
 
 func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.RecordedStatement, indexPath bool) json.RawMessage {
@@ -1017,182 +815,4 @@ func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.Recorde
 		t.Fatalf("explain %s: %v\n%s", name, err, ran.SQL)
 	}
 	return explaintest.OnePlan(t, raw)
-}
-
-func laterRelayAcrossTheRetry(t *testing.T, named, held bool) {
-	t.Helper()
-	ctx := context.Background()
-	listener := newStandInListener(t, map[string]string{laterRaced: answersStored}, nil)
-	rig := newRelayRig(t, listener)
-	post := seedLaterCommentRetryOfAMirror(t, rig.database, rig)
-	var read model.DeliveryIntent
-	for _, intent := range intentsOfPost(t, rig.database, post) {
-		if intent.PostKind == model.IntentPostComment {
-			read = intent
-		}
-	}
-	commits := storetest.NewCommitBetweenReads(laterDueReadMark)
-	deps := rig.deps(t)
-	traced := tracedStore(t, rig.database, commits)
-	deps.Store, deps.IntentStore = traced, traced
-	relays := &laterRelays{
-		t: t, listener: listener, statements: &storetest.StatementArgsRecorder{}, database: rig.database,
-		made: map[string][]laterRelay{},
-	}
-	deps.Intents = relays.wrap(deps.Intents)
-	reads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
-	var before map[string]string
-	var queued laterQueuedBehind
-	passEnded, takeEnded := make(chan struct{}), make(chan struct{})
-	commits.Arm(func() {
-		if held {
-			before = laterHoldATake(t, rig.database, post, reads, &queued, passEnded, takeEnded)
-			return
-		}
-		if named {
-			what := "the Retry of this build in aside of the message whose attempt 2 the later release opened"
-			if attempt := createdAttempt(t, what, dispatchAs(t, rig.handler, http.MethodPost,
-				"/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "aside"})); attempt != 2 {
-				t.Errorf("%s answered attempt %d, want 2: the pending attempt, its claim lapsed, resumed", what, attempt)
-			}
-			committed := slices.DeleteFunc(intentsOfPost(t, rig.database, post), func(intent model.DeliveryIntent) bool {
-				return intent.PostKind != model.IntentPostMessage || intent.Attempt != 2
-			})
-			if len(committed) != 1 || committed[0].State != model.IntentPending {
-				t.Errorf("%s committed the message intents %+v of attempt 2, want one, pending", what, committed)
-			} else {
-				target := "session:" + laterRaced
-				laterClaimAttempt(t, rig.database.Pool, "the Retry's claim, mirrored to the comment side and lapsed there, "+
-					"on the message side and on its message intent", post, target, 2,
-					"(select claimed_at from message_deliveries where message_id = $1 and attempt = $3) - make_interval(secs => $4)",
-					`update delivery_intents set claimed_at = (select at from claim) where id = $5`,
-					(2 * model.DeliveryClaimLapse).Seconds(), committed[0].ID)
-				requireLaterInStep(t, rig.database, "the attempt 2 the Retry took", post, target, 2, committed[0].ID)
-			}
-		}
-		before = storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...)
-	})
-	if _, failed, fenced, _ := holding(t, deps).relayDueIntents(ctx, unfenced{}, false); failed || fenced {
-		t.Errorf("the relay pass failed (%t) or was fenced (%t)", failed, fenced)
-	}
-	close(passEnded)
-	if !commits.Fired() {
-		t.Fatalf("the relay pass ran no due read, so nothing committed between it and the relay")
-	}
-	if held {
-		testwait.Receive(t, "the take to commit once the relay pass queued behind it or ended", takeEnded)
-		if !queued.relay {
-			t.Errorf("the relay's locked read never queued behind the transaction that took the attempt, the "+
-				"statements queued behind it being %q, want that read to wait for it", queued.others)
-		}
-	}
-	relayed, now, sends := relays.of(read.ID), intentByID(t, rig.database, read.ID), listener.sendsUnder(read.DedupeID)
-	if !named && !held {
-		if len(relayed) != 1 || now.State != model.IntentSent || len(sends) != 1 {
-			t.Errorf("with no message intent naming its attempt the comment intent reads %+v (last error %v) after the "+
-				"pass, relayed %+v, the stand-in taking %v under its key, want it sent once by that pass",
-				now, now.LastError, relayed, sends)
-		}
-		return
-	}
-	if len(relayed) != 1 || relayed[0].sends > 0 || len(listener.allSends()) > 0 {
-		t.Errorf("the relay pass relayed the comment intent %+v, the stand-in taking %v, want it reached once and nothing sent",
-			relayed, listener.allSends())
-	}
-	if now.State != model.IntentPending || now.AttemptCount != read.AttemptCount || now.FirstTriedAt != nil ||
-		now.NextAttemptAt != nil || now.LastError != nil ||
-		now.ClaimedAt == nil || read.ClaimedAt == nil || !now.ClaimedAt.Equal(*read.ClaimedAt) {
-		t.Errorf("the comment intent reads %+v after the relay reached it, want it as the due read handed it: pending, "+
-			"untried, with no back-off and no error, under the claim %v", now, read.ClaimedAt)
-	}
-	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
-		t.Errorf("the relay of the comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
-	}
-}
-
-func laterHoldATake(
-	t *testing.T, db *store.Store, post string, reads []string, queued *laterQueuedBehind, passEnded <-chan struct{},
-	ended chan<- struct{},
-) map[string]string {
-	t.Helper()
-	ctx := context.Background()
-	take, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the take of the mirrored attempt: %v", err)
-	}
-	watching := false
-	defer func() {
-		if !watching {
-			_ = take.Rollback(context.Background())
-		}
-	}()
-	laterClaimAttempt(t, take, "the take of the mirrored attempt with a new claim and a message intent over it", post,
-		"session:"+laterRaced, 2, "now()", `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at)
-		select 'message', $1, $2, $3, 'issue:' || $4, $5, 'direct', 'aside', $6, at from claim
-	`, relayIssue, laterRaced, model.MessageIdempotencyKey(post, "aside"))
-	taken := map[string]string{}
-	for _, read := range reads {
-		var name, rows string
-		if err := take.QueryRow(ctx, read, []string{post}).Scan(&name, &rows); err != nil {
-			t.Fatalf("read the post's rows as the take leaves them: %v\n%s", err, read)
-		}
-		taken[name] = rows
-	}
-	watching = true
-	holder := int64(take.Conn().PgConn().PID())
-	go func() {
-		defer close(ended)
-		poll := time.NewTicker(testwait.Poll)
-		defer poll.Stop()
-	watch:
-		for {
-			if err := queued.read(ctx, db, holder); err != nil {
-				t.Errorf("read the backends queued behind the take: %v", err)
-				break watch
-			}
-			if queued.relay || len(queued.others) > 0 {
-				break watch
-			}
-			select {
-			case <-passEnded:
-				break watch
-			case <-poll.C:
-			}
-		}
-		if err := take.Commit(ctx); err != nil {
-			t.Errorf("commit the take of the mirrored attempt: %v", err)
-		}
-	}()
-	return taken
-}
-
-type laterQueuedBehind struct {
-	relay  bool
-	others []string
-}
-
-func (q *laterQueuedBehind) read(ctx context.Context, db *store.Store, holder int64) error {
-	rows, err := db.Pool.Query(ctx, `
-		select query like $2, query from pg_stat_activity
-		where datname = current_database() and $1::bigint = any(pg_blocking_pids(pid))
-	`, holder, laterRelayLockedRead)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var relay bool
-		var statement string
-		if err := rows.Scan(&relay, &statement); err != nil {
-			return err
-		}
-		if relay {
-			q.relay = true
-		} else {
-			q.others = append(q.others, statement)
-		}
-	}
-	return rows.Err()
 }

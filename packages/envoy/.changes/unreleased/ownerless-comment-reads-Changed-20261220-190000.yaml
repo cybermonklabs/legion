@@ -46,8 +46,8 @@ body: |-
   pass, its claim renewal, the comment and message relays and a post's delete send, settle, fail,
   claim and renew none of them, and none holds back a delivery of this build on its lane. Each relay
   reads that rule again once it holds the attempt's lock, before it claims, settles or defers, so an
-  attempt a later build's intent comes to name after the relay's due read and before that read is
-  neither claimed nor sent. The outbox's pass over
+  attempt a later build's intent comes to name after the relay's due read and before its own read of
+  the rule is neither claimed nor sent. The outbox's pass over
   ended role copies records the end of such a post's copy, which that build reads, and keeps that
   record past its retention, but takes no lock and settles none of the post's attempts. An intent
   no relay tried within a day of its commit is now tried until 72 hours after the earlier of its

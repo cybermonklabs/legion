@@ -452,13 +452,14 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 // answers no text of the thread. The refusals and the message's answers hold again once a project
 // is private. After every send of the walk, each row of the post's tables that names the post or
 // the reply reads as before, and no event the walk appended names either, but for the read marks
-// the thread routes write, as they write them for the control. Then a key sent twice with the post
-// is refused twice rather than replayed, and a write of a comment on an issue under that key is
-// answered as a new one and claims the key. With the later build's copy of a message committed
-// just after the first run's read, a read of the message's id is refused 403 THREAD_FORBIDDEN by
-// the read just around the handler; a keyed write held at its body until the copy commits claims no
-// key before its 403; and a keyed write whose copy commits just after the second run's read is
-// refused with no Idempotency-Key named on it and no row in request_keys.
+// the thread routes write, as they write them for the control. Before the walk's refusals, while no
+// project is private, a key sent twice with the post is refused twice rather than replayed, and a
+// write of a comment on an issue under that key is answered as a new one and claims the key. With
+// the later build's copy of a message committed just after the first run's read, a read of the
+// message's id is refused 403 THREAD_FORBIDDEN by the read just around the handler; a keyed write
+// held at its body until the copy commits claims no key before its 403; and a keyed write whose
+// copy commits just after the second run's read is refused with no Idempotency-Key named on it and
+// no row in request_keys.
 //
 // The writes of /api/v1 that take a body answer a comment on an issue and, on the follower writes
 // and PATCH /api/v1/comments/{id}, one on a project document as follows: a body one byte past the
@@ -488,6 +489,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
 	requireBodyPolicy(t, thread, walk.steps)
+	walk.refuseRepeat(t)
 
 	awaitBackgroundWrites(t, walk.tour.served)
 	ownerlessBefore, walkFrom := thread.ownerlessRows(t), lastEventID(t, walk.tour.database)
@@ -505,8 +507,6 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	walk.refuseEach(t, true)
 	walk.answerAsMissing(t, true)
 	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
-
-	walk.refuseRepeat(t)
 }
 
 const messageMarker = "Bramblecote"
@@ -1283,7 +1283,8 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // it, its block and its reply gone, with no name and no tree, and each member of a read of several
 // records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
 // any text of the thread, and a comment on an issue and one on a project document, written as the
-// post is, read as they did, each read answering its own word.
+// post is, read as they did under their own references and under the key no issue holds, each read
+// answering its own word.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
@@ -1305,17 +1306,20 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 				}
 			}
 			for _, control := range thread.controls {
-				for _, read := range []struct {
-					query url.Values
-					word  string
-				}{
-					{url.Values{"to": {control.ref}}, control.marker},
-					{url.Values{"to": {control.blockRef()}}, control.marker},
-					{url.Values{"from": {control.ref}}, control.blockRef()},
-					{url.Values{"from": {control.blockRef()}}, control.marker},
-				} {
-					step, answer := references(read.query)
-					requireControlRead(t, step, answer, read.word)
+				for _, ref := range []string{control.ref, "dispatch://" + unheld + "/comment/" + control.id} {
+					block := ref + "#b-" + control.tailBlock
+					for _, read := range []struct {
+						query url.Values
+						word  string
+					}{
+						{url.Values{"to": {ref}}, control.marker},
+						{url.Values{"to": {block}}, control.marker},
+						{url.Values{"from": {ref}}, control.blockRef()},
+						{url.Values{"from": {block}}, control.marker},
+					} {
+						step, answer := references(read.query)
+						requireControlRead(t, step, answer, read.word)
+					}
 				}
 			}
 			for _, cited := range []string{kept, keptBlock, "dispatch://" + thread.issue, thread.document} {
