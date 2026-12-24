@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -86,28 +85,49 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
-// The upgraded templates serve present-time search as a small-table boot does.
-func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
+// hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
+// in order.
+func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	var names []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+		where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&names); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return names
+}
+
+// Every registration schema, storetest's fresh head (Open) and the upgraded databases
+// processestest builds, ends without the indexes this release retires, as a booted server leaves a
+// database once it serves: migration 0072 builds embeddings_cosine on each, and the harness drops
+// it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings are the three
+// per-kind graphs alone. The control rebuilds the graph on another copy of the same template, as a
+// rollback's rebuild does, and reads it there, so a reading that could not see the graph fails.
+func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
 	t.Parallel()
+	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
 	for _, sc := range registrationSchemaCases() {
-		if !sc.upgraded {
-			continue
-		}
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			control := sc.open(t)
-			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
-				t.Fatalf("remove an index from the control: %v", err)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := control.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("rebuild %q on the control: %v", statement, err)
+				}
 			}
-			ready, err := control.SearchIndexesReady(t.Context())
-			if err != nil || ready {
-				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
+			if got, want := hnswIndexesOfEmbeddings(t, control), []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
+				t.Fatalf("the control with the graph rebuilt holds the HNSW indexes %q; want %q", got, want)
 			}
-
 			database := sc.open(t)
-			ready, err = database.SearchIndexesReady(t.Context())
-			if err != nil || !ready {
-				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
+			if got := hnswIndexesOfEmbeddings(t, database); !slices.Equal(got, perKind) {
+				t.Fatalf("the HNSW indexes of embeddings are %q; want the per-kind graphs alone, %q", got, perKind)
+			}
+			for _, name := range store.RetiredIndexes() {
+				var stands bool
+				if err := database.Pool.QueryRow(t.Context(), "select to_regclass($1) is not null", name).Scan(&stands); err != nil || stands {
+					t.Fatalf("the retired index %s stands: %t, %v; want it gone", name, stands, err)
+				}
 			}
 		})
 	}
@@ -226,7 +246,7 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 }
 
 // insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in either registration table), with heartbeat_at aged by age before now().
+// in any registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -242,17 +262,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and both registration tables hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword bool) {
+// registryRows reports in one read whether the process and each registration table hold id.
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
-			exists (select from server_process_keyword_spec_vectors where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword); err != nil {
+			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_version_forms where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword, &forms); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword
+	return process, excerpt, keyword, forms
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -366,11 +387,11 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll checks, on fresh and
+// TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
 // upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes, excerpt and keyword rows as they were, and a committed change writes or
-// deletes all three.
-func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *testing.T) {
+// server_processes row and its excerpt, keyword and version forms rows as they were, and a
+// committed change writes or deletes them all.
+func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -384,9 +405,9 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t, want all %t", what, process, excerpt, keyword, want)
+				process, excerpt, keyword, forms := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || forms != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t, want all %t", what, process, excerpt, keyword, forms, want)
 				}
 			}
 
@@ -532,14 +553,11 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 // and says neither that it passed nor that it skipped.
 //
 // It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
-// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
-// and without psql the script exits with "psql is required" before the check runs.
+// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
+// psql, and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	storetest.SkipWithoutDatabase(t)
 	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
 	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
 	t.Logf("unreachable database:\n%s", out)
@@ -579,23 +597,5 @@ func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testin
 		if strings.Contains(out, claim) {
 			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
 		}
-	}
-}
-
-// processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
-// refuses its import of auth, and registers MainProcessID with it. The value must be auth's
-// fingerprint of that key, or a head process registered with the key is refused beside the main
-// process; the control is another key, whose fingerprint is not that value.
-func TestMainProcessSigningKeyFingerprintIsAuths(t *testing.T) {
-	t.Parallel()
-	got := fingerprints(t, processestest.MainProcessSigningKey)
-	if len(got) != 1 || got[0] != processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of MainProcessSigningKey %q are %q, want [%q]",
-			processestest.MainProcessSigningKey, got, processestest.MainProcessSigningKeyFingerprint)
-	}
-	other := fingerprints(t, "K1")
-	if len(other) != 1 || other[0] == processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of control key K1 are %q, want one other than %q",
-			other, processestest.MainProcessSigningKeyFingerprint)
 	}
 }

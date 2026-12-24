@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  cipher-client's `BROKER_VARIABLES`, the names the broker client reads, now lists
+  `GCE_METADATA_HOST`, which the metadata identity reads to choose its metadata server. So two
+  environments of one process that differ only in it hold two broker clients, as for every other
+  name on the list. The metadata identity still reads the variable from the process's own
+  environment, so no metadata server a client asks changes.
+time: 2026-12-20T04:00:00Z
+custom:
+    Issue: broker-key-metadata-host

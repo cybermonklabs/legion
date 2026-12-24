@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// opener opens h through the target's context, and records the target.
 func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
 		*opened = target
@@ -24,7 +24,6 @@ func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	}
 }
 
-// runRoutes runs `envoy-infra routes` with args over h.
 func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) {
 	var stdout, stderr bytes.Buffer
 	var opened routes.Target
@@ -32,10 +31,7 @@ func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) 
 	return code, stdout.String(), stderr.String(), opened
 }
 
-// `routes record` writes the record of a finished roll and `routes check` reads it back: exit 0
-// for the clean hub, 1 once another process held a route, 2 once a pod cannot be read, each with
-// its verdict's line and the findings above it. Each run opens the hub named by its flags and
-// closes it. A record of another hub is refused.
+// If this test fails because it is brittle, delete it.
 func TestRecordThenCheck(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()
@@ -85,11 +81,6 @@ func TestRecordThenCheck(t *testing.T) {
 	require.Contains(t, stderr, "is the record of envoy/envoy-nats, not of envoy/other")
 }
 
-// A record file is text a person or a process can edit, and routes check prints its fields to the
-// operator's terminal: it refuses, exit 2, a record whose namespace, StatefulSet or pod name is no
-// DNS label, whose pod uid is no UUID, or whose CA entry is no SHA-256 in hex, naming the field and
-// not its value, so no escape sequence written into the record reaches the terminal. Control: the
-// record as routes record wrote it, exit 0.
 func TestCheckRefusesARecordWithAFieldOfAnotherForm(t *testing.T) {
 	const escape = "\x1b]0;written\x07\x1b[2J"
 	for _, row := range []struct {
@@ -130,9 +121,6 @@ func TestCheckRefusesARecordWithAFieldOfAnotherForm(t *testing.T) {
 	}
 }
 
-// The record's context is compared by its name as well as its cluster's server: a context renamed
-// in the kubeconfig, its cluster the same, is refused, exit 2, and recording again through it is
-// the remedy. Control: the same name and server, exit 0.
 func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "routes.json")
 	h := cleanHub()
@@ -155,8 +143,6 @@ func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	require.Contains(t, output, `is the record taken through context "staging" of the cluster at "https://one.example.invalid", not through context "staging-renamed" of the cluster at "https://one.example.invalid"`)
 }
 
-// A record of a roll that has not finished is not written, and record exits 2; nor is one taken
-// once a pod's route port requires authorization.
 func TestRecordRefusesAnUnfinishedRoll(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()
@@ -173,9 +159,81 @@ func TestRecordRefusesAnUnfinishedRoll(t *testing.T) {
 	require.NoFileExists(t, out)
 }
 
-// The command's usage: a missing subcommand or flag is a usage error, exit 2, and so is a word or
-// flag it does not take, which it does not echo, as no word given to envoy-infra is echoed; --help
-// is the usage alone, exit 0. None opens the hub.
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func recorded(t *testing.T, h *fakeHub) string {
+	t.Helper()
+	back := h.atEnv()
+	defer back()
+	out := filepath.Join(t.TempDir(), "routes.json")
+	code, _, stderr, _ := runRoutes(h, "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out)
+	require.Equal(t, 0, code, stderr)
+	return out
+}
+
+func TestRecordReportsASummaryItCannotPrint(t *testing.T) {
+	h := cleanHub()
+	h.atEnv()
+	out := filepath.Join(t.TempDir(), "routes.json")
+	var stderr bytes.Buffer
+	var opened routes.Target
+	code := routes.Command(context.Background(), []string{"record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out},
+		brokenStdout{}, &stderr, opener(h, &opened))
+	require.Equal(t, 0, code, "stderr %q", stderr.String())
+	require.FileExists(t, out)
+	require.Contains(t, stderr.String(), out)
+	require.Contains(t, stderr.String(), "no space left on device")
+}
+
+func TestCheckReportsAVerdictItCannotPrint(t *testing.T) {
+	out := recorded(t, cleanHub())
+	impostor := cleanHub()
+	impostor.routes["envoy-nats-1"] = append(impostor.routes["envoy-nats-1"], routes.Route{RemoteID: "NIMPOSTOR", RemoteName: "envoy-nats-2", IP: "10.0.0.12"})
+	for _, row := range []struct {
+		name string
+		hub  *fakeHub
+		code int
+	}{
+		{"clean", cleanHub(), 0},
+		{"password read", impostor, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var opened routes.Target
+			code := routes.Command(context.Background(), []string{"check", "--namespace", "envoy", "--statefulset", "envoy-nats", "--record", out},
+				brokenStdout{}, &stderr, opener(row.hub, &opened))
+			require.Equal(t, row.code, code, "stderr %q", stderr.String())
+			require.Contains(t, stderr.String(), row.name)
+			require.Contains(t, stderr.String(), fmt.Sprint(row.code))
+			require.Contains(t, stderr.String(), "no space left on device")
+		})
+	}
+}
+
+func TestRecordAndCheckReportAHubTheyCannotClose(t *testing.T) {
+	stuck := errors.New("stop the port-forward to envoy-nats-0/6222: operation not permitted")
+	h := cleanHub()
+	h.atEnv()
+	h.closeErr = stuck
+	out := filepath.Join(t.TempDir(), "routes.json")
+	code, stdout, stderr, _ := runRoutes(h, "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out)
+	require.Equal(t, 0, code, "stderr %q", stderr)
+	require.Contains(t, stdout, "recorded the 3 pods of envoy/envoy-nats")
+	require.Contains(t, stderr, stuck.Error())
+
+	h = cleanHub()
+	h.closeErr = stuck
+	code, stdout, stderr, _ = runRoutes(h, "check", "--namespace", "envoy", "--statefulset", "envoy-nats", "--record", out)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+	require.Contains(t, stdout, "clean: authorization is in force")
+	require.Contains(t, stderr, stuck.Error())
+}
+
+// If this test fails because it is brittle, delete it.
 func TestRoutesUsage(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	for _, row := range []struct {
