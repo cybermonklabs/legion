@@ -165,7 +165,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `t k` | Verification tab |
 | `t p` | Plan tab |
 | `t e` | Steps tab |
-| `t c` | Conversation tab |
+| `t t` | Threads tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
@@ -231,9 +231,8 @@ the bottom of the new issue page, where `Enter` also saves a comment being edite
 `Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
 `Ctrl+Enter` sends there, as in every box but an ask's option label and its option description.
 
-Every other box starts a new line on `Enter`. That includes each box of the default issue page,
-such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
-plain new line, in a list item too.
+Every other box starts a new line on `Enter`, including the default issue page's Threads composers.
+In those boxes, `Shift+Enter` starts a plain new line, including inside a list item.
 
 An ask's option label is one line: `Enter`, `Shift+Enter` and `Ctrl+Enter` add the next option
 there. `Ctrl+Enter` in an option's description does nothing.
