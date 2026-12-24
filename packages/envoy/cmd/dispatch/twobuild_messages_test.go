@@ -247,7 +247,7 @@ func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when s
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}
 	if len(partials) > 0 {
-		t.Fatalf("%s, %d eligible partial pull requests: the fixture writes none, and the reconcile that would fetch them is held off for the run", when, len(partials))
+		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
 	}
 }
 
@@ -652,9 +652,6 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	row := &messagesRow{builds: builds, js: js, fake: fake, sequences: map[int]uint64{}}
 	row.logOnFailure(t)
-	// A reconcile pass replays the merges the intake saved for it, and the fake counts its reads of
-	// a pull request as a handling, so no pass runs while the row counts them.
-	holdWorkerLeases(t, "the delivery reconcile", builds.database, []string{deliveryReconcileLeaseName})
 
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
 	row.waitForBinds(t, builds.current(), builds.currentName(), nil)
