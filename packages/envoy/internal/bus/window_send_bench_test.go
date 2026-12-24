@@ -170,7 +170,7 @@ func sendWithoutSizeCheck(w *window, subject string, item contracts.Envelope, ms
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
-	if err := checkSubject(subject); err != nil {
+	if err := w.client.checkSendSubject(subject); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(subject) {

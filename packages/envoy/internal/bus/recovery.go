@@ -53,7 +53,6 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.clearPublishDenials()
 	c.subscriptionsMu.Lock()
 	core := &c.subscriptions[coreSubscription]
-	core.refused = false
 	core.sentOn, core.sentReconnects = nc, reconnects
 	c.subscriptionsMu.Unlock()
 }
@@ -107,6 +106,9 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 	}
 	if c.stopped() {
 		return
+	}
+	if err := c.ResendRefusedCore(); err != nil {
+		c.log().Warn("envoy nats core subscription not sent again after the reconnect", slog.String("name", c.name), slog.String("error", err.Error()))
 	}
 	hookErr := c.rewatch()
 	if hookErr != nil {
@@ -447,7 +449,6 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 			continue
 		}
 		subscription.binding = make(chan struct{})
-		subscription.refused = false
 		subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
 		restoring = append(restoring, subscription)
 	}

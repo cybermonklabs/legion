@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
@@ -73,6 +74,73 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	}
 	if !client.Conn.IsConnected() {
 		t.Fatalf("a subject at the bound left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
+// A client whose inbox prefix is the outbox's, _INBOX_envoy.dispatch.<machine id>.outbox, takes a
+// subject only where the HPUB's arguments fit the server's 4,096-byte control line with two size
+// fields of nine digits and the longest reply the send carries: a request inbox
+// (<prefix>.<nuid>.<eight characters>) for a send, 4,008 bytes here, and orbit.go's batch reply
+// (<prefix>.<nuid>.<flow>.<gap>.<sequence>.<operation>.$FI) for a fast batch's message, 3,979. A
+// key read on its connection takes the send's room less the read's API subject. A byte more is
+// refused before anything is sent, and the connection stays up throughout. A batch whose subjects
+// a send takes but a batch does not stops unsent, though its refusals are nil.
+func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
+	t.Parallel()
+	const outboxInbox = "_INBOX_envoy.dispatch.host-1.outbox"
+	const sendBound, batchBound = 4008, 3979
+	_, url := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{url}, WithInboxPrefix(outboxInbox))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	setStreamAllowsBatches(t, client.Conn, true)
+	push := "notifications.github.acme.widgets.push.branch."
+	envelope := func(id string, size int) contracts.Envelope {
+		return contracts.Envelope{EventID: id, Source: "dispatch", SourceEventID: id, DedupeKey: id,
+			Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}
+	}
+	batch := func(id string, size int) []BatchItem {
+		return []BatchItem{{Item: envelope(id+"-a", size)}, {Item: envelope(id+"-b", size)}}
+	}
+
+	if err := testwait.Receive(t, "a send at its bound", client.WindowUntil(nil).PublishAsync(envelope("at-send-bound", sendBound))); err != nil {
+		t.Fatalf("a send on a subject of %d bytes = %v, want it stored", sendBound, err)
+	}
+	if err := testwait.Receive(t, "a send past its bound", client.WindowUntil(nil).PublishAsync(envelope("past-send-bound", sendBound+1))); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a send on a subject of %d bytes = %v, want it refused too large", sendBound+1, err)
+	}
+	if outcome := testwait.Receive(t, "a batch at its bound", client.WindowUntil(nil).PublishBatchAsync(t.Context(), batch("at-batch-bound", batchBound))); outcome.Err != nil || outcome.Stored != 2 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want both stored", batchBound, outcome)
+	}
+	w := client.WindowUntil(nil)
+	past := batch("past-batch-bound", batchBound+1)
+	if refused := w.BatchRefusals(past); refused[0] != nil || refused[1] != nil {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v, want none, since a send takes them", batchBound+1, refused)
+	}
+	outcome := testwait.Receive(t, "a batch past its bound", w.PublishBatchAsync(t.Context(), past))
+	var stopped *BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want it stopped unsent for too large", batchBound+1, outcome)
+	}
+	const bucket = "outbox_inbox_keys"
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket on the client's connection: %v", err)
+	}
+	readBound := sendBound - getOverhead(bucket)
+	if err := kv.RefusesRead(strings.Repeat("k", readBound)); err != nil {
+		t.Fatalf("the read of a key of %d bytes is refused: %v", readBound, err)
+	}
+	if err := kv.RefusesRead(strings.Repeat("k", readBound+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("the read of a key of %d bytes = %v, want it refused too large", readBound+1, err)
+	}
+	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || reconnects != 0 {
+		t.Fatalf("the connection is %v after %d reconnects, want it up with none", client.Conn.Status(), reconnects)
 	}
 }
 
@@ -455,7 +523,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 				return err
 			}
 			return <-lastWindow.PublishAsync(item)
-		}, sent, pinned},
+		}, sent, nil},
 		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
 			items := []BatchItem{{Item: sizeEnvelope(stored, payload)}, {Item: sizeEnvelope(stored, "control")}}

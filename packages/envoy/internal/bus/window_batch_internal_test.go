@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/synadia-io/orbit.go/jetstreamext"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,18 +109,22 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	third := client.WindowUntil(nil).(*window)
 	items[5].Item.Payload = strings.Repeat("p", 20000)
-	if refused := third.BatchRefusals(items); refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || third.lifeEnded() != nil {
-		t.Fatalf("batch preflight under 16384 = %v, pinned %t, want only the 20000-byte item too large", refused, third.lifeEnded() != nil)
+	if refused := third.BatchRefusals(items); refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || third.lifeEnded() == nil {
+		t.Fatalf("batch preflight under 16384 = %v, pinned %t, want only the 20000-byte item too large on the window's pinned connection", refused, third.lifeEnded() != nil)
 	}
 	server.Restart(t, "max_payload: 65536\njetstream {}\n")
 	testwait.Until(t, "the larger connection limit", func() (int64, bool) {
 		limit := client.Conn.MaxPayload()
 		return limit, client.Connected() && limit == 65536
 	})
-	if refused := third.BatchRefusals(items); refused[5] != nil || third.lifeEnded() != nil {
-		t.Fatalf("batch preflight after the reconnect = %v, pinned %t, want the 20000-byte item within 65536", refused, third.lifeEnded() != nil)
+	if refused := third.BatchRefusals(items); !errors.Is(refused[0], ErrUnavailable) || !errors.Is(refused[5], ErrUnavailable) {
+		t.Fatalf("the preflight of a window whose connection the reconnect replaced = %v, want every item unavailable", refused)
 	}
-	if result := testwait.Receive(t, "batch after the reconnect", third.PublishBatchAsync(t.Context(), items)); result.Err != nil || result.Stored != 20 {
+	fourth := client.WindowUntil(nil).(*window)
+	if refused := fourth.BatchRefusals(items); refused[5] != nil || fourth.lifeEnded() == nil {
+		t.Fatalf("batch preflight after the reconnect = %v, pinned %t, want the 20000-byte item within 65536 on the window's pinned connection", refused, fourth.lifeEnded() != nil)
+	}
+	if result := testwait.Receive(t, "batch after the reconnect", fourth.PublishBatchAsync(t.Context(), items)); result.Err != nil || result.Stored != 20 {
 		t.Fatalf("batch after the reconnect = %+v, want 20 covered", result)
 	}
 	more := internalBatchItems()
@@ -128,42 +134,63 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	client.maxPayloadCap = 1
 	defer func() { client.maxPayloadCap = 0 }()
-	if result := testwait.Receive(t, "pinned-limit batch", third.PublishBatchAsync(t.Context(), more)); result.Err != nil || result.Stored != 20 {
+	if result := testwait.Receive(t, "pinned-limit batch", fourth.PublishBatchAsync(t.Context(), more)); result.Err != nil || result.Stored != 20 {
 		t.Fatalf("window reread the limit it read once pinned: %+v", result)
 	}
 }
 
+// A window's batch checks are held to the max payload of the connection it pins, though the client
+// read a larger one before the pin: here a reconnect to a server of a smaller max_payload lands as
+// the pin waits for its connection. Its refusals pin before they read the limit, and its batch checks
+// its messages again once pinned.
 func TestAFastBatchChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 	t.Parallel()
-	server, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
-	client, err := ConnectOwningStream([]string{url}, WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	setStreamAllowsBatches(t, client.Conn, true)
-	items := internalBatchItems()
-	items[5].Item.Payload = strings.Repeat("p", 20000)
-	w := client.WindowUntil(nil).(*window)
-	if refused := w.BatchRefusals(items); refused[5] != nil {
-		t.Fatalf("preflight under 65536 = %v, want the 20000-byte item within the limit", refused)
-	}
-	shrink := func() {
-		server.Restart(t, "max_payload: 16384\njetstream {}\n")
-		testwait.Until(t, "the smaller connection limit", func() (int64, bool) {
-			limit := client.Conn.MaxPayload()
-			return limit, client.Connected() && limit == 16384
+	for _, row := range []struct {
+		name  string
+		check func(t *testing.T, client *Client, w *window, items []BatchItem)
+	}{
+		{"its refusals", func(t *testing.T, _ *Client, w *window, items []BatchItem) {
+			if refused := w.BatchRefusals(items); refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
+				t.Fatalf("refusals whose pin met a reconnect to max_payload 16384 = %v, pinned %t, want the 20000-byte item too large on the pinned connection", refused, w.lifeEnded() != nil)
+			}
+		}},
+		{"its batch", func(t *testing.T, client *Client, w *window, items []BatchItem) {
+			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items))
+			var stopped *BatchStopError
+			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
+				t.Fatalf("batch = %+v, pinned %t, want a pinned, unsent stop for too large", outcome, w.lifeEnded() != nil)
+			}
+			info, err := client.JS().StreamInfo(Stream)
+			if err != nil || info.State.Msgs != 0 {
+				t.Fatalf("stream after the refused batch: %v, %v, want no message", info, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
+			client, err := ConnectOwningStream([]string{url}, WithReconnectWait(10*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			setStreamAllowsBatches(t, client.Conn, true)
+			items := internalBatchItems()
+			items[5].Item.Payload = strings.Repeat("p", 20000)
+			if limit := client.payloadLimit(); limit != 65536 {
+				t.Fatalf("control: the client reads a max payload of %d before the pin, want 65536", limit)
+			}
+			w := client.WindowUntil(nil).(*window)
+			shrink := func() {
+				server.Restart(t, "max_payload: 16384\njetstream {}\n")
+				testwait.Until(t, "the smaller connection limit", func() (int64, bool) {
+					limit := client.Conn.MaxPayload()
+					return limit, client.Connected() && limit == 16384
+				})
+			}
+			w.connectionWaitEntered.Store(&shrink)
+			row.check(t, client, w, items)
 		})
-	}
-	w.connectionWaitEntered.Store(&shrink)
-	outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items))
-	var stopped *BatchStopError
-	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
-		t.Fatalf("batch = %+v, pinned %t, want a pinned, unsent stop for too large", outcome, w.lifeEnded() != nil)
-	}
-	info, err := client.JS().StreamInfo(Stream)
-	if err != nil || info.State.Msgs != 0 {
-		t.Fatalf("stream after the refused batch: %v, %v, want no message", info, err)
 	}
 }
 
@@ -177,10 +204,10 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
 	items[4].MsgID = strings.Repeat("i", 2048)
-	w := client.WindowUntil(nil).(*window)
-	if refused := w.BatchRefusals(items); !errors.Is(refused[4], ErrTooLarge) || w.lifeEnded() != nil {
-		t.Fatalf("actual-id preflight = %v, pinned %t", refused[4], w.lifeEnded() != nil)
+	if refused := client.WindowUntil(nil).BatchRefusals(items); !errors.Is(refused[4], ErrTooLarge) {
+		t.Fatalf("actual-id preflight = %v, want too large", refused[4])
 	}
+	w := client.WindowUntil(nil).(*window)
 	outcome := testwait.Receive(t, "oversized actual-id batch", w.PublishBatchAsync(t.Context(), items))
 	var stopped *BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || errors.Is(outcome.Err, ErrTooLarge) || errors.Is(outcome.Err, ErrRefused) || outcome.Sent != 0 || w.lifeEnded() != nil {
@@ -495,5 +522,95 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 				t.Fatalf("outcome = %+v, want Sent=1 Stored=0 and %v", result, want)
 			}
 		})
+	}
+}
+
+type cutBeforeFirstClose struct {
+	jetstreamext.FastPublisher
+	cut         func() (restore func())
+	closes      int
+	first       error
+	firstClosed bool
+}
+
+func (p *cutBeforeFirstClose) Close(ctx context.Context) (*jetstreamext.BatchAck, error) {
+	p.closes++
+	if p.closes > 1 {
+		return p.FastPublisher.Close(ctx)
+	}
+	restore := p.cut()
+	defer restore()
+	ack, err := p.FastPublisher.Close(ctx)
+	p.first, p.firstClosed = err, p.FastPublisher.IsClosed()
+	return ack, err
+}
+
+// A batch whose connection was cut is closed on the connection's next life. Cut again before the
+// close's publish, nats.go refuses that publish and orbit.go keeps the batch open with its
+// acknowledgement subscription, so the close tries again on the life after.
+func TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	setStreamAllowsBatches(t, owner.Conn, true)
+	proxy := testnats.StartProxy(t, url)
+	client, err := Connect([]string{proxy.URL()}, WithReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	w := client.WindowUntil(nil).(*window)
+	if err := w.pinToSend(); err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(w.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Stream(testwait.Context(t), Stream); err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := jetstreamext.NewFastPublisher(js, jetstreamext.FastPublishFlowControl{AckTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := w.conn.NumSubscriptions()
+	msg, err := batchMessage(internalBatchItems()[0], client.batchSubjectCap())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publisher.AddMsg(msg); err != nil {
+		t.Fatal(err)
+	}
+	if open := w.conn.NumSubscriptions(); open != before+1 {
+		t.Fatalf("control: the batch's first message left %d subscriptions, want its acknowledgement subscription beside %d", open, before)
+	}
+	reconnecting := w.conn.StatusChanged(nats.RECONNECTING)
+	t.Cleanup(func() { w.conn.RemoveStatusListener(reconnecting) })
+	cut := func() {
+		proxy.Cut()
+		<-reconnecting
+	}
+	cut()
+	closing := &cutBeforeFirstClose{FastPublisher: publisher, cut: func() func() {
+		cut()
+		return proxy.Restore
+	}}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		w.closeOnNextLife(closing, 2*time.Second)
+	}()
+	proxy.Restore()
+	testwait.Receive(t, "the batch's close", closed)
+	if !errors.Is(closing.first, nats.ErrReconnectBufExceeded) || closing.firstClosed {
+		t.Fatalf("control: the close cut again before its publish answered %v with the batch closed %t, want nats.go's refusal of the publish with the batch open", closing.first, closing.firstClosed)
+	}
+	if !publisher.IsClosed() || w.conn.NumSubscriptions() != before {
+		t.Fatalf("after the second cut the batch is closed %t with %d subscriptions, want it closed with %d", publisher.IsClosed(), w.conn.NumSubscriptions(), before)
 	}
 }

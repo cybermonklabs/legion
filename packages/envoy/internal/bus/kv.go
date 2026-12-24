@@ -229,7 +229,11 @@ func watchOverhead(bucket string) int {
 }
 
 func (kv KeyValue) check(key string, overhead int) error {
-	if limit := maxSubjectBytes - overhead; len(key) > limit {
+	prefix := ""
+	if conn := kv.Conn(); conn != nil {
+		prefix = conn.Opts.InboxPrefix
+	}
+	if limit := subjectCap(prefix, requestReplyTailBytes) - overhead; len(key) > limit {
 		return fmt.Errorf("%w: a key of %d bytes, past %d", ErrTooLarge, len(key), limit)
 	}
 	if !validSubject(key) {

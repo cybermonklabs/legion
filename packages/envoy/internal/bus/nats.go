@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -441,6 +442,7 @@ type Client struct {
 	coreQueues              []string
 	streamMessageReads      bool
 	maxPayloadCap           int64
+	inboxPrefix             string
 	lossAtOnce              bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
@@ -622,6 +624,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
+		inboxPrefix:                 opts.inboxPrefix,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -1208,18 +1211,48 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
 	replaced := subscription.active
+	reconnects := reconnectsOf(conn)
 	*subscription = next
-	subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
+	subscription.sentOn, subscription.sentReconnects = conn, reconnects
+	subscription.refused = next.transport == coreSubscription
 	subscription.binding = make(chan struct{})
 	c.subscriptionsMu.Unlock()
 	if replaced != nil {
 		_ = replaced.Unsubscribe()
 	}
+	before := conn.LastError()
 	sub, err := bind(next, conn, js)
 	if err := c.endBind(subscription, sub, err, true); err != nil {
 		return nil, err
 	}
+	if next.transport == coreSubscription {
+		c.confirmCoreSend(subscription, sub, conn, reconnects, before)
+	}
 	return sub, nil
+}
+
+func (c *Client) confirmCoreSend(subscription *recoverableSubscription, sub *nats.Subscription, conn *nats.Conn, reconnects uint64, before error) {
+	if conn == nil || conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
+		return
+	}
+	if hook := c.beforeCoreSendFlush; hook != nil {
+		hook()
+	}
+	if err := conn.FlushTimeout(coreSendAnswerWait); err != nil || !sameError(conn.LastError(), before) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.Conn == conn && conn.Status() == nats.CONNECTED && reconnectsOf(conn) == reconnects
+	c.subscriptionsMu.Lock()
+	confirmed := current && subscription.active == sub && subscription.refused
+	if confirmed {
+		subscription.refused = false
+	}
+	c.subscriptionsMu.Unlock()
+	if confirmed {
+		c.connectionChangedLocked()
+	}
 }
 
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
@@ -1367,6 +1400,18 @@ func (c *Client) CoreSubOK() bool {
 	return c.subscriptionOK(coreSubscription)
 }
 
+// CoreSubRefused reports whether the client's core subscription stands unconfirmed: from its first
+// send until the server confirms it, and from the server's refusal of it until the server confirms
+// a send of it again, which the client makes on each reconnect while it stands refused. The server
+// confirms a send when it answers a flush sent after it on the same connection with no error between
+// the send and that answer. A connection lost with no refusal changes it in neither direction. It
+// reads the client's own record alone and takes no lock of nats.go's.
+func (c *Client) CoreSubRefused() bool {
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	return c.subscriptions[coreSubscription].refused
+}
+
 func (c *Client) ResendRefusedCore() error {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
@@ -1428,13 +1473,16 @@ func (c *Client) ResendRefusedCore() error {
 		return err
 	}
 	c.mu.Lock()
+	current := c.Conn == conn && reconnectsOf(conn) == reconnects
 	c.subscriptionsMu.Lock()
-	if subscription.active == sub {
-		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			subscription.refused = false
-		}
+	confirmed := current && subscription.active == sub && subscription.refused
+	if confirmed {
+		subscription.refused = false
 	}
 	c.subscriptionsMu.Unlock()
+	if confirmed {
+		c.connectionChangedLocked()
+	}
 	c.mu.Unlock()
 	if queue != registration.queue {
 		c.log().Warn("envoy nats core subscription sent again in another queue group, since the server refused it in its own",
@@ -2026,9 +2074,36 @@ func storedRefusal(err error) error {
 
 const maxSubjectBytes = 4<<10 - 64
 
-func checkSubject(subject string) error {
-	if len(subject) > maxSubjectBytes {
-		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), maxSubjectBytes)
+const (
+	inboxNUIDBytes        = 22
+	hpubSizeFieldsBytes   = len("   ") + 2*native.NatsSizeFieldMaxDigits
+	requestReplyTailBytes = len(".ABCDEFGH")
+	batchReplyTailBytes   = len(".65535.fail.18446744073709551615.4.$FI")
+)
+
+func subjectCap(inboxPrefix string, replyTail int) int {
+	inbox := len(nats.InboxPrefix) + inboxNUIDBytes
+	if inboxPrefix != "" {
+		inbox = len(inboxPrefix) + len(".") + inboxNUIDBytes
+	}
+	return min(maxSubjectBytes, native.NatsMaxControlLineBytes-hpubSizeFieldsBytes-inbox-replyTail)
+}
+
+func (c *Client) sendSubjectCap() int {
+	return subjectCap(c.inboxPrefix, requestReplyTailBytes)
+}
+
+func (c *Client) batchSubjectCap() int {
+	return subjectCap(c.inboxPrefix, batchReplyTailBytes)
+}
+
+func (c *Client) checkSendSubject(subject string) error {
+	return checkSubject(subject, c.sendSubjectCap())
+}
+
+func checkSubject(subject string, limit int) error {
+	if len(subject) > limit {
+		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), limit)
 	}
 	if !validSubject(subject) {
 		return fmt.Errorf("%w: %q", ErrInvalidSubject, subject)
@@ -2093,7 +2168,7 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
+	if err := c.checkSendSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
@@ -2131,7 +2206,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic); err != nil {
+	if err := c.checkSendSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
@@ -2289,7 +2364,7 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 }
 
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
+	if err := c.checkSendSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if !StreamCaptures(subject) {
@@ -2302,7 +2377,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
+	if err := c.checkSendSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
@@ -2339,7 +2414,7 @@ func preconditionLost(err error) bool {
 }
 
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
-	if err := checkSubject(subject); err != nil {
+	if err := c.checkSendSubject(subject); err != nil {
 		return err
 	}
 	data, err := json.Marshal(item)
@@ -2433,7 +2508,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := checkSubject(subject); err != nil {
+	if err := c.checkSendSubject(subject); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(item)

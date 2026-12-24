@@ -180,7 +180,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
-	if err := checkSubject(subject); err != nil {
+	if err := w.client.checkSendSubject(subject); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(subject) {
@@ -379,7 +379,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if opts.MsgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := checkSubject(subject); err != nil {
+	if err := w.client.checkSendSubject(subject); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(item)
