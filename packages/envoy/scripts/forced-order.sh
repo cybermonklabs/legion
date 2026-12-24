@@ -26,7 +26,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-run <pattern> | -tests <prefix>] [-count <n>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-run <pattern> | -tests <prefix> | -tests <test>/<subtest path>] [-count <n>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>" >&2
   exit 2
 }
@@ -100,7 +100,8 @@ while [ $# -gt 0 ]; do
       ;;
     -tests)
       [ $# -ge 2 ] || usage
-      [[ "$2" =~ ^Test[A-Za-z0-9_]*$ ]] || die "-tests '$2' is no test-name prefix: give Test followed by letters, digits or underscores"
+      [[ "$2" =~ ^Test[A-Za-z0-9_]*(/[A-Za-z0-9_-]+)*$ ]] ||
+        die "-tests '$2' is no test-name prefix and no test with a subtest path: give Test followed by letters, digits or underscores, then any /<subtest> of letters, digits, underscores or hyphens"
       tests="$2"
       shift 2
       ;;
@@ -133,14 +134,13 @@ if [ -n "$run" ] && [ -n "$tests" ]; then
 fi
 tests="${tests:-TestForcedOrder}"
 ran_test="^$tests"'[^/]*$'
-not_ran="every $tests test of the package skipped, so none ran"
+not_ran="no $tests test of the package ran: each skipped, or none matched"
 if [ -n "$run" ] && [ "$run" != "^$tests" ]; then
   not_ran="-run $run selected no test of the package that ran"
   case "$run" in
     */*) ran_test="^$tests"'[^/]*/' ;;
   esac
 fi
-run="${run:-^$tests}"
 if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
@@ -163,6 +163,20 @@ if [ -n "$binaries" ]; then
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
 fi
+top_pattern="^$tests"
+run_pattern="^$tests"
+if [[ $tests == */* ]]; then
+  top_pattern="^${tests%%/*}\$"
+  run_pattern="$top_pattern"
+  IFS=/ read -r -a subtests <<<"${tests#*/}"
+  for subtest in "${subtests[@]}"; do
+    run_pattern+="/^$subtest\$"
+  done
+fi
+if [[ $tests == */* ]]; then
+  ran_test="^$tests(/.*)?\$"
+fi
+run="${run:-$run_pattern}"
 timeout="${GO_TEST_TIMEOUT:-10m}"
 deadline_margin=60
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
@@ -293,9 +307,9 @@ if [ -n "$binaries" ]; then
 
   undeclared=()
   for i in "${!given_binaries[@]}"; do
-    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "^$tests")" ||
+    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "$top_pattern")" ||
       die "${given_imports[$i]}'s test binary could not list its tests: $listed"
-    grep -q "^$tests" <<<"$listed" || undeclared+=("${given_imports[$i]}")
+    grep -q -- "$top_pattern" <<<"$listed" || undeclared+=("${given_imports[$i]}")
   done
   [ ${#undeclared[@]} -eq 0 ] || die "no $tests test in: ${undeclared[*]}"
 
@@ -488,9 +502,9 @@ if [ -n "$build_only" ]; then
   exit 0
 fi
 
-"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "^$tests" "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "$top_pattern" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
-empty="$(awk -v prefix="^$tests" '
+empty="$(awk -v prefix="$top_pattern" '
   $0 ~ prefix { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
   /^\?[ \t]/ { print $2; n = 0; seen++; next }

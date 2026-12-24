@@ -537,7 +537,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		session.runRegistration(t, listenerPort, streamID, measurements)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 2*testwait.CleanupShare))
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 2*testwait.CleanupShare()))
 	defer cancel()
 	end, _ := ctx.Deadline()
 	await := func(what string, condition func() bool) {
