@@ -808,6 +808,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
+			// A batch this scan ended, or the process's stop ended, reports that end and not a
+			// failure of its own.
 			if ran.err != nil && batches.Err() == nil {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true

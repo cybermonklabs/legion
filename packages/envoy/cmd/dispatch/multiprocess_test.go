@@ -3094,8 +3094,8 @@ type durableBinding struct {
 	subject     string
 	pushBound   bool
 	subscribers []string
-	err  error
-	hold durableHold
+	err         error
+	hold        durableHold
 }
 
 func (b durableBinding) bound() bool {

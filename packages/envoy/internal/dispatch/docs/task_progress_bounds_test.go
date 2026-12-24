@@ -152,10 +152,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 	t.Run("the begin query of each publish sets the four bounds the product names", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		got, err := readBeginQueryBounds(t.Context(), database, taskProgressLimits)
-		if err != nil {
-			t.Fatalf("read the bounds the begin query sets: %v", err)
-		}
+		got := readBeginQueryBounds(t, database, taskProgressLimits)
 		want := taskProgressBounds{
 			transaction: taskProgressTransactionTimeout,
 			statement:   taskProgressStatementTimeout,
@@ -290,36 +287,40 @@ func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what str
 	})
 }
 
-func readBeginQueryBounds(ctx context.Context, database *store.Store, bounds taskProgressBounds) (taskProgressBounds, error) {
-	conn, err := database.Pool.Acquire(ctx)
+func readBeginQueryBounds(t *testing.T, database *store.Store, bounds taskProgressBounds) taskProgressBounds {
+	t.Helper()
+	conn, err := database.Pool.Acquire(t.Context())
 	if err != nil {
-		return taskProgressBounds{}, err
+		t.Fatalf("take a connection to read the bounds the begin query sets: %v", err)
 	}
 	defer conn.Release()
-	results, err := conn.Conn().PgConn().Exec(ctx, bounds.beginQuery()+`;
-		select (select setting from pg_settings where name = 'transaction_timeout'),
-		       (select setting from pg_settings where name = 'statement_timeout'),
-		       (select setting from pg_settings where name = 'lock_timeout'),
-		       (select setting from pg_settings where name = 'idle_in_transaction_session_timeout');
+	results, err := conn.Conn().PgConn().Exec(t.Context(), bounds.beginQuery()+`;
+		select name, setting from pg_settings
+		where name in ('transaction_timeout', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout');
 		rollback`).ReadAll()
 	if err != nil {
-		return taskProgressBounds{}, err
+		t.Fatalf("read the bounds the begin query sets: %v", err)
 	}
-	for _, result := range results {
-		if len(result.Rows) != 1 || len(result.Rows[0]) != 4 {
-			continue
-		}
-		var settings [4]time.Duration
-		for i, value := range result.Rows[0] {
-			millis, err := strconv.ParseInt(string(value), 10, 64)
-			if err != nil {
-				return taskProgressBounds{}, fmt.Errorf("read setting %d of the four: %w", i+1, err)
-			}
-			settings[i] = time.Duration(millis) * time.Millisecond
-		}
-		return taskProgressBounds{transaction: settings[0], statement: settings[1], lock: settings[2], idle: settings[3]}, nil
+	if len(results) < 2 {
+		t.Fatalf("the begin query and the read of its bounds answered %d results, want the read's before the rollback's", len(results))
 	}
-	return taskProgressBounds{}, fmt.Errorf("none of the %d results holds the four settings", len(results))
+	settings := map[string]time.Duration{}
+	for _, row := range results[len(results)-2].Rows {
+		millis, err := strconv.ParseInt(string(row[1]), 10, 64)
+		if err != nil {
+			t.Fatalf("read %s of the bounds the begin query sets: %v", row[0], err)
+		}
+		settings[string(row[0])] = time.Duration(millis) * time.Millisecond
+	}
+	if len(settings) != 4 {
+		t.Fatalf("the read of the bounds the begin query sets answered %v, want the four", settings)
+	}
+	return taskProgressBounds{
+		transaction: settings["transaction_timeout"],
+		statement:   settings["statement_timeout"],
+		lock:        settings["lock_timeout"],
+		idle:        settings["idle_in_transaction_session_timeout"],
+	}
 }
 
 const workerApplication = "task progress worker"

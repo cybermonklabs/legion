@@ -53,7 +53,7 @@ type intakeRig struct {
 	database  *store.Store
 	publisher *bus.Client
 	leases    delivery.DurableLeases
-	reading context.Context
+	reading   context.Context
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
 	// handled it; a wake sent on the channel itself is one quiet cannot see.
@@ -1229,7 +1229,7 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 }
 
 // publishEnvelope publishes envelope on its topic as the listener's publish route does, through
-// the call bus.Client.Publish makes (PublishAckWithin, bounded by the client's publish bound), and
+// the call bus.Client.Publish makes (PublishAckWithin), and
 // records the stream sequence the stream acknowledged it at (stored), so quiet waits for the
 // durable to take it (rigState.received), and signals the rig's changes once it has. An
 // acknowledgement with no sequence, a publish over core NATS, is an error: quiet could not wait for

@@ -213,8 +213,8 @@ type serverSocket struct {
 	mu       sync.Mutex
 	writes   []socketWrite
 	closedAt time.Time
-	hold chan struct{}
-	held int
+	hold     chan struct{}
+	held     int
 }
 
 func (s *serverSocket) Read(buffer []byte) (int, error) {

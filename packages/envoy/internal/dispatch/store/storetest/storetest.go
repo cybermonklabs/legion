@@ -149,9 +149,9 @@ var shared struct {
 	dropFails []string
 	// dropping is each drop not yet ended, by its database, with the statement it runs or last
 	// ran (goDrop, teardownExec): what Run names at its bound.
-	dropping map[string]string
+	dropping    map[string]string
 	teardownEnd time.Time
-	dropBound time.Time
+	dropBound   time.Time
 }
 
 // openKey is the key of Open's template in templates: the server's template of this tree's
@@ -1667,8 +1667,7 @@ type teardownKey struct{}
 var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 
 // goDrop runs drop, the drop of database, in the background, as one of the drops Run waits for:
-// what it answers is a failure Run prints ("" for none), and until it returns Run names database
-// at its bound (shared.dropping).
+// until it returns Run names database at its bound (shared.dropping).
 func goDrop(database string, drop func() (failure string)) {
 	shared.dropMu.Lock()
 	if shared.dropping == nil {
