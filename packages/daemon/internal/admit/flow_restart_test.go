@@ -1,12 +1,40 @@
 package admit
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
+
+func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"at the limit", "tick with room"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+			if _, err := db.Exec(t.Context(), `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,ended_at,ended_by)
+				values ($1,$2,$3,'admission',$3,'park')`, testProject, rmRoot, fixedNow); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "at the limit" {
+				flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+				registerApprovedSpec(t, db, a, "root-gate")
+			} else {
+				openRootGate(t, db)
+				applyFact(t, db, a, "tick-with-room", intake.ControllerTick{})
+			}
+			if got := openMemberFlowRun(t, db, rmRoot); got != 0 {
+				t.Fatalf("gate-first root %s: got run %d, want no run", mode, got)
+			}
+		})
+	}
+}
 
 func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 	t.Parallel()
