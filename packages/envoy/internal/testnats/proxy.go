@@ -308,7 +308,6 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 	p.recorded()
 }
 
-// The server cannot answer before split forwards the final payload/CRLF bytes after this call.
 func (p *Proxy) recordAPIRequest(request APIRequest) {
 	request.At = p.clock.Now()
 	p.mu.Lock()

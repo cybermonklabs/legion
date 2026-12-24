@@ -59,9 +59,6 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-// handBackOrOweDelivery answers an envelope whose replay-needing write failed. An envelope it
-// retains for reconcile is acknowledged as handled (deliverAcknowledge), since reconcile's replay
-// applies it; only one it could not retain is given up (deliverGiveUp).
 func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
 	if ctx.Err() != nil {
 		return deliverHandBack

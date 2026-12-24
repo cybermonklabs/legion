@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// Each writer keeps its own hooks so parallel tests cannot arm another writer's panic or hold.
-// The observation build replaces the factory in census_record_hooks_control.go. Other builds
-// pass through without allocating, wrapping a writer, or retaining control state.
 type censusRecordHooks interface {
 	registrationRoute(wrapped http.HandlerFunc, next http.Handler) http.Handler
 	registrationDecoded()
@@ -20,7 +17,6 @@ type censusRecordHooks interface {
 	exiting()
 }
 
-// A variable, as in observation_hooks.go, keeps both vet builds on the same no-op defaults.
 var startCensusRecordHooks = func(*logging.Logger) censusRecordHooks { return noCensusRecordHooks{} }
 
 type noCensusRecordHooks struct{}

@@ -1,10 +1,5 @@
 package session
 
-// An end line (envoy.session_end) says a session's registration ended, so a delete writes one only
-// where it proves two things: the value it deleted is the session's registration - a writer's put,
-// never one the server wrote, that DecodeEntry binds to the session's key - and the delete took
-// that very revision. These rows hold each delete that writes one to that proof.
-
 import (
 	"context"
 	"encoding/json"
@@ -31,7 +26,6 @@ var (
 	reapedOnce    = map[eventline.SessionEndHow]int{eventline.SessionEndReaped: 1}
 )
 
-// requireGone fails t unless the bucket holds no record for key.
 func requireGone(t *testing.T, kv natsgo.KeyValue, key, what string) {
 	t.Helper()
 	if entry, err := kv.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -39,9 +33,6 @@ func requireGone(t *testing.T, kv natsgo.KeyValue, key, what string) {
 	}
 }
 
-// registrationBody is a registration of the session stored under key, naming a machine, at and
-// projects: naming key, as this build writes one, or, with key empty, naming no key, as an earlier
-// build's does. DecodeEntry reads both as the session's registration.
 func registrationBody(t *testing.T, key string, at time.Time) []byte {
 	t.Helper()
 	record := map[string]any{"machine_id": "edge-a", "updated_at": at.UnixMilli(), "projects": []string{"PRIV"}}
@@ -55,8 +46,6 @@ func registrationBody(t *testing.T, key string, at time.Time) []byte {
 	return body
 }
 
-// stopRecording is the stop route's delete (StopWithin) with a beforeDelete that records the
-// Stopping.Record of each revision it is handed.
 func stopRecording(ctx context.Context, r *SessionRegistry, sessionID string, conditions DeleteConditions) (DeleteOutcome, []bool, error) {
 	var records []bool
 	outcome, err := r.StopWithin(ctx, sessionID, conditions, func(_ context.Context, stopping Stopping) error {
@@ -66,10 +55,6 @@ func stopRecording(ctx context.Context, r *SessionRegistry, sessionID string, co
 	return outcome, records, err
 }
 
-// endingDeletes are the deletes that end a session's registration with a clean_stop line: Delete,
-// and StopWithin, the stop route's, with no condition and with one. Each answers its outcome
-// (EntryDeleted for a Delete that answers no error) and, for a stop, the Stopping.Record of each
-// revision it handed its beforeDelete.
 var endingDeletes = []struct {
 	name   string
 	stops  bool
@@ -347,9 +332,6 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 	})
 }
 
-// unprovenReads is a session bucket handle whose reads from the stream's leader (bus.LeaderReads)
-// fail for key once failing is set, as a leader that does not answer fails them; every other read
-// is the leader's own.
 type unprovenReads struct {
 	natsgo.KeyValue
 	inner   bus.KeyValue

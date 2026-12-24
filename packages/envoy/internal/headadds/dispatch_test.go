@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The Dispatch run's caller and role: the person whose header every call carries, and the role its
-// issue is routed to, which no session holds, so the comment's role route keeps its copy.
 const (
 	dispatchLogin      = "headadds-person"
 	dispatchKeptRole   = "headadds-kept"
@@ -37,8 +35,6 @@ const (
 	dispatchAgentToken = "headadds-agent-token"
 )
 
-// dispatchRunAtLeast is how long each Dispatch run holds Dispatch once it serves, so the work it
-// does on timers of its own falls into each run alike.
 const dispatchRunAtLeast = 30 * time.Second
 
 func dispatchProgram() program {
@@ -52,8 +48,6 @@ func dispatchProgram() program {
 	}
 }
 
-// requireDatabase fails the test when DISPATCH_TEST_DATABASE_URL names no server: the run of a
-// program that keeps a database is no run without one.
 func requireDatabase(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
@@ -61,12 +55,6 @@ func requireDatabase(t *testing.T) {
 	}
 }
 
-// driveDispatch starts Dispatch on an empty database of its own, which it migrates at its start as
-// a deployment's first start does, and on a loopback port the test holds, and drives the run's
-// traffic: an issue routed to a role no session holds, a comment on it, whose role route keeps the
-// role's copy on its kept lane, and a GitHub delivery its delivery intake takes and acknowledges.
-// Its GitHub App's calls reach a stand-in that answers each 404: without an App key the delivery
-// intakes are idle, and the review the traffic sends makes no call.
 func driveDispatch(t *testing.T, r *run, binary string) (*process, string) {
 	t.Helper()
 	requireDatabase(t)
@@ -115,7 +103,6 @@ func driveDispatch(t *testing.T, r *run, binary string) (*process, string) {
 		return fmt.Sprint(err), err == nil
 	})
 
-	// A review is no delivery fact: the intake routes it to no handler and acknowledges it.
 	review := envelope(contracts.GithubTopicPrefix+"headadds.widgets.review", "a review of a repository no project names")
 	review.Source, review.Payload = "github", `{"kind":"review","repo":"headadds/widgets"}`
 	data, err := json.Marshal(review)
@@ -142,8 +129,6 @@ func driveDispatch(t *testing.T, r *run, binary string) (*process, string) {
 	return p, base + "/metrics"
 }
 
-// dispatchCall makes one call of Dispatch's API as dispatchLogin and fails the test unless it
-// answers want; it answers the body.
 func dispatchCall(t *testing.T, base, method, path, body string, want int) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, base+path, strings.NewReader(body))

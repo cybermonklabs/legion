@@ -193,9 +193,6 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 	message.answered(eventline.AckNak, message.msg.NakWithDelay(delay))
 }
 
-// answered writes the line of the acknowledgement or nak the durable sent for this delivery of
-// its message, where sendErr says it was sent. The listener gives nothing up and terms nothing: a
-// nak at the stream's last delivery is a nak.
 func (message deliveryMessage) answered(outcome eventline.AckOutcome, sendErr error) {
 	if sendErr == nil {
 		eventline.NewDurableAck(message.durable, message.msg.Subject, message.metadata, outcome).Write()
@@ -476,8 +473,6 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	}
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		role, _ := cfg.registry.ReadRole(lane, roles.Valid)
-		// A send on the role lane of core NATS proves no caller, so its line names the
-		// envelope's own word for its sender.
 		if message.mode == coreDelivery {
 			eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(role, lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
 		}

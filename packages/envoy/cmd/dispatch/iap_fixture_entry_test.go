@@ -26,7 +26,6 @@ func serveIAPFixture() {
 		os.Exit(2)
 	}
 	build := mustBuildSettings()
-	// Apart, as main's arms are, for copylockorder's walk.
 	if len(os.Args) > 1 {
 		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	} else {

@@ -18,14 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stampKeys are the keys every line of the receiver's Log carries besides those of its kind.
 var stampKeys = []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"}
 
-// eventLinesMarkEvery is the mark interval of the receiver's line build (main.eventMarkIntervalBuild;
-// cmd/intake-receiver/BUILD.bazel declares the same build as intake_receiver_test_event_lines).
 const eventLinesMarkEvery = 500 * time.Millisecond
 
-// eventLinesBinary is that build.
 func eventLinesBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: []string{
@@ -63,8 +59,6 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		require.Equal(t, 200, intaketest.Send(t, slack(challenge)))
 		require.Equal(t, 400, intaketest.Send(t, slack(notAnObject)))
 		require.Equal(t, 401, intaketest.Send(t, badSignature))
-		// The Log marks every eventLinesMarkEvery, so a mark names the last line within one
-		// interval of it, and a receiver that writes no mark fails here within Eventually's minute.
 		testwait.Eventually(t, "a mark after the receiver's last line that names that line's number", func() bool {
 			return aMarkNamesTheLastLine(process.Output.String())
 		})
@@ -86,7 +80,6 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 			require.NotContains(t, string(text), "lines-body-", "a line holds a delivery's body")
 			require.NotContains(t, string(text), hookURL, "a line holds a hook URL")
 		}
-		// The bad signature's delivery, hook 700000666, has no line among these.
 		require.ElementsMatch(t, []map[string]any{
 			{"route": "github", "webhook_event": "pull_request", "action": "opened", "hook": "700000001", "result": "stored", "body_bytes": float64(len(stored))},
 			{"route": "github", "webhook_event": "check_run", "action": "completed", "hook": "700000002", "result": "stored", "body_bytes": float64(len(checkRun))},
@@ -98,8 +91,6 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		requireOneLifetimeWithNoGap(t, lines)
 	})
 
-	// stores.Check refuses a start with a durable missing, so the receiver exits after its
-	// CONSUMER.INFO answers 10014.
 	t.Run("a CONSUMER.INFO of a missing durable", func(t *testing.T) {
 		t.Parallel()
 		url := testnats.URL(t)
@@ -125,8 +116,6 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 	})
 }
 
-// receiverLines is each line of the receiver's Log in its output, which also holds the receiver's
-// own log lines, each a JSON object with no event key.
 func receiverLines(t *testing.T, process *cmdtest.Process) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -140,8 +129,6 @@ func receiverLines(t *testing.T, process *cmdtest.Process) []map[string]any {
 	return lines
 }
 
-// aMarkNamesTheLastLine says whether output's whole lines hold a mark whose last_line is the
-// number of the receiver's last line that is no mark.
 func aMarkNamesTheLastLine(output string) bool {
 	end := strings.LastIndexByte(output, '\n')
 	if end < 0 {
@@ -179,8 +166,6 @@ func keysOf(line map[string]any) []string {
 
 var lifetimeID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// requireOneLifetimeWithNoGap holds that lines carry the receiver's stamp, one lifetime's, and
-// number 1 to their count, each once.
 func requireOneLifetimeWithNoGap(t *testing.T, lines []map[string]any) {
 	t.Helper()
 	require.NotEmpty(t, lines, "the receiver wrote no line")

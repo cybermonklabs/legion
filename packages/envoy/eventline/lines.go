@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The event name of each kind of line, which a line writes as its event and its message.
 const (
 	eventDelivery       = "envoy.delivery"
 	eventDurableAck     = "envoy.durable_ack"
@@ -250,13 +249,8 @@ func NewCheckRunWebhook(action, hook string, result WebhookResult, bodyBytes int
 	}
 }
 
-// webhookOther is the event or hook a line writes for a value outside its fixed form.
 const webhookOther = "other"
 
-// webhookEvent is event in its fixed form: lower-case letters, digits and _, at most 64 bytes, as
-// GitHub's event names and Slack's kinds are, and other for any other value. GitHub's event comes
-// from a header its signature does not cover, so a signed body sent again with another header
-// would choose the text of the line.
 func webhookEvent(event string) string {
 	if len(event) > 64 || strings.ContainsFunc(event, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' }) {
 		return webhookOther
@@ -264,9 +258,6 @@ func webhookEvent(event string) string {
 	return event
 }
 
-// webhookHook is hook in its fixed form: empty, none, or a hook id of at most 20 digits, a uint64's
-// most, and other for any other value, since it too comes from a header the signature does not
-// cover.
 func webhookHook(hook string) string {
 	if hook == "" || hook == "none" {
 		return hook
@@ -390,8 +381,7 @@ const (
 	ViaPublish  RoleSendPath = "publish"
 	ViaSend     RoleSendPath = "send"
 	ViaCoreLane RoleSendPath = "core_lane"
-	// viaOutbox is NewOutboxRoleSend's alone, which gives it the keys only that path carries.
-	viaOutbox RoleSendPath = "outbox"
+	viaOutbox   RoleSendPath = "outbox"
 )
 
 // CallerClass is the kind of caller that sent a role message.

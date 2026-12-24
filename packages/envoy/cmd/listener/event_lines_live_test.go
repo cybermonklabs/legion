@@ -1,17 +1,5 @@
 package main
 
-// event_lines_live_test.go is l-v-listener-lines: one listener process of the event lines build, on
-// a NATS server of the test's own, with every line it writes kept, driven through each event the
-// listener writes a line for (packages/envoy/docs/queries/schemas.md): each delivery outcome for a
-// session recipient and a role recipient, a frame its session never confirms, a message a session
-// publishes on a topic it follows, acknowledgements and naks on its own durable, webhook
-// deliveries of each result and a check run's three observations, the delete route's answers,
-// session starts and ends, role sends on every path and from every caller class, a role claim
-// deleted before a mark, and a JetStream API error answer. The parent drives every event once and
-// keeps a ledger of what it caused; each subtest then reads the kept lines of one event, and the
-// last runs each query file of the docs over the lines in the copy's form, with the run's stream
-// and consumer reads, against the ledger.
-
 import (
 	"cmp"
 	"encoding/json"
@@ -30,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-// listenerEventLines is every line the listener wrote through its event Log, in order, decoded.
 func listenerEventLines(t *testing.T, output string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -47,7 +34,6 @@ func listenerEventLines(t *testing.T, output string) []map[string]any {
 	return lines
 }
 
-// linesOf is the lines of event among lines whose keys hold every pair of where.
 func linesOf(lines []map[string]any, event string, where map[string]any) []map[string]any {
 	var matched []map[string]any
 	for _, line := range lines {
@@ -68,10 +54,8 @@ func linesOf(lines []map[string]any, event string, where map[string]any) []map[s
 	return matched
 }
 
-// stampKeys is the keys every line carries.
 var stampKeys = []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"}
 
-// requireKeys fails t unless line holds exactly the stamp's keys and keys.
 func requireKeys(t *testing.T, line map[string]any, keys ...string) {
 	t.Helper()
 	want := append(slices.Clone(stampKeys), keys...)
@@ -82,7 +66,6 @@ func requireKeys(t *testing.T, line map[string]any, keys ...string) {
 	}
 }
 
-// number is a line's number value.
 func number(line map[string]any, key string) uint64 {
 	value, _ := line[key].(float64)
 	return uint64(value)
@@ -111,8 +94,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if _, err := time.Parse(time.RFC3339, start); err != nil {
 			t.Errorf("the lifetime start %q is no RFC 3339 time: %v", start, err)
 		}
-		// A line takes its number before it is written, so two goroutines' lines can reach standard
-		// error in the other order: the numbers, sorted, run 1, 2, 3 with no gap and no repeat.
 		numbers := make([]uint64, 0, len(lines))
 		for _, line := range lines {
 			if line["program"] != "listener" || line["replica"] != linesReplica || line["lifetime_id"] != lifetime ||
@@ -127,7 +108,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 				t.Fatalf("the %d-th line by number is numbered %d: the sequence has a gap or a repeat", i+1, got)
 			}
 		}
-		// One sequence numbers every kind, the marks among them.
 		for _, event := range []string{"envoy.delivery", "envoy.durable_ack", "envoy.mark", "envoy.webhook", "envoy.deregistration",
 			"envoy.session_start", "envoy.session_end", "envoy.role_send", "envoy.jetstream_api_error"} {
 			if len(linesOf(lines, event, nil)) == 0 {
@@ -318,11 +298,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		for _, line := range errorsGot {
 			requireKeys(t, line, "family", "code", "caller")
 		}
-		// The start reads its durable, missing on the run's fresh server, through
-		// bus.Client.ConsumerInfoWithTime, its create reads it again first (bus refusalReads'
-		// AddConsumer, which the listener calls for its durable alone), and its other readers read
-		// it through durableInfo: each answer of no such consumer the listener got has its line.
-		// Other reads of the start answer 10014 too, so the lines are matched by their callers.
 		answers, clients := r.durableInfo.listener()
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
@@ -342,7 +317,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 	})
 }
 
-// reasonKey is the reason key a delivery line carries: an expiry's alone.
 func reasonKey(line map[string]any) []string {
 	if line["outcome"] == "expired" {
 		return []string{"reason"}
@@ -354,19 +328,12 @@ func compareMany(a, b linesMany) int {
 	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
 }
 
-// linesKey names the delivery lines of one recipient, stream sequence and outcome.
 type linesKey = struct {
 	recipient linesRecipient
 	seq       uint64
 	outcome   string
 }
 
-// expectedDeliveryLines is the one-message delivery lines the ledger's frames, refusals and kept
-// copies cause, by recipient, sequence and outcome: each copy sent, each copy again but the one
-// after the recipient's nak redelivered, a nak for each nak, the first receipt received and the
-// first completion done, each at the delivery count of its copy; a refusal for each message too
-// large to relay, at its first notice, whose receipts and completions count nothing; and the
-// expired copy's kept_hour and dead letter.
 func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 	want := map[linesKey][]map[string]any{}
 	add := func(recipient linesRecipient, seq uint64, outcome, family, reason string, count uint64) {
@@ -453,10 +420,6 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 	return want
 }
 
-// queries runs each query file whose lines the listener writes over the run's kept lines in the
-// copy's form, one webhook line fed twice, the run's stream read and consumer reads, with the
-// run's bounds as the window, and holds each answer to what the ledger caused; then each control,
-// a copy of a query file with one rule changed, answers otherwise.
 func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, windowEnd time.Time) {
 	var entries []linequery.Entry
 	duplicated := false
@@ -503,9 +466,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		}
 	}
 
-	// The eligible recipients of each stored message: the durable for every family its filter
-	// takes, the sessions and roles the run caused, and the durables the listener makes as it
-	// starts (otherDurablesOf), each left out as recipients.sql's rules say or else a recipient.
 	type recipientsKey struct{ family, kind string }
 	recipients := map[recipientsKey]int{}
 	messages := map[string]int{}
@@ -533,8 +493,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 			recipients[recipientsKey{m.Family, recipient.kind}]++
 			sessionRecipients[m.Family]++
 			bytesTimes[m.Family] += int(m.DataBytes)
-			// The holder's consumer is left out where a read of the minute shows it, as for any
-			// consumer: the forward is stored on the holder's agent subject.
 			if recipient.kind == "role" && m.Family == "agent" {
 				holder := strings.TrimPrefix(m.Subject, contracts.AgentTopicPrefix)
 				if consumer, _ := bus.SessionConsumerName(holder); matchedBy(m, consumers, consumer) {
@@ -563,7 +521,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 
 	t.Run("recipients.sql", func(t *testing.T) {
 		got := run(t, "recipients.sql")
-		// The file orders its left_out rows, which name no family, before its recipients rows.
 		var want []map[string]any
 		for _, k := range slices.SortedFunc(maps.Keys(leftOut), func(a, b [2]string) int {
 			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
@@ -735,7 +692,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("jetstream_api_errors.sql", func(t *testing.T) {
-		// The run's other lookups answer error codes of their own; the query counts every line.
 		type apiError struct {
 			family, caller string
 			code           float64
@@ -761,9 +717,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 }
 
-// otherDurablesOf is the consumers of the reads that are neither a session's nor durable, the
-// listener's own, and that match m (matches): the durables the listener makes as it starts, the
-// ClickHouse reader's and the retention durable.
 func otherDurablesOf(m linequery.StoredMessage, consumers []linequery.Consumer, durable string) []string {
 	var names []string
 	for _, c := range consumers {
@@ -776,13 +729,10 @@ func otherDurablesOf(m linequery.StoredMessage, consumers []linequery.Consumer, 
 	return names
 }
 
-// matchedBy reports whether a read shows consumer name matching m (matches).
 func matchedBy(m linequery.StoredMessage, consumers []linequery.Consumer, name string) bool {
 	return slices.ContainsFunc(consumers, func(c linequery.Consumer) bool { return c.Name == name && matches(c, m) })
 }
 
-// matches is recipients.sql's match of a read c and a stored message m: c was read in m's minute,
-// made at or before m, with a filter that takes m's subject, no filter taking every subject.
 func matches(c linequery.Consumer, m linequery.StoredMessage) bool {
 	if !c.ReadTime.Truncate(time.Minute).Equal(m.Time.Truncate(time.Minute)) || c.Created.After(m.Time) {
 		return false
@@ -794,7 +744,6 @@ func matches(c linequery.Consumer, m linequery.StoredMessage) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return subjectMatches(filter, m.Subject) })
 }
 
-// lastMarkIn is the time of the last mark of lines in minute.
 func lastMarkIn(t *testing.T, lines []map[string]any, minute string) time.Time {
 	t.Helper()
 	var last time.Time
@@ -810,8 +759,6 @@ func lastMarkIn(t *testing.T, lines []map[string]any, minute string) time.Time {
 	return last
 }
 
-// heldAt is the roles held at at by the run's claim changes: the count the last change answered
-// before at left, and also the next change's where at falls while its request was on its way.
 func heldAt(changes []linesHeld, at time.Time) []uint64 {
 	held := []uint64{0}
 	for _, change := range changes {
@@ -825,7 +772,6 @@ func heldAt(changes []linesHeld, at time.Time) []uint64 {
 	return held
 }
 
-// decodeRows decodes each JSON row DuckDB printed.
 func decodeRows(t *testing.T, rows []string) []map[string]any {
 	t.Helper()
 	decoded := make([]map[string]any, 0, len(rows))
@@ -839,7 +785,6 @@ func decodeRows(t *testing.T, rows []string) []map[string]any {
 	return decoded
 }
 
-// rowsEqual reports whether got and want hold the same rows in the same order.
 func rowsEqual(got, want []map[string]any) bool {
 	if len(got) != len(want) {
 		return false
@@ -861,7 +806,6 @@ func sortedRow(row map[string]any) []string {
 	return out
 }
 
-// requireRows fails t unless file answered want.
 func requireRows(t *testing.T, file string, got, want []map[string]any) {
 	t.Helper()
 	if !rowsEqual(got, want) {

@@ -32,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// newTestCensusRecords is a census record writer of a process of its own on a logger writing to w,
-// whose process-record ticker never fires within a test and stops when the test ends.
 func newTestCensusRecords(t *testing.T, w io.Writer) *censusRecords {
 	t.Helper()
 	logger := logging.NewWithWriter("census-records", w)
@@ -45,15 +43,11 @@ func newTestCensusRecords(t *testing.T, w io.Writer) *censusRecords {
 	return c
 }
 
-// The points of a registration where panicHooks panic.
 const (
 	panicDecoded  = "decoded"
 	panicAnswered = "answered"
 )
 
-// panicHooks are a census record writer's hooks that panic in a registration at one point, as the
-// observation build's do once a test arms them: at panicDecoded, once its body is decoded and
-// before any status, or at panicAnswered, once its 200 is written. Every other point passes at once.
 type panicHooks struct {
 	noCensusRecordHooks
 	at string
@@ -68,7 +62,6 @@ func (h panicHooks) panicAt(point string) {
 	}
 }
 
-// censusRecordsOf is every census record in the log text, in the order written.
 func censusRecordsOf(t *testing.T, text string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -85,7 +78,6 @@ func censusRecordsOf(t *testing.T, text string) []map[string]any {
 	return records
 }
 
-// censusRecordSeqs is each census record's record_seq, in order.
 func censusRecordSeqs(records []map[string]any) []uint64 {
 	seqs := make([]uint64, 0, len(records))
 	for _, record := range records {
@@ -95,8 +87,6 @@ func censusRecordSeqs(records []map[string]any) []uint64 {
 	return seqs
 }
 
-// heldSink is a log sink that holds the next census record's write, once holdNext arms it, until
-// release, closing blocked once that write waits.
 type heldSink struct {
 	mu      sync.Mutex
 	text    bytes.Buffer
@@ -122,8 +112,6 @@ func (s *heldSink) Write(p []byte) (int, error) {
 	return s.text.Write(p)
 }
 
-// holdNext arms the hold of the next census record's write: it answers the channel closed once
-// that write waits, and the release of it.
 func (s *heldSink) holdNext() (blocked <-chan struct{}, release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,11 +189,6 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 	})
 }
 
-// registrationChain is one of the two handler chains a row compares on a real HTTP server: the
-// registration route with the census record wrapper (wrapped), or the same route with none, and a
-// probe route the client asks next on the same client, so the row reads whether its connection
-// was reused. answer is the route's handler: subscribeHandler, or a stand-in where the row needs a
-// committed answer the handler gives only with stores.
 type registrationChain struct {
 	server *httptest.Server
 	errors *cmdtest.LockedBuffer
@@ -228,10 +211,6 @@ func startRegistrationChain(t *testing.T, records *censusRecords, wrapped bool, 
 	return chain
 }
 
-// registrationOutcome is what a client and the server saw of one request: its status and body,
-// or the client's error, with the server's address taken out; whether the probe after it reused
-// the request's connection; and the first line the server logged of a panic, with the client's
-// address taken out.
 type registrationOutcome struct {
 	status    int
 	body      string
@@ -242,7 +221,6 @@ type registrationOutcome struct {
 
 var loopbackAddr = regexp.MustCompile(`127\.0\.0\.1:\d+`)
 
-// send sends request to the chain from a client of its own, then the probe on the same client.
 func (c *registrationChain) send(t *testing.T, request func(url string) *http.Request) registrationOutcome {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
@@ -283,8 +261,6 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_census_wrapper"
 	pastTheLimit := func(url string) *http.Request {
-		// A body of unknown length a little past the limit, so the route reads it through
-		// http.MaxBytesReader: the limit is met in the body, not in Content-Length.
 		body := io.MultiReader(strings.NewReader(`{"session_id":"`+sessionID+`","title":"`), strings.NewReader(strings.Repeat("x", apiBodyLimit)), strings.NewReader(`"}`))
 		request, err := http.NewRequest(http.MethodPost, url+subscribeRoute, body)
 		if err != nil {
@@ -302,13 +278,9 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 		return request
 	}
 	rows := []struct {
-		name string
-		// panicAt is the point the row's registration panics at (panicHooks), "" for none.
+		name    string
 		panicAt string
 		request func(url string) *http.Request
-		// standIn answers the registration with a committed 200 then reaches the point
-		// answerRegistration reaches once its 200 is written, for a row whose answer
-		// subscribeHandler gives only with stores.
 		standIn bool
 		want    map[string]any
 	}{
@@ -549,16 +521,12 @@ func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	deps := onStillClock(&listenerDeps{records: c, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	route := c.registrationRoute(subscribeHandler(deps, "census-supplied", logging.NewWithWriter("census-supplied", io.Discard)))
-	// queueBytes is eventline's bound on the bytes its queue holds.
 	const megabyte, queueBytes = 1 << 20, 4 << 20
-	// The cut at censusSuppliedBytes falls inside the session id's two-byte é, so the record
-	// keeps the bytes before it.
 	longKept := contracts.TaskSubagentPrefix + strings.Repeat("s", censusSuppliedBytes-len(contracts.TaskSubagentPrefix)-1)
 	long := marshalled(t, map[string]string{
 		"session_id": longKept + "é" + strings.Repeat("s", megabyte), "plugin": strings.Repeat("p", megabyte), "plugin_version": strings.Repeat("v", megabyte),
 	})
 	paddedID := func(i int) string { return fmt.Sprintf("ses_census_padded_%02d", i) }
-	// Each padded body is made where it is sent, so the test itself holds none of it.
 	padded := func(i int) string {
 		return marshalled(t, map[string]any{
 			"session_id": paddedID(i) + strings.Repeat(" ", apiBodyLimit-4<<10), "topics": []string{}, "self_subscribed": true,
@@ -589,13 +557,10 @@ func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 		register(padded(i), http.StatusOK)
 		register(long, http.StatusBadRequest)
 	}
-	// Kept whole, what the registrations supplied would hold at least a megabyte for each of them,
-	// and four for each accepted one: the spaces its trimmed session id was cut out of.
 	if grown := heap() - before; grown > queueBytes {
 		t.Fatalf("while %d registration records and %d session start lines wait in the queue the heap grew %d bytes, want under the queue's bound, %d", 2*each, each, grown, queueBytes)
 	}
 	release()
-	// Entries returns once the Log's writer has written its queue, the records among it.
 	var started []string
 	for _, entry := range lines.Entries(t) {
 		if entry["event"] == "envoy.session_start" {
@@ -639,10 +604,7 @@ func TestARelaySocketsRecordsKeepNoneOfTheMemoryOfItsRequest(t *testing.T) {
 	rig := newRelaySocketRig(t)
 	logs := &cmdtest.LockedBuffer{}
 	rig.sockets.records = newTestCensusRecords(t, logs)
-	// queueBytes is eventline's bound on the bytes its queue holds.
 	const session, sockets, queueBytes = "ses_census_socket_request", 16, 4 << 20
-	// The server reads the request line and the headers to http.DefaultMaxHeaderBytes, and the
-	// upgrade's headers take the rest.
 	padding := "pad=" + strings.Repeat("p", http.DefaultMaxHeaderBytes-16<<10)
 	token := "access-token-of-" + session
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
@@ -685,7 +647,6 @@ func TestARelaySocketsRecordsKeepNoneOfTheMemoryOfItsRequest(t *testing.T) {
 		t.Fatalf("while the records of %d sockets opened with a padded query wait in the queue the heap grew %d bytes, want under the queue's bound, %d", sockets, grown, queueBytes)
 	}
 	releaseHold()
-	// Bytes returns once the Log's writer has written its queue, the records among it.
 	lines.Bytes()
 	records := censusRecordsOf(t, logs.String())
 	if len(records) != 2*sockets {

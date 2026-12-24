@@ -112,17 +112,12 @@ func TestAStopWindowEndsTheWriteByItsFirstCause(t *testing.T) {
 	}
 }
 
-// windowRun is what a row's run takes in stopWindowRun's bubble: the window, the signal that ends
-// the context the window watches, and the bubble's sleep.
 type windowRun struct {
 	w      *eventline.StopWindow
 	signal func()
 	sleep  func(time.Duration)
 }
 
-// stopWindowRun runs run in a synctest bubble beside a Log whose output takes nothing, with a line
-// queued behind it, and a window that watches the context run's signal ends with a signal's cause
-// for the kill that kill answers. It answers how long run took.
 func stopWindowRun(t *testing.T, kill func(arrived time.Time) time.Time, run func(r windowRun)) time.Duration {
 	t.Helper()
 	var waited time.Duration

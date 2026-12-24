@@ -43,17 +43,11 @@ func TestABootThatEndsAfterTheLogStartedWritesWhatTheLogQueued(t *testing.T) {
 	}
 }
 
-// The test build whose stop TestASignalledStopExitsByItsBudgetWithStandardErrorHeld holds: its Log
-// marks every heldLinesMarkEvery and its writer is held from the first mark on, so the marks wait
-// behind the hold, heldLinesGrace stands in for stopGrace as the runtime's grace, and SIGUSR2 closes
-// the socket the server is served on (main's build settings; cmd/dispatch/BUILD.bazel declares the
-// same build as dispatch_test_held_lines).
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
 	heldLinesGrace     = 4 * time.Second
 )
 
-// heldLinesCommand is that build.
 func heldLinesCommand() cmdtest.Command {
 	return cmdtest.Command{Name: "envoy-dispatch-held-lines", Flags: []string{
 		"-tags", serverTag, "-ldflags",
@@ -62,9 +56,6 @@ func heldLinesCommand() cmdtest.Command {
 	}}
 }
 
-// failedServeLinesCommand is the held-lines build with the runtime's own grace, stopGrace, in place
-// of heldLinesGrace (cmd/dispatch/BUILD.bazel declares the same build as
-// dispatch_test_failed_serve_lines).
 func failedServeLinesCommand() cmdtest.Command {
 	return cmdtest.Command{Name: "envoy-dispatch-failed-serve-lines", Flags: []string{
 		"-tags", serverTag, "-ldflags",
@@ -72,10 +63,6 @@ func failedServeLinesCommand() cmdtest.Command {
 	}}
 }
 
-// heldStopTakes is how long after the signal the test lets Dispatch's own stop end, by letting the
-// one request it holds in flight answer: long enough that a drain whose deadline counts the grace
-// from the stop's end gives up past the grace, and at least half a second inside the grace, so the
-// stop ends before the drain's deadline.
 const heldStopTakes = 2 * time.Second
 
 // A stop that SIGTERM begins exits within its budget of the signal however long standard error
@@ -114,8 +101,6 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	}
 }
 
-// failedStopWrite is how long the Log's write of a stop no signal began may last from that stop's
-// start (eventline.StopWindow.Begin).
 const failedStopWrite = 5 * time.Second
 
 // A stop that a Serve failure began writes what the Log holds queued until failedStopWrite after the
@@ -161,10 +146,6 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
 			}
-			// The failure's own line, which Dispatch writes just before the cancel that begins the
-			// window, and not the send of SIGUSR2, which the failure follows by however long the
-			// signal and Serve's error take to arrive. No line marks the SIGTERM's arrival, so its
-			// kill counts from the send.
 			failed := p.loggedAt(t, `msg="dispatch: serve"`)
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)
@@ -183,19 +164,14 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 	}
 }
 
-// renameAnswer is the answer of the rename holdRename holds in flight.
 type renameAnswer struct {
 	status int
 	err    error
 }
 
-// holdRename sends p a rename of an issue whose spec has settled, which waits on a lock of the issue
-// the test holds, and answers the rename's answer and the release of that lock, which lets the
-// rename, and an ordered stop that waits for it, go on.
 func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (<-chan renameAnswer, func()) {
 	t.Helper()
 	key, artifactID := p.createIssue(t)
-	// The issue's spec settles on its own timer, which would queue behind the lock too.
 	waitForSettlementOwed(t, database, artifactID, false)
 	holder := lockIssue(t, database, key)
 	answered := make(chan renameAnswer, 1)

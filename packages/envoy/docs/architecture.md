@@ -1215,7 +1215,7 @@ Every line, a mark among them, carries these keys:
 A line holds no message body, header, full subject, credential or hook URL: a line about a stored message names its subject family (`eventline.SubjectFamily`), never its subject.
 
 A program starts its `Log` once (`eventline.Start`), before its first NATS connection, so that no answer of its start goes unwritten: the listener and Dispatch in `main`, the intake receiver in `run` once its settings are read, and the daemon in its command's `start` right before `daemon.Run`.
-Each Dispatch subcommand that connects to NATS, `ci-purge` and `redeliver-webhooks`, sets `writesLines` in its row of the subcommand table (`cmd/dispatch/subcommands.go`), and `subcommandMain` starts the `Log` before it runs such a subcommand and stops it before the process exits with the subcommand's code; no other subcommand starts a `Log` or writes a line.
+Each Dispatch subcommand that connects to NATS, `ci-purge`, `ci-backfill`, `ci-lane` and `redeliver-webhooks`, sets `writesLines` in its row of the subcommand table (`cmd/dispatch/subcommands.go`), and `subcommandMain` starts the `Log` before it runs such a subcommand and stops it before the process exits with the subcommand's code; no other subcommand starts a `Log` or writes a line.
 The listener's `main` starts its `Log` before it reads its one command besides serving, `envoy-listener raise-holder-epochs`, which connects to NATS, writes no census record and exits through `exitListener`; the `Log` awaits a count of roles held that the raise never registers, so the raise writes no mark.
 A second start in one process panics, since a process has one lifetime.
 Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
@@ -1256,7 +1256,7 @@ The listener writes no mark before that warm-up returns, so a loss among its lin
 | --- | --- | --- |
 | `envoy.delivery`, one message | listener | `stream_seq`, `subject_family`, `recipient_kind` (`session` or `role`), `recipient` (the session id or the role's name), `outcome` (`sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter` or `gap`), `delivery_count`; `reason` (`kept_hour`, `stream_removed` or `session_gone`) only where `outcome` is `expired` |
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
-| `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq`, `subject_family`, `outcome` (`ack`, `nak`, `term` or `give_up`), `delivery_count` |
+| `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak`, `term` or `give_up`), `delivery_count` |
 | `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
 | `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
@@ -1292,6 +1292,7 @@ What the outcome counter does not count writes no line: a relay's move, the pres
 ### Answers on service durables
 
 Each program that answers a message on a service durable writes one `envoy.durable_ack` line for each acknowledgement, nak, term and give-up that it sends, naming the durable by its logical name, whatever name the consumer naming mode gives it on the server.
+Its `stream_seq` is the message's sequence in the durable's own stream: `ENVOY_NOTIFICATIONS` for every durable but Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts`, which read the CI copies and receipts streams.
 A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch does, or terms it, as the daemon does.
 Each builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
@@ -1306,9 +1307,9 @@ Each builds the line with `eventline.NewDurableAck` from the delivery's metadata
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them, so a job message writes an `ack` on `delivery-events` as well as the one the job intake (`JobIntake.deliver`, `jobs.go`) writes on `delivery-jobs`.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
   The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer.
-  The CI intake (`CIIntake`), on `dispatch-ci` (`bus.DispatchCIDurable`), writes each line only where the client sent the answer.
+  The CI intake (`CIIntake`), on each of its lanes' durables (`dispatch-ci` on `ENVOY_CI_COPIES`, `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` and `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`), writes each line only where the client sent the answer.
   Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
-  An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable` or refused for its subject, writes `give_up` and no `ack`, since the intake's replay takes only the rows parked `no_handler` (`ciAckOutcome`).
+  An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable`, refused for its subject or refused as a receipt it cannot place, writes `give_up` and no `ack`, since the intake's replay takes only the rows parked `no_handler` (`ciAckOutcome`).
   Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, of a copy refused as a duplicate of one applied or parked `no_handler`, and a held message's.
   The apply path skips a copy of a message the intake holds, so that copy gets no answer and no line; a copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, is handed back before that check and so writes `nak` (`handBack`).
   A message whose metadata does not parse gets no answer and so no line.
@@ -1646,7 +1647,7 @@ So a new reader that asks by subject passes that count, a get whose `next_by_sub
 
 ### Eligible recipients
 
-`recipients.sql` takes a message's recipients as the distinct recipients of its lines: the session or role of each `envoy.delivery` line, and the durable of each `envoy.durable_ack` line, by its logical name.
+`recipients.sql` takes a message's recipients as the distinct recipients of its lines: the session or role of each `envoy.delivery` line, and the durable of each `envoy.durable_ack` line, by its logical name, leaving out `dispatch-ci` and `dispatch-ci-receipts`, whose sequences are another stream's.
 To these it adds each consumer whose filters match the message's full subject, in the consumer-list read of the message's minute, and that has no line for that sequence.
 A consumer matches only where its creation time (`created`) is at or before the message's time, so a consumer made later in the minute does not count for it.
 This covers a session whose owed messages expired in bulk, whose line names no sequence, and each durable that writes no line.

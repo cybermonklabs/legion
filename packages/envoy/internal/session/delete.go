@@ -27,7 +27,6 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
-	// DeleteAtRead answers what it deleted at the revision the delete took.
 	if r.endsRegistration(sessionID, read, read.Revision) {
 		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 	}
@@ -41,18 +40,10 @@ func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
 	}
 }
 
-// endsRegistration says whether a delete of sessionID's entry at revision deleted ended a stored
-// registration of the session, by read, a read of the key from the bucket stream's leader: a
-// writer's put at the revision deleted (deletedPut) whose value DecodeEntry binds to the session.
-// An absent key, a delete marker, a record the server wrote, a revision other than the one
-// deleted, a writer's value that is no registration of the session and the zero LeaderEntry of a
-// read that was no leader's prove no session ended, so a repeated delete writes no end.
 func (r *SessionRegistry) endsRegistration(sessionID string, read bus.LeaderEntry, deleted uint64) bool {
 	return deletedPut(read, deleted) && r.recordOf(sessionID)(read.Value)
 }
 
-// deletedPut says whether read is a writer's put at the revision deleted, the part of
-// endsRegistration that does not decode the value.
 func deletedPut(read bus.LeaderEntry, deleted uint64) bool {
 	return read.Kind == bus.LeaderPut && read.Revision == deleted
 }
@@ -195,7 +186,6 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		switch {
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
-			// endsRegistration's rule, whose decode of this same value record already holds.
 			if record && deletedPut(entry.leader, deletedAt) {
 				eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 			}
@@ -212,9 +202,6 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
-// stopRead is a stop's read of sessionID's entry, with leader, the leader's classification of it
-// where the read was the leader's, and the zero LeaderEntry, which proves no end
-// (endsRegistration), where it was a direct get's.
 type stopRead struct {
 	nats.KeyValueEntry
 	leader bus.LeaderEntry

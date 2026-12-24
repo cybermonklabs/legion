@@ -17,7 +17,6 @@ import (
 // leaderReader, and internal/unbuilt, which the program does not build, prints nothing; in envoy,
 // internal/store calls the bus's helpers, directly and through interfaces.
 func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
-	// The modules are no modules of the repository's go.work, and need nothing downloaded.
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	exceptions := filepath.Join("testdata", "jsapi", "exceptions.txt")
@@ -64,8 +63,6 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 	}{
 		{"the daemon's program", "daemon", nil, daemon},
 		{"Envoy's programs", "envoy", nil, envoy},
-		// The pattern narrows the lines, not what the census reads: the bus, outside it, still
-		// makes getter's method one whose implementation's body makes a request.
 		{"a pattern", "envoy", []string{"./internal/store"}, store},
 	} {
 		t.Run(c.name, func(t *testing.T) {

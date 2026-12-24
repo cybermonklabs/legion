@@ -1233,8 +1233,6 @@ func main() {
 			slog.String("error", err.Error()))
 	}
 	cacheReadyCancel()
-	// The marks name the roles the claim copy holds from here, once the warm-up has read the
-	// bucket or given up on it.
 	eventline.RegisterRolesHeld(registry.RolesHeld)
 	if copiesEnabled {
 		epoch := &ciCopyEpoch{logger: logger}
@@ -1427,8 +1425,6 @@ func main() {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
 		exitListener(1)
 	}
-	// The stop ends kvLoopsCtx, and with it every read that decides a delete a consumer call
-	// finished (finishedDeletes), which the naming's start hooks before the first such call.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, newFinishedDeletes(kvLoopsCtx, delivery, sessions), client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
@@ -1864,8 +1860,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if parts.profile != nil {
 		_ = parts.profile.Close()
 	}
-	// The result is kept for the census records' stopping record: only a Shutdown that returned
-	// with no error shows that every request that was not hijacked has returned.
 	shutdownErr := parts.server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
@@ -1901,9 +1895,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
 
-	// The census records' stopping record comes after every step above, which keep their order and
-	// timing, and adds no wait but the one for the process-record ticker's own goroutine
-	// (censusRecords.stopping).
 	parts.records.stopping(shutdownErr, parts.sockets)
 	logger.Info("envoy-listener shutdown complete")
 }

@@ -24,12 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// copyRole names what a copy of this test binary does in TestAProcessCopy. A Start is once in a
-// process, so each test of what Start does runs it in a copy of its own.
 const copyRole = "EVENTLINE_TEST_COPY"
 
-// startMarker is what the copy of TestNothingIsWrittenBeforeStart writes to standard error just
-// before its Start, so the test reads what came before the Start apart from what came after.
 const startMarker = "--- Start"
 
 var lifetimeIDForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -61,8 +57,6 @@ func TestAProcessCopy(t *testing.T) {
 	}
 }
 
-// runCopy runs TestAProcessCopy alone in a copy of this test binary, in role, and answers what
-// the copy wrote to standard output and to standard error, failing t if the copy failed.
 func runCopy(t *testing.T, role string) (stdout, stderr string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAProcessCopy$")
@@ -75,7 +69,6 @@ func runCopy(t *testing.T, role string) (stdout, stderr string) {
 	return out.String(), errOut.String()
 }
 
-// decodeLines reads text as lines of one JSON object each, failing t on any other line.
 func decodeLines(t *testing.T, text string) []map[string]any {
 	t.Helper()
 	var entries []map[string]any
@@ -89,7 +82,6 @@ func decodeLines(t *testing.T, text string) []map[string]any {
 	return entries
 }
 
-// writeEachLine writes one line of each kind a program writes (kinds).
 func writeEachLine() {
 	for _, kind := range kinds {
 		kind.write()
@@ -106,7 +98,6 @@ func marks(entries []map[string]any) []map[string]any {
 	return found
 }
 
-// lastMark is the last mark of entries, or nil where they hold none.
 func lastMark(entries []map[string]any) map[string]any {
 	found := marks(entries)
 	if len(found) == 0 {
@@ -115,7 +106,6 @@ func lastMark(entries []map[string]any) map[string]any {
 	return found[len(found)-1]
 }
 
-// number is entry's value of key as a JSON number, or 0 where it holds no number there.
 func number(entry map[string]any, key string) float64 {
 	n, _ := entry[key].(float64)
 	return n
@@ -386,8 +376,6 @@ func TestEachLineIsOneJSONObjectInCloudLoggingsForm(t *testing.T) {
 	}
 }
 
-// heldOutput is a Log's output that takes nothing while hold holds it: every write waits until
-// the hold's release, as a write to a standard error that takes nothing does.
 type heldOutput struct {
 	mu      sync.Mutex
 	text    bytes.Buffer
@@ -411,8 +399,6 @@ func (o *heldOutput) Write(p []byte) (int, error) {
 	return o.text.Write(p)
 }
 
-// hold makes every later write wait until release, and answers the channel closed once the first
-// of them waits.
 func (o *heldOutput) hold() (waiting <-chan struct{}, release func()) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -428,7 +414,6 @@ func (o *heldOutput) String() string {
 	return o.text.String()
 }
 
-// within fails t unless done is closed within five seconds.
 func within(t *testing.T, what string, done <-chan struct{}) {
 	t.Helper()
 	select {
@@ -438,8 +423,6 @@ func within(t *testing.T, what string, done <-chan struct{}) {
 	}
 }
 
-// sessionsAndLines is each line's session, or its event where it names none, and its number, in
-// the order the output took them.
 func sessionsAndLines(entries []map[string]any) []string {
 	got := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -761,8 +744,6 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 		})
 	})
 	t.Run("the first mark waiting on the roles held", func(t *testing.T) {
-		// Outside a synctest bubble: a stop held on a lock the first mark holds waits on a mutex,
-		// which a bubble does not count as durably blocked, so there it would hang, not fail.
 		_, restore := eventline.InstallForTest(eventline.Listener, "replica-a", io.Discard, eventline.MarkEvery(time.Hour), eventline.AwaitRolesHeld())
 		t.Cleanup(restore)
 		counting, answer := make(chan struct{}), make(chan struct{})

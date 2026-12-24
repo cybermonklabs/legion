@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// durableAckLines is each envoy.durable_ack line lines holds for durable, in the order written, as
-// "<stream_seq> <subject_family> <outcome> <delivery_count>".
 func durableAckLines(t *testing.T, lines *eventlinetest.Lines, durable string) []string {
 	t.Helper()
 	var got []string
@@ -30,9 +28,6 @@ func durableAckLines(t *testing.T, lines *eventlinetest.Lines, durable string) [
 	return got
 }
 
-// awaitDurableAckLines waits for the lines of durable (durableAckLines) to be want, in any order,
-// and fails naming the lines there are when they never come to it: a line is written once its
-// answer is sent, so the server can have taken the answer a moment before.
 func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable string, want []string) {
 	t.Helper()
 	want = slices.Sorted(slices.Values(want))
@@ -76,13 +71,10 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		"head_sha":         "5555555555555555555555555555555555555555",
 		"merge_commit_sha": "6666666666666666666666666666666666666666",
 	})
-	// A workflow no setting names: the intake handles it by doing nothing, and acknowledges it.
 	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", ".github/workflows/lint.yml", 9202)
 	handled := streamLastSeq(t, natsClient)
 	awaitAcknowledged(t, natsClient)
 
-	// A hand-back at the envelope's first delivery; its keep for reconcile at its second, the cap's
-	// last; and an acknowledgement of the envelope handled.
 	want := []string{
 		fmt.Sprintf("%d github nak 1", kept),
 		fmt.Sprintf("%d github ack 2", kept),
@@ -99,8 +91,6 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
-	// Hand-backs while the keep fails, and a give-up and no acknowledgement at the fourth delivery,
-	// twice the cap, with the envelope kept nowhere.
 	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, append(want,
 		fmt.Sprintf("%d github nak 1", lost),
 		fmt.Sprintf("%d github nak 2", lost),

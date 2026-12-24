@@ -109,11 +109,6 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		assertCIAnswerLines(t, lines, handedBackOnce("the message of the batch whose commit failed", batch))
 	})
 
-	// The fetch holds three messages at their first delivery and one at its fifth, which the intake
-	// applies alone: that one is handed back to retry later at each of its first four deliveries, and
-	// the three are published while the intake waits after the fourth. The durable holds four
-	// messages unacknowledged at most, so the fetch that brings the three stays open until the fifth
-	// delivery comes, at the end of its 10 ms delay.
 	t.Run("a batch whose fetch record fails", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 		var aloneCalls atomic.Int64
@@ -159,8 +154,6 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 			}}))
 	})
 
-	// The message is handed back to retry later at each of its first four deliveries; at its fifth,
-	// applied alone, its apply fails again and parks it poison.
 	t.Run("a message parked poison at its fifth delivery", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 		var calls atomic.Int64
@@ -183,8 +176,6 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		}}})
 	})
 
-	// A hook holds the batch the intake's first fetch brought until the stop begins, so the stop
-	// comes while the fetch holds messages; the intake hands back what it brought.
 	t.Run("a fetched batch handed back at the stop", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{})
@@ -208,9 +199,6 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		assertCIAnswerLines(t, lines, answers)
 	})
 
-	// The held message's work acknowledges it once the intake has fetched and skipped the copy the
-	// server delivers again when the durable's ack wait has passed: the second fetch that brings a
-	// message, since the stream holds no other.
 	t.Run("a copy of a held message", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 		skipped := make(chan struct{})
@@ -242,10 +230,6 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		assertCIAnswerLines(t, lines, []ciAnswers{{"the held message, whose copy the intake skipped", held, []string{"github ack 1"}}})
 	})
 
-	// The test answers the intake's first pull with a message of its own that has no reply subject,
-	// and so no metadata: the fetch fails on it, and the intake has nothing to answer it on. That pull
-	// would take a message published while it waits, so a message is published only once a fetch
-	// sent after it has ended, and is answered as any is.
 	t.Run("a message whose metadata does not parse", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{})
@@ -283,18 +267,12 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	})
 }
 
-// ciLinesRegistry is a registry with one handler of ciTestKind that answers answer's error (nil
-// where answer is nil).
 func ciLinesRegistry(answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_lines", &recordingCI{}, answer))
 }
 
-// ciOutsideKind is a CI kind outside dispatch-ci's filters, whose copies subjectRefusal refuses.
 const ciOutsideKind = "deployment"
 
-// makeWiderDurable makes dispatch-ci as makeDurable does, over its filters and ciOutsideKind's
-// copies besides, as a change of its filters could leave it: the intake binds it as it is
-// (ensureCIDurable) and refuses those copies for their subject.
 func (r *ciRig) makeWiderDurable() {
 	r.t.Helper()
 	filters := append(slices.Clone(ciDurableFilters), contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+"."+ciOutsideKind+".>")
@@ -306,8 +284,6 @@ func (r *ciRig) makeWiderDurable() {
 	}
 }
 
-// publishRaw stores data on subject under msgID, bytes no envelope decodes from, and answers its
-// stream sequence.
 func (r *ciRig) publishRaw(subject, msgID string, data []byte) uint64 {
 	r.t.Helper()
 	ack, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{msgID}}})
@@ -317,9 +293,6 @@ func (r *ciRig) publishRaw(subject, msgID string, data []byte) uint64 {
 	return ack.Sequence
 }
 
-// publishBatch publishes n deliveries of ciTestKind named after name and answers their stream
-// sequences once the durable counts them all pending, so the intake's first fetch takes them in one
-// batch: the stream acknowledges a publish before the server raises the durable's count.
 func (r *ciRig) publishBatch(name string, n int) []uint64 {
 	r.t.Helper()
 	seqs := make([]uint64, n)
@@ -333,7 +306,6 @@ func (r *ciRig) publishBatch(name string, n int) []uint64 {
 	return seqs
 }
 
-// failingOnce is a hook that answers an error named cause at its first call and nil after.
 func failingOnce(cause string) func() error {
 	var failed atomic.Bool
 	return func() error {
@@ -344,8 +316,6 @@ func failingOnce(cause string) func() error {
 	}
 }
 
-// handedBackOnce is the answers of a batch handed back whole at its first delivery and acknowledged
-// at its second, each message named name with its place in the batch.
 func handedBackOnce(name string, batch []uint64) []ciAnswers {
 	answers := make([]ciAnswers, len(batch))
 	for i, seq := range batch {
@@ -354,18 +324,12 @@ func handedBackOnce(name string, batch []uint64) []ciAnswers {
 	return answers
 }
 
-// ciAnswers is what the answers to one message wrote: the message's name in a failure, its stream
-// sequence, and each line of dispatch-ci at that sequence as "<subject_family> <outcome>
-// <delivery_count>".
 type ciAnswers struct {
 	name  string
 	seq   uint64
 	lines []string
 }
 
-// assertCIAnswerLines fails for each message of want whose dispatch-ci lines are not its lines, in
-// any order, and for each stream sequence of no message of want that has a line: so each answer has
-// exactly one line, and no answer the row did not cause has one.
 func assertCIAnswerLines(t *testing.T, lines *eventlinetest.Lines, want []ciAnswers) {
 	t.Helper()
 	got := map[uint64][]string{}

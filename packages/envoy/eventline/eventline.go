@@ -59,24 +59,12 @@ func QueueLength(entries int) Option {
 	return func(o *options) { o.queueLength = entries }
 }
 
-// defaultMarkEvery is the interval between a Log's marks where no option sets one.
 const defaultMarkEvery = 60 * time.Second
 
-// queueLength is how many lines, and records handed to the Log (Hand), its queue holds for its
-// writer: at production's rates, tens of seconds of a standard error that takes nothing before a
-// line is lost.
 const queueLength = 4096
 
-// queueBytes is how many bytes the entries of the queue hold at most, as entryBytes counts them,
-// so that records holding strings a client supplied cannot make a Log whose standard error takes
-// nothing hold more memory than this. It is 1 KiB for each of the queueLength entries, where a
-// census registration record of usual values holds under 400 and a line under 200, so the count
-// bounds the queue first unless entries hold strings far larger than those.
 const queueBytes = 4 << 20
 
-// drainWait is how long Stop, and InstallForTest's restore, wait for the writer to write what was
-// queued before them; what is left after it is lost, so a stop never waits on a standard error
-// that takes nothing.
 const drainWait = 5 * time.Second
 
 // AwaitRolesHeld says the program registers its count of roles held (RegisterRolesHeld), as the
@@ -100,23 +88,13 @@ type Log struct {
 	markEvery      time.Duration
 	awaitRolesHeld bool
 
-	// queueMu makes a line's number, its time and its place in the queue one step, so the writer
-	// writes the lines in the order of their numbers, with their times in the same order. Nothing
-	// holds it while it waits for the output.
-	queueMu sync.Mutex
-	issued  uint64
-	closed  bool
-	queue   chan queued
-	// queuedBytes is the bytes (entryBytes) of the entries queued and of the one the writer is
-	// writing: enqueueLocked adds an entry's under queueMu, and the writer takes them away once it
-	// has written it.
+	queueMu     sync.Mutex
+	issued      uint64
+	closed      bool
+	queue       chan queued
 	queuedBytes atomic.Int64
-	// ended is closed once the Log takes no more lines (InstallForTest's restore): the writer then
-	// writes what is queued and ends. It is apart from the queue, so a full queue cannot keep the
-	// end from the writer.
-	ended chan struct{}
-	// written is closed once the writer has written all it will.
-	written chan struct{}
+	ended       chan struct{}
+	written     chan struct{}
 
 	mu        sync.Mutex
 	marking   bool
@@ -126,8 +104,6 @@ type Log struct {
 	loop      sync.WaitGroup
 }
 
-// queued is one entry of a Log's queue: a record to write through handler, holding bytes as
-// entryBytes counts them, or a Flush's marker, which the writer closes once it reaches it.
 type queued struct {
 	handler slog.Handler
 	record  slog.Record
@@ -136,8 +112,6 @@ type queued struct {
 }
 
 var (
-	// installed is the process's Log, nil before Start and in a program that never calls it,
-	// where every write does nothing.
 	installed atomic.Pointer[Log]
 	started   atomic.Bool
 )
@@ -177,9 +151,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	l := &Log{
-		lifetimeID: hex.EncodeToString(id),
-		// Whole seconds, so the start reads the same in RFC 3339 with a fraction or without, as
-		// each writer of the stamp may write it.
+		lifetimeID:     hex.EncodeToString(id),
 		lifetimeStart:  time.Now().UTC().Truncate(time.Second),
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,
@@ -215,7 +187,6 @@ func StopBy(deadline time.Time) {
 	stopUntil(ctx.Done())
 }
 
-// stopUntil is StopBy's wait, which ends once done is closed.
 func stopUntil(done <-chan struct{}) {
 	l := installed.Load()
 	if l == nil {
@@ -267,8 +238,6 @@ func (l *Log) Flush() {
 	}
 }
 
-// flush returns once the writer has written every entry queued before the call, once the writer
-// has ended, or once done is closed where done is not nil.
 func (l *Log) flush(done <-chan struct{}) {
 	flushed := make(chan struct{})
 	select {
@@ -307,8 +276,6 @@ func RegisterRolesHeld(count RolesHeld) {
 	l.startMarking(count)
 }
 
-// startMarking writes the Log's first mark and starts its mark loop, each mark with the roles
-// count holds where count is not nil.
 func (l *Log) startMarking(count RolesHeld) {
 	l.mu.Lock()
 	if l.marking {
@@ -321,9 +288,6 @@ func (l *Log) startMarking(count RolesHeld) {
 		return
 	}
 	l.rolesHeld = count
-	// The first mark is the loop's, so a stop waits for it by its deadline as for any other, and
-	// it is written with mu released: it waits on the program's roles held, and endMarks takes mu
-	// before it waits by its deadline.
 	l.loop.Add(1)
 	l.mu.Unlock()
 	ticker := time.NewTicker(l.markEvery)
@@ -342,8 +306,6 @@ func (l *Log) startMarking(count RolesHeld) {
 	}()
 }
 
-// endMarks ends the mark loop and returns once it has queued its last mark, or once done is
-// closed: a mark asks the program for its roles held, which a stop's deadline does not wait on.
 func (l *Log) endMarks(done <-chan struct{}) {
 	l.mu.Lock()
 	if !l.stopped {
@@ -362,8 +324,6 @@ func (l *Log) endMarks(done <-chan struct{}) {
 	}
 }
 
-// stop ends the Log: it ends the mark loop, closes the queue to every later line, ends the writer
-// once it has written what was queued, and waits at most drainWait for that.
 func (l *Log) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), drainWait)
 	defer cancel()
@@ -382,7 +342,6 @@ func (l *Log) stop() {
 	}
 }
 
-// writeQueued writes the queue in its order until the Log has ended and nothing queued is left.
 func (l *Log) writeQueued() {
 	defer close(l.written)
 	for {
@@ -407,13 +366,10 @@ func (l *Log) writeEntry(entry queued) {
 		close(entry.flushed)
 		return
 	}
-	// A record the handler could not write is lost, as one the queue had no room for.
 	_ = entry.handler.Handle(context.Background(), entry.record)
 	l.queuedBytes.Add(-entry.bytes)
 }
 
-// mark queues a Mark. It issues its own number and names the one before it in one step under
-// queueMu, so no line takes a number between the two.
 func (l *Log) mark() {
 	var m Mark
 	if l.rolesHeld != nil {
@@ -429,9 +385,6 @@ func (l *Log) mark() {
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(eventMark, l.issued, m.attrs())})
 }
 
-// write queues one line of event with attrs, on the next number of the sequence. attrs is the
-// line's own slice, which every caller builds for the call, so their copies (ownedAttr) replace
-// them in place.
 func (l *Log) write(event string, attrs ...slog.Attr) {
 	for i, a := range attrs {
 		attrs[i] = ownedAttr(a)
@@ -452,10 +405,6 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 	return record
 }
 
-// ownedAttr is a with its string value copied, and each string of a group's members: a value can
-// be a substring of a larger allocation, such as a request's body or line, which a queued record
-// would keep alive while the queue charges it only the value's length (entryBytes). A key is the
-// program's own name of a field, and is not copied.
 func ownedAttr(a slog.Attr) slog.Attr {
 	switch a.Value.Kind() {
 	case slog.KindString:
@@ -470,9 +419,6 @@ func ownedAttr(a slog.Attr) slog.Attr {
 	return a
 }
 
-// enqueueLocked puts entry in the queue, or drops it where the queue has no room for it, by its
-// count of entries or by its bytes (queueBytes): a dropped line's number is a gap, which is how a
-// reader finds the loss.
 func (l *Log) enqueueLocked(entry queued) {
 	entry.bytes = entryBytes(entry.record)
 	if l.queuedBytes.Load()+entry.bytes > queueBytes {
@@ -485,10 +431,6 @@ func (l *Log) enqueueLocked(entry queued) {
 	}
 }
 
-// entryBytes is what the queue counts of a record against queueBytes: its message and its
-// attributes' keys and string values, a group's members' among them, the strings a writer of a
-// line or a record can make large. Every other value is a number or a bool, held in the record
-// itself, or one the program picks rather than a client.
 func entryBytes(r slog.Record) int64 {
 	n := int64(len(r.Message))
 	r.Attrs(func(a slog.Attr) bool {
@@ -539,8 +481,6 @@ func cloudAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// cloudSeverity is the LogSeverity name of a slog level, a level between two of slog's taking the
-// name of the one below it, as NewCloudHandler writes it.
 func cloudSeverity(level slog.Level) string {
 	switch {
 	case level < slog.LevelInfo:

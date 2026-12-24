@@ -544,9 +544,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 }
 
-// deliverEnd is how deliver answers a message whose handling returned: an acknowledgement, a
-// hand-back after the head-write delay, or the acknowledgement that gives up a write whose
-// deliveries are spent and whose facts nothing keeps.
 type deliverEnd int
 
 const (

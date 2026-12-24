@@ -23,24 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSweepRig is a sweep rig (newSweepRigVia) in the fresh naming mode on uri, a selection hub's
-// (selectionHub), whose connections all name session consumers by the selection bucket.
 func freshSweepRig(t *testing.T, uri string) *sweepRig {
 	t.Helper()
 	return newSweepRigVia(t, uri, uri, sweepRecordTTL, heldSweepClock(), bus.WithConsumerNames(consumernames.ModeFresh))
 }
 
-// watchFinishedDeletes decides the deletes the calls of m's session consumers finish, under ctx,
-// hooked on them as startConsumerNaming hooks them.
 func watchFinishedDeletes(ctx context.Context, m *sessionDelivery, d *listenerDeps) *finishedDeletes {
 	finished := newFinishedDeletes(ctx, m, d.sessions)
 	m.consumers.SetDeleteFinished(finished.finished)
 	return finished
 }
 
-// leaveDeleteOpen runs del, a delete of sessionID's consumer current, with every delete request
-// rig sends for current failing before it reaches the server, and fails the row unless the
-// session's selection record then holds that delete open while the stream still holds current.
 func leaveDeleteOpen(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID, current string, del func()) {
 	t.Helper()
 	consumers := rig.deps.consumers.consumers
@@ -58,9 +51,6 @@ func leaveDeleteOpen(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID,
 	}
 }
 
-// openLapsedDelete registers sessionID on rig, drops its record as the bucket's maximum age drops
-// one (dropRecord), and has rig's delete of its consumer fail before the request reaches the
-// server (leaveDeleteOpen). It answers the consumer.
 func openLapsedDelete(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID string) string {
 	t.Helper()
 	rig.register(t, sessionID)
@@ -74,10 +64,6 @@ func openLapsedDelete(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID
 	return record.Current
 }
 
-// retireBeside makes a consumer of sessionID beside its current, as a replacement whose
-// predecessor's delete failed leaves one, and names it retired in the session's record, so the
-// stream holds two consumers of the session and a fresh pass cleans its retired names
-// (cleanRetired). It answers the current.
 func retireBeside(t *testing.T, admin *natsgo.Conn, sessionID string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -103,10 +89,8 @@ func retireBeside(t *testing.T, admin *natsgo.Conn, sessionID string) string {
 	return record.Current
 }
 
-// lapsedOnce is the end lines of a session that lapsed, written once.
 var lapsedOnce = map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1}
 
-// noEnds is the end lines of a session with none.
 var noEnds = map[eventline.SessionEndHow]int{}
 
 // A pass whose delete of a lapsed session's consumer fails before it reaches the server leaves that

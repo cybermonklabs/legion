@@ -21,10 +21,8 @@ func main() {
 type options struct {
 	callers, requests, leftOut, tests, jsapi bool
 	baseTags                                 []string
-	// exceptions is the file -jsapi reads its exceptions from (-exceptions), "" for
-	// jsapi-exceptions.txt, and patterns are the package patterns that narrow its lines.
-	exceptions string
-	patterns   []string
+	exceptions                               string
+	patterns                                 []string
 }
 
 type diagnosticWriter struct {
@@ -121,15 +119,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 type census struct {
-	root        string
-	module, dir string
-	fset        *token.FileSet
-	goarch      string
-	exports     map[string]string
-	packages    []*listedPackage
-	nats        []*listedPackage
-	// dependencies keeps among packages those go list names only as dependencies of what it
-	// lists: -jsapi lists the programs, and reads each package of the module they build.
+	root         string
+	module, dir  string
+	fset         *token.FileSet
+	goarch       string
+	exports      map[string]string
+	packages     []*listedPackage
+	nats         []*listedPackage
 	dependencies bool
 	variants     map[string][]*listedPackage
 	legacy       map[string]bool

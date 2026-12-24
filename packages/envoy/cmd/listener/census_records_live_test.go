@@ -1,15 +1,5 @@
 package main
 
-// census_records_live_test.go is l-v-census-records: the census records (docs/architecture.md,
-// "Census records") of listener processes of the census records' test build, on a NATS server of
-// the test's own, with every listener line kept: registrations of each body and refusal, the two
-// panics each with the record wrapper and without it, five relay sockets of two sessions, a
-// graceful shutdown, a restart under the same replica, three short-budget runs each with the exit
-// hold, a listener that serves no relay sockets, and a windowed run of five lifetimes. The docs'
-// query files read every run's kept lines with the pinned DuckDB (internal/linequery). The build is
-// an observation build, which holds a step at each of the census records' hooks once the test arms
-// it through the build's control server (census_record_hooks_control.go).
-
 import (
 	"cmp"
 	"encoding/json"
@@ -80,8 +70,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				want: map[string]any{"committed": true, "status": float64(409), "body": censusBodyDecoded, "session_id": "ses_records_no_consumer", "refusal_code": "not_requested"}},
 		}
 		var wanted []map[string]any
-		// expect adds the record a registration wants, in the order sent. Every decoded body names
-		// the plugin and its version that recordsRegistration sends.
 		expect := func(want map[string]any) {
 			if want["body"] == censusBodyDecoded {
 				want["plugin"], want["plugin_version"] = "pi-envoy", "9.9.9"
@@ -94,8 +82,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			if err != nil || status != row.status || !strings.Contains(body, row.text) {
 				t.Fatalf("%s: answered %d %s (%v), want %d naming %q", row.what, status, body, err, row.status, row.text)
 			}
-			// An accepted registration's answer names its session, the listener and the consumer
-			// delivery it holds, through the record wrapper as without it.
 			var answer listenerwire.SubscribeResponse
 			if row.status == http.StatusOK && (json.Unmarshal([]byte(body), &answer) != nil || answer.SessionID != row.want["session_id"] ||
 				answer.MachineID != "records-edge" || answer.Delivery == nil || answer.Delivery.Mode != "consumer") {
@@ -104,12 +90,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			expect(row.want)
 		}
 
-		// The two panics: one after its 200 is written, one before any status, each sent through
-		// the record wrapper and then to the same handler without it (CensusHookWithoutWrapper), on
-		// real connections. Each ends the client's connection with no answer, as net/http's own
-		// panic handling does, and logs the server's panic line once. With the wrapper and without
-		// it the client sees the same and the hook's panic unwinds alike to net/http's recover;
-		// only the wrapped one is recorded.
 		for _, row := range []struct {
 			hook      string
 			session   string
@@ -149,9 +129,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			expect(want)
 		}
 
-		// Five sockets of two sessions: the listener closes the first, the client closes the
-		// second, the run drops the third's connection, and the client closes the fourth, of
-		// another session, once a frame reached it; the fifth is held after its upgrade.
 		const sessionA, sessionB = "ses_records_sock_a", "ses_records_sock_b"
 		type socketWant struct {
 			opened  map[string]any
@@ -170,7 +147,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if err := sock2.client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "the client closes"), time.Now().Add(5*time.Second)); err != nil {
 			t.Fatalf("close the second socket: %v", err)
 		}
-		// The evidence of the second socket's end: the listener's answer to its client's close.
 		sock2.client.closeCode(10 * time.Second)
 		sockets = append(sockets, socketWant{opened, censusSocketEndedByClient, 0, ""})
 		sock3, opened := r.open(t, l, sessionA)
@@ -202,14 +178,10 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}()
 		l.awaitHeld(t, listenertest.CensusHookSocketBeforeAttach, 1)
 		fifth := startRelaySocketClient(t, testwait.Receive(t, "the fifth socket's upgrade", fifthConn))
-		// The fifth socket's opened record was written before the hold caught it: the newest
-		// opened record of its session, after the fourth socket's.
 		fifthOpened := l.awaitRecordAfter(t, "opened record of the fifth socket", func(record map[string]any) bool {
 			return record["kind"] == censusRecordSocketOpened && record["session_id"] == sessionB && recordSeq(record) > recordSeq(sockets[3].opened)
 		})
 		sockets = append(sockets, socketWant{fifthOpened, censusSocketEndedByListener, websocket.CloseServiceRestart, relaySocketReasonStopping})
-		// Several process records before the shutdown, each due within an interval of the one
-		// before it.
 		processRecords := func() int {
 			return len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordProcess }))
 		}
@@ -221,9 +193,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			t.Fatalf("%s wrote %d process records, want 5 by now, one each %s", l.name, n, recordsInterval)
 		}
 
-		// The graceful shutdown, with the fifth socket released once the sockets' stop has begun.
-		// The stopping record is held until every socket's handler has returned, after its closed
-		// record, so it is the process's last record and counts no open socket.
 		l.arm(t, listenertest.CensusHookStoppingBeforeRecord)
 		l.Terminate(t)
 		l.WaitForOutput(t, "connection closed name=envoy-relay-sockets")
@@ -242,7 +211,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		l.WaitExit(t, "SIGTERM")
 
 		records := requireRecordsOfProcess(t, l)
-		// The relay log's records and the census records name the one lifetime of the process.
 		relayRecords := 0
 		for line := range strings.Lines(l.Output.Lines(`"msg":"` + relayLogRecord + `"`)) {
 			var relayRecord map[string]any
@@ -256,7 +224,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		firstRecords, firstLines = records, l.keptLines(t)
 
-		// The restart under the same replica: a new lifetime, started later, numbered from 1.
 		again := r.startEdge(t, "records-edge", recordsReplica)
 		restarted = again
 		if status, body, err := r.register(t, again, "ses_records_restart", recordsRegistration("ses_records_restart", value, nil)); err != nil || status != http.StatusOK {
@@ -350,8 +317,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				t.Fatalf("the five sockets of two sessions were paired under %v, want five numbers", pairings)
 			}
 		})
-		// The sockets open one after another across both sessions, so the one pairing counter
-		// numbers them in that order.
 		t.Run("the pairing numbers are a series apart from the record sequence", func(t *testing.T) {
 			for i, socket := range sockets {
 				pairing := uint64(socket.opened["pairing"].(float64))
@@ -409,8 +374,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		})
 	})
 
-	// Every other run does not depend on the graceful run, so it runs whatever that came to; the
-	// reading rule reads the graceful run's records.
 	t.Run("the reading rule", func(t *testing.T) {
 		if !graceful {
 			t.Fatal("the graceful run failed, so there are no records of it to read")
@@ -452,8 +415,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			deny[i] = "$JS.API." + verb + ".KV_" + bus.KnownSessionBucket
 		}
 		uri := testnats.StartNkeyDenied(t, public, deny...)
-		// The server's admin, which a connection without credentials is, provisions it, since the
-		// listener's user may not read the known-session bucket it then cannot open.
 		listenertest.Provision(t, uri, nil)
 		started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: uri, MachineID: "records-warned", Token: listenerTestToken,
 			Env: []string{"NATS_NKEY_SEED=" + seed, "ENVOY_INSTANCE_ID=records-warned"}, Unprovisioned: true})
@@ -530,8 +491,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		})
 	})
 
-	// register sends one accepted registration of session to the edge listener l, the run's own
-	// that its copy feeds twice.
 	register := func(t *testing.T, l *recordsListener, session string) causedRegistration {
 		t.Helper()
 		if status, body, err := r.register(t, l, session, recordsRegistration(session, "instance-"+session, nil)); err != nil || status != http.StatusOK {
@@ -539,9 +498,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		return causedRegistration{session, 0, false}
 	}
-	// shortStop signals l with the exit hold armed, waits for its stopping record and its held
-	// exit, runs released, then releases the exit and waits for the process to end. It answers
-	// the stopping record and every record after it.
 	shortStop := func(t *testing.T, l *recordsListener, during func(signalled time.Time), released func()) shortRun {
 		t.Helper()
 		l.arm(t, listenertest.CensusHookExit)
@@ -566,9 +522,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		return run
 	}
-	// pairRun is the first short-budget run and its pair: an in-flight request when the shutdown
-	// starts, new requests during it, and the drain, with a socket held between its upgrade and
-	// attach or with none.
 	pairRun := func(t *testing.T, machine string, holdSocket bool) shortRun {
 		t.Helper()
 		start := time.Now()
@@ -710,8 +663,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			conn *websocket.Conn
 			err  error
 		}
-		// A run that fails ends the test with this dial still held in the upgrade, and a goroutine
-		// may not fail a test that has ended, so the dial's error is read on the test's goroutine.
 		upgraded := make(chan dialed, 1)
 		go func() {
 			conn, err := r.dial(t, l, "ses_records_upgrading")
@@ -792,16 +743,12 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		windowStart := time.Now()
 		registerShared(first, "ses_records_win_1_inside", 3, true)
 		registerShared(second, "ses_records_win_2_inside", 2, true)
-		// The third lifetime starts inside the window by its stamp too, which gives its start to
-		// the second.
 		pastEdge(windowStart)
 		third := r.startShared(t, "records-win-3")
 		registerShared(third, "ses_records_win_3_first", 1, true)
 		registerShared(third, "ses_records_win_3_second", 2, true)
 		fifthProcess := fifth.awaitKept(t, "a process record inside the window", windowStart, within, isProcessRecord)
 		registerShared(fifth, "ses_records_win_5_after_process", 1, true)
-		// The record is queued as the answer goes out, and a kill loses what the Log has not yet
-		// written; the copy takes it out itself.
 		fifth.awaitRecordAfter(t, "record of ses_records_win_5_after_process", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_win_5_after_process"}))
 		fifth.Signal(t, syscall.SIGKILL)
 		fifth.WaitExit(t, "SIGKILL")
@@ -832,8 +779,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			kept[l], lifetimeOf[l] = l.keptLines(t), fmt.Sprint(records[0]["lifetime_id"])
 		}
 
-		// The first lifetime runs across both bounds with registrations, records, session-start
-		// lines and marks on each side of each.
 		side := func(at time.Time) int {
 			switch {
 			case at.Before(windowStart):
@@ -855,7 +800,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			}
 		}
 
-		// What the run takes out of the copy.
 		firstInside := func(match func(keptLine) bool) keptLine {
 			at := slices.IndexFunc(kept[first], func(k keptLine) bool { return match(k) && !k.at(t).Before(windowStart) })
 			return kept[first][at]
@@ -882,8 +826,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			return slices.DeleteFunc(slices.Clone(feeds[l]), func(k keptLine) bool { return !k.record() })
 		}
 		linesOf := func(l *recordsListener) []keptLine { return slices.DeleteFunc(slices.Clone(feeds[l]), keptLine.record) }
-		// around is the span between the kept neighbours of a number lost from ordered, within the
-		// window.
 		around := func(ordered []keptLine, lost uint64, number func(keptLine) uint64) (time.Time, time.Time) {
 			slices.SortFunc(ordered, func(a, b keptLine) int { return cmp.Compare(number(a), number(b)) })
 			next := slices.IndexFunc(ordered, func(k keptLine) bool { return number(k) > lost })

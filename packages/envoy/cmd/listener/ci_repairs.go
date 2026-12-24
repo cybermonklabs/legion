@@ -248,8 +248,6 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 	return r.written(answer, changedRecords(records), err)
 }
 
-// changedRecords counts the records a held write changed: RecordHeld also answers each record that
-// held the observation already, which the line's count, as RecordStatusHeld's, leaves out.
 func changedRecords(records []cistore.HeldRecord) int {
 	changed := 0
 	for _, record := range records {

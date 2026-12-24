@@ -25,9 +25,6 @@ func receiverProgram() program {
 	}
 }
 
-// driveReceiver starts the receiver on two loopback ports, its webhook routes' and its health and
-// metrics', and drives the run's traffic: a signed GitHub delivery, a signed Slack delivery, a
-// GitHub delivery large enough to be stored as an object, and that delivery again.
 func driveReceiver(t *testing.T, r *run, binary string) (*process, string) {
 	t.Helper()
 	host, ports, err := testport.LoopbackPorts(2)

@@ -101,8 +101,6 @@ func storedMessagesCases() []queryCase {
 	}
 }
 
-// The edits of the copies of recipients.sql and fanout_bytes.sql, which work out the recipients
-// alike.
 var (
 	holderAdded = control{"add the holder's consumer of a forward to a role, so the forward counts twice",
 		[]edit{{"WHEN m.session IS NOT NULL AND m.by_own_agent_subject AND m.seq IN", "WHEN false AND m.seq IN"}}}
@@ -113,13 +111,11 @@ var (
 	storedWindow = noWindow("s.time >= window_start AND s.time < window_end")
 )
 
-// recipientsRow is recipients.sql's row of a family and a recipient kind.
 func recipientsRow(family, kind string, messages, recipients int) string {
 	return fmt.Sprintf(`{"part":"recipients","family":%q,"recipient_kind":%q,"messages":%d,"recipients":%d,"consumer":null,"reason":null}`,
 		family, kind, messages, recipients)
 }
 
-// leftOutRow is recipients.sql's row of a consumer left out for messages messages.
 func leftOutRow(consumer, reason string, messages int) string {
 	return fmt.Sprintf(`{"part":"left_out","family":null,"recipient_kind":null,"messages":%d,"recipients":null,"consumer":%q,"reason":%q}`,
 		messages, consumer, reason)
@@ -156,6 +152,18 @@ func recipientsCases() []queryCase {
 					{"    UNION\n    SELECT seq,", "    UNION ALL\n    SELECT seq,"},
 				}},
 				topLevel,
+			},
+		},
+		{
+			name: "the CI lanes of the copies and receipts streams name no stored message, and the notification lane does",
+			in: with(window(
+				dispatchA.durableAck(1, "10:10:05", "dispatch-ci", 10, "issue", "ack"),
+				dispatchA.durableAck(2, "10:10:06", "dispatch-ci-receipts", 10, "issue", "ack"),
+				dispatchA.durableAck(3, "10:10:07", "dispatch-ci-notifications", 10, "issue", "ack"),
+			), []linequery.StoredMessage{issue10}),
+			want: []string{recipientsRow("issue", "durable", 1, 1)},
+			controls: []control{
+				{"count the lines of every CI lane", []edit{{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"}}},
 			},
 		},
 		{

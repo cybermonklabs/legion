@@ -19,8 +19,6 @@ func FullPipe() (read, write *os.File, err error) {
 	}
 	fill := make([]byte, 1<<20)
 	var failed error
-	// os.Pipe's ends do not block, so a write the pipe has no room for fails with EAGAIN. Writes
-	// of one byte take the room a larger write's last page left.
 	if err := raw.Control(func(fd uintptr) {
 		for _, size := range []int{len(fill), 1} {
 			for failed == nil {

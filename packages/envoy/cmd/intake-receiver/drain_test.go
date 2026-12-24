@@ -28,9 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// heldLinesEnv, set in the environment of a copy of this test binary, makes TestMain run the
-// receiver in that copy with the Log's output held (receiverWithItsLinesHeld) in place of the
-// tests.
 const heldLinesEnv = "INTAKE_RECEIVER_TEST_HELD_LINES"
 
 func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
@@ -82,7 +79,6 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 				var public, observations string
 				process, public, observations = receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
 				awaitCLIHealth(t, process, observations, "/readyz", 200)
-				// Its envoy.webhook line queues behind the held writer, beside the marks.
 				require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-stop", []byte(`{}`), nil)))
 				if row.silent {
 					resume := server.Freeze(t)
@@ -92,7 +88,6 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			// eventline.StopWindow keeps half a second of the grace for the exit.
 			if from := stopGrace - 500*time.Millisecond; took < from || took >= stopGrace {
 				t.Fatalf("receiver exited %s after its signal, want from %s to %s: %s", took, from, stopGrace, process.Output.String())
 			}
@@ -107,8 +102,6 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 	}
 }
 
-// failedStopWrite is how long the Log's write of a stop no signal began may last from that stop's
-// start (eventline.StopWindow.Begin).
 const failedStopWrite = 5 * time.Second
 
 // With its Log's output taking nothing, a receiver whose stop a failure began writes its Log's queue
@@ -127,8 +120,7 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 	const heldDrain = 2 * time.Second
 	for _, row := range []struct {
 		name, line string
-		// fail starts the receiver and makes it fail, and answers what lets its drain end.
-		fail func(t *testing.T) (*cmdtest.Process, func())
+		fail       func(t *testing.T) (*cmdtest.Process, func())
 	}{
 		{name: "a failed start", line: "receiver start failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
 			_, url := testnats.Start(t)
@@ -183,9 +175,6 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 	}
 }
 
-// signalWhileSettingsRead starts the receiver's copy with its GitHub secret's file a FIFO, sends it
-// SIGTERM once its settings read has opened the FIFO, and writes the secret held after the signal,
-// which lets the start go on to its stop. It answers the process and when the signal was sent.
 func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmdtest.Process, time.Time) {
 	t.Helper()
 	fifo := filepath.Join(t.TempDir(), "github-secret")
@@ -199,7 +188,6 @@ func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmd
 		"ENVOY_INTAKE_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[0])), "ENVOY_INTAKE_METRICS_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[1])),
 	}
 	process := cmdtest.Start(t, name, command)
-	// A FIFO opened to write without blocking opens only once a reader has it open.
 	secret := testwait.Until(t, "the receiver's settings read to open its secret's FIFO", func() (*os.File, bool) {
 		select {
 		case <-process.Exited:
@@ -217,8 +205,6 @@ func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmd
 	return process, at
 }
 
-// receiverCopy is this test binary, which a test starts with heldLinesEnv set to run the receiver
-// (receiverWithItsLinesHeld). It fails t where receiverCopyRefusal refuses.
 func receiverCopy(t *testing.T) string {
 	t.Helper()
 	if err := receiverCopyRefusal(); err != nil {
@@ -229,10 +215,6 @@ func receiverCopy(t *testing.T) string {
 	return self
 }
 
-// receiverCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has heldLinesEnv set was started as the receiver, and TestMain runs such a process
-// as the receiver, so one that runs the tests runs in a build without that TestMain, and a copy
-// started there would run the tests again.
 func receiverCopyRefusal() error {
 	if value, ok := os.LookupEnv(heldLinesEnv); ok {
 		return fmt.Errorf("this process has %s=%s, so a test started it as the receiver, but it runs the tests: this build of the tests has no TestMain that runs the receiver, and a copy started here would run the tests again", heldLinesEnv, value)
@@ -240,8 +222,6 @@ func receiverCopyRefusal() error {
 	return nil
 }
 
-// copyGORACE is the GORACE of a copy of this test binary: this process's, and atexit_sleep_ms=0,
-// since a race build otherwise sleeps a second as it exits, past the drain limit the row reads.
 func copyGORACE() string {
 	options := strings.Fields(os.Getenv("GORACE"))
 	if !slices.Contains(options, "atexit_sleep_ms=0") {
@@ -250,12 +230,6 @@ func copyGORACE() string {
 	return strings.Join(options, " ")
 }
 
-// receiverWithItsLinesHeld runs the receiver as main does (serve), in a copy of this test binary,
-// with the Log's output held: os.Stderr, which eventline.Start writes the Log to, is a pipe that is
-// full and that nothing reads, so the Log's writer waits in its first mark's write from the start,
-// and every line after it, a mark every tenth of a second among them, queues behind it. The
-// receiver's own log goes to the copy's standard error, which the test reads, and SIGUSR2 closes the
-// socket it is served on (serveFailureBuild).
 func receiverWithItsLinesHeld() int {
 	logs := os.Stderr
 	read, held, err := eventlinetest.FullPipe()
@@ -266,7 +240,6 @@ func receiverWithItsLinesHeld() int {
 	os.Stderr = held
 	eventMarkIntervalBuild = "100ms"
 	serveFailureBuild = "on"
-	// The receiver refuses a setting it does not own, and these two are the copy's, not its.
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == heldLinesEnv || key == "GORACE"
