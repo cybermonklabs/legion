@@ -272,9 +272,17 @@ private theorem originalRebootPulse (merge : OpaqueMerge.State) (n : Nat) :
       (Settled.atClock (rebootedRefusal merge) n) :=
   Settled.settledReboot _ rfl rfl rfl rfl rfl rfl
 
+private theorem rebootedRefusalQuiet (merge : OpaqueMerge.State) :
+    Settled.CutQuiet (rebootedRefusal merge) (finalMail merge) := by
+  obtain ⟨mode, gap, input, release, ready, actor, ended, candidates, admitted, age, retry, wake,
+    asks, reports, decisions, work, parentPending, parentOwed, parentChoice, parentDecision, failure, workerDue,
+    saved, cancelled, outcomes, published, active, running, grant, terminal, received, offered, expired⟩ := quiet merge
+  exact ⟨mode, gap, input, release, ready, actor, ended, candidates, admitted, age, retry, wake,
+    asks, reports, decisions, work, parentPending, parentOwed, parentChoice, parentDecision, failure, workerDue,
+    saved, cancelled, outcomes, published, active, running, grant, terminal, received, offered, expired⟩
+
 private def originalPolicy (merge : OpaqueMerge.State) : Policy Original Nat Bool :=
-  have settled : Settled.CutQuiet (rebootedRefusal merge) (finalMail merge) := quiet merge
-  Settled.policyWithRetryPulse settled .original
+  Settled.policyWithRetryPulse (rebootedRefusalQuiet merge) .original
     (fun _ => Settled.emptyReleaseQuiet rfl _) (.fleet rebootLabel) (originalRebootPulse merge)
     (fun _ _ _ edge => noPublish rfl edge) (fun _ _ _ edge => noReceive rfl edge)
     (fun _ _ _ edge => (noOriginalRetry rfl edge).elim)
