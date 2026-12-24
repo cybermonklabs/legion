@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The project state lists pending and committed slot reservations and keeps the original admission time on the existing committed-slot view.
+  The A2 architect prompt shows how to decide overdue child admission and follow the recorded experiment group.
+  Old daemon YAML accepts admission_p0_bound and blocker_merge_ends_wait without applying them.
+time: 2026-12-24T00:46:30Z
+custom:
+  Issue: INFRA-3570

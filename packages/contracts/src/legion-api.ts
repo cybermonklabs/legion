@@ -809,8 +809,20 @@ const legionP0Bound = z.object({
     .optional(),
 });
 
+const legionSlotReservation = z.object({
+  issue: issueKey,
+  project: nonEmptyString,
+  reservationId: z.uuid(),
+  requestId: z.uuid().optional(),
+  runEpoch: z.number().int().nonnegative(),
+  route: z.enum(["grant", "status_only"]),
+  state: z.enum(["pending", "committed"]),
+  reservedAt: timestamp,
+});
+
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
+  reservations: z.array(legionSlotReservation).optional(),
   p0Holders: z.number().int().nonnegative().optional(),
   p0Bound: legionP0Bound.optional(),
   active: z.array(nonEmptyString).optional(),

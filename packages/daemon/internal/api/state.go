@@ -368,18 +368,41 @@ type ContractView struct {
 }
 
 type Admission struct {
-	Cap         int                `json:"cap"`
-	P0Holders   *int               `json:"p0Holders,omitempty"`
-	P0Bound     *P0BoundView       `json:"p0Bound,omitempty"`
-	Active      []string           `json:"active"`
-	Waiting     []string           `json:"waiting"`
-	Trees       []string           `json:"trees,omitzero"`
-	Blocked     []BlockedIssue     `json:"blocked"`
-	Held        []HeldIssue        `json:"held,omitzero"`
-	Rank        *AdmissionRankView `json:"rank,omitempty"`
-	Slots       *SlotsReading      `json:"slots,omitempty"`
-	treesHidden bool
-	heldHidden  bool
+	Cap          int                   `json:"cap"`
+	P0Holders    *int                  `json:"p0Holders,omitempty"`
+	P0Bound      *P0BoundView          `json:"p0Bound,omitempty"`
+	Active       []string              `json:"active"`
+	Reservations []SlotReservationView `json:"reservations,omitzero"`
+	Waiting      []string              `json:"waiting"`
+	Trees        []string              `json:"trees,omitzero"`
+	Blocked      []BlockedIssue        `json:"blocked"`
+	Held         []HeldIssue           `json:"held,omitzero"`
+	Rank         *AdmissionRankView    `json:"rank,omitempty"`
+	Slots        *SlotsReading         `json:"slots,omitempty"`
+	treesHidden  bool
+	heldHidden   bool
+}
+
+type SlotReservationView struct {
+	Issue         string           `json:"issue"`
+	Project       string           `json:"project"`
+	ReservationID string           `json:"reservationId"`
+	RequestID     *string          `json:"requestId,omitempty"`
+	RunEpoch      int64            `json:"runEpoch"`
+	Route         record.SlotRoute `json:"route"`
+	State         record.SlotState `json:"state"`
+	ReservedAt    time.Time        `json:"reservedAt"`
+}
+
+func ReservationViews(rows []record.SlotReservation) []SlotReservationView {
+	views := make([]SlotReservationView, len(rows))
+	for i, row := range rows {
+		views[i] = SlotReservationView{
+			Issue: row.Issue, Project: row.Project, ReservationID: row.ID, RequestID: row.RequestID,
+			RunEpoch: row.RunEpoch, Route: row.Route, State: row.State, ReservedAt: row.ReservedAt.UTC(),
+		}
+	}
+	return views
 }
 
 type AdmissionRankView = record.AdmissionRank

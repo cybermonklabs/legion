@@ -23,11 +23,77 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+func TestStateShowsPendingAndCommittedReservations(t *testing.T) {
+	t.Parallel()
+	t.Run("empty", func(t *testing.T) {
+		got, err := Project(t.Context(), Inputs{Store: projectionStore{}, Project: "LEGION", Now: projectedAt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(got.Admission)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"active", "reservations"} {
+			if string(fields[key]) != "[]" {
+				t.Errorf("readable empty admission.%s = %s, want []", key, fields[key])
+			}
+		}
+	})
+	t.Run("committed legacy view and pending competitor", func(t *testing.T) {
+		const holder, contender = "LEGION-1", "LEGION-2"
+		reservedAt := time.Date(2026, 12, 16, 14, 3, 20, 0, time.FixedZone("east", 3600))
+		fixture := projectionStore{
+			issues: []record.Issue{lineIssue(holder, holder, "in_progress", phase.AwaitingPerson, "A"), lineIssue(contender, contender, "todo", phase.Admitted, "B")},
+			slots: []record.Slot{
+				{Issue: holder, Index: 3, AdmittedAt: reservedAt.Add(time.Hour)},
+				{Issue: contender, Index: 4, AdmittedAt: reservedAt.Add(time.Hour)},
+			},
+			reservations: []record.SlotReservation{
+				{Issue: holder, Project: "LEGION", ID: "00000000-0000-4000-8000-000000000001", RunEpoch: 8, Route: record.SlotStatusOnly,
+					State: record.SlotCommitted, ReservedAt: reservedAt, Index: 5},
+				{Issue: contender, Project: "LEGION", ID: "00000000-0000-4000-8000-000000000002", RunEpoch: 1, Route: record.SlotGrant,
+					RequestID: new("00000000-0000-4000-8000-000000000003"), State: record.SlotPending, ReservedAt: reservedAt, Index: 6},
+			},
+		}
+		for _, now := range []time.Time{reservedAt.Add(time.Hour), reservedAt.Add(24 * time.Hour)} {
+			got, err := Project(t.Context(), Inputs{Store: fixture, Project: "LEGION", Now: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.Admission.Active, []string{holder}) || got.Issues[contender].Slot != nil {
+				t.Errorf("legacy state: active %v, pending issue slot %+v", got.Admission.Active, got.Issues[contender].Slot)
+			}
+			if slot := got.Issues[holder].Slot; slot == nil || slot.Index != 5 || slot.AdmittedAt.Format(time.RFC3339) != "2026-12-16T13:03:20Z" {
+				t.Errorf("waiting holder slot = %+v; want index 5 and original reservation time in UTC", slot)
+			}
+			if rows := got.Admission.Reservations; len(rows) != 2 ||
+				rows[0].State != record.SlotCommitted || rows[1].State != record.SlotPending {
+				t.Errorf("reservations = %+v, want one committed holder and one pending grant", rows)
+			}
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		refused := fmt.Errorf("reservation ledger unavailable")
+		fixture := projectionStore{reservationErr: refused}
+		_, err := Project(t.Context(), Inputs{Store: fixture, Project: "LEGION", Now: projectedAt})
+		if err != refused {
+			t.Errorf("unreadable reservation projection = %v, want %v", err, refused)
+		}
+	})
+}
+
 type projectionStore struct {
 	record.Store
 	issues         []record.Issue
 	phases         map[string][]record.PhaseRow
 	slots          []record.Slot
+	reservations   []record.SlotReservation
+	reservationErr error
 	pullRequests   map[string]*record.PullRequest
 	checks         []record.ProductionCheck
 	held           []record.HeldRow
@@ -108,6 +174,9 @@ func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error)
 	return s.issues, nil
 }
 func (s projectionStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
+func (s projectionStore) SlotReservations(context.Context, pgx.Tx, string) ([]record.SlotReservation, error) {
+	return s.reservations, s.reservationErr
+}
 func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]record.OutboxRow, error) {
 	return nil, nil
 }

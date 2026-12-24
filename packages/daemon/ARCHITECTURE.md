@@ -66,6 +66,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A key or value a contract entry adds to the state is held back from a caller below that entry, so an older caller reads the shape it knows.
+  Both pending grants and committed reservations spend capacity; only committed reservations appear in the old holder view, with their original slot index and time.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
