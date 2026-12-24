@@ -475,8 +475,11 @@ func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provide
 }
 
 // spliceTexts finds where the SDK wrote each placeholder, from the prompt array on, and encodes
-// the texts into one buffer of exactly their size for b to carry there. Only b holds the buffer:
-// the wirePrompt lives as long as its call, through the reply, and b no longer than the request.
+// the texts one after another into one buffer for b to carry there, sized beforehand with
+// wireStringLen. Each text's size is the bytes appendWireString wrote for it, so reopen slices
+// each text where it was written even if the two ever disagreed, which would only grow the
+// buffer. Only b holds the buffer: the wirePrompt lives as long as its call, through the reply,
+// and b no longer than the request.
 func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 	if len(w.texts) == 0 {
 		return nil
@@ -489,13 +492,16 @@ func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 			b.body[from+at-1] != '"' || b.body[from+at+len(t.placeholder)] != '"' {
 			return errors.New("agentloop: the SDK request does not hold a text it was to carry")
 		}
-		t.at, t.end, t.size = from+at-1, from+at+len(t.placeholder)+1, wireStringLen(t.text)
-		size += t.size
+		t.at, t.end = from+at-1, from+at+len(t.placeholder)+1
+		size += wireStringLen(t.text)
 	}
 	slices.SortFunc(w.texts, func(a, b wireText) int { return a.at - b.at })
 	b.spliced = make([]byte, 0, size)
 	for i := range w.texts {
-		b.spliced = appendWireString(b.spliced, w.texts[i].text)
+		t := &w.texts[i]
+		written := len(b.spliced)
+		b.spliced = appendWireString(b.spliced, t.text)
+		t.size = len(b.spliced) - written
 	}
 	b.texts = w.texts
 	w.cache.spliced += len(w.texts)

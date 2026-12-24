@@ -332,6 +332,28 @@ func TestAnthropicSpliceLeavesTheModelsTextWhole(t *testing.T) {
 	}
 }
 
+// wireStringLen sizes each encoded run's buffer and the spliced texts' buffer before
+// appendWireString writes into it, so the two agree: on each byte alone and between ASCII, on
+// each rune at the edges of its encoded length, on invalid, overlong and truncated sequences,
+// encoded surrogates, U+2028, U+2029 and U+FFFD. Were they ever to disagree, the buffer would
+// grow and every text would still be sliced where it was written (spliceTexts).
+func TestWireStringLenIsTheEncodedLength(t *testing.T) {
+	t.Parallel()
+	cases := []string{"", "plain", "\u2028\u2029\ufffd", "\xed\xa0\x80", "\xed\xbf\xbf", "\xf4\x90\x80\x80", "\xc0\xaf",
+		"\xe2\x80", "\xf0\x9f\x9a", "é\xff", "\x00\x1f\x7f\"\\/<>&\b\f\n\r\t"}
+	for b := range 256 {
+		cases = append(cases, string([]byte{byte(b)}), "a"+string([]byte{byte(b)})+"z")
+	}
+	for _, r := range []rune{0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff} {
+		cases = append(cases, string(r), string(r)+"\xff")
+	}
+	for _, s := range cases {
+		if got, want := wireStringLen(s), len(appendWireString(nil, s)); got != want {
+			t.Errorf("wireStringLen(%q) = %d, but appendWireString wrote %d bytes", s, got, want)
+		}
+	}
+}
+
 // sameRequest fails t where the request sent through the cache differs from the SDK's, showing
 // both around the first byte that differs.
 func sameRequest(t *testing.T, got, want []byte) {
