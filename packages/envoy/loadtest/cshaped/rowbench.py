@@ -4,11 +4,15 @@ A diagnostic, not a reading.
 
   capture <pg log> <reads tsv> <dir>       each capture read's one row statement bind: text and parameters
   build <dir>                              the variants, the G2 function and one pgbench script each
-  check <dir> <db> <base db> <fixture db>  the variants' answers on the copy's rows, the candidates' on fixtures
-  run <dir>                                the interleaved blocks of steady runs and fresh connections
-  judge <dir>                              medians, p90s and each variant against the base and against full
+  check <dir> <db> <base db> <fixture db>  the gate of ROWBENCH_STUDY's variants on the copy's rows and on fixtures
+  run <dir>                                the interleaved blocks of the study's steady runs and fresh connections
+  judge <dir>                              medians, p90s and each variant against the study's references
 
-Every file is <dir>/rowbench-*. Lines start with $P-.
+ROWBENCH_STUDY names the study: variants times the head's candidate rewrites against the base and
+full, steady and fresh; parts, on the primary set alone, times one_lookup_and_g2_function with one
+part of its stored count subquery taken out at a time on fresh connections, and the same statement
+calling a copy of the fingerprint function that has a SET clause both steady and fresh, against the
+base and one_lookup_and_g2_function. Every file is <dir>/rowbench-*. Lines start with $P-.
 """
 import array
 import csv
@@ -33,16 +37,39 @@ HOST = '127.0.0.1'
 PORT = os.environ.get('ROWBENCH_PG_PORT', '5432')
 ROW_MARK = 'with recursive subjects as (select $1::text as key)'
 FUNCTION = 'rowbench.catalog_rows'
+REFERENCE = 'one_lookup_and_g2_function'
+# REFERENCE calling, in place of the head's fingerprint function, a copy of it with a SET clause,
+# which keeps the planner from parsing its body each time it plans the statement.
+FINGERPRINT_SET = 'one_lookup_g2fn_fingerprint_set'
+FINGERPRINT_COPY = 'rowbench.issue_backlink_count_fingerprint_of'
+# The parts study's ablations of REFERENCE, each named by the one part of its stored count subquery
+# it takes out.
+ABLATIONS = ['without_key_expressions', 'without_fingerprint_fallback', 'without_definitions_probe',
+             'without_count_probes', 'without_catalog_rows_call']
 # The base build's statement on its own schema first: it is the reference of every difference from
 # the base. measure_plans.py's names for the head's variants.
-VARIANTS = ['base', 'base_on_head_schema', 'full', 'plain', 'without_g2', 'g2_function', 'one_lookup_and_g2_function']
-WITH_COUNT = ['full', 'without_g2', 'g2_function', 'one_lookup_and_g2_function']
-CANDIDATES = ['g2_function', 'one_lookup_and_g2_function']
-# Each line names its variant's role. plain drops the count column and without_g2 the catalog
-# check, so neither can ever be a fix.
+REWRITES = ['base', 'base_on_head_schema', 'full', 'plain', 'without_g2', 'g2_function', REFERENCE]
+WITH_COUNT = ['full', 'without_g2', 'g2_function', REFERENCE, FINGERPRINT_SET]
+CANDIDATES = ['g2_function', REFERENCE, FINGERPRINT_SET]
+# The variants that bind the base's captured parameters.
+BASE_PARAMS = ('base', 'base_on_head_schema', 'plain')
+# Each line names its variant's role. plain drops the count column, and an ablation a part of the
+# stored count, so none of them can ever be a fix.
 ROLES = {'base': 'reference', 'base_on_head_schema': 'figure', 'full': 'head', 'plain': 'diagnostic',
-         'without_g2': 'ablation', 'g2_function': 'candidate', 'one_lookup_and_g2_function': 'candidate'}
-REFERENCES = ['base', 'full']
+         'without_g2': 'ablation', 'g2_function': 'candidate', REFERENCE: 'candidate', FINGERPRINT_SET: 'candidate',
+         **{a: 'ablation' for a in ABLATIONS}}
+# checked: the variants the gate runs, timed: those of them the blocks time, readings: the timed
+# variants each reading times, references: the variants every other is judged against, the base
+# first, required: the variants whose failed gate stops the run, shape_only: the ablations the gate
+# holds only to one row as wide as full's.
+PARTS_TIMED = ['base', 'full', REFERENCE, FINGERPRINT_SET] + ABLATIONS
+STUDIES = {
+    'variants': {'checked': REWRITES, 'timed': REWRITES, 'readings': {'steady': REWRITES, 'fresh': REWRITES},
+                 'references': ['base', 'full'], 'required': ['full'], 'primary_only': False, 'shape_only': []},
+    'parts': {'checked': ['base', 'base_on_head_schema', 'full', REFERENCE, FINGERPRINT_SET] + ABLATIONS, 'timed': PARTS_TIMED,
+              'readings': {'steady': ['base', 'full', REFERENCE, FINGERPRINT_SET], 'fresh': PARTS_TIMED},
+              'references': ['base', REFERENCE], 'required': ['full', REFERENCE], 'primary_only': True, 'shape_only': ABLATIONS},
+}
 FRESH_EXECUTIONS = 6
 TAG = 'rowbench-measured'
 
@@ -158,9 +185,21 @@ def at(text, needle, start=0):
     return i
 
 
+def edited(text, *pairs):
+    """text with each pair's old, which it must hold exactly once, put as its new, in turn."""
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise ValueError(f'the reference holds {text.count(old)} of {old!r}, want 1')
+        text = text.replace(old, new)
+    return text
+
+
 def build_variants(head, base):
     """measure_plans.py's transformations of the head's own row statement, with G2's function in
-    the schema rowbench, since pgbench's connections share no pg_temp."""
+    the schema rowbench, since pgbench's connections share no pg_temp; then the parts study's
+    ablations of one_lookup_and_g2_function, each with one part of the head's stored count taken
+    out. An ablation that binds a value the head's statement computes in SQL numbers it from $7,
+    and extras holds the SQL, in the head's parameters, that computes it."""
     start = at(head, '(\n\tselect (select c.count')
     end = at(head, '\n\t\tfrom issues i', start)
     stored = head[start:end][1:-1]
@@ -176,6 +215,11 @@ def build_variants(head, base):
     if not (g2.startswith('(') and g2.endswith(')')) or stored.count(g2) != 1:
         raise ValueError('G2 is not one parenthesized subquery of the stored column')
     body = g2[1:-1]
+    fingerprint = 'public.issue_backlink_count_fingerprint_of($4, $5, $6)'
+    for part in ('c.issue_key = $1 and c.definition_id = d.id', 'where d.id = $2 and case', 'when d.catalog_rows = (select',
+                 f'else d.catalog_fingerprint = {fingerprint} end'):
+        at(stored, part)
+    key_parts = ("'author:' || (" + keys['author:'] + ")::text,\n                      'credential:' || (" + keys['credential:'] + ')::text')
     three_parts = '''
  select parts.total
  from public.issue_backlink_count_definitions d
@@ -183,24 +227,47 @@ def build_variants(head, base):
    select sum(c.count)::bigint as total, bool_or(c.part = '') as has_empty
    from public.issue_backlink_counts c
    where c.issue_key = $1 and c.definition_id = d.id
-   and c.part in ('', 'author:' || (''' + keys['author:'] + ''')::text,
-                      'credential:' || (''' + keys['credential:'] + ''')::text)
+   and c.part in ('', ''' + key_parts + ''')
  ) parts
  where d.id = $2 and case when parts.has_empty is not true then false
    when d.catalog_rows = ''' + g2 + ''' then true
-   else d.catalog_fingerprint = public.issue_backlink_count_fingerprint_of($4, $5, $6) end'''
+   else d.catalog_fingerprint = ''' + fingerprint + ''' end'''
 
     def row(inner):
         return head[:start] + '(' + inner + ')' + head[end:]
 
     call = FUNCTION + '($4, $5, $6)'
+    reference = three_parts.replace(g2, call)
+    lookup = reference[reference.index('   select sum(c.count)'):reference.index('\n ) parts')]
+    ablations = {
+        'without_key_expressions': edited(reference, (key_parts, '$7, $8')),
+        'without_fingerprint_fallback': edited(reference, (fingerprint, 'd.catalog_fingerprint')),
+        'without_definitions_probe': edited(
+            reference, ('\n from public.issue_backlink_count_definitions d\n cross join lateral (', '\n from ('),
+            ('c.definition_id = d.id', 'c.definition_id = $2'), ('where d.id = $2 and case', 'where case'),
+            ('d.catalog_rows', '$7'), ('d.catalog_fingerprint', '$8')),
+        # has_empty stays a value the planner cannot fold: a constant would let it fold the case and
+        # leave the stamps' parts out of the plan with the lookup. It is false when the statement
+        # runs, so the case stops before G2, as the reference's does where the issue has no part.
+        'without_count_probes': edited(reference, (lookup, '   select null::bigint as total, pg_catalog.now() is null as has_empty')),
+        'without_catalog_rows_call': edited(reference, (call, 'd.catalog_rows')),
+    }
+    extras = {
+        'without_key_expressions': ("select k.author, k.credential from (select 'author:' || (" + keys['author:'] + ')::text as author,\n'
+                                    "  'credential:' || (" + keys['credential:'] + ')::text as credential) k\n'
+                                    'where k.author is not null and k.credential is not null'),
+        'without_definitions_probe': ('select d.catalog_rows, d.catalog_fingerprint from public.issue_backlink_count_definitions d\n'
+                                      'where d.id = $2 and d.catalog_rows is not null and d.catalog_fingerprint is not null'),
+    }
     variants = {
         'base': base,
         'full': head,
         'plain': plain,
         'without_g2': row(stored.replace(g2, 'd.catalog_rows')),
         'g2_function': row(stored.replace(g2, call)),
-        'one_lookup_and_g2_function': row(three_parts.replace(g2, call)),
+        REFERENCE: row(reference),
+        FINGERPRINT_SET: row(edited(reference, (fingerprint, FINGERPRINT_COPY + '($4, $5, $6)'))),
+        **{name: row(text) for name, text in ablations.items()},
     }
     function_body = re.sub(r'\$4\b', 'p_relations', body)
     function_body = re.sub(r'\$5\b', 'p_views', function_body)
@@ -210,15 +277,40 @@ def build_variants(head, base):
     # SET search_path keeps Postgres from inlining the function into the statement's plan.
     function = ('create schema rowbench;\n'
                 f'create function {FUNCTION}(p_relations text[], p_views text[], p_functions text[]) returns text\n'
-                'language sql stable set search_path = pg_catalog, public as $fn$\n' + function_body + '\n$fn$;\n')
-    return variants, function, keys
+                'language sql stable set search_path = pg_catalog, public as $fn$\n' + function_body + '\n$fn$;\n'
+                + FINGERPRINT_COPY_SQL)
+    return variants, function, keys, extras
 
 
-def params_of(text):
-    numbers = {int(n) for n in re.findall(r'\$(\d+)', text)}
-    if numbers != set(range(1, len(numbers) + 1)):
-        raise ValueError(f'the statement binds ${sorted(numbers)}, not $1 to $n')
-    return len(numbers)
+# The copy is made from pg_get_functiondef in the database the head's server migrated, so its body
+# is the head's byte for byte; only its schema and the SET clause before the body differ. Its body
+# still hashes the public function's own definition, so it answers the stored fingerprint.
+FINGERPRINT_COPY_SQL = r"""do $do$
+declare
+  original pg_catalog.regprocedure := 'public.issue_backlink_count_fingerprint_of(text[], text[], text[])';
+  head constant text := 'CREATE OR REPLACE FUNCTION public.issue_backlink_count_fingerprint_of(';
+  def text := pg_catalog.pg_get_functiondef(original);
+  body_at integer := pg_catalog.strpos(def, E'\nAS ');
+begin
+  if pg_catalog.strpos(def, head) <> 1 or body_at = 0 or pg_catalog.strpos(def, E'\n SET ') between 1 and body_at then
+    raise exception 'the head''s fingerprint function is not one rowbench copies: %', def;
+  end if;
+  execute 'CREATE FUNCTION rowbench.issue_backlink_count_fingerprint_of(' || pg_catalog.substr(def, pg_catalog.length(head) + 1, body_at - pg_catalog.length(head))
+    || ' SET search_path TO ''pg_catalog'', ''public''' || pg_catalog.substr(def, body_at);
+  if (select p.prosrc from pg_catalog.pg_proc p where p.oid = original) is distinct from
+     (select p.prosrc from pg_catalog.pg_proc p where p.oid = 'rowbench.issue_backlink_count_fingerprint_of(text[], text[], text[])'::pg_catalog.regprocedure) then
+    raise exception 'the copy of the fingerprint function holds another body than the head''s';
+  end if;
+end $do$;
+"""
+
+
+def compact(sql):
+    """sql with the parameters it uses renumbered $1.. in their order, and that order. pgbench
+    prepares a statement with as many untyped parameters as it binds, and Postgres can give no type
+    to one the text never uses, as where an ablation takes out a parameter's only use."""
+    used = sorted({int(n) for n in re.findall(r'\$(\d+)\b', sql)})
+    return renumber(sql, used), used
 
 
 def pgbench_variables(sql):
@@ -266,25 +358,29 @@ def build(d):
     base = open(path(d, 'base-row.sql')).read()
     reads = json.load(open(path(d, 'capture.json')))['reads']
     try:
-        variants, function, keys = build_variants(head, base)
+        variants, function, keys, extras = build_variants(head, base)
         variants['base_on_head_schema'] = base
-        counts = {name: params_of(text) for name, text in variants.items()}
     except ValueError as e:
         fail(f'build: {e}')
-    if counts['full'] != 6 or counts['base'] != 1 or counts['plain'] != 1:
-        fail(f'build: parameters {counts}, want 6 for the head and 1 for the base and the plain statement')
+    orders = {}
+    for name in variants:
+        variants[name], orders[name] = compact(variants[name])
+    want = {name: [1] if name in BASE_PARAMS else [1, 2, 3, 4, 5, 6] for name in variants if name not in ABLATIONS}
+    wrong = {name: orders[name] for name in want if orders[name] != want[name]}
+    if wrong:
+        fail(f'build: parameters {wrong}, want $1 for the base and the plain statement and $1 to $6 for the head\'s')
     with open(path(d, 'function.sql'), 'w') as f:
         f.write(function)
     for name, text in variants.items():
         with open(path(d, f'variant-{name}.sql'), 'w') as f:
             f.write(text)
         try:
-            script = script_of(name, text, counts[name])
+            script = script_of(name, text, len(orders[name]))
         except ValueError as e:
             fail(f'build: {e}')
         with open(path(d, f'script-{name}.sql'), 'w') as f:
             f.write(script)
-        say(f'VARIANT {name} params={counts[name]} bytes={len(text)} sha256={sha(text)}')
+        say(f'VARIANT {name} params={len(orders[name])} binds={",".join(map(str, orders[name]))} bytes={len(text)} sha256={sha(text)}')
     say(f'VARIANT plain_equals_base={str(variants["plain"] == base).lower()} '
         f'(the head with its stored column taken off, against the base build\'s own text)')
     by_set = {}
@@ -306,11 +402,15 @@ def build(d):
         say(f'SET s{i} members={"+".join(members)} primary={str(primary in members).lower()} '
             f'head_params_sha256={sha(json.dumps(head_params))} base_params={json.dumps(list(base_params))}')
     with open(path(d, 'sets.json'), 'w') as f:
-        json.dump({'keys': keys, 'sets': sets}, f, indent=1)
+        json.dump({'keys': keys, 'orders': orders, 'extras': extras, 'sets': sets}, f, indent=1)
 
 
-def variant_params(s, name):
-    return s['base_params'] if name in ('base', 'base_on_head_schema', 'plain') else s['head_params']
+def variant_params(s, name, orders, extras):
+    """The values set s binds for name, in the order of its parameters: the base's captured ones for
+    the base's statement and the plain one, else the head's, then the ablation's own that the gate
+    computed (extras)."""
+    values = s['base_params'] if name in BASE_PARAMS else s['head_params'] + extras.get(name, [])
+    return [values[i - 1] for i in orders[name]]
 
 
 # ---- check
@@ -361,26 +461,59 @@ def renumber(sql, used):
     return sql.replace('$__', '$')
 
 
+def study_of(name):
+    if name not in STUDIES:
+        fail(f'ROWBENCH_STUDY={name} names no study: {" or ".join(STUDIES)}')
+    return STUDIES[name]
+
+
 def check(d, db, base_db, fixture_db):
-    """The gate before any timing. On the copy's own rows on db every variant answers as the head's
-    full statement does: the base's statement and the plain one without full's last column. On
-    base_db, at the base build's own schema, the base's statement must answer one row as wide as on
-    db, or nothing is timed; a build's start writes values such as timestamps and ids there, which
-    change no work the statement does, so the columns whose values differ are a figure that gates
-    nothing. In a rolled-back transaction on a clone of db, check_variants.py's seven fixture cases
-    give each statement with the count column a count; a candidate rewrite answers each as full
-    does. without_g2 is an ablation, so its fixture answers are reported and gate nothing."""
-    variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in VARIANTS}
-    databases = {name: base_db if name == 'base' else db for name in VARIANTS}
+    """The gate before any timing, of ROWBENCH_STUDY's variants. On the copy's own rows on db every
+    variant answers as the head's full statement does: the base's statement and the plain one
+    without full's last column. On base_db, at the base build's own schema, the base's statement
+    must answer one row as wide as on db, or nothing is timed; a build's start writes values such as
+    timestamps and ids there, which change no work the statement does, so the columns whose values
+    differ are a figure that gates nothing. In a rolled-back transaction on a clone of db,
+    check_variants.py's seven fixture cases give each statement with the count column a count; a
+    candidate rewrite answers each as full does. without_g2 is an ablation, so its fixture answers
+    are reported and gate nothing. The parts study's ablations answer wrongly by design, so each is
+    held only to one row as wide as full's, and to one value of each parameter of its own, which
+    the gate computes on db."""
+    study = os.environ.get('ROWBENCH_STUDY', '')
+    st = study_of(study)
+    checked = st['checked']
+    variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in checked}
+    databases = {name: base_db if name == 'base' else db for name in checked}
     meta = json.load(open(path(d, 'sets.json')))
-    keys, sets = meta['keys'], meta['sets']
-    out = {'databases': databases, 'copy_rows': {}, 'base_across_databases': {}, 'fixtures': {}}
+    keys, orders = meta['keys'], meta['orders']
+    sets = [s for s in meta['sets'] if s['primary'] or not st['primary_only']]
+    with_count = [name for name in WITH_COUNT if name in checked]
+    out = {'study': study, 'sets': [s['id'] for s in sets], 'databases': databases, 'extras': {}, 'copy_rows': {},
+           'base_across_databases': {}, 'fixtures': {}}
     excluded = {}
     for s in sets:
-        rows, headers, errors = {}, {}, {}
-        for name in VARIANTS:
+        extras = out['extras'][s['id']] = {}
+        for name, sql in meta['extras'].items():
+            if name not in checked:
+                continue
+            sql, used = compact(sql)
             try:
-                got = psql(databases[name], bound(variants[name], variant_params(s, name)), header=True)
+                got = psql(db, bound(sql, [s['head_params'][i - 1] for i in used]))
+            except RuntimeError as e:
+                got = f'error {e}'
+            if not isinstance(got, list) or len(got) != 1:
+                excluded.setdefault(name, []).append(f'{s["id"]} its own parameters on {db}: '
+                                                     f'{got if isinstance(got, str) else f"{len(got)} rows, want 1"}')
+                continue
+            extras[name] = got[0]
+            say(f'CHECK parameters set={s["id"]} variant={name} role={ROLES[name]} db={db} values={" ".join(short(v) for v in got[0])}')
+        rows, headers, errors = {}, {}, {}
+        for name in checked:
+            if name in meta['extras'] and name not in extras:
+                rows[name] = None
+                continue
+            try:
+                got = psql(databases[name], bound(variants[name], variant_params(s, name, orders, extras)), header=True)
                 headers[name], rows[name] = (got[0], got[1:]) if got else ([], [])
             except RuntimeError as e:
                 rows[name] = None
@@ -389,14 +522,25 @@ def check(d, db, base_db, fixture_db):
         reference = rows['full']
         if not reference or len(reference) != 1:
             fail(f'check {s["id"]}: the full statement answered {reference!r}, want one row')
-        for name in VARIANTS[1:]:
-            want = reference if name in WITH_COUNT else [reference[0][:-1]]
-            same = rows[name] == want
-            out['copy_rows'][f'{s["id"]}/{name}'] = {'db': databases[name], 'same': same, 'rows': rows[name]}
+        for name in checked:
+            if name == 'base':
+                continue
+            got = rows[name]
+            want = [reference[0][:-1]] if name in BASE_PARAMS else reference
+            same = got == want
+            out['copy_rows'][f'{s["id"]}/{name}'] = {'db': databases[name], 'same': same, 'rows': got}
+            if name in st['shape_only']:
+                say(f'CHECK shape set={s["id"]} variant={name} role={ROLES[name]} db={databases[name]} '
+                    f'rows={len(got) if got is not None else "none"} columns={len(got[0]) if got else 0} '
+                    f'same_as_full={str(same).lower()} (a figure that gates nothing)')
+                if got is not None and (len(got) != 1 or len(got[0]) != len(reference[0])):
+                    excluded.setdefault(name, []).append(f'{s["id"]} copy rows on {databases[name]}: {len(got)} rows of '
+                                                         f'{len(got[0]) if got else 0} columns, want 1 of {len(reference[0])}')
+                continue
             say(f'CHECK copy-rows set={s["id"]} variant={name} role={ROLES[name]} db={databases[name]} '
-                f'{"same_as_full" if name in WITH_COUNT else "same_as_full_less_its_count"}={str(same).lower()} '
-                f'columns={len(rows[name][0]) if rows[name] else 0}')
-            if not same and rows[name] is not None:
+                f'{"same_as_full_less_its_count" if name in BASE_PARAMS else "same_as_full"}={str(same).lower()} '
+                f'columns={len(got[0]) if got else 0}')
+            if not same and got is not None:
                 excluded.setdefault(name, []).append(f'{s["id"]} copy rows on {databases[name]} differ from full on {db}')
         base, figure = rows['base'], rows['base_on_head_schema']
         width = len(figure[0]) if figure and len(figure) == 1 else len(reference[0]) - 1
@@ -423,31 +567,32 @@ def check(d, db, base_db, fixture_db):
                 sql = sql.format(author=keys['author:'], credential=keys['credential:'])
                 script += bound(renumber(sql, used), [s['head_params'][i - 1] for i in used])
             script += f"select 'CASE {case} {expected}';\n"
-            for name in WITH_COUNT:
-                script += bound(variants[name], s['head_params'])
+            for name in with_count:
+                script += bound(variants[name], variant_params(s, name, orders, extras))
         script += 'rollback;\n'
         try:
             got = psql(fixture_db, script)
         except RuntimeError as e:
             fail(f'check {s["id"]} fixtures: {e}')
-        width = 1 + len(WITH_COUNT)
+        width = 1 + len(with_count)
         if len(got) != len(FIXTURE_CASES) * width:
             fail(f'check {s["id"]} fixtures: {len(got)} rows, want {len(FIXTURE_CASES) * width}')
         for k, (case, expected, _) in enumerate(FIXTURE_CASES):
             block = got[k * width:(k + 1) * width]
             if block[0] != [f'CASE {case} {expected}']:
                 fail(f'check {s["id"]} fixtures: row {k * width} is {block[0]!r}, want case {case}')
-            answers = {name: (block[1 + i][-1] or 'null') for i, name in enumerate(WITH_COUNT)}
+            answers = {name: (block[1 + i][-1] or 'null') for i, name in enumerate(with_count)}
             out['fixtures'][f'{s["id"]}/{case}'] = {'expected': expected, 'answers': answers}
             say(f'CHECK fixture set={s["id"]} case={case} expected={expected} ' + ' '.join(f'{n}={a}' for n, a in answers.items()))
             for name in CANDIDATES:
-                if answers[name] != answers['full']:
+                if name in answers and answers[name] != answers['full']:
                     excluded.setdefault(name, []).append(f'{s["id"]} fixture {case}: {answers[name]}, full {answers["full"]}')
-    timed = [name for name in VARIANTS if name not in excluded]
+    timed = [name for name in st['timed'] if name not in excluded]
     for name, why in excluded.items():
         say(f'CHECK excluded variant={name} (not timed): {"; ".join(why)}')
-    if 'full' not in timed:
-        fail(f'check: full, a reference of every comparison, did not pass, so nothing is timed: {"; ".join(excluded["full"])}')
+    for name in st['required']:
+        if name not in timed:
+            fail(f'check: {name}, which every comparison of the {study} study needs, did not pass, so nothing is timed: {"; ".join(excluded[name])}')
     out['timed'] = timed
     out['excluded'] = excluded
     with open(path(d, 'equivalence.json'), 'w') as f:
@@ -490,8 +635,8 @@ def autovacuum(dbs):
 
 
 class Runner:
-    def __init__(self, d, databases):
-        self.d, self.databases = d, databases
+    def __init__(self, d, databases, params):
+        self.d, self.databases, self.params = d, databases, params
         self.tmp = tempfile.mkdtemp(prefix='rowbench-', dir=os.environ.get('TMPDIR'))
         self.plans = path(d, 'plans-raw.log')
         self.env = dict(os.environ, PGOPTIONS='-c jit=off')
@@ -506,7 +651,7 @@ class Runner:
         cmd = ['pgbench', '-n', '-M', 'prepared', '-c', '1', '-j', '1', '-t', str(transactions),
                '-f', path(self.d, f'script-{name}.sql'),
                '-D', 'rb_i=0', '-D', f'rb_n={transactions}', '-D', f'rb_label={label}', '-D', f'rb_plans_file={self.plans}']
-        for i, value in enumerate(variant_params(s, name), 1):
+        for i, value in enumerate(self.params[s['id'], name], 1):
             cmd += ['-D', f'p{i}={value}']
         cmd += ['-l', f'--log-prefix={prefix}', '-h', HOST, '-p', PORT, '-U', 'postgres', self.databases[name]]
         proc = subprocess.run(cmd, env=self.env, capture_output=True, text=True)
@@ -528,23 +673,29 @@ class Runner:
 
 
 def run(d):
-    """The timed blocks, each variant on the database the gate checked it on."""
+    """The timed blocks of the gate's study, each variant on the database the gate checked it on
+    and bound with the values it checked it with."""
     sz = sizes()
     seed = os.environ.get('ROWBENCH_SEED', '')
     if not re.fullmatch(r'[0-9]+', seed):
         fail(f'ROWBENCH_SEED={seed} is no whole number')
-    sets = json.load(open(path(d, 'sets.json')))['sets']
+    meta = json.load(open(path(d, 'sets.json')))
     gate = json.load(open(path(d, 'equivalence.json')))
+    readings = STUDIES[gate['study']]['readings']
+    sets = [s for s in meta['sets'] if s['id'] in gate['sets']]
     timed, databases = gate['timed'], gate['databases']
     dbs = sorted({databases[name] for name in timed})
     for f in ('plans-raw.log', 'steady-raw.log', 'fresh-raw.log', 'pgbench.out', 'order.tsv', 'blocks.tsv'):
         open(path(d, f), 'w').close()
-    runner = Runner(d, databases)
+    params = {(s['id'], name): variant_params(s, name, meta['orders'], gate['extras'][s['id']]) for s in sets for name in timed}
+    runner = Runner(d, databases, params)
     rng = random.Random(int(seed))
-    units = [(s, name) for s in sets for name in timed]
-    say(f'RUN seed={seed} blocks={sz["blocks"]} sets={len(sets)} units_per_set={len(timed)} '
-        f'variants={",".join(f"{n}@{databases[n]}" for n in timed)} steady_tx={sz["steady_tx"]} '
-        f'steady_drop={sz["steady_drop"]} fresh_conns={sz["fresh_conns"]} fresh_executions={FRESH_EXECUTIONS} '
+    units = {reading: [(s, name) for s in sets for name in timed if name in names] for reading, names in readings.items()}
+    steady = f'steady_tx={sz["steady_tx"]} steady_drop={sz["steady_drop"]} ' if 'steady' in readings else ''
+    say(f'RUN study={gate["study"]} seed={seed} blocks={sz["blocks"]} sets={",".join(gate["sets"])} units_per_set={len(timed)} '
+        f'variants={",".join(f"{n}@{databases[n]}" for n in timed)} '
+        + ' '.join(f'{reading}={",".join(n for n in timed if n in names)}' for reading, names in readings.items())
+        + f' {steady}fresh_conns={sz["fresh_conns"]} fresh_executions={FRESH_EXECUTIONS} '
         f'pgbench=-M prepared -c 1 -j 1 PGOPTIONS=-c jit=off')
     order = open(path(d, 'order.tsv'), 'a')
     blocks = open(path(d, 'blocks.tsv'), 'a')
@@ -553,8 +704,8 @@ def run(d):
         started = time.time()
         workers0, counts0 = autovacuum(dbs)
         took = {}
-        for reading in ('steady', 'fresh'):
-            seq = units[:]
+        for reading in readings:
+            seq = units[reading][:]
             rng.shuffle(seq)
             order.write(f'{b}\t{reading}\t' + ' '.join(f'{s["id"]}/{n}' for s, n in seq) + '\n')
             order.flush()
@@ -575,7 +726,7 @@ def run(d):
         workers1, counts1 = autovacuum(dbs)
         blocks.write(f'{b}\t{started:.3f}\t{time.time():.3f}\t{workers0}\t{workers1}\t{counts0}\t{counts1}\n')
         blocks.flush()
-        say(f'BLOCK {b} steady_s={took["steady"]} fresh_s={took["fresh"]} autovacuum_workers=[{workers0}]->[{workers1}] '
+        say(f'BLOCK {b} {" ".join(f"{r}_s={took[r]}" for r in readings)} autovacuum_workers=[{workers0}]->[{workers1}] '
             f'autovacuum_counts_moved={str(counts0 != counts1).lower()}')
     runner.out.close()
     for raw in runner.raw.values():
@@ -688,7 +839,7 @@ def compare(per_block, name, ref):
             'convex': convex, 'p_two_sided': p, 'nonzero': nonzero, 'diffs_us': [float(x) for x in diffs]}
 
 
-def summarize(entry, samples, name):
+def summarize(entry, samples, name, references):
     """entry's pooled median and p90 over samples' values, and per block each statistic's
     difference from each reference; samples maps a block to its variants' values."""
     for stat_name, stat in (('median', median), ('p90', p90)):
@@ -696,16 +847,16 @@ def summarize(entry, samples, name):
         pooled = [v for by_name in samples.values() for v in by_name.get(name, ())]
         entry[stat_name + '_us'] = float(stat(pooled)) if pooled else None
         entry[stat_name + '_by_block_us'] = [float(per_block[b][name]) for b in sorted(per_block) if name in per_block[b]]
-        for ref in REFERENCES:
+        for ref in references:
             if name != ref:
                 entry[f'{stat_name}_vs_{ref}'] = compare(per_block, name, ref)
 
 
-def comparison_lines(kind, subject, entry):
-    """<kind>-VS-BASE and <kind>-VS-FULL lines, one a statistic. The reference names the line and
-    each of its keys, so a reader cannot take one comparison for the other."""
+def comparison_lines(kind, subject, entry, references):
+    """<kind>-VS-<REFERENCE> lines, one a reference and a statistic. The reference names the line
+    and each of its keys, so a reader cannot take one comparison for another."""
     lines = []
-    for ref in REFERENCES:
+    for ref in references:
         for stat_name in ('median', 'p90'):
             c = entry.get(f'{stat_name}_vs_{ref}')
             if c:
@@ -716,20 +867,22 @@ def comparison_lines(kind, subject, entry):
 
 
 def subject(sid, name, databases, fixtures):
-    """A line's set, variant, role and database; for the ablation, the set's fixture cases where it
-    answers otherwise than full, which keep it from ever being a fix."""
+    """A line's set, variant, role and database; for an ablation the gate gave fixture cases, the
+    set's cases where it answers otherwise than full, which keep it from ever being a fix."""
     text = f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
-    if ROLES[name] == 'ablation':
-        differ = [f'{key.split("/", 1)[1]}:{name}={f["answers"][name]},full={f["answers"]["full"]}'
-                  for key, f in sorted(fixtures.items()) if key.startswith(sid + '/') and f['answers'][name] != f['answers']['full']]
+    answered = [(key.split('/', 1)[1], f['answers']) for key, f in sorted(fixtures.items()) if key.startswith(sid + '/') and name in f['answers']]
+    if ROLES[name] == 'ablation' and answered:
+        differ = [f'{case}:{name}={a[name]},full={a["full"]}' for case, a in answered if a[name] != a['full']]
         text += ' never_a_candidate=' + (';'.join(differ) or 'catalog_check_removed(no_fixture_case_differed)')
     return text
 
 
 def judge(d):
     sz = sizes()
-    sets = json.load(open(path(d, 'sets.json')))['sets']
     gate = json.load(open(path(d, 'equivalence.json')))
+    st = STUDIES[gate['study']]
+    references = st['references']
+    sets = [s for s in json.load(open(path(d, 'sets.json')))['sets'] if s['id'] in gate['sets']]
     timed, databases, fixtures = gate['timed'], gate['databases'], gate['fixtures']
     # pgbench numbers a connection's transactions from 1. steady[sid][block][variant]: the kept
     # latencies, the first steady_drop and the probe's last transaction left out;
@@ -754,17 +907,18 @@ def judge(d):
         reading, _, sid, name = f[0].split('.')[:4]
         plans.setdefault((reading, sid, name), []).append(
             (int(f[2]), int(f[4]), int(f[6]), f[8]) if len(f) == 9 and f[1:8:2] == ['statements', 'generic_plans', 'custom_plans', 'plan_cache_mode'] else line.strip())
-    result = {'sizes': sz, 'timed': timed, 'databases': {n: databases[n] for n in timed}, 'roles': {n: ROLES[n] for n in timed}, 'sets': {}}
+    result = {'study': gate['study'], 'references': references, 'sizes': sz, 'timed': timed, 'databases': {n: databases[n] for n in timed},
+              'roles': {n: ROLES[n] for n in timed}, 'sets': {}}
     lines = []
     for s in sets:
         sid = s['id']
         res = result['sets'][sid] = {'members': s['members'], 'primary': s['primary'], 'steady': {}, 'fresh': {}}
         lines.append(f'SET {sid} members={"+".join(s["members"])} primary={str(s["primary"]).lower()}')
-        for name in timed:
+        for name in [n for n in timed if n in st['readings'].get('steady', ())]:
             subj = subject(sid, name, databases, fixtures)
             e = res['steady'][name] = {'runs': sum(1 for by in steady.get(sid, {}).values() if name in by),
                                        'kept': sum(len(by.get(name, ())) for by in steady.get(sid, {}).values())}
-            summarize(e, steady.get(sid, {}), name)
+            summarize(e, steady.get(sid, {}), name, references)
             pl = plans.get(('steady', sid, name), [])
             ok = [x for x in pl if isinstance(x, tuple)]
             settled = sum(1 for x in ok if x[0] == 1 and x[2] == 5 and x[1] == sz['steady_tx'] + 1 - 5)
@@ -775,15 +929,15 @@ def judge(d):
             lines.append(f'STEADY {subj} runs={e["runs"]} kept_tx={e["kept"]} median_us={us(e["median_us"])} p90_us={us(e["p90_us"])} '
                          f'plan_cache_mode={",".join(e["plans"]["plan_cache_mode"]) or "none"} '
                          f'generic_settled_runs={settled} custom_only_runs={custom} other_runs={len(pl) - settled - custom}')
-            lines += comparison_lines('STEADY', subj, e)
+            lines += comparison_lines('STEADY', subj, e, references)
         for position in range(1, FRESH_EXECUTIONS + 1):
             samples = fresh.get(sid, {}).get(position, {})
             for name in timed:
                 subj = f'{subject(sid, name, databases, fixtures)} position={position}'
                 e = res['fresh'].setdefault(name, {})[str(position)] = {'connections': sum(len(by.get(name, [])) for by in samples.values())}
-                summarize(e, samples, name)
+                summarize(e, samples, name, references)
                 lines.append(f'FRESH {subj} connections={e["connections"]} median_us={us(e["median_us"])} p90_us={us(e["p90_us"])}')
-                lines += comparison_lines('FRESH', subj, e)
+                lines += comparison_lines('FRESH', subj, e, references)
         for name in timed:
             counts = {}
             for x in plans.get(('fresh', sid, name), []):

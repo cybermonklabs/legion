@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]: c-shaped's attribution Job,
-# written as <out dir>/job-cshaped-h14-attribution.json, and the run script it carries, written as
-# <out dir>/run-cshaped-h14-attribution.sh. It submits nothing; place-attribution.sh does. With
-# smoke, the short run before it instead (job-cshaped-h14-attribution-smoke.json and its run script):
-# the same Job with one block, three pairs, named not-a-reading, which shows that the real logs
-# parse, that each read's matched steps meet the db_calls test and that the judging runs end to end.
-# With rowbench, the issue row statement's variants under pgbench on the same copy and node shape
-# (job-rowbench.json and run-rowbench.sh): the pieces followed by rowbench.sh, a diagnostic named
-# not-a-reading.
+# prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts]: c-shaped's
+# attribution Job, written as <out dir>/job-cshaped-h14-attribution.json, and the run script it
+# carries, written as <out dir>/run-cshaped-h14-attribution.sh. It submits nothing;
+# place-attribution.sh does. With smoke, the short run before it instead
+# (job-cshaped-h14-attribution-smoke.json and its run script): the same Job with one block, three
+# pairs, named not-a-reading, which shows that the real logs parse, that each read's matched steps
+# meet the db_calls test and that the judging runs end to end. With rowbench, the issue row
+# statement's variants under pgbench on the same copy and node shape (job-rowbench.json and
+# run-rowbench.sh): the pieces followed by rowbench.sh, a diagnostic named not-a-reading, which
+# runs rowbench.py's variants study. With rowbench-parts, the same Job runs its parts study
+# (job-rowbench-parts.json and run-rowbench-parts.sh).
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
 # the stub's source spliced in, as the record's make-run.sh builds it. The Job is the record's
@@ -18,14 +20,16 @@
 # The cluster's admission refuses a required machine type, family, pool or host, so the record's
 # machine type (c4d-highmem-96) and pool (nap-pfz8v6bm) are preferences.
 set -euo pipefail
-commit=${1:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]} out=${2:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]}
+usage='usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts]'
+commit=${1:?$usage} out=${2:?$usage}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: '$commit' is no full commit id" >&2; exit 1; }
 [ -d "$out" ] || { echo "prepare-attribution.sh: no directory $out" >&2; exit 1; }
 case ${3:-} in
   '') name=cshaped-h14-attribution file=cshaped-h14-attribution BLOCKS=18 deadline=86400 tail=cshaped-v26.sh ;;
   smoke) name=cshaped-h14-attribution-smoke-not-a-reading file=cshaped-h14-attribution-smoke BLOCKS=1 deadline=14400 tail=cshaped-v26.sh ;;
-  rowbench) name=rowbench-not-a-reading file=rowbench deadline=14400 tail=rowbench.sh ;;
-  *) echo "prepare-attribution.sh: '$3' is neither smoke nor rowbench" >&2; exit 1 ;;
+  rowbench) name=rowbench-not-a-reading file=rowbench deadline=14400 tail=rowbench.sh study=variants ;;
+  rowbench-parts) name=rowbench-parts-not-a-reading file=rowbench-parts deadline=7200 tail=rowbench.sh study=parts ;;
+  *) echo "prepare-attribution.sh: '$3' is none of smoke, rowbench and rowbench-parts" >&2; exit 1 ;;
 esac
 : "${DISPATCH_SESSION_ID:?the Job names the session its failures report to}"
 ws=/legion/scratch/tmp/ws-shaped-h9
@@ -62,7 +66,7 @@ echo "wrote $run $(sha256sum "$run" | cut -d' ' -f1) from $tail at $commit"
 
 job=$out/job-$file.json
 if [ "$tail" = rowbench.sh ]; then
-  lead=(--env ROWBENCH_SEED=$SEED) role=(--env P=ROWBENCH)
+  lead=(--env ROWBENCH_SEED=$SEED --env ROWBENCH_STUDY=$study) role=(--env P=ROWBENCH)
 else
   lead=(--env ROLE=rerun --env LIVE_KINDS=minute --env ATTRIBUTION_BLOCKS=$BLOCKS --env SEED=$SEED)
   role=(--env COMMENT_PER_START=one --env DRY_RUN=0 --env P=CSHAPED-V26)

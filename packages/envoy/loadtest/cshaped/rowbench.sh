@@ -13,21 +13,27 @@
 # the head over rb, its worker off, reads each of the three issues in each form once, and one start
 # of the base over rb_base the same; each read's one row statement bind gives its text and its
 # parameters (rowbench.py capture). rowbench.py then builds the variants from the head's own text,
-# checks them on the copy's rows and on fixtures in a clone of rb, times the variants that pass on
-# this one Postgres, and judges them: the base's statement on rb_base, at the base build's schema, is
-# the reference, and on rb a figure beside it; every other variant runs on rb. Lines start with $P-.
+# checks ROWBENCH_STUDY's variants on the copy's rows and on fixtures in a clone of rb, times those
+# that pass on this one Postgres, and judges them: the base's statement on rb_base, at the base
+# build's schema, is the reference of every comparison against the base; every other variant runs on
+# rb. The variants study times the candidate rewrites, steady and fresh, against the base and full;
+# the parts study times one_lookup_and_g2_function with one part of its stored count taken out at a
+# time on fresh connections, and the same statement calling a copy of the fingerprint function that
+# has a SET clause steady and fresh, against the base and one_lookup_and_g2_function. G2's function
+# and that copy exist in rb alone. Lines start with $P-.
+: "${ROWBENCH_STUDY:?ROWBENCH_STUDY names the study: variants or parts}"
 : "${ROWBENCH_SEED:?ROWBENCH_SEED draws the order of each block}"
 : "${CSHAPED_SCRIPT_COMMIT:?prepare-attribution.sh names the commit this script came from}"
 [ "$HARNESS" = "$CSHAPED_SCRIPT_COMMIT" ] ||
   fail "HARNESS $HARNESS is not $CSHAPED_SCRIPT_COMMIT, the commit this script came from: its rowbench.py and SQL would not be this script's"
-export ROWBENCH_SEED
+export ROWBENCH_STUDY ROWBENCH_SEED
 CSHAPED_DIR=/work/harness/packages/envoy/loadtest/cshaped
 FORMS="stored_or_live noform"
 DB=rb
 BASE_DB=rb_base
 CHECK_DB=rb_check
 KEPT_SETTLE_SECONDS=${KEPT_SETTLE_SECONDS:-1800}
-say "RUN rowbench seed=$ROWBENCH_SEED harness=$HARNESS blocks=${ROWBENCH_BLOCKS:-30} steady_tx=${ROWBENCH_STEADY_TX:-5000} steady_drop=${ROWBENCH_STEADY_DROP:-500} fresh_conns=${ROWBENCH_FRESH_CONNS:-40} (a diagnostic, not a reading)"
+say "RUN rowbench study=$ROWBENCH_STUDY seed=$ROWBENCH_SEED harness=$HARNESS blocks=${ROWBENCH_BLOCKS:-30} steady_tx=${ROWBENCH_STEADY_TX:-5000} steady_drop=${ROWBENCH_STEADY_DROP:-500} fresh_conns=${ROWBENCH_FRESH_CONNS:-40} (a diagnostic, not a reading)"
 
 # rowbench_small_evidence: rowbench.py's records, uploaded on their own before the evidence archive,
 # as the attribution Job uploads its small archive: its EVIDENCE-SMALL line names the object, its
@@ -149,7 +155,7 @@ python3 "$CSHAPED_DIR/rowbench.py" capture /work/pg.log /work/rowbench-capture-r
 python3 "$CSHAPED_DIR/rowbench.py" build /work || fail "build the variants"
 
 # ---- the gate, then the timed blocks
-psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$DB" -f /work/rowbench-function.sql > /dev/null || fail "create G2's function in $DB"
+psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$DB" -f /work/rowbench-function.sql > /dev/null || fail "create G2's function and the fingerprint function's copy in $DB"
 clone "$DB" "$CHECK_DB"
 python3 "$CSHAPED_DIR/rowbench.py" check /work "$DB" "$BASE_DB" "$CHECK_DB" || fail "the variants' check"
 q postgres "drop database $CHECK_DB" > /dev/null || fail "drop $CHECK_DB"
