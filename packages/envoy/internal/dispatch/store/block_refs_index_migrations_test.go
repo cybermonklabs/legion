@@ -18,7 +18,7 @@ const dropBlockRefsTargetIndex = 20261120222733
 
 const blockRefsDropBound = 120 * time.Second
 
-const blockRefsReaderHold = 2 * time.Second
+const blockRefsReaderHold = 22 * time.Second
 
 type blockRefsDropWait struct {
 	PID    uint32
@@ -31,8 +31,8 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	if shortLockTimeout >= blockRefsDropBound {
 		t.Fatalf("the runner's lock_timeout of %s does not end before the drop's own %s, so a drop with no bound of its own would pass", shortLockTimeout, blockRefsDropBound)
 	}
-	if blockRefsReaderHold <= threeAttemptCount*shortLockTimeout || blockRefsDropBound <= runnerGivesUpAfter {
-		t.Fatalf("the reader holds for %s on PostgreSQL's clock and %s on the runner's clock; each must outlast three attempts (%s of test lock waits and %s of production lock waits and retry pauses)", blockRefsReaderHold, blockRefsDropBound, threeAttemptCount*shortLockTimeout, runnerGivesUpAfter)
+	if blockRefsReaderHold <= runnerGivesUpAfter {
+		t.Fatalf("the reader commits once the drop has waited %s, which does not outlast %s, what three of the runner's attempts at production's lock_timeout and the pauses between them take, so a bound of that length on the drop's wait would pass", blockRefsReaderHold, runnerGivesUpAfter)
 	}
 	if blockRefsReaderHold >= blockRefsDropBound {
 		t.Fatalf("the reader commits once the drop has waited %s, which the drop's own lock_timeout of %s does not outlast, so that lock_timeout would end the wait and fail a drop that is right", blockRefsReaderHold, blockRefsDropBound)
@@ -98,8 +98,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		t.Fatalf("the runner armed its pause after an attempt that gave up at its own lock_timeout of %s (armed: %v): the drop waited for the reader under the runner's bound, not its own", shortLockTimeout, armed)
 	}
 	last := waited
-	holdUntil := waited.Waited + blockRefsReaderHold
-	held := testwait.Until(t, fmt.Sprintf("the drop of block_refs_to to wait %s for block_refs, on the database's clock", holdUntil), func() (blockRefsDropWait, bool) {
+	held := testwait.Until(t, fmt.Sprintf("the drop of block_refs_to to wait %s for block_refs, on the database's clock", blockRefsReaderHold), func() (blockRefsDropWait, bool) {
 		wait, found := dropWait()
 		same := found && wait.PID == waited.PID && wait.Since != nil && wait.Since.Equal(*waited.Since)
 		if same {
@@ -107,19 +106,19 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		}
 		select {
 		case err := <-migrated:
-			t.Fatalf("store.MigrateSet returned %v while the reader still held block_refs, when the drop (pid %d) had waited %s for it at the last reading, short of %s: something ended the drop's wait", err, last.PID, last.Waited, holdUntil)
+			t.Fatalf("store.MigrateSet returned %v while the reader still held block_refs, when the drop (pid %d) had waited %s for it at the last reading, short of %s: something ended the drop's wait", err, last.PID, last.Waited, blockRefsReaderHold)
 		default:
 		}
 		if pausing(fake.Now(), fake.Armed()) {
-			t.Fatalf("the runner armed its pause after an attempt that gave up, when the drop (pid %d) had waited %s for block_refs at the last reading: a lock_timeout shorter than %s ended the drop's wait", last.PID, last.Waited, holdUntil)
+			t.Fatalf("the runner armed its pause after an attempt that gave up, when the drop (pid %d) had waited %s for block_refs at the last reading: a lock_timeout shorter than %s ended the drop's wait", last.PID, last.Waited, blockRefsReaderHold)
 		}
 		switch {
 		case !found:
-			t.Fatalf("the drop's wait for block_refs (pid %d) is gone from pg_locks while the reader still holds block_refs, after the drop had waited %s at the last reading, short of %s: something ended the drop's wait", last.PID, last.Waited, holdUntil)
+			t.Fatalf("the drop's wait for block_refs (pid %d) is gone from pg_locks while the reader still holds block_refs, after the drop had waited %s at the last reading, short of %s: something ended the drop's wait", last.PID, last.Waited, blockRefsReaderHold)
 		case !same:
-			t.Fatalf("pg_locks shows a wait for block_refs by pid %d that began at %v, not the drop's wait (pid %d, begun at %v), which had waited %s at the last reading, short of %s: something ended the drop's wait and another began", wait.PID, wait.Since, waited.PID, waited.Since, last.Waited, holdUntil)
+			t.Fatalf("pg_locks shows a wait for block_refs by pid %d that began at %v, not the drop's wait (pid %d, begun at %v), which had waited %s at the last reading, short of %s: something ended the drop's wait and another began", wait.PID, wait.Since, waited.PID, waited.Since, last.Waited, blockRefsReaderHold)
 		}
-		return wait, wait.Waited >= holdUntil
+		return wait, wait.Waited >= blockRefsReaderHold
 	})
 	select {
 	case err := <-migrated:
