@@ -30,6 +30,9 @@ type IssueTreeDocumentNode struct {
 	BlockCount int    `json:"block_count"`
 }
 
+// Document is where a typed block stands. The branch reads the node's own text;
+// the ask and decisions reads supply the option and decision details.
+// Converted and Documents are the issue's, on the issue's own node alone.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -54,16 +57,8 @@ type IssueTreeNode struct {
 	Text           string              `json:"text"`
 	TextTree       DisplayTree         `json:"text_tree,omitempty"`
 	Document       *IssueTreeDocument  `json:"document,omitempty"`
-	Decision       *IssueTreeDecision  `json:"decision,omitempty"`
-	Ask            *IssueTreeAsk       `json:"ask,omitempty"`
 	Converted      *bool               `json:"converted,omitempty"`
 	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
-}
-
-type IssueTreeDecision struct {
-	Decision
-	Uncertainty       *string `json:"uncertainty"`
-	UncertaintyReason *string `json:"uncertainty_reason"`
 }
 
 type IssueTreeParent struct {
@@ -88,17 +83,4 @@ type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
-}
-
-type IssueTreeAsk struct {
-	Options     []model.AskOption `json:"options" nullable:"false"`
-	Urgency     string            `json:"urgency"`
-	Multiple    bool              `json:"multiple"`
-	AnswerState string            `json:"answer_state"`
-	Answer      *string           `json:"answer"`
-	AnswerTree  DisplayTree       `json:"answer_tree,omitempty"`
-	Selected    []string          `json:"selected"`
-	AnsweredBy  *string           `json:"answered_by"`
-	AnsweredAt  *time.Time        `json:"answered_at"`
-	Declined    bool              `json:"declined"`
 }
