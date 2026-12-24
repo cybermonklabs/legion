@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// This file is the package's external test: its drives reach the API and the document service,
-// which no test of the package's own imports, through the routes and the calls cmd/dispatch
-// serves them by. It hands its drives to TestTheSizingCountsEveryTupleTheWritersAppend as the
-// test binary starts.
 func init() { graphcensus.ImportedDrives = importedDrives }
 
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
@@ -32,11 +28,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	comment := func(name string, sites ...string) []string {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
-	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
-	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
-	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
-	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
-	// requirement, and the constraint under that issue.
 	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
@@ -85,8 +76,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark on the issue."}, "alice", http.StatusCreated)
 		},
-		// The comment, the first alice writes, and alice: her node is made by the write that first
-		// records her.
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -96,9 +85,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 		},
 	}, {
-		// A comment anchored to the notes, whose mention resolves to the held session: the
-		// listener holds that send, so what the comment's create appends is read before its settle
-		// runs.
 		Name: "api/comment_create.go#queueCommentRow, anchored to a document, mentioning a session", Database: r.database,
 		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
 		Drive: func(t *testing.T) {
@@ -116,8 +102,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
 	}, {
-		// The relay's settle of the held mention's send, once the listener answers it: the session
-		// the attempt reached, recorded with its node.
 		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
 		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
 			"graphstore/people.go#QueueSessionRecorded"},
@@ -127,8 +111,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: sessionNodeCounted,
 	}, {
-		// The reply answers an attempt the listener refused, which the answer flips to sent: a
-		// delivery its session is owed a node for, and the one write that states it delivered.
 		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
 		Sites: comment("api/comment_delivery.go#answerCommentDelivery",
 			"api/comment_delivery.go#queueAnsweredDelivery", "graphstore/people.go#QueueSessionRecorded"),
@@ -144,9 +126,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				"actor": sessionActor(refusedSession), "attempt": 1, "body": "Yes, I take it.",
 			}, "", http.StatusCreated)
 		},
-		// The reply, its author's node, the first write that records the session, and the
-		// delivered_to of the attempt the reply makes a delivery, which the term delivery counts
-		// once for each attempt the listener took or an answer flipped to sent.
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -157,9 +136,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		// A message the request stores on the issue, targeted at a session the listener takes the
-		// send of at once: the message's node, in the issue's project, and the session's node the
-		// relay's settle of its attempt records.
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
 		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
@@ -171,7 +147,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindMessage)),
 	}, {
-		// The session's reply to that message, a message of the same issue's project.
 		Name: "api/message_delivery.go#insertSessionReply", Database: r.database,
 		Sites: []string{"api/message_delivery.go#insertSessionReply", "api/server.go#appendCausingEvent"},
 		Drive: func(t *testing.T) {
@@ -181,8 +156,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: objectNodeCounted(graphstore.KindMessage),
 	}, {
-		// A broadcast to the message's session: the copy it stores for that session, a message on
-		// no issue, between alice and the session, whose node names those parties.
 		Name: "api/broadcasts.go#writeBroadcast", Database: r.database,
 		Sites: []string{"api/broadcasts.go#writeBroadcast", "api/server.go#appendCausingEvent"},
 		Drive: func(t *testing.T) {
@@ -228,8 +201,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: sessionNodeCounted,
 	}, {
-		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
-		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
 		Name: "api/asks.go#openAsk", Database: r.database,
 		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
@@ -239,11 +210,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title,
-		// with alice's trade-off lens on it: its node stated gone, which the term artifact_removed
-		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
-		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
-		// tuple the term lens counts.
 		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
 		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
@@ -264,8 +230,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
 		},
 	}, {
-		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
-		// event it appends after it.
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
 		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#Follow", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
@@ -274,8 +238,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
-		// The spec's approval request, which a session opens: the request's node, in the spec's
-		// project, and the requester's follow.
 		Name: "api/reviews.go#openApprovalAsk", Database: r.database,
 		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
@@ -284,8 +246,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		// That request renewed by another session while it waits on the person: a retry, which
-		// appends no event.
 		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
 		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
@@ -294,8 +254,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
-		// A new version of the spec moves the request to its agent, and a session asking for the
-		// approval again hands it back to the person.
 		Name: "api/reviews.go#renewApprovalAsk, handing the request back", Database: r.database,
 		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
@@ -310,9 +268,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
-		// A session writes an ask as a block of the notes through the edits route, which writes
-		// the version holding it, and the settlement opens the ask, in the notes and part of them,
-		// and follows it for that session.
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
 		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
 			"asks/followers.go#queueFollow"},
@@ -334,10 +289,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				{graphstore.KindAsk, graphstore.TuplePartOf}:     {"ask_opened"},
 			}),
 	}, {
-		// A person's live edit of the notes, which a build without the block index then wrote as a
-		// version of its own: the version's insert owes the document its index (migration 0122's
-		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
-		// before left owed, so the one that is read indexes this document alone.
 		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
 		Sites: []string{"docs/block_index.go#indexStoredVersion", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
@@ -381,18 +332,11 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: newBlockCounted,
 	}, {
-		// A run of the command bar alice asks under the issue's project: its interaction node,
-		// written before its going_requests row, and its one frame, the no-model error the answer
-		// stores once the POST has answered.
 		Name: "api/going.go#recordGoingRequest", Database: r.database,
 		Sites:  []string{"api/going.go#recordGoingRequest", "api/going.go#appendGoingEvent"},
 		Drive:  func(t *testing.T) { r.askRun(t, "What do the writers write?") },
 		Counts: runNodeCounted,
 	}, {
-		// A run a process of the release before recorded with no node and left past its window
-		// with no terminal frame: a pass of the maintenance sweep ends it with the deadline's error,
-		// and that frame's write gives the run its node from its row first (lockGoingRun,
-		// graphstore.WriteRun).
 		Name: "api/going.go#lockGoingRun, a run an older pod recorded", Database: r.database,
 		Sites: []string{"api/going.go#lockGoingRun", "graphstore/interaction.go#WriteRun", "api/going.go#appendGoingEvent"},
 		Ready: func(t *testing.T) {
@@ -411,9 +355,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: runNodeCounted,
 	}, {
-		// A run alice asked an hour and a minute ago, ended with the no-model error: a pass of the
-		// maintenance sweep states its interaction node gone and removes its rows (goRunGone, under
-		// its node's row, which lockGoingRun takes), which appends the node's state tuple alone.
 		Name: "api/going.go#goRunGone, a run an hour old", Database: r.database,
 		Sites: []string{"api/going.go#goRunGone", "api/going.go#lockGoingRun"},
 		Ready: func(t *testing.T) {
@@ -433,7 +374,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {graphstore.KindInteraction}},
 	}, {
-		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
 		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
@@ -443,9 +383,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindIssue),
 	}, {
-		// An ask alice opens on the issue, its question reworded for a run she asked: the ask's node
-		// named changed by it. The ask is one of its own, so the ask ses_asker opened keeps the
-		// question alice's answer of it confirms (askDrives).
 		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
 		Sites: []string{"api/asks.go#writeAskEdit"},
 		Ready: func(t *testing.T) {
@@ -459,7 +396,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindAsk),
 	}, {
-		// A comment of alice's reworded for a run she asked: the comment's node named changed by it.
 		Name: "api/comment_actions.go#editCommentAs, made for a run", Database: r.database,
 		Sites: []string{"api/comment_actions.go#editCommentAs"},
 		Ready: func(t *testing.T) {
@@ -473,8 +409,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindComment),
 	}, {
-		// A message of alice's on the issue, its words edited for a run she asked: the message's
-		// node named changed by it.
 		Name: "api/message_corrections.go#editMessageAs, made for a run", Database: r.database,
 		Sites: []string{"api/message_corrections.go#editMessageAs"},
 		Ready: func(t *testing.T) {
@@ -488,8 +422,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindMessage),
 	}, {
-		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
-		// changed by it.
 		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
 		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
 		Ready: func(t *testing.T) {
@@ -502,8 +434,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindComment),
 	}, {
-		// A message of alice's on the issue deleted for a run she asked: the message's node named
-		// changed by it.
 		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
 		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
 		Ready: func(t *testing.T) {
@@ -516,7 +446,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindMessage),
 	}, {
-		// A trade-off lens on the spec with its verdict and one finding, as alice invokes it.
 		Name: "api/reasoning_write.go#writeReasoningNodes, a lens and its finding", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Drive: func(t *testing.T) {
@@ -527,7 +456,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(lensCounted, findingCounted),
 	}, {
-		// A finding added to that lens on its own.
 		Name: "api/reasoning_write.go#writeReasoningNodes, a finding", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Drive: func(t *testing.T) {
@@ -536,7 +464,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: findingCounted,
 	}, {
-		// A risk under a pre-mortem lens of the spec.
 		Name: "api/reasoning_write.go#writeReasoningNodes, a risk", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Ready: func(t *testing.T) {
@@ -561,8 +488,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindRisk, graphstore.TupleAuthoredBy}:       {graphstore.KindRisk},
 		},
 	}, {
-		// A constraint under an issue whose spec holds a requirement, which the drive after this
-		// one points at it.
 		Name: "api/reasoning_write.go#writeReasoningNodes, a constraint", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Ready: func(t *testing.T) {
@@ -587,7 +512,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindConstraint, graphstore.TupleAuthoredBy}:     {graphstore.KindConstraint},
 		},
 	}, {
-		// The requirement's constrained_by appended to that constraint.
 		Name: "api/reasoning_write.go#writeReasoningPointer, an append", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
 		Drive: func(t *testing.T) {
@@ -597,7 +521,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, graphstore.TupleConstrainedBy}: {graphstore.KindConstraint}},
 	}, {
-		// The trade-off lens's has_kind moved to another kind of the catalogue (graphstore.Retarget).
 		Name: "api/reasoning_write.go#writeReasoningPointer, a retarget", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer", "graphstore/reasoning.go#Retarget"},
 		Drive: func(t *testing.T) {
@@ -607,7 +530,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.TupleHasKind}: {graphstore.KindLens}},
 	}, {
-		// The trade-off lens taken to overtaken.
 		Name: "api/reasoning_write.go#writeNodeState", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeNodeState"},
 		Drive: func(t *testing.T) {
@@ -646,15 +568,6 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 	}
 }
 
-// The terms that count what several drives here append: a block a version states afresh, with its
-// two base attributes, its in_document and its part_of, which the term block counts; a session's
-// node with its two base attributes, made by the first write that records the session, which the
-// term session counts; a run's interaction node, with its base attributes, its words, ends_at and
-// source values and its authored_by, which the term interaction counts, and the one frame value of
-// the run's terminal frame, which the term frame counts; a lens of alice's with its verdict and a
-// finding under it, which the terms lens and lens_finding count; who asked an ask, which the term
-// ask_opened counts beside the ask's other facts its create states; and a session's follow of an
-// ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
 		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
@@ -701,8 +614,6 @@ var (
 	followCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindAsk, graphstore.TupleFollowedBy}: {"ask_follower"},
 	}
-	// What a person's answer of an ask states on its node, which the term answer counts, and what
-	// a resolution states, which the term ask_resolved counts.
 	answerCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindAsk, graphstore.TupleAnswerState}: {"answer"},
 		{graphstore.KindAsk, graphstore.TupleAnswer}:      {"answer"},
@@ -717,16 +628,10 @@ var (
 	}
 )
 
-// changedByRunCounted is what a write made for a run appends of the node of kind it changed and
-// moved nothing else of: the changed_by_run into the run's interaction, which the term interaction
-// counts.
 func changedByRunCounted(kind string) map[graphcensus.StoredKind][]string {
 	return map[graphcensus.StoredKind][]string{{kind, graphstore.TupleChangedByRun}: {graphstore.KindInteraction}}
 }
 
-// objectNodeCounted is what a create of an issue, a document, an ask or a message of a project
-// appends of the object's node: its visibility, its state and its project, which the term of its
-// kind counts.
 func objectNodeCounted(kind string) map[graphcensus.StoredKind][]string {
 	return map[graphcensus.StoredKind][]string{
 		{kind, graphstore.AttributeVisibility}: {kind},
@@ -735,7 +640,6 @@ func objectNodeCounted(kind string) map[graphcensus.StoredKind][]string {
 	}
 }
 
-// merged is every kind each of counts holds, its terms joined where two hold one kind.
 func merged(counts ...map[graphcensus.StoredKind][]string) map[graphcensus.StoredKind][]string {
 	joined := map[graphcensus.StoredKind][]string{}
 	for _, count := range counts {
