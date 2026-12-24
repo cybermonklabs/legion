@@ -24,70 +24,26 @@ import (
 
 func TestAChildsMergeWritesTestingAfterACommentOvertakesItsRead(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	baseURL, token := startScratchDispatch(t)
-	child := createScratchDispatchIssue(t, baseURL, dispatch.LegionLabel)
-	setDispatchStatus(t, baseURL, child, "retro")
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const root, repo, number = "LEGION-9000", "acme/widgets", 43
-	seedMergingChildRecord(t, pool, records, root, child, repo, number)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
-	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
-		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
-		t.Fatalf("apply the merge: %v", err)
-	}
-	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying {
-		t.Fatalf("after the merge %s stands in %s, want verifying", child, got.Phase)
-	}
-
-	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
-		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
+	r := newMergingChildRig(t)
+	r.merge()
+	client := &interleaving{Client: r.client, act: func() {
+		dispatchCall(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+r.key+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runs, _ := r.drain(client, 8)
 	ran := 0
-	for range 8 {
-		var due []record.OutboxRow
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			due, err = records.DueRows(ctx, tx, "LEGION", child,
-				[]record.OutboxKind{record.OutboxKindDispatchStatus, record.OutboxKindCloseWaitPublish}, time.Now())
-			return err
-		}); err != nil {
-			t.Fatalf("read the due rows of %s: %v", child, err)
-		}
-		if len(due) == 0 {
-			break
-		}
-		row := due[0]
-		if row.Kind == record.OutboxKindDispatchStatus {
+	for _, run := range runs {
+		if run.row.Kind == record.OutboxKindDispatchStatus {
 			ran++
-		}
-		t.Logf("%s row %d: %s", row.Kind, row.ID, row.Payload)
-		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
-		if err := runner.execute(ctx, row); err != nil {
-			t.Logf("%s row %d answered %v", row.Kind, row.ID, err)
-			if _, err := pool.Exec(ctx, "update outbox set lease_token = null, lease_until = null where id = $1", row.ID); err != nil {
-				t.Fatalf("release row %d: %v", row.ID, err)
-			}
-			continue
-		}
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
-		}); err != nil {
-			t.Fatalf("finish row %d: %v", row.ID, err)
 		}
 	}
 	if ran == 0 {
-		t.Fatalf("the merge queued no status write of %s", child)
+		t.Fatalf("the merge queued no status write of %s", r.key)
 	}
 	if !client.done {
 		t.Fatal("the comment was never made, so nothing overtook the row's read")
 	}
-	if got := dispatchStatusOf(t, baseURL, token, child); got != "testing" {
-		t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want testing: the record holds it in verifying", child, got)
+	if got := dispatchStatusOf(t, r.baseURL, r.token, r.key); got != "testing" {
+		t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want testing: the record holds it in verifying", r.key, got)
 	}
 }
 
@@ -176,20 +132,31 @@ type closingChildRig struct {
 	facts          int
 }
 
-func newClosingChildRig(t *testing.T) *closingChildRig {
+func newMergingChildRig(t *testing.T) *closingChildRig {
 	t.Helper()
 	baseURL, token := startScratchDispatch(t)
 	r := &closingChildRig{t: t, baseURL: baseURL, token: token, key: createScratchDispatchIssue(t, baseURL, dispatch.LegionLabel),
 		pool: isolatedOutboxPool(t), records: record.NewStore(), client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))}
 	setDispatchStatus(t, baseURL, r.key, "retro")
 	seedMergingChildRecord(t, r.pool, r.records, closingChildRoot, r.key, closingChildRepo, 43)
-	openTree(t, r.pool, "LEGION", closingChildRoot)
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
+	return r
+}
+
+func newClosingChildRig(t *testing.T) *closingChildRig {
+	t.Helper()
+	r := newMergingChildRig(t)
+	openTree(t, r.pool, "LEGION", closingChildRoot)
+	r.merge()
+	return r
+}
+
+func (r *closingChildRig) merge() {
+	r.t.Helper()
 	r.apply("github", "merged-43", intake.PullRequestMerged{Repo: closingChildRepo, Number: 43, MergeSHA: closingChildMerge, HeadSHA: "head-43",
 		MergedAt: time.Now()})
 	r.stands(phase.Verifying, "testing", "the merge")
-	return r
 }
 
 func (r *closingChildRig) apply(source, name string, fact intake.Fact) {
@@ -261,12 +228,18 @@ func (r *closingChildRig) stands(at phase.Phase, status, after string) {
 	}
 }
 
-func (r *closingChildRig) closeLands() {
+type outboxRun struct {
+	row record.OutboxRow
+	err error
+}
+
+func (r *closingChildRig) drain(client dispatch.Client, limit int) ([]outboxRun, bool) {
 	r.t.Helper()
 	ctx := context.Background()
-	runner := &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.client, handlers: []intake.Handler{r.engine},
+	runner := &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	for range 32 {
+	var runs []outboxRun
+	for range limit {
 		var due []record.OutboxRow
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -277,15 +250,19 @@ func (r *closingChildRig) closeLands() {
 			r.t.Fatalf("read the due rows of %s: %v", r.key, err)
 		}
 		if len(due) == 0 {
-			if got := dispatchStatusOf(r.t, r.baseURL, r.token, r.key); got != "done" {
-				r.t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want done: the daemon closed it on its checks", r.key, got)
-			}
-			return
+			return runs, true
 		}
 		row := due[0]
+		r.t.Logf("%s row %d: %s", row.Kind, row.ID, row.Payload)
 		row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-		if err := runner.execute(ctx, row); err != nil {
-			r.t.Fatalf("%s row %d of %s (%s): %v", row.Kind, row.ID, r.key, row.Payload, err)
+		err := runner.execute(ctx, row)
+		runs = append(runs, outboxRun{row: row, err: err})
+		if err != nil {
+			r.t.Logf("%s row %d answered %v", row.Kind, row.ID, err)
+			if _, err := r.pool.Exec(ctx, "update outbox set lease_token = null, lease_until = null where id = $1", row.ID); err != nil {
+				r.t.Fatalf("release row %d: %v", row.ID, err)
+			}
+			continue
 		}
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
@@ -293,5 +270,21 @@ func (r *closingChildRig) closeLands() {
 			r.t.Fatalf("finish row %d of %s: %v", row.ID, r.key, err)
 		}
 	}
-	r.t.Fatalf("%s still holds due status or close-wait rows after 32 runs", r.key)
+	return runs, false
+}
+
+func (r *closingChildRig) closeLands() {
+	r.t.Helper()
+	runs, settled := r.drain(r.client, 32)
+	for _, run := range runs {
+		if run.err != nil {
+			r.t.Fatalf("%s row %d of %s (%s): %v", run.row.Kind, run.row.ID, r.key, run.row.Payload, run.err)
+		}
+	}
+	if !settled {
+		r.t.Fatalf("%s still holds due status or close-wait rows after 32 runs", r.key)
+	}
+	if got := dispatchStatusOf(r.t, r.baseURL, r.token, r.key); got != "done" {
+		r.t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want done: the daemon closed it on its checks", r.key, got)
+	}
 }

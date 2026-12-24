@@ -426,9 +426,11 @@ export const issueFieldWrites = ({
         "hands twice while your call ran, so nothing was applied and nobody's liveness was checked: read " +
         "the issue and decide again. A claim whose session is no longer running may be " +
         "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
-        "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-        "dispatch issue-update, or Legion's daemon on an issue it runs, which undoes a status that " +
-        "anyone else writes there. A claim is released by its holder or any human, and by " +
+        "issue's status — claiming does not change the status, and Dispatch decides who may change it " +
+        "with dispatch issue-update. Moving the issue to backlog or icebox stops Legion's work on it, " +
+        "and while Legion runs the issue, Legion's daemon replaces a todo, in_progress, testing, " +
+        "needs_review or retro status with the status of the issue's phase. " +
+        "A claim is released by its holder or any human, and by " +
         "any agent once the holder's session is no longer running. " +
         ISSUE_REFERENCE,
       arguments: (z) => ({
