@@ -426,6 +426,15 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	if next := readWindow(older, want[:55]); next != nil {
 		t.Fatalf("the oldest window unexpectedly gives another continuation: %s", *next)
 	}
+
+	seedExec(t, database, "delete all roots older than the issued cutoff", `
+		update comments set deleted_at=statement_timestamp(), deleted_by='{"kind":"user","id":"alice"}'
+		where issue_key=$1 and id=any($2::uuid[])`, issue, want[:55])
+	query := url.Values{"comments_before": {*older}}
+	empty, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+query.Encode())
+	if len(empty.Nodes) != 0 || empty.Cursor != nil || empty.Remaining != nil || empty.CommentsBefore != nil {
+		t.Fatalf("an issued cutoff with no remaining visible roots must return an empty page: %+v", empty)
+	}
 }
 
 func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
