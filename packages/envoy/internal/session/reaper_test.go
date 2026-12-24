@@ -527,7 +527,7 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			if got := counterValue(t, met, "stored"); got != tc.wantStored {
 				t.Fatalf("messages stored after the last registration at the %s boundary = %d, want %d without renewing the pass-wide budget", tc.name, got, tc.wantStored)
 			}
-			line := logs.Lines("session reaper deleted the record")
+			line := logs.Lines(reaperDeletedWarning)
 			wantCountAttr := fmt.Sprintf("messages_stored_after_last_seen=%d", tc.wantStored)
 			wantBoundedAttr := fmt.Sprintf("messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
 			if !strings.Contains(line, wantCountAttr) || !strings.Contains(line, wantBoundedAttr) {

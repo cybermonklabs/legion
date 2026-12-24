@@ -468,7 +468,7 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
 	t.Helper()
 	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
-	rebuildWatcher(t, reg, wrappedHandle(reg, race), sessionCache{reg})
+	reg.callThrough(t, race)
 	race.armFault(func(n int) error {
 		if n > lost {
 			return nil
@@ -725,7 +725,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
-	rebuildWatcher(t, reg, wrappedHandle(reg, &interleavingSessionWriteKeyValue{
+	reg.callThrough(t, &interleavingSessionWriteKeyValue{
 		KeyValue: raw.Legacy(),
 		afterFirstWrite: func() {
 			remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
@@ -741,7 +741,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 				return err == nil && got.Port == remote.Port
 			})
 		},
-	}), sessionCache{reg})
+	})
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "local-host", Dir: "/local"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -792,14 +792,15 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// wrappedHandle is r's bucket handle with kv, a wrapper of its legacy handle that watches through
-// the handle's own jetstream one, in that legacy handle's place: a watcher rebuilt over it
-// (rebuildWatcher) has the registry write through kv from then on. A write the registry sends under
-// its caller's context goes through the jetstream handle, so kv's jetstream twin is installed
-// there when kv has one (watchHandleFor).
-func wrappedHandle(r *SessionRegistry, kv natsgo.KeyValue) bus.KeyValue {
+// callThrough rebuilds r's watcher (rebuildWatcher) over r's bucket handle with kv, a wrapper of its
+// legacy handle that watches through the handle's own jetstream one, in that legacy handle's place,
+// so r calls the bucket through kv from then on. A write the registry sends under its caller's
+// context goes through the jetstream handle, so kv's jetstream twin is installed there when kv has
+// one (watchHandleFor).
+func (r *SessionRegistry) callThrough(t *testing.T, kv natsgo.KeyValue) {
+	t.Helper()
 	base := r.watch().KV()
-	return bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams())
+	rebuildWatcher(t, r, bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
 }
 
 type interleavingSessionWriteKeyValue struct {

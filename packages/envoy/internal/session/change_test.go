@@ -419,7 +419,7 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 				t.Fatalf("put %s: %v", sessionID, err)
 			}
 			delivering := &deliveringDeleteKV{KeyValue: r.watcher.KV().Legacy(), t: t, r: r, key: sessionID, delivered: make(chan natsgo.KeyValueEntry, 1)}
-			rebuildWatcher(t, r, wrappedHandle(r, delivering), sessionCache{r})
+			r.callThrough(t, delivering)
 			deletes := &lapseRecorder{}
 			t.Cleanup(r.OnDelete(deletes.record))
 			changes, _ := watchSessionChanges(t, r)

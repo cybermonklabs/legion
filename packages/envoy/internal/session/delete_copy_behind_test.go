@@ -40,7 +40,7 @@ func TestAStopRightAfterARegistrationDeletesTheEntryACopyBehindAnswersAbsent(t *
 			if tc.registered {
 				putForInstanceDelete(t, reg, sessionID, instance)
 			}
-			rebuildWatcher(t, reg, wrappedHandle(reg, absentCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID}), sessionCache{reg})
+			reg.callThrough(t, absentCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID})
 			if _, err := reg.watcher.KV().Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
 				t.Fatalf("a direct get of %s through the copy behind = %v, want %v: the copy answers nothing to correct", sessionID, err, natsgo.ErrKeyNotFound)
 			}
@@ -94,7 +94,7 @@ func TestAConditionalStopDeletesTheEntryACopyOneWriteBehindAnswers(t *testing.T)
 				t.Fatalf("the leader's read of %s after its heartbeat = %v (%v), want a revision past the registration's %d", sessionID, heartbeat, err, registration.Revision())
 			}
 			answered := map[bool]natsgo.KeyValueEntry{true: registration, false: heartbeat}[tc.behind]
-			rebuildWatcher(t, reg, wrappedHandle(reg, olderCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, older: answered}), sessionCache{reg})
+			reg.callThrough(t, olderCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, older: answered})
 			if read, err := reg.watcher.KV().Get(sessionID); err != nil || read.Revision() != answered.Revision() {
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want revision %d: the copy is not as the row needs it", sessionID, read, err, answered.Revision())
 			}
@@ -134,7 +134,7 @@ func TestAConditionalStopDeletesItsOwnEntryWhereACopyBehindHoldsAnotherInstances
 			if tc.behind {
 				putForInstanceDelete(t, reg, sessionID, stopping)
 			}
-			rebuildWatcher(t, reg, wrappedHandle(reg, olderCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, older: others}), sessionCache{reg})
+			reg.callThrough(t, olderCopyKV{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, older: others})
 			if read, err := reg.watcher.KV().Get(sessionID); err != nil || read.Revision() != others.Revision() {
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want revision %d: the copy is not as the row needs it", sessionID, read, err, others.Revision())
 			}

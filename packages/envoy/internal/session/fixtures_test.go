@@ -45,9 +45,10 @@ func givenUpOptions(t testing.TB) []bus.ConnectOption {
 // clock.
 func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
+	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
-		bus.WithRequestWait(untilGiveUp(t)),
-		bus.WithBucketReadTimeout(untilGiveUp(t)),
+		bus.WithRequestWait(wait),
+		bus.WithBucketReadTimeout(wait),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
 }
@@ -117,7 +118,8 @@ func givenUpRegistry(t *testing.T, client *bus.Client, options ...SessionRegistr
 // timer clock, which a test may hold, and whose writes then store nothing.
 func givenUpKnownOptions(t testing.TB) []KnownSessionsOption {
 	t.Helper()
-	return []KnownSessionsOption{WithKnownSessionOpenWait(untilGiveUp(t)), WithKnownSessionServeWait(untilGiveUp(t))}
+	wait := untilGiveUp(t)
+	return []KnownSessionsOption{WithKnownSessionOpenWait(wait), WithKnownSessionServeWait(wait)}
 }
 
 // watcherOwner is a session registry or a known-session store, whose watcher rebuildWatcher

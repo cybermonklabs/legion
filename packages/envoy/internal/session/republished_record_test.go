@@ -127,7 +127,7 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 		t.Fatalf("encode the writer's record: %v", err)
 	}
 	seam := &interleavingSessionGetKeyValue{KeyValue: r.watcher.KV().Legacy(), key: victim, value: writer, interleaves: 1}
-	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
+	r.callThrough(t, seam)
 	if _, err := r.Refresh(testwait.Context(t), victim); err != nil {
 		t.Fatalf("Refresh(%s): %v", victim, err)
 	}
@@ -306,7 +306,7 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 				t.Fatalf("StoredByWriter(%s) over the republished record = %t, %v; want false", tc.key, own, err)
 			}
 			faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-			rebuildWatcher(t, r, wrappedHandle(r, faulty), sessionCache{r})
+			r.callThrough(t, faulty)
 			faulty.armFault(tc.fault)
 			outcome, err := r.DeleteIf(ctx, tc.key, DeleteConditions{ClientInstanceID: "instance-victim"})
 			if !errors.Is(err, tc.wantErr) {
@@ -329,7 +329,7 @@ func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t
 		t.Fatalf("register %s: %v", key, err)
 	}
 	faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-	rebuildWatcher(t, r, wrappedHandle(r, faulty), sessionCache{r})
+	r.callThrough(t, faulty)
 	var marked bool
 	faulty.armFault(func(n int) error {
 		if n != 1 {
@@ -388,7 +388,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 		}
 		raced = true
 	}}
-	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
+	r.callThrough(t, seam)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -412,8 +412,9 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
-	other := openBindingRegistry(t, client)
+	now := clocktest.New(time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC))
+	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	other := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	ctx := testwait.Context(t)
 	const sessionID, mark = "ses_clear_gap_cached", "relay-mark"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
@@ -441,6 +442,9 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 		cached, err := r.Get(sessionID)
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})
+	// A refresh in the millisecond of the writer's registration would leave credential_at matching
+	// updated_at whether or not it moved it.
+	now.Advance(time.Second)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -532,7 +536,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 		testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, body)
 		raced = true
 	}}
-	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
+	r.callThrough(t, seam)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -617,7 +621,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 				now.Advance(time.Second)
 			}
 			var updates atomic.Int64
-			rebuildWatcher(t, r, wrappedHandle(r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now}), sessionCache{r})
+			r.callThrough(t, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
 			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 			if updates.Load() != entryWriteLosses {
 				t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)

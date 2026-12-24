@@ -105,7 +105,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 						known.repairMu.Unlock()
 					}
 				}
-				// Registered after the store's StopWatch, so it runs first.
 				t.Cleanup(unlock)
 
 				base, end := context.WithCancel(context.Background())

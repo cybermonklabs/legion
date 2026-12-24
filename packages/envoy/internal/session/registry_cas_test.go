@@ -93,7 +93,7 @@ func TestASessionWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	racing := &conflictingSessionKV{KeyValue: a.watcher.KV().Legacy()}
-	rebuildWatcher(t, a, wrappedHandle(a, racing), sessionCache{a})
+	a.callThrough(t, racing)
 	err := a.Put(sessionID, SessionEntry{Port: 7, MachineID: "box-a"})
 	if !errors.Is(err, ErrWriteConflict) {
 		t.Fatalf("Put while every write races = %v, want ErrWriteConflict", err)

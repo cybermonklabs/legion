@@ -111,7 +111,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	seam := &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() {
 		raced = testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))
 	}}
-	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
+	r.callThrough(t, seam)
 	if _, _, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}

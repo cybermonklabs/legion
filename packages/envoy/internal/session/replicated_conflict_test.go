@@ -44,7 +44,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		rebuildWatcher(t, reg, wrappedHandle(reg, race), sessionCache{reg})
+		reg.callThrough(t, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
 		if err != nil {
@@ -71,7 +71,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 			t.Fatalf("read the registration: %v", err)
 		}
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		rebuildWatcher(t, reg, wrappedHandle(reg, race), sessionCache{reg})
+		reg.callThrough(t, race)
 
 		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)
 		if err != nil || deleted {

@@ -93,8 +93,9 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client := setupNATS(t)
-			r := openBindingRegistry(t, client)
+			client := givenUpClient(t)
+			now := clocktest.New(time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC))
+			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			ctx := testwait.Context(t)
 			const sessionID = "ses_claim_credential"
 			if _, _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
@@ -108,6 +109,9 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 				}
 				return stored
 			}
+			// A refresh in the registration's millisecond would leave credential_at matching
+			// updated_at whether or not it moved it.
+			now.Advance(time.Second)
 			_, own, registration, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 			if err != nil || !own {
 				t.Fatalf("refresh %s for its claim: own %t, %v", sessionID, own, err)
@@ -189,7 +193,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				}
 				switch {
 				case row.racing:
-					rebuildWatcher(t, r, wrappedHandle(r, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }}), sessionCache{r})
+					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}

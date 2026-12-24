@@ -370,7 +370,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			client := givenUpClient(t)
 			r := givenUpRegistry(t, client)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
-			rebuildWatcher(t, r, wrappedHandle(r, delayed), sessionCache{r})
+			r.callThrough(t, delayed)
 			for range 20 {
 				putRaw(t, delayed.KeyValue, "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
 			}
@@ -554,7 +554,7 @@ type heldRead struct {
 
 func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 	t.Helper()
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	client := givenUpClient(t)
 	start := time.Now()
 	h := heldRead{registryNow: clocktest.New(start), watcherNow: clocktest.New(start), rows: [...]string{"ses_old", "ses_stalled"}}
 	r, holding := holdingRegistry(t, client, h.watcherNow.Now, WithSessionTTL(time.Minute), WithSessionClock(h.registryNow.Now), WithSessionLiveWindow(time.Minute))
@@ -822,10 +822,7 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	r := givenUpRegistry(t, client, options...)
-	testwait.Until(t, "the registry's first read to complete", func() (bool, bool) {
-		following := r.watcher.Following()
-		return following, following
-	})
+	waitFollowing(t, r)
 	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
 	return r
 }
