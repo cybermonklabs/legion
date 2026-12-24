@@ -245,10 +245,12 @@ func (t *startBudgetTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 	t.openedAt = t.received.Load()
 }
 
-// The driver reads the saved reply and plan once; the executor then commits the
-// fenced start. Count warm exchanges and the response bytes after BEGIN: the
-// opening batch's decimal transaction ID has a variable width.
-func TestToolStartWireBudget(t *testing.T) {
+// The start path's two log calls: the driver's read of the saved reply and plan, and the
+// executor's fenced start. The driver's TestToolStartWireBudget counts their bytes through the
+// real driver and executor; this test pins their exchanges, which a byte count cannot show, and the
+// bytes of each. The Write's bytes start after BEGIN: the opening batch's decimal transaction ID
+// has a variable width.
+func TestToolStartLogCallExchanges(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	dsn := testdb.PlainDatabase(t, "legion_tool_start_wire")
@@ -279,7 +281,9 @@ func TestToolStartWireBudget(t *testing.T) {
 		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: call, Turn: 1, Placement: event.PlacementExecutor})
 		mustWrite(t, l, sid, epoch, reply, plan)
 		trace.queries = trace.queries[:0]
+		before := received.Load()
 		events, err := wire.Range(ctx, sid, head+1, head+2)
+		rangeBytes := received.Load() - before
 		if err != nil || len(events) != 2 || events[0].Kind != event.KindModelReply || events[1].Kind != event.KindToolPlanned {
 			t.Fatalf("read committed reply and plan: %v, %v", events, err)
 		}
@@ -292,10 +296,12 @@ func TestToolStartWireBudget(t *testing.T) {
 		wireBytes := received.Load() - trace.openedAt
 		head += 3
 		if i == 0 {
+			// The first read also carries its statement's description, which the cache then keeps.
 			continue
 		}
-		if len(trace.queries) != 4 || wireBytes != 62 {
-			t.Fatalf("warm tool start: %d exchanges and %d PostgreSQL response bytes after BEGIN; want 4 and 62; SQL: %q", len(trace.queries), wireBytes, trace.queries)
+		if len(trace.queries) != 4 || rangeBytes != 570 || wireBytes != 62 {
+			t.Fatalf("warm tool start: %d exchanges, %d PostgreSQL response bytes for the reply and plan, and %d for the start after BEGIN; want 4, 570 and 62; SQL: %q",
+				len(trace.queries), rangeBytes, wireBytes, trace.queries)
 		}
 	}
 }
