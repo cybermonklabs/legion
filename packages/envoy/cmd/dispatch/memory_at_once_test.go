@@ -31,15 +31,17 @@ type memoryWindow struct {
 }
 
 func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
-	release, err := p.holdBlockIndexLease()
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		if releaseErr := release(); releaseErr != nil {
-			err = errors.Join(err, releaseErr)
+	if !p.blockIndexHeld {
+		release, leaseErr := p.holdBlockIndexLease()
+		if leaseErr != nil {
+			return 0, leaseErr
 		}
-	}()
+		defer func() {
+			if releaseErr := release(); releaseErr != nil {
+				err = errors.Join(err, releaseErr)
+			}
+		}()
+	}
 	if kind == liveHeapWindow {
 		return p.tryLiveHeapAboveIdle(during)
 	}

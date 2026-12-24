@@ -18,14 +18,19 @@ type storedReading struct {
 	peak int64
 }
 
-func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
+func storedCopy(t *testing.T, shape admittedShape, deferBlockIndex bool, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
 	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
+	if deferBlockIndex {
+		key += " with block index deferred"
+	}
 	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
+		h.deferBlockIndex = deferBlockIndex
 		writer := h.start(t)
+		defer writer.stop(t)
 		var upload uploadResult
 		peak := writer.peakAboveIdle(t, func() {
 			upload = writer.upload(t, "json", h.issue, markdown)
@@ -43,10 +48,15 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
-	return storedCopy(t, shape, func(reading storedReading) {
+	return storedCopy(t, shape, false, logStoredCopy(t, shape.name))
+}
+
+func logStoredCopy(t *testing.T, shape string) func(storedReading) {
+	t.Helper()
+	return func(reading storedReading) {
 		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound asserts it)",
-			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
-	})
+			shape, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
+	}
 }
 
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
@@ -82,7 +92,7 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 			t.Parallel()
 			var reading storedReading
 			var built bool
-			stored := storedCopy(t, shape, func(measured storedReading) {
+			stored := storedCopy(t, shape, false, func(measured storedReading) {
 				reading, built = measured, true
 			})
 			textDB, artifactID := stored.open(t)

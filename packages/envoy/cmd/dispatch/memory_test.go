@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -760,6 +761,7 @@ func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *test
 
 func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 	t.Helper()
+	t.Logf("full-margin memory: -test.timeout=%s", flag.Lookup("test.timeout").Value.String())
 	var builds []admittedBuild
 	for index, build := range heaviestAdmittedBuilds() {
 		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
@@ -782,8 +784,9 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := storedCopyForConsumer(t, shape)
+			stored := storedCopy(t, shape, true, logStoredCopy(t, shape.name))
 			noMarginDB, artifactID := stored.open(t)
+			noMarginDB.deferBlockIndex = true
 			dispatchSlots.reserve(t, 2)
 
 			group := atOnce(t)
@@ -800,32 +803,39 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
-				writer := h.startWriter(t)
+				h.deferBlockIndex = true
 				taken := 0
-				for {
-					body, err := json.Marshal(map[string]any{
-						"body":       "a suggestion",
-						"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
-						"suggestion": map[string]string{"replace_with": replacement},
-					})
-					if err != nil {
-						t.Fatalf("encode the suggestion: %v", err)
+				ctx := testwait.Context(t)
+				path := "/api/v1/issues/" + h.issue + "/comments"
+				err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+					for {
+						body, err := json.Marshal(map[string]any{
+							"body":       "a suggestion",
+							"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
+							"suggestion": map[string]string{"replace_with": replacement},
+						})
+						if err != nil {
+							return fmt.Errorf("encode the suggestion: %w", err)
+						}
+						answer := postMemoryJSON(ctx, handler, path, bytes.NewReader(body))
+						if answer.Code == http.StatusCreated && taken < 8 {
+							taken++
+							continue
+						}
+						if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), "a document's margin holds at most 1 MiB") {
+							return fmt.Errorf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.Code, answer.Body.Bytes())
+						}
+						return nil
 					}
-					answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+h.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-					if answer.status == http.StatusCreated && taken < 8 {
-						taken++
-						continue
-					}
-					if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
-						t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
-					}
-					break
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-				writer.stop(t)
-				h.drainAfterSnapshotBuild(t, writer.base)
+				h.drainAfterSnapshotBuild(t, "")
 				return taken
 			})
 			textDB, taken := margin.open(t)
+			textDB.deferBlockIndex = true
 			group.waitFor(noMargin)
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{

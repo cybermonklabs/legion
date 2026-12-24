@@ -51,6 +51,10 @@ type memoryHarness struct {
 	issue         string
 	env           []string
 	prepareWindow func(*memoryServer) (func() error, error)
+
+	// Text, WebSocket, and quote-based edit windows do not need the block index.
+	// The worker must stay off those windows, or its memory enters the reading.
+	deferBlockIndex bool
 }
 
 func newMemoryHarness(t *testing.T) *memoryHarness {
@@ -116,7 +120,9 @@ type memoryServer struct {
 	idle          int64
 	prepareWindow func() error
 	database      *store.Store
-	writer        bool
+
+	writer         bool
+	blockIndexHeld bool
 
 	pid       int
 	testName  string
@@ -160,6 +166,9 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.launch(t)
 	if err := server.awaitReady(t); err != nil {
+		if server.blockIndexHeld {
+			err = errors.Join(err, server.tryEnd(t, true))
+		}
 		t.Fatal(err)
 	}
 	return server
@@ -207,9 +216,31 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
 	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
 		"bound stated for production's process, whose pools hold production's connections")
+	var releaseBlockIndex func() error
+	if h.deferBlockIndex {
+		var err error
+		releaseBlockIndex, err = tryHoldBlockIndexLease(testwait.Context(t), t.Name(), h.database.Pool, blockIndexLeaseWait, func() string {
+			return "the measured server has not started"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if command.Process == nil {
+				if err := releaseBlockIndex(); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
 	startCPU := readHostCPUTicks()
 	startedAt := time.Now()
 	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
+		if releaseBlockIndex != nil {
+			if err := releaseBlockIndex(); err != nil {
+				t.Error(err)
+			}
+		}
 		releaseConnections()
 		releaseSlot()
 	})
@@ -233,6 +264,8 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		godebug:   "none",
 		startedAt: startedAt,
 		startCPU:  startCPU,
+
+		blockIndexHeld: h.deferBlockIndex,
 	}
 	for _, entry := range command.Env {
 		if value, ok := strings.CutPrefix(entry, "GOGC="); ok {
@@ -337,6 +370,10 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 	t.Helper()
 	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port)
+	if h.deferBlockIndex {
+		t.Logf("block index before start (%s): deferred for this fixture", t.Name())
+		return
+	}
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
@@ -352,7 +389,8 @@ func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
-	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
+	indexes := owed.documents + owed.items + owed.itemBlocks + owed.texts
+	if owed.settlements == 0 && (h.deferBlockIndex || indexes == 0) {
 		return 0, 0, 0, 0
 	}
 	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
@@ -360,7 +398,10 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)
 	}
-	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
+	if h.deferBlockIndex {
+		return 0, 0, 0, 0
+	}
+	if indexes > 0 {
 		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
@@ -1030,7 +1071,9 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	}
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
+		h.deferBlockIndex = textDB.deferBlockIndex
 		server := h.start(t)
+		defer server.stop(t)
 		if rollWindow {
 			other := registerOtherBuild(t, context.Background(), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 			defer other.stop()
@@ -1042,6 +1085,8 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	})
 	fourDB, _ := afterWebsocket.open(t)
 	edit.harness, _ = afterWebsocket.open(t)
+	fourDB.deferBlockIndex = textDB.deferBlockIndex
+	edit.harness.deferBlockIndex = textDB.deferBlockIndex
 	if rollWindow {
 		fourDB.prepareWindow = registerWindowEarlierBuild
 		edit.harness.prepareWindow = registerWindowEarlierBuild

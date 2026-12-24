@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,7 @@ var seededMemory = storetest.Built{
 
 		var issue createdIssue
 		err = withMemorySeedRouter(database, func(handler http.Handler) error {
-			project := postMemorySeed(handler, "/api/v1/projects", `{"key":"MEM","name":"Memory"}`)
+			project := postMemoryJSON(ctx, handler, "/api/v1/projects", strings.NewReader(`{"key":"MEM","name":"Memory"}`))
 			if project.Code != http.StatusCreated {
 				return fmt.Errorf("POST /api/v1/projects: status %d body %s", project.Code, project.Body.Bytes())
 			}
@@ -106,8 +107,8 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	return seed(handler)
 }
 
-func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+func postMemoryJSON(ctx context.Context, handler http.Handler, path string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Dispatch-User", "alice")
 	answer := httptest.NewRecorder()
@@ -116,7 +117,7 @@ func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseR
 }
 
 func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {
-	created := postMemorySeed(handler, "/api/v1/issues", body)
+	created := postMemoryJSON(context.Background(), handler, "/api/v1/issues", strings.NewReader(body))
 	var issue createdIssue
 	var decodeErr error
 	if created.Code == http.StatusCreated {
