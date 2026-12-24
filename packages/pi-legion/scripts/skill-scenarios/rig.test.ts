@@ -1709,8 +1709,7 @@ describe("worker_fixture", () => {
         "set -eu",
         `R=$1 work=$1 co=$2 here=$3 gh=$4 evidence=$5 profile=rig-profile worker_key=${worldIssueKey(9)} ${WORLD_VARS}`,
         "base_env() { :; }",
-        "start_process() { daemon_pid=1; }",
-        "await_start() { :; }",
+        "start_announced() { daemon_pid=1; }",
         "jj() { :; }",
         "role_pane() { :; }",
         "launch() { :; }",
@@ -3250,8 +3249,7 @@ rig_omp() {
   [ "$*" = 'fixture-pin fixture-digest' ] || return 2
   printf '%s\n' "$R/omp"
 }
-start_process() { printf 'listening on http://127.0.0.1:19000\n' >"$evidence/logs/$1.log"; }
-await_start() { :; }
+start_announced() { printf 'listening on http://127.0.0.1:19000\n' >"$evidence/logs/$1.log"; }
 base_env() {
   local profile_dir="$R/home/.omp/profiles/$profile"
   mkdir -p "$profile_dir" "$R/tmp"

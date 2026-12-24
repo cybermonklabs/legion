@@ -490,23 +490,28 @@ const captureEnvoyMultiline =
   "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
 
 const foreignProcesses = [
-  "import ctypes, os, signal, sys, time",
+  "import ctypes, os, signal, sys",
   "request, report = sys.argv[1], sys.argv[2]",
-  "deadline = time.monotonic() + 900",
-  "while not os.path.exists(request):",
-  "    if time.monotonic() > deadline: sys.exit('foreign: no request within 900 s')",
-  "    time.sleep(0.01)",
+  "signal.signal(signal.SIGALRM, lambda *_: sys.exit('foreign: no request within 900 s'))",
+  "signal.alarm(900)",
+  "told = os.open(request, os.O_WRONLY)",
+  "signal.alarm(0)",
   "helper = os.getpid()",
+  "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})",
   "for kind in ('unreadable', 'readable'):",
   "    if os.fork() != 0: continue",
   "    try:",
   "        libc = ctypes.CDLL(None, use_errno=True)",
   "        if kind == 'unreadable' and (libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0):",
   "            raise OSError('PR_SET_DUMPABLE 0 did not hold')",
-  "        while os.getppid() == helper: time.sleep(0.01)",
+  "        if libc.prctl(1, signal.SIGUSR1, 0, 0, 0) != 0: raise OSError('PR_SET_PDEATHSIG did not hold')",
+  "        if os.getppid() == helper: signal.sigwait({signal.SIGUSR1})",
+  "        libc.prctl(1, 0, 0, 0, 0)",
   "        with open(f'/proc/{os.getpid()}/stat') as stat: start = stat.read().rsplit(') ', 1)[1].split()[19]",
   "        with open(f'{report}.{kind}.tmp', 'w') as out: out.write(f'{os.getpid()} {start}\\n')",
   "        os.rename(f'{report}.{kind}.tmp', f'{report}.{kind}')",
+  "        os.write(told, f'{kind}\\n'.encode())",
+  "        os.close(told)",
   "    except BaseException as error:",
   "        print(f'foreign {kind}: {error}', file=sys.stderr)",
   "        os._exit(1)",
@@ -523,15 +528,15 @@ shell_line_has() {
   return 1
 }
 foreign_started() {
-  local kind pid start parent waited shell
+  local kind pid start parent shell told end
   shell=$(proc_start "$$")
-  : >"$CONTROLLER_P0_FOREIGN_REQUEST"
+  [ -p "$CONTROLLER_P0_FOREIGN_REQUEST" ] || fail "the row's request $CONTROLLER_P0_FOREIGN_REQUEST is no pipe"
+  exec {told}<>"$CONTROLLER_P0_FOREIGN_REQUEST"
+  end=$((SECONDS + 60))
   for kind in unreadable readable; do
-    waited=0
     until [ -s "$CONTROLLER_P0_FOREIGN_REPORT.$kind" ]; do
-      [ "$waited" -lt 6000 ] || fail "the row's helper started no $kind foreign process within 60 s"
-      sleep 0.01
-      waited=$((waited + 1))
+      [ "$SECONDS" -lt "$end" ] && read -r -t "$((end - SECONDS))" -u "$told" _ ||
+        fail "the row's helper started no $kind foreign process within 60 s"
     done
     read -r pid start <"$CONTROLLER_P0_FOREIGN_REPORT.$kind"
     [ "$(proc_start "$pid")" = "$start" ] || fail "the $kind foreign process $pid has ended"
@@ -541,25 +546,27 @@ foreign_started() {
       fail "the $kind foreign process $pid has parent $parent, neither pid 1 nor a parent of this shell"
     printf -v "foreign_$kind" '%s' "$pid"
   done
+  exec {told}<&-
   [ -O "/proc/$foreign_unreadable" ] && [ ! -r "/proc/$foreign_unreadable/environ" ] ||
     fail "the kernel does not keep foreign process $foreign_unreadable's environment from this user"
   [ -r "/proc/$foreign_readable/environ" ] ||
     fail "foreign process $foreign_readable's environment cannot be read"
 }
 own_walk_checked() {
-  local own walked=0 waited=0
-  python3 -I -c 'import ctypes, signal, sys
+  local own ready heard=0 walked=0
+  exec {ready}< <(exec python3 -I -c 'import ctypes, signal, sys
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit("PR_SET_DUMPABLE 0 did not hold")
-open(sys.argv[1], "w").close()
-signal.pause()' "$R/own-unreadable.ready" &
+print("ready", flush=True)
+signal.pause()')
   own=$!
-  until [ -e "$R/own-unreadable.ready" ]; do
-    kill -0 "$own" 2>/dev/null || fail "the capture's own unreadable process $own exited"
-    [ "$waited" -lt 6000 ] || fail "the capture's own unreadable process $own was not ready within 60 s"
-    sleep 0.01
-    waited=$((waited + 1))
-  done
+  read -r -t 60 -u "$ready" _ || heard=$?
+  exec {ready}<&-
+  case $heard in
+  0) ;;
+  1) fail "the capture's own unreadable process $own exited" ;;
+  *) fail "the capture's own unreadable process $own was not ready within 60 s" ;;
+  esac
   run_env_pids "$R" >"$R/own-walk.out" 2>"$R/own-walk.err" || walked=$?
   kill "$own"
   wait "$own" 2>/dev/null || :
@@ -592,8 +599,7 @@ seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")
 slug=$(jq -er .planSlug "$R/fixture.json")
-start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
-await_start proxy "$proxy_pid" 60 'the writes proxy to listen' grep -q '^listening on ' "$R/logs/proxy.log"
+start_announced proxy 60 'the writes proxy to listen' '^listening on ' bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
 proxy_url=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")
 run_dispatch() {
   env -u DISPATCH_TOKEN_BROKER DISPATCH_URL="$proxy_url" DISPATCH_TOKEN_FILE="$S/dispatch-token" DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-capture bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
@@ -677,6 +683,8 @@ test.skipIf(skip)(
     mkdirSync(foreign, { recursive: true });
     const request = path.join(foreign, "request");
     const report = path.join(foreign, "process");
+    const fifo = Bun.spawnSync(["mkfifo", "-m", "600", request], { stderr: "pipe" });
+    if (fifo.exitCode !== 0) throw new Error(`mkfifo ${request} failed: ${fifo.stderr}`);
     const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
       stdio: ["ignore", "ignore", "inherit"],
     });
@@ -722,6 +730,9 @@ done`,
           "on_exit",
           "current_prebuilt",
           "rig_program",
+          "start_announced",
+          "announce_lines",
+          "lines_heard",
           "claim_rig_nats_host",
           "start_listener",
           "listener_up",
