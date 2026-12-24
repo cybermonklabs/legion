@@ -280,7 +280,7 @@ test.skipIf(skip)(
       session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
     ).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/^\/api\/v1\/comments\/[^/]+\/deliveries\/1\/state$/),
+        expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/),
       ])
     );
   }

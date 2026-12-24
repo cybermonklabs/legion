@@ -235,10 +235,10 @@ async function openSession<H>(
         attempt: Number(accept[2]),
       });
     }
-    const take = /^\/api\/v1\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
     if (take?.[1] !== undefined) {
       const post = stored.get(take[1]);
-      if (post === undefined) return Response.json({ code: "COMMENT_NOT_FOUND" }, { status: 404 });
+      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
       return Response.json({
         comment_id: take[1],
         body: post,

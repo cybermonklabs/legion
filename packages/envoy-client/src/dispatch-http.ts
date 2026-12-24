@@ -2246,7 +2246,7 @@ export class DispatchClient {
     );
   }
 
-  /** `PUT /api/v1/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
+  /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
    *  session records that it took that attempt of a post of its direct conversation as its user's
    *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
    *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
@@ -2255,8 +2255,9 @@ export class DispatchClient {
    *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. `firstHandling`, the proof of
    *  the listener's first-handling record, goes as `first_handling` with its key as the
    *  request's Idempotency-Key, so Dispatch takes an attempt older than a minute that the
-   *  listener saw this session receive in time. If `beforeFirstSend` throws after the
-   *  credential is ready, no PUT is sent. */
+   *  listener saw this session receive in time. The take goes to /api/v2 because Dispatch keys a
+   *  PUT only there: at /api/v1 the key is dropped and such a late take is refused. If
+   *  `beforeFirstSend` throws after the credential is ready, no PUT is sent. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
@@ -2273,7 +2274,7 @@ export class DispatchClient {
     const proof = input.firstHandling;
     return this.#json(
       "PUT",
-      ["api", "v1", "comments", id, "deliveries", String(attempt), "state"],
+      ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
       {
         state: "accepted",
         actor: input.actor,

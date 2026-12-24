@@ -158,7 +158,7 @@ test.skipIf(skip)(
     );
     expect(
       session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
-    ).toEqual([expect.stringMatching(/^\/api\/v1\/comments\/[^/]+\/deliveries\/1\/state$/)]);
+    ).toEqual([expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/)]);
     held.reply([call("read", { path: "." })]);
 
     const next = await session.nextTurn("the model request after the held one");

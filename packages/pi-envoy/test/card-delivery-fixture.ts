@@ -419,7 +419,7 @@ async function startSession(
         attempt: Number(accept[2]),
       });
     }
-    const take = url.pathname.match(/^\/api\/v1\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
+    const take = url.pathname.match(/^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (take !== null && request.method === "PUT") {
       const postID = take[1] as string;
       const stored = sends.get(postID);

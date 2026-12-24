@@ -376,9 +376,9 @@ describe("a person's direct post", () => {
     const noRoute = () =>
       Response.json(
         {
-          code: "NOT_FOUND",
-          error: `no route for PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`,
-          hint: "GET /api/v1 lists every route",
+          code: "NO_ROUTE",
+          error: `no route for PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+          hint: "GET /api/v2 lists every route",
         },
         { status: 404 }
       );
@@ -412,7 +412,7 @@ describe("a person's direct post", () => {
 
     expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "aside" });
     expect(takes).toEqual(
-      Array.from({ length: 4 }, () => `PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`)
+      Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
     );
     expect(waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
     for (const [index, wait] of waits.entries()) {
@@ -453,7 +453,7 @@ describe("a person's direct post", () => {
     return sent;
   }
 
-  test("a take whose frame holds the listener's first-handling proof sends its token under its key", async () => {
+  test("a late take, whose frame holds the listener's first-handling proof, sends its token under its key at /api/v2", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
     const proof = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
     let claims = 0;
@@ -470,7 +470,7 @@ describe("a person's direct post", () => {
     expect(claims).toBe(1);
     expect(sent).toEqual([
       {
-        path: `PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`,
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
         key: proof.key,
         body: {
           state: "accepted",
@@ -493,7 +493,7 @@ describe("a person's direct post", () => {
 
       expect(sent).toEqual([
         {
-          path: `PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`,
+          path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
           key: null,
           body: {
             state: "accepted",

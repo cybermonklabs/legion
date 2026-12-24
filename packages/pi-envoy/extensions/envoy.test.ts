@@ -16307,7 +16307,7 @@ describe("envoy OMP extension", () => {
       expect(takes).toEqual([
         {
           method: "PUT",
-          path: `/api/v1/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          path: `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
           body: {
             state: "accepted",
             actor: { id: "ses_delivery", kind: "session" },

@@ -1871,9 +1871,9 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(
       {
-        code: "NOT_FOUND",
-        error: "no route for PUT /api/v1/comments/comment-1/deliveries/1/state",
-        hint: "GET /api/v1 lists every route",
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
       },
       404
     ),
@@ -1890,7 +1890,7 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   expect(await client.acceptCommentDelivery("comment-1", 1, { actor }, undefined, timing)).toEqual(
     taken as never
   );
-  const path = "/api/v1/comments/comment-1/deliveries/1/state";
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
     ["PUT", path],
     ["PUT", path],
@@ -1898,15 +1898,16 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   for (const request of requests) {
     expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
   }
+  expect(keysOf(requests)).toEqual([undefined, undefined]);
 });
 
-test("a take with a first-handling proof sends its token, under its key on every send", async () => {
+test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(
       {
-        code: "NOT_FOUND",
-        error: "no route for PUT /api/v1/comments/comment-1/deliveries/1/state",
-        hint: "GET /api/v1 lists every route",
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
       },
       404
     ),
@@ -1919,6 +1920,11 @@ test("a take with a first-handling proof sends its token, under its key on every
 
   await client.acceptCommentDelivery("comment-1", 1, { actor, firstHandling });
 
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
   expect(keysOf(requests)).toEqual([firstHandling.key, firstHandling.key]);
   for (const request of requests) {
     expect(requestBody(request)).toEqual({

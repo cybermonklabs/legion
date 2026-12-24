@@ -108,7 +108,7 @@ export function paneDelivery(
     0
   );
   if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
-  const path = ` path=/api/v1/comments/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const path = ` path=/api/v2/comments/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const at = line.indexOf(path);
     if (at < 0 || !line.includes(" method=PUT ")) return [];

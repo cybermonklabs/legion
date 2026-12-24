@@ -399,7 +399,7 @@ async function paneSendHarness(
           commentReplies.push({ path, query: search, request: read })
           return Response.json({})
         }
-        const commentId = /^\/api\/v1\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        const commentId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
         if (request.method === "PUT" && commentId !== undefined) {
           // The shared reader reads a POST's body alone, so the take's is read here.
           const taken: unknown = await request.json()
