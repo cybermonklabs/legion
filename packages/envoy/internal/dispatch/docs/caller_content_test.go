@@ -298,10 +298,10 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 }
 
 // A write of caller content that follows another write of the same document in its transaction
-// takes the fork the first write read (forkLive), with no read of its own: it is judged all the
-// same, by the count that first read made under the document's lock, and a stale one leaves the
-// transaction storing nothing. Here the first write is a comment's anchor (MarkQuote), which takes
-// no caller content, and the second an edit batch.
+// takes the read point the first write read (writeDocument), with no read of its own: it is judged
+// all the same, by the count that first read made under the document's lock, and a stale one
+// leaves the transaction storing nothing. Here the first write is a comment's anchor (MarkQuote),
+// which takes no caller content, and the second an edit batch.
 func TestAStaleWriteAfterAnotherWriteInItsTransactionIsRefused(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

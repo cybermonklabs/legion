@@ -50,7 +50,7 @@ func (e *ErrAskBlockUnrepresentable) Error() string {
 
 // precondition carries the count of deletes the caller made the edit at
 // (model.EditPrecondition.DeleteCount), and an edit made at another count than the document's is
-// refused (withCallerContent, forkLive). Its content tokens are not read.
+// refused (withCallerContent, writeDocument). Its content tokens are not read.
 func (s *Service) SetAskBlockText(
 	ctx context.Context,
 	artifactID, blockID string,

@@ -900,7 +900,7 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 
 // locks; a replacement that names none is taken unchecked (see below). It also names the count of
 // deletes the caller made the replacement at, and a replacement made at another count than the
-// document's is refused (withCallerContent, forkLive). A replacement whose live
+// document's is refused (withCallerContent, writeDocument). A replacement whose live
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
@@ -2153,7 +2153,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 
 // check-to-apply window. An edit whose precondition names only the count of deletes the caller
 // made it at is unconditional; at another count than the document's it is refused
-// (withCallerContent, forkLive). An edit whose live state would pass the decode cap, because of
+// (withCallerContent, writeDocument). An edit whose live state would pass the decode cap, because of
 // the items the document's earlier versions deleted, is stored as a fresh history of the document
 // while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
 // the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
