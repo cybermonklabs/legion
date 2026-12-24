@@ -438,11 +438,8 @@ export function readsOutsideLists(turn: ModelTurn, text: string): boolean {
   });
 }
 
-/** What `turn`'s request brings the model since its last reply, its JSON escapes undone: each
- *  message after that reply but the lists of people's answers. Inputs that reach a session at one
- *  step, such as cards folded in beside a tool's result, are messages of their own there, and the
- *  newest message can be one that holds no text. */
-export function newInputText(turn: ModelTurn): string {
+/** The messages of `turn`'s request after the model's last reply. */
+function sinceReply(turn: ModelTurn): unknown[] {
   const messages = ownMessages(turn.request.body);
   const reply = messages.findLastIndex(
     (message) =>
@@ -451,11 +448,47 @@ export function newInputText(turn: ModelTurn): string {
       "role" in message &&
       message.role === "assistant"
   );
-  return messages
-    .slice(reply + 1)
+  return messages.slice(reply + 1);
+}
+
+/** What `turn`'s request brings the model since its last reply, its JSON escapes undone: each
+ *  message after that reply but the lists of people's answers. Inputs that reach a session at one
+ *  step, such as cards folded in beside a tool's result, are messages of their own there, and the
+ *  newest message can be one that holds no text. */
+export function newInputText(turn: ModelTurn): string {
+  return sinceReply(turn)
     .filter((message) => !messageText(message).startsWith(SESSION_ANSWERS_MARKER))
     .flatMap(stringsIn)
     .join("\n");
+}
+
+/** Oh My Pi's notice before a person's input that reaches a turn already running. */
+const INTERJECTION_NOTICE = /^(?:<system-notice>[\s\S]*?<\/system-notice>\s*)+/;
+
+/**
+ * Whether `turn`'s request brings post `post`, whose stored body is `body`, after the model's last
+ * reply as the person's own words, as a session injects a post it took: Oh My Pi's user message is
+ * the body itself, behind its notice of an interjection where a turn was running, and Claude Code's
+ * is claude-envoy's quote of a Dispatch message as the person's own words (`quotedUnread`,
+ * claude-envoy hooks/mod-protocol.ts). A card of the post is neither.
+ */
+export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): boolean {
+  const words = body.trim();
+  return sinceReply(turn).some((message) => {
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("role" in message) ||
+      message.role !== "user"
+    ) {
+      return false;
+    }
+    const text = messageText(message);
+    return (
+      text.replace(INTERJECTION_NOTICE, "").trim() === words ||
+      text.includes(`Dispatch message ${post}, the person's own words:\n${words}`)
+    );
+  });
 }
 
 /** What `turn`'s model reads as people's answers: the newest whole list pi-envoy placed in the

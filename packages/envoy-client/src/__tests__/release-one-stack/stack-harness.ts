@@ -31,6 +31,7 @@ import {
 import {
   answersListsIn,
   bodyReadHold,
+  bringsAsOwnTurn,
   builtPiEnvoy,
   type ClaudeSession,
   captureFrames,
@@ -353,6 +354,62 @@ export function createStackHarness(lane: Lane) {
       lines.push(`requests at the host's secrets broker: ${traded.join(", ")}`);
     return new Error(lines.join("\n"), { cause: error });
   }
+  /**
+   * Asserts that session `label` took attempt `attempt` of `post` as its own turn: Dispatch
+   * recorded the take (the post's `comment_acceptances` row, which holds a post to one take, and a
+   * `comment.accepted` event of that attempt), and a request of the session brings the body the
+   * take returned as the person's own message, not a card of the post.
+   */
+  async function expectTaken(post: string, label: string, attempt = 1): Promise<void> {
+    const [taken] = await database(
+      (db) => db<{ acceptances: number; events: number; body: string | null }[]>`
+        select
+          (select count(*)::int from comment_acceptances where comment_id = ${post}) as acceptances,
+          (select count(*)::int from events
+           where type = 'comment.accepted' and payload->>'comment_id' = ${post}
+             and (payload->>'attempt')::int = ${attempt}) as events,
+          (select body from comments where id = ${post}) as body`
+    );
+    expect(
+      { acceptances: taken?.acceptances, events: taken?.events },
+      `the take of attempt ${attempt} of ${post}: its acceptance row and its comment.accepted event`
+    ).toEqual({ acceptances: 1, events: 1 });
+    const body = taken?.body ?? "";
+    const sent = turnsOf(label, 0);
+    expect(
+      sent.some((turn) => bringsAsOwnTurn(turn, post, body)),
+      `a request of ${label} that brings ${post}'s stored body as the person's own message; ${label}'s last requests:\n${sent
+        .slice(-TRAIL_REQUESTS)
+        .map((turn) => `- ${newInputText(turn).slice(-TRAIL_CHARACTERS)}`)
+        .join("\n")}`
+    ).toBe(true);
+  }
+  /**
+   * Asserts that a Stop withdrew attempt `attempt` of `post`: Dispatch set the attempt's
+   * `withdrawn_at` and recorded one `comment.withdrawn` event of it, in `at`'s database (the lane's
+   * stack, or a stack the row started).
+   */
+  async function expectWithdrawn(
+    post: string,
+    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack"),
+    attempt = 1
+  ): Promise<void> {
+    const [withdrawn] = await at.readDatabase(
+      (db) => db<{ withdrawn: boolean; events: number }[]>`
+        select
+          exists (
+            select 1 from comment_deliveries
+            where comment_id = ${post} and attempt = ${attempt} and withdrawn_at is not null
+          ) as withdrawn,
+          (select count(*)::int from events
+           where type = 'comment.withdrawn' and payload->>'comment_id' = ${post}
+             and (payload->>'attempt')::int = ${attempt}) as events`
+    );
+    expect(
+      { withdrawn: withdrawn?.withdrawn, events: withdrawn?.events },
+      `the withdrawal of attempt ${attempt} of ${post}: its withdrawn_at and its comment.withdrawn event`
+    ).toEqual({ withdrawn: true, events: 1 });
+  }
   async function answerOfAttempt(post: string, target: string, attempt = 1): Promise<Post> {
     const answer = await until(
       `the answer of attempt ${attempt} of ${post} to ${target}`,
@@ -365,7 +422,16 @@ export function createStackHarness(lane: Lane) {
     ).catch((error: unknown) => {
       const sid = target.startsWith("session:") ? target.slice("session:".length) : undefined;
       const label = [...omp.values(), ...claude.values()].find((each) => each.sid === sid)?.label;
-      throw withTrail(error, label);
+      const trailed = withTrail(error, label);
+      const naming = (proxy?.requests ?? [])
+        .filter((request) => request.path.includes(post))
+        .map(
+          (request) => `${request.status} ${request.method} ${request.path} (${request.userAgent})`
+        );
+      throw new Error(
+        `${trailed.message}\nrequests naming ${post} through the proxy: ${naming.join(", ") || "none"}`,
+        { cause: error }
+      );
     });
     await running(proxy, "the recording proxy").settled();
     return answer;
@@ -895,6 +961,8 @@ export function createStackHarness(lane: Lane) {
     repliesTo,
     directPosts,
     answerOfAttempt,
+    expectTaken,
+    expectWithdrawn,
     recordedSince,
     expectNoMessageRoute,
     wrote,

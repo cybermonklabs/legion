@@ -7,6 +7,7 @@ const harness = createStackHarness("direct-acts");
 describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     attemptsOf,
     directPost,
     expectNoMessageRoute,
@@ -31,6 +32,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     const post = await directPost(s.sid, { body: `Ask session:${t.sid} about the deploy too.` });
 
     await answerOfAttempt(post.id, `session:${s.sid}`);
+    await expectTaken(post.id, "S");
     const attempts = await attemptsOf(post.id);
     expect(attempts.map((each) => each.target)).toEqual([`session:${s.sid}`]);
     expect(attempts[0]?.accepted_at).not.toBeNull();

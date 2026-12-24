@@ -20,6 +20,7 @@ const harness = createStackHarness("claude");
 describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     attemptsOf,
     claude,
     cleanup,
@@ -49,6 +50,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
 
       const post = await directPost(s2.sid, { body: `Is the canary healthy ${randomUUID()}` });
       const postAnswer = await answerOfAttempt(post.id, `session:${s2.sid}`);
+      await expectTaken(post.id, "S2");
       expect(postAnswer).toMatchObject({
         body: answerOf("S2"),
         author: { kind: "session", id: s2.sid },
@@ -93,6 +95,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       const turnBody = `Is the canary still green ${randomUUID()}`;
       const post = await directPost(s2.sid, { body: turnBody });
       await answerOfAttempt(post.id, `session:${s2.sid}`);
+      await expectTaken(post.id, "S2");
       expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
       const cardMark = stand().turns.length;
       const cardBody = `The canary alert moved ${randomUUID()}`;

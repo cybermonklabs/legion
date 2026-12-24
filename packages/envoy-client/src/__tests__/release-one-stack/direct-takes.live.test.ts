@@ -14,6 +14,7 @@ const harness = createStackHarness("direct-takes");
 describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     answered,
     attemptsOf,
     database,
@@ -75,6 +76,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     );
     await takingTurn("S", turnMark, body);
     await answerOfAttempt(post.id, `session:${s.sid}`);
+    await expectTaken(post.id, "S");
     const [attempt] = await attemptsOf(post.id);
     expect(attempt).toMatchObject({ delivery: "aside" });
     expect(attempt?.accepted_at).not.toBeNull();
@@ -180,6 +182,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           "the post's own send, which the proxy still holds"
         ).toEqual([]);
         const answer = await answerOfAttempt(id, `session:${s.sid}`);
+        await expectTaken(id, "S");
         expect(answer).toMatchObject({
           body: answerOf("S"),
           author: { kind: "session", id: s.sid },

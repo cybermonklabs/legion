@@ -14,6 +14,7 @@ const harness = createStackHarness("message-acts");
 describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     attemptsOf,
     directPost,
     expectNoMessageRoute,
@@ -97,6 +98,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     const body = `Roll back the canary ${randomUUID()}`;
     const post = await directPost(t.sid, { body });
     await answerOfAttempt(post.id, `session:${t.sid}`);
+    await expectTaken(post.id, "T");
     expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
 
     await expect(

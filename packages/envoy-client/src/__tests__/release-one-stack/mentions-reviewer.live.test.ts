@@ -15,6 +15,7 @@ const harness = createStackHarness("mentions-reviewer");
 describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     asPersonThroughProxy,
     attemptsOf,
     directPost,
@@ -121,6 +122,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       );
 
       const answer = await answerOfAttempt(id, `session:${b.sid}`);
+      await expectTaken(id, "B");
       expect(answer).toMatchObject({
         body: answerOf("B"),
         author: { kind: "session", id: b.sid },
@@ -156,6 +158,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
         body: `Can you look at the dashboard ${randomUUID()}`,
       });
       await answerOfAttempt(root, `session:${b.sid}`);
+      await expectTaken(root, "B");
       const before = await repliesTo(root);
       const mark = recordedSince(0).length;
 
