@@ -10,15 +10,15 @@ pins:
 - repository-cache/ and its listing, repository-cache.txt: the fixture's repository cache
   (//tools/moves/internal/sealedbazel:repository_cache.bzl); go-sdk.txt names the SDK of the
   fixture's go.work among its files;
-- sums/: the go.sum and go.work.sum files of the fixture's workspace and of the modules the
-  root-module map folds, and the go.sum of the Gazelle module its lock selects, whose module
-  versions go_module_proxy's sums mode downloads for the nested Bazel's go_repository rules and the
-  carry's go mod tidy.
+- modules/ and its listing, modules.txt: the module tree of the go.sum and go.work.sum files of the
+  fixture's workspace and of the modules the root-module map folds, and of the go.sum of the
+  Gazelle module its lock selects, which the nested Bazel's go_repository rules and the carry's go
+  mod tidy read (//tools/moves/internal/sealedbazel:repository_cache.bzl, go_module_tree).
 
 native_clock_carried_tree holds the pinned output of that carry, whose packages main's graph builds.
 """
 
-load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "list_repository_cache", "repository_cache")
+load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "go_module_tree", "list_repository_cache", "repository_cache")
 
 _WHAT = "native clock inputs"
 _URL = "https://github.com/cybermonklabs/legion.git"
@@ -99,6 +99,8 @@ def _native_clock_inputs_impl(rctx):
             fail("%s: git apply the compatibility patch to the sums: %s" % (_WHAT, result.stderr))
         rctx.delete("compatibility.diff")
     rctx.file("sums/gazelle/go.sum", cache.gazelle_sum, executable = False)
+    go_module_tree(rctx, _WHAT, cache.go_sdk, "sums")
+    rctx.delete("sums")
 
     _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "fixture.tar", "fixture.git"])
@@ -111,6 +113,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "fixture.tar",
     "go-sdk.txt",
+    "modules.txt",
     "repository-cache.txt",
 ])
 
@@ -120,15 +123,15 @@ filegroup(
 )
 
 filegroup(
-    name = "sums",
-    srcs = glob(["sums/**"]),
+    name = "modules",
+    srcs = glob(["modules/**"]) + ["modules.txt"],
 )
 """, executable = False)
     return rctx.repo_metadata(reproducible = True)
 
 native_clock_inputs = repository_rule(
     implementation = _native_clock_inputs_impl,
-    doc = "The fixture commit, the nested Bazel's repository cache and the Go sums of the sealed native clock test.",
+    doc = "The fixture commit, the nested Bazel's repository cache and the Go module tree of the sealed native clock test.",
 )
 
 def _native_clock_carry_resources(_os, _inputs):
@@ -138,7 +141,7 @@ def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     results = ctx.actions.declare_file(ctx.label.name + ".results.json")
     env = {"NATIVE_CLOCK_CARRIED_OUT": out.path, "NATIVE_CLOCK_RESULTS_OUT": results.path}
-    inputs = [ctx.attr.repository_cache.files]
+    inputs = [ctx.attr.repository_cache.files, ctx.attr.modules.files]
     for variable, target in [
         ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
         ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),
@@ -146,7 +149,7 @@ def _native_clock_carried_impl(ctx):
         ("NATIVE_CLOCK_BAZEL", ctx.attr.bazel),
         ("NATIVE_CLOCK_COMPATIBILITY", ctx.attr.compatibility),
         ("NATIVE_CLOCK_FIXTURE", ctx.attr.fixture),
-        ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules),
+        ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules_listing),
         ("NATIVE_CLOCK_GO_SDK", ctx.attr.go_sdk),
         ("NATIVE_CLOCK_REPOSITORY_CACHE", ctx.attr.repository_cache_listing),
     ]:
@@ -183,7 +186,8 @@ native_clock_carried = rule(
         "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
         "go_sdk": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:go-sdk.txt."),
         "legion_carry": attr.label(mandatory = True, executable = True, cfg = "exec"),
-        "modules": attr.label(mandatory = True, doc = "The fixture's Go module tree (go_module_proxy, mode sums)."),
+        "modules": attr.label(mandatory = True, doc = "@native_clock_inputs//:modules."),
+        "modules_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:modules.txt."),
         "repository_cache": attr.label(mandatory = True, doc = "@native_clock_inputs//:repository_cache."),
         "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:repository-cache.txt."),
         "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestNativeClockCarry."),

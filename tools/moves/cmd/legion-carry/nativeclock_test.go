@@ -120,11 +120,12 @@ func TestNativeClockCarry(t *testing.T) {
 	}
 	t.Setenv("PATH", filepath.Join(work, "go-sdk", "go", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOROOT", "")
+	moduleTree := filepath.Join(filepath.Dir(runfiles["the Go modules"]), "modules")
 	cache := sealedbazel.Setup(t, work, sealedbazel.Inputs{
 		Bazel: runfiles["bazel"], Buildozer: runfiles["buildozer"], Buildifier: runfiles["buildifier"],
-		RepositoryCache: runfiles["the repository cache"], Modules: runfiles["the Go modules"], CPUs: cpus,
+		RepositoryCache: runfiles["the repository cache"], Modules: moduleTree, CPUs: cpus,
 	})
-	modules := "file://" + runfiles["the Go modules"]
+	modules := "file://" + moduleTree
 	t.Setenv(bazelGraphSource, filepath.Join(fixture, "fixture.git"))
 	for name, value := range map[string]string{"GOPROXY": modules, "GOSUMDB": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
 		"GOFLAGS": "-modcacherw -p=" + cpus, "GOMAXPROCS": cpus, "GOMODCACHE": filepath.Join(work, "go-mod-cache"), "GOCACHE": filepath.Join(work, "go-cache")} {

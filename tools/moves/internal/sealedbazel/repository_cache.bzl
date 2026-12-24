@@ -140,3 +140,37 @@ def list_repository_cache(rctx, what):
     if listed.return_code != 0:
         fail("%s: list the repository cache: %s" % (what, listed.stderr))
     rctx.file("repository-cache.txt", "\n".join(sorted(listed.stdout.splitlines())) + "\n", executable = False)
+
+def go_module_tree(rctx, what, go_sdk, sums):
+    """Writes modules/, a GOPROXY=file:// tree of each module version the go.sum and go.work.sum files under sums name, and its listing, modules.txt.
+
+    bazel/go/module-proxy.sh downloads them in its sums mode with the Go SDK go_sdk names under
+    repository-cache/, held to those sums, at fetch time, so that no build action of a sealed nested
+    Bazel's inputs reads the network.
+    """
+    rctx.symlink("repository-cache/" + go_sdk, "_go-sdk.tar.gz")
+    rctx.extract("_go-sdk.tar.gz", output = "_go-sdk")
+    rctx.delete("_go-sdk.tar.gz")
+    rctx.file("_tmp/.keep", "", executable = False)
+    result = rctx.execute(
+        [
+            "bash",
+            str(rctx.path(Label("//bazel/go:module-proxy.sh"))),
+            str(rctx.path("_go-sdk/go/bin/go")),
+            str(rctx.path(Label("//bazel/tools:go-module-pinned.sh"))),
+            str(rctx.path(sums)),
+            str(rctx.path("modules")),
+            what,
+            "sums",
+        ],
+        environment = {"PATH": "/usr/bin:/bin", "TMPDIR": str(rctx.path("_tmp"))},
+        timeout = 3600,
+    )
+    rctx.delete("_go-sdk")
+    rctx.delete("_tmp")
+    if result.return_code != 0:
+        fail("%s: bazel/go/module-proxy.sh in sums mode: %s" % (what, result.stderr))
+    listed = rctx.execute(["find", ".", "-type", "f"], working_directory = "modules")
+    if listed.return_code != 0:
+        fail("%s: list the module tree: %s" % (what, listed.stderr))
+    rctx.file("modules.txt", "\n".join(sorted([line.removeprefix("./") for line in listed.stdout.splitlines()])) + "\n", executable = False)

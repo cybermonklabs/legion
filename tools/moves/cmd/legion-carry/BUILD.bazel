@@ -1,7 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
 load(":native_clock.bzl", "NATIVE_CLOCK_BUILD", "native_clock_carried")
 load(":native_clock_targets.bzl", "NATIVE_CLOCK_TARGETS")
 
@@ -114,12 +113,6 @@ alias(
     }),
 )
 
-go_module_proxy(
-    name = "native_clock_modules",
-    srcs = ["@native_clock_inputs//:sums"],
-    mode = "sums",
-)
-
 native_clock_carried(
     name = "native_clock_carried",
     testonly = True,
@@ -131,7 +124,8 @@ native_clock_carried(
     git = "//bazel/tools:git",
     go_sdk = "@native_clock_inputs//:go-sdk.txt",
     legion_carry = ":legion-carry",
-    modules = ":native_clock_modules",
+    modules = "@native_clock_inputs//:modules",
+    modules_listing = "@native_clock_inputs//:modules.txt",
     repository_cache = "@native_clock_inputs//:repository_cache",
     repository_cache_listing = "@native_clock_inputs//:repository-cache.txt",
     test = ":legion-carry_test_inner",
@@ -197,6 +191,8 @@ _NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUI
 build_test(
     name = "native_clock_build_test",
     size = "small",
+    timeout = "short",
+    tags = ["deadline:60"],
     targets = _NATIVE_CLOCK_BUILDS,
 )
 
