@@ -401,6 +401,37 @@ async function openSession<H>(
     throw error;
   });
   clearInterval(diagScreens);
+  const diagSeenMarks = new Set<string>();
+  const diagAfter = setInterval(() => {
+    const whole = typeof host === "object" && host !== null && "screen" in host && typeof host.screen === "function" ? String(host.screen()) : "";
+    for (const mark of ["Session compacted", "Model scope:", "Resumed", "compacted"]) {
+      if (!diagSeenMarks.has(`screen:${mark}`) && whole.includes(mark)) {
+        diagSeenMarks.add(`screen:${mark}`);
+        diagFixture.push({ at: Date.now(), label: `fixture: screen first shows ${JSON.stringify(mark)}` });
+        const line = whole.split("\n").find((row) => row.includes(mark));
+        console.error(`[diag] ${diagAt()} screen first shows ${JSON.stringify(mark)}: ${line}`);
+      }
+    }
+    try {
+      for (const name of readdirSync(join(home, ".omp", "logs"), { recursive: true }).map(String)) {
+        const text = readFileSync(join(home, ".omp", "logs", name), "utf8");
+        for (const mark of ["InteractiveMode.renderInitialMessages:start", "InteractiveMode.renderInitialMessages:done", "InteractiveMode.init:done"]) {
+          if (!diagSeenMarks.has(`log:${mark}`) && text.includes(mark)) {
+            diagSeenMarks.add(`log:${mark}`);
+            diagFixture.push({ at: Date.now(), label: `fixture: omp log first shows ${mark}` });
+          }
+        }
+      }
+    } catch {}
+  }, 50);
+  const diagAfterScreens = setInterval(() => {
+    const screen = diagScreen();
+    if (screen !== undefined) console.error(`[diag] screen after registration at ${diagAt()}:\n${screen.split("\n").slice(-14).join("\n")}\n[diag] end of screen`);
+  }, 2_000);
+  cleanup.push(async () => {
+    clearInterval(diagAfter);
+    clearInterval(diagAfterScreens);
+  });
   diagFixture.push({ at: Date.now(), label: "fixture: saw POST /v1/interests/subscribe" });
   diagTimeline("at the registration");
   cleanup.push(async () => diagTimeline("at cleanup"));
