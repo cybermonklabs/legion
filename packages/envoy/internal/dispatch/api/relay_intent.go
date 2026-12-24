@@ -165,6 +165,22 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 	return intent.RetryDeadline(attemptCreatedAt, now)
 }
 
+func laterReleaseThenDone(
+	ctx context.Context, tx pgx.Tx, laterReleaseRead string, args []any, state string, failure *string,
+) (relayAttemptState, bool, error) {
+	var laterRelease bool
+	if err := tx.QueryRow(ctx, laterReleaseRead, args...).Scan(&laterRelease); err != nil {
+		return relayAttemptState{}, false, err
+	}
+	if laterRelease {
+		return relayAttemptState{laterRelease: true}, true, nil
+	}
+	if state != model.DeliveryStatePending {
+		return relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil
+	}
+	return relayAttemptState{}, false, nil
+}
+
 type relayAnswer struct {
 	outcome  sendOutcome
 	claim    attemptClaim

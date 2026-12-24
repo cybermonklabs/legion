@@ -26,6 +26,7 @@ type messageRelay struct {
 	title           string
 	pending         pendingMessageDelivery
 	isConnectedOnly bool
+	claimed         relayAttemptState
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -40,6 +41,11 @@ func (m *messageRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+var messageAttemptLeftToLaterRelease = `
+	select ` + model.LaterReleaseMessageAttemptSQL("d") + `
+	from message_deliveries d
+	where d.message_id = $1 and d.attempt = $2`
+
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := m.intent
 	tx, err := m.s.begin(ctx)
@@ -48,18 +54,17 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted, laterRelease bool
+	var deleted bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
-		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+model.LaterReleaseMessageAttemptSQL("d")+`
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil, &laterRelease)
+	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -70,13 +75,9 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if attempt.RequestedBy != nil {
 		m.actor = *attempt.RequestedBy
 	}
-	if laterRelease {
-		return relayAttemptState{laterRelease: true}, nil
-	}
-	if attempt.State != model.DeliveryStatePending {
-		return relayAttemptState{
-			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
-		}, nil
+	if state, decided, err := laterReleaseThenDone(ctx, tx, messageAttemptLeftToLaterRelease,
+		[]any{intent.PostID, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
+		return state, err
 	}
 
 	var renewed time.Time
@@ -101,6 +102,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
+	m.claimed = state
 	return state, nil
 }
 
@@ -175,8 +177,14 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			m.pending = renewed
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			now, err := m.s.relayNow(ctx)
+			if err != nil {
+				return relayAnswer{}, err
+			}
+			if now.Before(m.claimed.deadline(m.intent, m.createdAt(), now)) {
+				outcome, answer.cutoff = m.s.queueForUnknownSession(
+					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			}
 		}
 		answer.handOn = held
 	}
@@ -326,10 +334,12 @@ func (s *server) renewMessageIntentClaim(
 	return next, true, nil
 }
 
-func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	_, err := tx.Exec(ctx, `
+const lockMessageAttemptSQL = `
 		select 1 from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, messageID, attempt)
+	`
+
+func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
+	_, err := tx.Exec(ctx, lockMessageAttemptSQL, messageID, attempt)
 	return err
 }
 

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const probeMarker = "Quillhaven"
@@ -65,26 +65,12 @@ func (rig probeRig) copyMessage(t *testing.T, id string) {
 	}
 }
 
-func (rig probeRig) heldKeyedEdit(t *testing.T, row, message, key string) (*heldBody, chan *httptest.ResponseRecorder) {
+func (rig probeRig) heldKeyedEdit(t *testing.T, row, message, key string) (*heldBody, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPatch, "/api/v1/comments/"+message, map[string]any{"body": "An edit."}, "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	request.Header.Set("Expect", "100-continue")
-	body := holdBody(row, request.Body)
-	request.Body = io.NopCloser(body)
-	served := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answer := httptest.NewRecorder()
-		rig.handler.ServeHTTP(answer, request)
-		served <- answer
-	}()
-	answer, read := body.first(t, served)
-	if answer != nil {
-		t.Fatalf("%s: PATCH /api/v1/comments/%s answered before it read its body: status=%d body=%s", row, message, answer.Code, answer.Body.String())
-	}
-	if !read {
-		t.FailNow()
-	}
+	body, served := serveHeld(t, rig.handler, request)
+	testwait.UntilBeforeAnswer(t, "it read its body", row, served, body.wasRead)
 	return body, served
 }
 
@@ -116,11 +102,8 @@ func keyedWriteHeldAtItsBody(t *testing.T) {
 	key := "ownerless-probe-held-" + uuid.NewString()
 	body, served := rig.heldKeyedEdit(t, row, message, key)
 	rig.copyMessage(t, message)
-	close(body.release)
-	answer := awaitHeldAnswer(t, row, served)
-	if answer == nil {
-		return
-	}
+	body.free()
+	answer := testwait.Receive(t, row+" to answer", served)
 	requireMessageRefused(t, row, answer)
 	for _, statement := range recorder.Matching("insert into request_keys") {
 		if slices.Contains(statement.Args, any(key)) {
@@ -138,11 +121,8 @@ func keyedWriteWhoseCopyCommitsAfterTheSecondRun(t *testing.T) {
 	key := "ownerless-probe-claimed-" + uuid.NewString()
 	body, served := rig.heldKeyedEdit(t, row, message, key)
 	commits.Arm(func() { rig.copyMessage(t, message) })
-	close(body.release)
-	answer := awaitHeldAnswer(t, row, served)
-	if answer == nil {
-		return
-	}
+	body.free()
+	answer := testwait.Receive(t, row+" to answer", served)
 	if !commits.Fired() {
 		t.Fatal("the copy did not commit at the end of the second run's read")
 	}

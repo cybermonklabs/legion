@@ -7,12 +7,12 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,6 +61,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	}
 	type row struct {
 		name     string
+		version  string
 		key      string
 		pattern  string
 		target   string
@@ -71,18 +72,24 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		answer   resource
 	}
 	agent := func(version, name, key string, recovery any) row {
-		return row{name: version + " " + name, key: version + "-" + key, pattern: "/api/" + version + "/agents/{session_id}/messages",
+		return row{name: version + " " + name, version: version, key: version + "-" + key, pattern: "/api/" + version + "/agents/{session_id}/messages",
 			target: "/api/" + version + "/agents/s1/messages", path: map[string]string{"session_id": "s1"}, body: agentBody,
 			recovery: recovery}
 	}
 	onIssue := func(version, name, key string, recovery any) row {
-		return row{name: version + " " + name, key: version + "-" + key, pattern: "/api/" + version + "/issues/{key}/messages",
+		return row{name: version + " " + name, version: version, key: version + "-" + key, pattern: "/api/" + version + "/issues/{key}/messages",
 			target: "/api/" + version + "/issues/" + issue + "/messages", path: map[string]string{"key": issue}, body: issueBody,
 			recovery: recovery}
 	}
 	broadcast := func(version, name, key string, recovery any) row {
-		return row{name: version + " " + name, key: version + "-" + key, pattern: "/api/" + version + "/broadcasts",
+		return row{name: version + " " + name, version: version, key: version + "-" + key, pattern: "/api/" + version + "/broadcasts",
 			target: "/api/" + version + "/broadcasts", body: broadcastBody, recovery: recovery}
+	}
+	codeOf := func(r row, code apicode.Code) string {
+		if r.version == "v1" {
+			return code.V1Name()
+		}
+		return code.Name()
 	}
 	replaying := func(r row, answer resource) row {
 		r.want, r.answer = replays, answer
@@ -106,18 +113,19 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			name := row.name + ", " + phase
 			before := release1Fingerprint(t, database)
 			repeat := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
-			refused := repeat.Code == http.StatusServiceUnavailable && strings.Contains(repeat.Body.String(), `"code":"RECOVERY_UNREADABLE"`)
+			unreadable := codeOf(row, apicode.RecoveryUnreadable)
+			refused := repeat.Code == http.StatusServiceUnavailable && refusalCode(repeat.Body.Bytes()) == unreadable
 			switch row.want {
 			case unread:
 				if !refused {
-					t.Errorf("%s: status=%d body=%s, want 503 RECOVERY_UNREADABLE", name, repeat.Code, repeat.Body.String())
+					t.Errorf("%s: status=%d body=%s, want 503 %s", name, repeat.Code, repeat.Body.String(), unreadable)
 				}
 				if header := repeat.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
 					t.Errorf("%s: answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
 				}
 				again := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
-				if again.Code != repeat.Code || !strings.Contains(again.Body.String(), `"code":"RECOVERY_UNREADABLE"`) {
-					t.Errorf("%s: a second repeat answered status=%d body=%s, want 503 RECOVERY_UNREADABLE again", name, again.Code, again.Body.String())
+				if again.Code != repeat.Code || refusalCode(again.Body.Bytes()) != unreadable {
+					t.Errorf("%s: a second repeat answered status=%d body=%s, want 503 %s again", name, again.Code, again.Body.String(), unreadable)
 				}
 				if header := again.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
 					t.Errorf("%s: a second repeat answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
@@ -145,16 +153,14 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 						name, repeat.Code, replayed(repeat), repeat.Body.String(), row.answer.id, row.answer.body, row.answer.excluded, row.answer.copies)
 				}
 			case asBefore:
-				var answer errorBody
-				if repeat.Code != http.StatusInternalServerError || json.Unmarshal(repeat.Body.Bytes(), &answer) != nil ||
-					answer.Code != "INTERNAL" || !replayed(repeat) {
-					t.Errorf("%s: status=%d replayed=%v body=%s, want 500 INTERNAL replayed", name, repeat.Code, replayed(repeat), repeat.Body.String())
+				internal := codeOf(row, apicode.InternalError)
+				if repeat.Code != http.StatusInternalServerError || refusalCode(repeat.Body.Bytes()) != internal || !replayed(repeat) {
+					t.Errorf("%s: status=%d replayed=%v body=%s, want 500 %s replayed", name, repeat.Code, replayed(repeat), repeat.Body.String(), internal)
 				}
 			case reusedKey:
-				var answer errorBody
-				if repeat.Code != http.StatusUnprocessableEntity || json.Unmarshal(repeat.Body.Bytes(), &answer) != nil ||
-					answer.Code != "KEY_REUSED" || replayed(repeat) {
-					t.Errorf("%s: status=%d replayed=%v body=%s, want 422 KEY_REUSED, not replayed", name, repeat.Code, replayed(repeat), repeat.Body.String())
+				keyReused := codeOf(row, apicode.KeyReused)
+				if repeat.Code != http.StatusUnprocessableEntity || refusalCode(repeat.Body.Bytes()) != keyReused || replayed(repeat) {
+					t.Errorf("%s: status=%d replayed=%v body=%s, want 422 %s, not replayed", name, repeat.Code, replayed(repeat), repeat.Body.String(), keyReused)
 				}
 			}
 			if row.want == replays || row.want == asBefore {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +91,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 		{"the comment on the issue", "Otterbank", onIssue, func(id string) string { return thread.ref(id, "") }},
 		{"the comment on the project document", "Larchmere", onDocument, func(id string) string { return thread.document + "/comment/" + id }},
 	} {
-		written := thread.writeSided(t, control.create, control.marker, control.marker, "A reply to "+control.name+".")
+		written := thread.writeSided(t, control.create, control.marker, control.marker, control.marker+" answers "+control.name+".")
 		thread.controls = append(thread.controls, ownerlessControl{
 			name: control.name, marker: control.marker, id: written.id, reply: written.reply, tailBlock: written.tailBlock, ref: control.ref(written.id),
 		})
@@ -105,24 +106,28 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 }
 
 func (thread ownerlessThread) requireFixture(t *testing.T) {
-	t.Helper()
 	ctx := context.Background()
 	var authors []string
-	var history, tailIndexed, cited int
+	var ownerless, history, tailIndexed, cited, holders int
 	if err := thread.database.Pool.QueryRow(ctx, `
 		select (select array_agg(c.author ->> 'kind' order by c.id) from comments c where c.id = any($1::uuid[])),
+		       (select count(*) from comments c where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null),
 		       (select count(*) from post_body_history h where h.comment_id::text = $2 and strpos(h.body, $3) > 0),
 		       (select count(*) from comment_blocks b join comment_block_texts x on x.comment_id = b.comment_id and x.block_id = b.block_id
 		        where b.comment_id::text = $2 and b.block_id = $4 and b.position is not null and strpos(x.text, $5) > 0),
 		       (select count(distinct r.to_kind || ':' || r.to_id) from refs r
 		        where strpos(r.from_id, $2) > 0
-		          and (r.to_id = $6 or r.to_id = (select a.ref_key from artifacts a where a.id::text = $7) or strpos(r.to_id, $8) > 0))
+		          and (r.to_id = $6 or r.to_id = (select a.ref_key from artifacts a where a.id::text = $7) or strpos(r.to_id, $8) > 0)),
+		       (select count(*) from comments c where strpos(c::text, $9) > 0 or strpos(c::text, $5) > 0 or strpos(c::text, $10) > 0)
 	`, []string{thread.post, thread.reply}, thread.post, ownerlessHead+", the first draft.", thread.tailBlock, ownerlessTail,
-		thread.issue, thread.documentID, thread.kept).Scan(&authors, &history, &tailIndexed, &cited); err != nil {
+		thread.issue, thread.documentID, thread.kept, ownerlessHead, ownerlessReply).Scan(&authors, &ownerless, &history, &tailIndexed, &cited, &holders); err != nil {
 		t.Fatalf("read the fixture's side records: %v", err)
 	}
 	if !slices.Equal(authors, []string{"user", "user"}) {
 		t.Errorf("the post and its reply are written by %v, want two people", authors)
+	}
+	if ownerless != 2 {
+		t.Errorf("%d of the post and its reply have no issue and no document, want both", ownerless)
 	}
 	if history != 1 {
 		t.Errorf("the post keeps %d edits holding its first draft, want one", history)
@@ -132,6 +137,9 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 	}
 	if cited != 3 {
 		t.Errorf("the post's indexed edges reach %d of the issue, the document and the kept comment's block, want all three", cited)
+	}
+	if holders != 2 {
+		t.Errorf("%d comments rows hold a marker of the thread, want the post's and the reply's, which the scan below leaves to them", holders)
 	}
 	rows, err := thread.database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
 	if err != nil {
@@ -387,16 +395,17 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 
 // Every route the server mounts whose {id} names a comment, each method, read and write, on /api/v1
 // and /api/v2 alike, refuses a comment that has no issue and no document with exactly 403
-// THREAD_FORBIDDEN and changes nothing. The fixture's post and reply are written by a person, the
-// post keeps its first draft in its history, an indexed block past the event log's cut and its
-// indexed edges to the issue, the document and the kept comment's block, and no other row holds a
-// marker of the thread. The walk takes each route whose table entry names its {id} a comment (an
-// idRoute of kind comment) and each whose pattern starts /comments/{id}, and fails where the two
-// sets differ, where a route of either has no request, and where a request of its own tables,
-// ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent. Each request
-// first answers 2xx as it is made, for a comment on an issue, and each read answers each control as
-// before, with its own word, under the route's own credential and under each credential below that
-// is no refusal's. Then the post's id and the reply's are each sent under:
+// THREAD_FORBIDDEN and changes nothing. The fixture's post and reply are written by a person and
+// have no issue and no document, the post keeps its first draft in its history, an indexed block
+// past the event log's cut and its indexed edges to the issue, the document and the kept comment's
+// block, and no row but the post's and the reply's own comment rows, history, blocks, block texts
+// and events holds a marker of the thread. The walk takes each route whose table entry names its
+// {id} a comment (an idRoute of kind comment) and each whose pattern starts /comments/{id}, and
+// fails where the two sets differ, where a route of either has no request, and where a request of
+// its own tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent.
+// Each request first answers 2xx as it is made, for a comment on an issue, and each read answers
+// each control as before, with its own word, under the route's own credential and under each
+// credential below that is no refusal's. Then the post's id and the reply's are each sent under:
 //   - the route's own credential, a person's (a personal token holding the person scope, as a
 //     bearer, where the route refuses a cookie) and a broker-issued token of the session the post
 //     mentions that names no project, each refused 403 THREAD_FORBIDDEN, each write under an
@@ -414,47 +423,48 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 //   - on a write, the route's own credential naming in Dispatch-Going-Run a run no one recorded,
 //     refused 403 THREAD_FORBIDDEN before the run check's 404.
 //
-// The /api/v2 document lists THREAD_FORBIDDEN on each operation of /api/v2 that refuses it. A key
-// sent again is refused again rather than replayed. No row of the database but the proofs and the
-// token use a credential's check records differs once every refused request has answered, a
-// delivery attempt or intent the relay no longer works included with its claim and its tries,
-// request_keys holds no row under a key sent, and a write of a comment on an issue under a key sent
-// with the post is answered as a new one. A whole id no row has and a short id only the post or the
-// reply holds are each answered the 404 the route's table entry names, where the first 8
-// characters of a comment on an issue are answered as its whole id. The id of a direct message
-// that no comment holds is answered on every route exactly as an id no row has, under a person's
-// credential, a restricted member's and, on a write that sends a body, a person's with a malformed
-// body; on a write, under the route's own credential naming in Dispatch-Going-Run a run no one
-// recorded, without a key and, where its route is keyed, under a key of its own, both 404
-// GOING_REQUEST_NOT_FOUND while no project is private; on a keyed write, a person's two sends of it
-// under one key are answered as two sends of an id no row has under a key of its own, the second,
-// while no project is private, from the stored answer with Idempotency-Replayed. Each write of the
-// walk under such an id, its body announced with Expect: 100-continue and held until the later
-// build's copy of the message commits, reads its body before it answers and is refused 403
-// THREAD_FORBIDDEN without a key and, where its route is keyed, under a key of its own, which it
-// never claims and under which request_keys then holds no row; the same write of another message's
-// id, held and released with no copy, is answered exactly as an id no row holds, and the state
-// write under the project-naming token, refused 403 PROJECT_SCOPE before it reads its body, is
-// answered so with no copy too. A write the walk sends with no body sends an empty object under a
-// person's token, which its route reads. The thread routes whose {id} names a thread of no kind,
-// PUT /api/v1/me/threads/{id}/read and the read and write of a thread's mark, answer each control
-// and answer the ownerless thread as they answer the control on the issue; the answers of the
-// session the post mentions list each control, which mentions it too, and neither the post nor
-// the reply; and every other route whose pattern holds {id}, sent either ownerless id, answers no
-// text of the thread. The refusals and the message's answers hold again once a project is private.
-// After every send of the walk, each row of the post's tables that names the post or the reply
-// reads as before, and no event the walk appended names either, but for the read marks the thread
-// routes write, as they write them for the control. With the later build's copy of a message
-// committed just after the first run's read, a read of the message's id is refused 403
-// THREAD_FORBIDDEN by the read just around the handler; a keyed write held at its body until the
-// copy commits claims no key before its 403; and a keyed write whose copy commits just after the
-// second run's read is refused with no Idempotency-Key named on it and no row in request_keys.
+// The /api/v2 document lists THREAD_FORBIDDEN on each operation of /api/v2 that refuses it. No row
+// of the database but the proofs and the token use a credential's check records differs once every
+// refused request has answered, a delivery attempt or intent the relay no longer works included
+// with its claim and its tries, and request_keys holds no row under a key sent. A whole id no row
+// has and a short id only the post or the reply holds are each answered the 404 the route's table
+// entry names, where the first 8 characters of a comment on an issue are answered as its whole id.
+// The id of a direct message that no comment holds is answered on every route exactly as an id no
+// row has, under a person's credential, a restricted member's and, on a write that sends a body, a
+// person's with a malformed body, which the decoder of /api/v2 answers 400 INVALID_JSON; on a
+// write, under the route's own credential naming in Dispatch-Going-Run a run no one recorded,
+// without a key and, where its route is keyed, under a key of its own, both 404
+// GOING_REQUEST_NOT_FOUND, and the sight gate's 404 once a project is private; on a keyed write, a
+// person's two sends of it under one key are answered as two sends of an id no row has under a key
+// of its own, the second from the stored answer with Idempotency-Replayed, and neither once a
+// project is private. Each write of the walk under such an id, its body announced with Expect:
+// 100-continue and held until the later build's copy of the message commits, reads its body before
+// it answers and is refused 403 THREAD_FORBIDDEN without a key and, where its route is keyed, under
+// a key of its own, which it never claims and under which request_keys then holds no row; the same
+// write of another message's id, held and released with no copy, is answered exactly as an id no
+// row holds. The state write under the project-naming token is refused 403 PROJECT_SCOPE before it
+// reads its body. A write the walk sends with no body sends an empty object under a person's token,
+// which its route reads. The thread routes whose {id} names a thread of no kind, PUT
+// /api/v1/me/threads/{id}/read and the read and write of a thread's mark, answer each control and
+// answer the ownerless thread as they answer the control on the issue; the answers of the session
+// the post mentions list each control, which mentions it too, and neither the post nor the reply;
+// and every route whose table entry does not name its {id} a comment, sent either ownerless id,
+// answers no text of the thread. The refusals and the message's answers hold again once a project
+// is private. After every send of the walk, each row of the post's tables that names the post or
+// the reply reads as before, and no event the walk appended names either, but for the read marks
+// the thread routes write, as they write them for the control. Then a key sent twice with the post
+// is refused twice rather than replayed, and a write of a comment on an issue under that key is
+// answered as a new one and claims the key. With the later build's copy of a message committed
+// just after the first run's read, a read of the message's id is refused 403 THREAD_FORBIDDEN by
+// the read just around the handler; a keyed write held at its body until the copy commits claims no
+// key before its 403; and a keyed write whose copy commits just after the second run's read is
+// refused with no Idempotency-Key named on it and no row in request_keys.
 //
-// The writes of /api/v1 that take a body keep main's answers for a comment on an issue and, on the
-// follower writes and PATCH /api/v1/comments/{id}, for one on a project document: a body one byte
-// past the route's limit is refused 413; the follower writes, whose handler reads no body, answer
-// an Expect: 100-continue body never sent with their final 204 and no 100 Continue; a body cut
-// short of its declared length is refused 400 INVALID_JSON without a key and, on the edit, 400
+// The writes of /api/v1 that take a body answer a comment on an issue and, on the follower writes
+// and PATCH /api/v1/comments/{id}, one on a project document as follows: a body one byte past the
+// route's limit is refused 413; the follower writes, whose handler reads no body, answer an Expect:
+// 100-continue body never sent with their final 204 and no 100 Continue; a body cut short of its
+// declared length is refused 400 INVALID_JSON without a key and, on the edit, 400
 // REQUEST_BODY_UNREADABLE under a key of its own, which then holds no row in request_keys. Each
 // keyed write of /api/v1 in the walk, under an invalid key or a key in flight, its body announced
 // with Expect: 100-continue and never sent, is refused before any 100 Continue. Over a real
@@ -475,33 +485,77 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		})
 	}
 	thread := newOwnerlessThread(t)
-	tour, post, reply := thread.tour, thread.post, thread.reply
-	agent := brokerSession(t, tour, "ownerless-guard-session", nil)
-	scoped := brokerSession(t, tour, "ownerless-guard-project-session", []string{thread.project})
-	awaitBackgroundWrites(t, tour.served)
-	asOf := databaseNow(t, tour.database.Pool).UTC().Format(time.RFC3339Nano)
+	walk := newOwnerlessWalk(t, thread)
+	walk.readEach(t)
+	requireBodyPolicy(t, thread, walk.steps)
 
-	kinded, rooted := map[string]apiRoute{}, map[string]apiRoute{}
+	awaitBackgroundWrites(t, walk.tour.served)
+	ownerlessBefore, walkFrom := thread.ownerlessRows(t), lastEventID(t, walk.tour.database)
+	walk.refuseEach(t, false)
+	walk.answerShortIDs(t)
+	walk.answerAsMissing(t, false)
+	walk.holdWrites(t)
+	walk.requireDocumented(t)
+	marksFrom := lastEventID(t, walk.tour.database)
+	walk.markThreads(t)
+	marksTo := lastEventID(t, walk.tour.database)
+	walk.listAnswers(t)
+	walk.sendOtherRoutes(t)
+	madePrivateUntilHeld(t, walk.tour, walk.tour.project(t))
+	walk.refuseEach(t, true)
+	walk.answerAsMissing(t, true)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+
+	walk.refuseRepeat(t)
+}
+
+const messageMarker = "Bramblecote"
+
+type ownerlessWalk struct {
+	thread                  ownerlessThread
+	tour                    *routeTour
+	post, reply             string
+	agent, scoped, inactive tourCaller
+	asOf                    string
+	kinded                  map[string]apiRoute
+	steps                   []ownerlessWalkStep
+	keyed, stateWrite       int
+	message, restricted     string
+}
+
+func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
+	tour := thread.tour
+	walk := &ownerlessWalk{
+		thread: thread, tour: tour, post: thread.post, reply: thread.reply,
+		agent:    brokerSession(t, tour, "ownerless-guard-session", nil),
+		scoped:   brokerSession(t, tour, "ownerless-guard-project-session", []string{thread.project}),
+		inactive: inactiveBrokerSession(t, tour, "ownerless-guard-inactive-session"),
+		kinded:   map[string]apiRoute{},
+	}
+	awaitBackgroundWrites(t, tour.served)
+	walk.asOf = databaseNow(t, tour.database.Pool).UTC().Format(time.RFC3339Nano)
+
+	rooted := map[string]apiRoute{}
 	for _, route := range tour.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if route.IDs != nil && route.IDs.Kind == "comment" {
-			kinded[name] = route
+			walk.kinded[name] = route
 		}
 		if rootedAtAComment(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))) {
 			rooted[name] = route
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(kinded)) {
+	for _, name := range slices.Sorted(maps.Keys(walk.kinded)) {
 		if _, held := rooted[name]; !held {
 			t.Errorf("%s names a comment by its {id}, and its pattern does not start /comments/{id}", name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(rooted)) {
-		if _, held := kinded[name]; !held {
+		if _, held := walk.kinded[name]; !held {
 			t.Errorf("%s starts /comments/{id}, and its table entry does not name its {id} a comment", name)
 		}
 	}
-	walked := maps.Clone(kinded)
+	walked := maps.Clone(walk.kinded)
 	maps.Copy(walked, rooted)
 
 	steps := map[string][]tourStep{}
@@ -510,7 +564,6 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 	v1Requests := ownerlessV1Requests()
 	sent := map[string]bool{}
-	var walk []ownerlessWalkStep
 	for _, name := range slices.Sorted(maps.Keys(walked)) {
 		route := walked[name]
 		if !route.columns {
@@ -520,7 +573,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				continue
 			}
 			sent[name] = true
-			walk = append(walk, ownerlessWalkStep{route: route, name: name, setup: setup})
+			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
 		row := route.Method + " " + strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))
@@ -530,7 +583,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		}
 		sent[row] = true
 		for _, step := range steps[row] {
-			walk = append(walk, ownerlessWalkStep{route: route, name: name + " " + step.Name, setup: step.Setup})
+			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name + " " + step.Name, setup: step.Setup})
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(v1Requests)) {
@@ -543,14 +596,55 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			t.Errorf("the route tour has steps of %s, and the walk sends none of them", row)
 		}
 	}
-	if len(walk) == 0 {
+	if len(walk.steps) == 0 {
 		t.Fatal("the walk holds no route of a comment")
 	}
-
-	for index := range walk {
-		walk[index].request = walk[index].setup(t, tour)
+	for index := range walk.steps {
+		walk.steps[index].request = walk.steps[index].setup(t, tour)
 	}
-	for _, step := range walk {
+	walk.keyed = walk.indexOf(t, "PATCH /api/v2/comments/{id}")
+	walk.stateWrite = walk.indexOf(t, "PUT /api/v2/comments/{id}/state")
+	walk.message = walk.directMessage(t)
+	walk.restricted = "ownerless-guard-restricted@example.com"
+	seedMember(t, tour.database, tour.served.deps, walk.restricted, "restricted", tour.project(t))
+	return walk
+}
+
+func (walk *ownerlessWalk) indexOf(t *testing.T, name string) int {
+	t.Helper()
+	index := slices.IndexFunc(walk.steps, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name })
+	if index < 0 {
+		t.Fatalf("the walk holds no %s", name)
+	}
+	return index
+}
+
+func (walk *ownerlessWalk) person(route apiRoute) tourCaller {
+	if route.Auth == authBearer {
+		return tourBearer(walk.tour.personToken)
+	}
+	return tourPerson("alice")
+}
+
+func (walk *ownerlessWalk) directMessage(t *testing.T) string {
+	t.Helper()
+	sent := postAgentMessage(t, walk.tour.handler, tourRecipient, map[string]any{"body": messageMarker + " opens a direct message.", "delivery": "btw"}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send a direct message: status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	return decodeBody[model.Message](t, sent).ID
+}
+
+func besideOf(private bool) string {
+	if private {
+		return ", beside a private project"
+	}
+	return ""
+}
+
+func (walk *ownerlessWalk) readEach(t *testing.T) {
+	tour := walk.tour
+	for _, step := range walk.steps {
 		answer := tour.send(t, step.route, step.request, "")
 		requireNoOwnerlessText(t, step.name+" of a comment on an issue", answer)
 		if answer.Code < http.StatusOK || answer.Code >= http.StatusMultipleChoices {
@@ -559,11 +653,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		if step.route.Method != http.MethodGet {
 			continue
 		}
-		person := tourPerson("alice")
-		if step.route.Auth == authBearer {
-			person = tourBearer(tour.personToken)
-		}
-		for _, control := range thread.controls {
+		for _, control := range walk.thread.controls {
 			word := control.marker
 			if strings.HasSuffix(step.route.Pattern, "/followers") {
 				word = ""
@@ -573,30 +663,25 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				as    tourCaller
 			}{
 				{"its own credential", step.request.As},
-				{"a person's credential", person},
-				{"the mentioned session's token, which names no project", agent},
-				{"a session's token that names a project", scoped},
+				{"a person's credential", walk.person(step.route)},
+				{"the mentioned session's token, which names no project", walk.agent},
+				{"a session's token that names a project", walk.scoped},
 			} {
 				request := step.request.withID(control.id)
 				request.As = reader.as
 				read := step.name + " of " + control.name + " under " + reader.under
 				requireControlRead(t, read, tour.send(t, step.route, request, ""), word)
 				if step.route.Read.AsOf == asOfAnswers {
-					request.Query = withQueryValue(request.Query, "as_of", asOf)
-					requireControlRead(t, read+" as of "+asOf, tour.send(t, step.route, request, ""), word)
+					request.Query = withQueryValue(request.Query, "as_of", walk.asOf)
+					requireControlRead(t, read+" as of "+walk.asOf, tour.send(t, step.route, request, ""), word)
 				}
 			}
 		}
 	}
-	requireBodyPolicy(t, thread, walk)
+}
 
-	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
-		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v2/comments/{id}"
-	})
-	if keyed < 0 {
-		t.Fatal("the walk holds no PATCH /api/v2/comments/{id}")
-	}
-	inactive := inactiveBrokerSession(t, tour, "ownerless-guard-inactive-session")
+func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
+	tour, beside := walk.tour, besideOf(private)
 	type refusedSend struct {
 		under    string
 		as       tourCaller
@@ -606,148 +691,115 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		asAbsent bool
 		keyless  bool
 	}
-	refuseEach := func(beside string) {
-		awaitBackgroundWrites(t, tour.served)
-		before := databaseFingerprint(t, tour.database)
-		var keys []string
-		inactiveOn := map[string]bool{}
-		for _, name := range []string{"GET /api/v1/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
-			if !slices.ContainsFunc(walk, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name }) {
-				t.Fatalf("the walk holds no %s, which carries the sends of a token the broker answers inactive", name)
-			}
-			inactiveOn[name] = true
+	awaitBackgroundWrites(t, tour.served)
+	before := databaseFingerprint(t, tour.database)
+	var keys []string
+	inactiveOn := map[string]bool{}
+	for _, index := range []int{walk.indexOf(t, "GET /api/v1/comments/{id}"), walk.stateWrite} {
+		inactiveOn[walk.steps[index].route.Method+" "+walk.steps[index].route.Pattern] = true
+	}
+	for _, step := range walk.steps {
+		read := step.route.Method == http.MethodGet
+		person := walk.person(step.route)
+		scopedCode := "PROJECT_SCOPE"
+		if read {
+			scopedCode = "THREAD_FORBIDDEN"
 		}
-		for _, step := range walk {
-			read := step.route.Method == http.MethodGet
-			person := tourPerson("alice")
-			if step.route.Auth == authBearer {
-				person = tourBearer(tour.personToken)
-			}
-			scopedCode := "PROJECT_SCOPE"
-			if read {
-				scopedCode = "THREAD_FORBIDDEN"
-			}
-			query := step.request.Query
-			forbidden := http.StatusForbidden
-			sends := []refusedSend{
-				{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-				{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-				{under: "the mentioned session's token, which names no project", as: agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-				{under: "a session's token that names a project", as: scoped, query: query, status: forbidden, code: scopedCode},
-				{under: "no credential", as: tourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
-				{under: "a bearer no credential matches", as: tourBearer("ownerless-guard-no-such-token"), query: query,
-					status: http.StatusUnauthorized, asAbsent: true},
-			}
-			if name := step.route.Method + " " + step.route.Pattern; inactiveOn[name] {
-				inactiveOn[name] = false
-				sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: inactive, query: query,
-					status: http.StatusUnauthorized, asAbsent: true})
-			}
-			if step.route.Auth == authBearer {
-				status, code := answerOn(step.route, apicode.ReplyForbidden)
-				sends = append(sends, refusedSend{
-					under: "a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person",
-					as:    tourPerson("alice"), query: query, status: status, code: code, asAbsent: true, keyless: true,
-				})
-			}
-			if step.route.Read.AsOf == asOfAnswers {
-				at := withQueryValue(query, "as_of", asOf)
-				sends = append(sends,
-					refusedSend{under: "a person's credential, as of " + asOf, as: person, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
-					refusedSend{under: "the mentioned session's token, as of " + asOf, as: agent, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
-				)
-			}
-			for _, id := range []string{post, reply} {
-				for _, send := range sends {
-					request := step.request.withID(id)
-					request.As, request.Query = send.as, send.query
-					key := func() string {
-						if read || send.keyless {
-							return ""
-						}
-						key := "ownerless-guard-" + uuid.NewString()
-						keys = append(keys, key)
-						return key
+		query := step.request.Query
+		forbidden := http.StatusForbidden
+		sends := []refusedSend{
+			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode},
+			{under: "no credential", as: tourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
+			{under: "a bearer no credential matches", as: tourBearer("ownerless-guard-no-such-token"), query: query,
+				status: http.StatusUnauthorized, asAbsent: true},
+		}
+		if name := step.route.Method + " " + step.route.Pattern; inactiveOn[name] {
+			inactiveOn[name] = false
+			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
+				status: http.StatusUnauthorized, asAbsent: true})
+		}
+		if step.route.Auth == authBearer {
+			status, code := answerOn(step.route, apicode.ReplyForbidden)
+			sends = append(sends, refusedSend{
+				under: "a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person",
+				as:    tourPerson("alice"), query: query, status: status, code: code, asAbsent: true, keyless: true,
+			})
+		}
+		if step.route.Read.AsOf == asOfAnswers {
+			at := withQueryValue(query, "as_of", walk.asOf)
+			sends = append(sends,
+				refusedSend{under: "a person's credential, as of " + walk.asOf, as: person, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
+				refusedSend{under: "the mentioned session's token, as of " + walk.asOf, as: walk.agent, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
+			)
+		}
+		for _, id := range []string{walk.post, walk.reply} {
+			for _, send := range sends {
+				request := step.request.withID(id)
+				request.As, request.Query = send.as, send.query
+				key := func() string {
+					if read || send.keyless {
+						return ""
 					}
-					if send.keyless {
-						request.Key = ""
-					}
-					row := step.name + " of " + id + " under " + send.under + beside
-					if send.asAbsent {
-						absentID, absentKey := uuid.NewString(), key()
-						absent := tour.send(t, step.route, request.withID(absentID), absentKey)
-						if send.status != 0 && (absent.Code != send.status || send.code != "" && refusalCode(absent.Body.Bytes()) != send.code) {
-							t.Errorf("%s of an id no row has under %s%s: status=%d body=%s, want %d %s",
-								step.name, send.under, beside, absent.Code, absent.Body.String(), send.status, send.code)
-						}
-						ownKey := key()
-						answer := tour.send(t, step.route, request, ownKey)
-						requireNoOwnerlessText(t, row, answer)
-						if got, want := normalizedAnswer(answer, id, ownKey), normalizedAnswer(absent, absentID, absentKey); got != want {
-							t.Errorf("%s answers otherwise than an id no row has:\n%s\nwant\n%s", row, got, want)
-						}
-						continue
-					}
-					requireOwnerlessRefused(t, row, tour.send(t, step.route, request, key()), send.status, send.code)
+					key := "ownerless-guard-" + uuid.NewString()
+					keys = append(keys, key)
+					return key
 				}
-				if read {
+				if send.keyless {
+					request.Key = ""
+				}
+				row := step.name + " of " + id + " under " + send.under + beside
+				if send.asAbsent {
+					absentID, absentKey := uuid.NewString(), key()
+					absent := tour.send(t, step.route, request.withID(absentID), absentKey)
+					if send.status != 0 && (absent.Code != send.status || send.code != "" && refusalCode(absent.Body.Bytes()) != send.code) {
+						t.Errorf("%s of an id no row has under %s%s: status=%d body=%s, want %d %s",
+							step.name, send.under, beside, absent.Code, absent.Body.String(), send.status, send.code)
+					}
+					ownKey := key()
+					answer := tour.send(t, step.route, request, ownKey)
+					requireNoOwnerlessText(t, row, answer)
+					if got, want := normalizedAnswer(answer, id, ownKey), normalizedAnswer(absent, absentID, absentKey); got != want {
+						t.Errorf("%s answers otherwise than an id no row has:\n%s\nwant\n%s", row, got, want)
+					}
 					continue
 				}
-				request := step.request.withID(id).namingRun(uuid.NewString())
-				key := "ownerless-guard-" + uuid.NewString()
-				keys = append(keys, key)
-				requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded"+beside, tour.send(t, step.route, request, key),
-					http.StatusForbidden, "THREAD_FORBIDDEN")
+				requireOwnerlessRefused(t, row, tour.send(t, step.route, request, key()), send.status, send.code)
 			}
-		}
-		awaitBackgroundWrites(t, tour.served)
-		after := databaseFingerprint(t, tour.database)
-		for _, table := range slices.Sorted(maps.Keys(after)) {
-			if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
-				t.Errorf("the refused requests%s changed the table %s", beside, table)
+			if read {
+				continue
 			}
+			request := step.request.withID(id).namingRun(uuid.NewString())
+			key := "ownerless-guard-" + uuid.NewString()
+			keys = append(keys, key)
+			requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded"+beside, tour.send(t, step.route, request, key),
+				http.StatusForbidden, "THREAD_FORBIDDEN")
 		}
-		var stored int
-		if err := tour.database.Pool.QueryRow(context.Background(),
-			`select count(*) from request_keys where idempotency_key = any($1)`, keys).Scan(&stored); err != nil {
-			t.Fatalf("count the request keys the walk sent: %v", err)
-		}
-		if stored != 0 {
-			t.Errorf("request_keys holds %d rows under the %d keys the refused writes%s carried, want none", stored, len(keys), beside)
-		}
-	}
-	refuseRepeat := func(beside string) string {
-		repeated := "ownerless-guard-repeated-" + uuid.NewString()
-		for attempt := range 2 {
-			answer := tour.send(t, walk[keyed].route, walk[keyed].request.withID(post), repeated)
-			requireOwnerlessRefused(t, "the keyed edit of the ownerless comment"+beside, answer, http.StatusForbidden, "THREAD_FORBIDDEN")
-			if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
-				t.Errorf("the keyed edit of the ownerless comment%s, sent %d times, is answered %s %q: a replay of a refusal", beside, attempt+1, contracts.IdempotencyReplayedHeader, replayed)
-			}
-		}
-		var stored int
-		if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, repeated).Scan(&stored); err != nil {
-			t.Fatalf("count the request keys under %s: %v", repeated, err)
-		}
-		if stored != 0 {
-			t.Errorf("request_keys holds %d rows under the key the keyed edit of the ownerless comment was sent twice under%s, want none", stored, beside)
-		}
-		return repeated
 	}
 	awaitBackgroundWrites(t, tour.served)
-	ownerlessBefore, walkFrom := thread.ownerlessRows(t), lastEventID(t, tour.database)
-	refuseEach("")
-	repeated := refuseRepeat("")
-	fresh := walk[keyed].setup(t, tour)
-	if answer := tour.send(t, walk[keyed].route, fresh, repeated); answer.Code != http.StatusOK || answer.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
-		t.Errorf("the keyed edit of a comment on an issue under the key the ownerless comment's was refused under: status=%d %s=%q body=%s, want 200, no replay",
-			answer.Code, contracts.IdempotencyReplayedHeader, answer.Header().Get(contracts.IdempotencyReplayedHeader), answer.Body.String())
+	after := databaseFingerprint(t, tour.database)
+	for _, table := range slices.Sorted(maps.Keys(after)) {
+		if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
+			t.Errorf("the refused requests%s changed the table %s", beside, table)
+		}
 	}
+	var stored int
+	if err := tour.database.Pool.QueryRow(context.Background(),
+		`select count(*) from request_keys where idempotency_key = any($1)`, keys).Scan(&stored); err != nil {
+		t.Fatalf("count the request keys the walk sent: %v", err)
+	}
+	if stored != 0 {
+		t.Errorf("request_keys holds %d rows under the %d keys the refused writes%s carried, want none", stored, len(keys), beside)
+	}
+}
 
-	missing := uuid.NewString()
-	for _, step := range walk {
+func (walk *ownerlessWalk) answerShortIDs(t *testing.T) {
+	tour, missing := walk.tour, uuid.NewString()
+	for _, step := range walk.steps {
 		status, code := notFoundOf(step.route)
-		for _, id := range []string{missing, post[:8], reply[:8]} {
+		for _, id := range []string{missing, walk.post[:8], walk.reply[:8]} {
 			requireOwnerlessRefused(t, step.name+" of "+id, tour.send(t, step.route, step.request.withID(id), ""), status, code)
 		}
 		whole, short := step.setup(t, tour), step.setup(t, tour)
@@ -767,239 +819,216 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				row, shortAnswer.Code, shortAnswer.Body.String(), wholeAnswer.Code, wholeAnswer.Body.String())
 		}
 	}
+}
 
-	const messageMarker = "Bramblecote"
-	directMessage := func() string {
-		t.Helper()
-		sent := postAgentMessage(t, tour.handler, tourRecipient, map[string]any{"body": messageMarker + " opens a direct message.", "delivery": "btw"}, "alice")
-		if sent.Code != http.StatusCreated {
-			t.Fatalf("send a direct message: status=%d body=%s", sent.Code, sent.Body.String())
-		}
-		return decodeBody[model.Message](t, sent).ID
+func (walk *ownerlessWalk) requireAnsweredAsAbsent(t *testing.T, row string, send func(id string, absent bool) string) {
+	want := send(uuid.NewString(), true)
+	got := send(walk.message, false)
+	if strings.Contains(got, messageMarker) {
+		t.Errorf("%s answers a message's id with its text:\n%s", row, got)
 	}
-	message := directMessage()
-	restricted := "ownerless-guard-restricted@example.com"
-	seedMember(t, tour.database, tour.served.deps, restricted, "restricted", tour.project(t))
-	answeredAsMissing := func(beside string, sightFirst bool) {
-		t.Helper()
-		type idSend struct {
-			under     string
-			as        tourCaller
-			malformed bool
+	if got != want {
+		t.Errorf("%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s", row, got, want)
+	}
+}
+
+func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
+	tour, beside := walk.tour, besideOf(private)
+	type idSend struct {
+		under     string
+		as        tourCaller
+		malformed bool
+	}
+	for _, step := range walk.steps {
+		person := walk.person(step.route)
+		write := step.route.Method != http.MethodGet
+		sends := []idSend{{"a person's credential", person, false}, {"a restricted member's credential", tourPerson(walk.restricted), false}}
+		if write && step.request.Body != nil {
+			sends = append(sends, idSend{"a person's credential, with a malformed body", person, true})
 		}
-		for _, step := range walk {
-			person := tourPerson("alice")
-			if step.route.Auth == authBearer {
-				person = tourBearer(tour.personToken)
-			}
-			sends := []idSend{
-				{under: "a person's credential", as: person},
-				{under: "a restricted member's credential", as: tourPerson(restricted)},
-			}
-			if step.route.Method != http.MethodGet && step.request.Body != nil {
-				sends = append(sends, idSend{under: "a person's credential, with a malformed body", as: person, malformed: true})
-			}
-			for _, send := range sends {
-				absent := uuid.NewString()
-				answers := map[string]string{}
-				for _, id := range []string{absent, message} {
-					request := step.request.withID(id)
-					request.As, request.Key = send.as, ""
-					sending := tour.request(t, step.route, request, "")
-					if send.malformed {
-						sending.Body, sending.ContentLength = io.NopCloser(strings.NewReader("{")), 1
-					}
-					answer := tour.serve(sending)
-					if strings.Contains(answer.Body.String(), messageMarker) {
-						t.Errorf("%s of the message %s under %s%s answered its text: %s", step.name, id, send.under, beside, answer.Body.String())
-					}
-					answers[id] = normalizedAnswer(answer, id, "")
-				}
-				if answers[message] != answers[absent] {
-					t.Errorf("%s under %s%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
-						step.name, send.under, beside, answers[message], answers[absent])
-				}
-			}
-			if step.route.Method != http.MethodGet {
-				goneRun, goneCode := answerOn(step.route, apicode.GoingRequestNotFound)
-				run, keyings := uuid.NewString(), []bool{false}
-				if keyedMethod(step.route) {
-					keyings = append(keyings, true)
-				}
-				for _, keyed := range keyings {
-					under := "its own credential, naming a run no one recorded, without a key"
-					if keyed {
-						under = "its own credential, naming a run no one recorded, under a key of its own"
-					}
-					absent := uuid.NewString()
-					answers := map[string]string{}
-					for _, id := range []string{absent, message} {
-						request := step.request.withID(id).namingRun(run)
-						request.Key = ""
-						key := ""
-						if keyed {
-							key = "ownerless-guard-run-" + uuid.NewString()
-						}
-						answer := tour.send(t, step.route, request, key)
-						if strings.Contains(answer.Body.String(), messageMarker) {
-							t.Errorf("%s of the message %s under %s%s answered its text: %s", step.name, id, under, beside, answer.Body.String())
-						}
-						if id == absent && !sightFirst && (answer.Code != goneRun || refusalCode(answer.Body.Bytes()) != goneCode) {
-							t.Errorf("%s of an id no row holds under %s%s: status=%d body=%s, want %d %s",
-								step.name, under, beside, answer.Code, answer.Body.String(), goneRun, goneCode)
-						}
-						answers[id] = normalizedAnswer(answer, id, key)
-					}
-					if answers[message] != answers[absent] {
-						t.Errorf("%s under %s%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
-							step.name, under, beside, answers[message], answers[absent])
-					}
-				}
-			}
-			if !keyedMethod(step.route) {
-				continue
-			}
-			absent := uuid.NewString()
-			repeats := map[string]string{}
-			for _, id := range []string{absent, message} {
-				key := "ownerless-guard-missing-" + uuid.NewString()
+		for _, send := range sends {
+			row := step.name + " under " + send.under + beside
+			walk.requireAnsweredAsAbsent(t, row, func(id string, absent bool) string {
 				request := step.request.withID(id)
-				request.As = person
-				var both []string
-				for send := range 2 {
-					answer := tour.send(t, step.route, request, key)
-					if strings.Contains(answer.Body.String(), messageMarker) {
-						t.Errorf("%s of the message %s under a key%s answered its text: %s", step.name, id, beside, answer.Body.String())
-					}
-					if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); !sightFirst && (send == 1) != (replayed == "?1") {
-						t.Errorf("%s of %s under a person's credential and a key%s, send %d: %s=%q, want ?1 on the second send alone, its stored answer",
-							step.name, id, beside, send+1, contracts.IdempotencyReplayedHeader, replayed)
-					}
-					both = append(both, normalizedAnswer(answer, id, key))
+				request.As, request.Key = send.as, ""
+				sending := tour.request(t, step.route, request, "")
+				if send.malformed {
+					sending.Body, sending.ContentLength = io.NopCloser(strings.NewReader("{")), 1
 				}
-				repeats[id] = strings.Join(both, "\nsent again under the key:\n")
+				answer := tour.serve(sending)
+				if send.malformed && absent && !private && step.route.Version == apiV2 {
+					if status, code := answerOn(step.route, apicode.InvalidJSON); answer.Code != status || refusalCode(answer.Body.Bytes()) != code {
+						t.Errorf("%s of an id no row holds: status=%d body=%s, want the decoder's %d %s", row, answer.Code, answer.Body.String(), status, code)
+					}
+				}
+				return normalizedAnswer(answer, id, "")
+			})
+		}
+		if write {
+			wantStatus, wantCode := answerOn(step.route, apicode.GoingRequestNotFound)
+			if private {
+				wantStatus, wantCode = notFoundOf(step.route)
 			}
-			if repeats[message] != repeats[absent] {
-				t.Errorf("%s under a person's credential and a key%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
-					step.name, beside, repeats[message], repeats[absent])
+			run, keyings := uuid.NewString(), []bool{false}
+			if keyedMethod(step.route) {
+				keyings = append(keyings, true)
+			}
+			for _, keyed := range keyings {
+				under := "its own credential, naming a run no one recorded, without a key"
+				if keyed {
+					under = "its own credential, naming a run no one recorded, under a key of its own"
+				}
+				row := step.name + " under " + under + beside
+				walk.requireAnsweredAsAbsent(t, row, func(id string, absent bool) string {
+					request := step.request.withID(id).namingRun(run)
+					request.Key = ""
+					key := ""
+					if keyed {
+						key = "ownerless-guard-run-" + uuid.NewString()
+					}
+					answer := tour.send(t, step.route, request, key)
+					if absent && (answer.Code != wantStatus || refusalCode(answer.Body.Bytes()) != wantCode) {
+						t.Errorf("%s of an id no row holds: status=%d body=%s, want %d %s", row, answer.Code, answer.Body.String(), wantStatus, wantCode)
+					}
+					return normalizedAnswer(answer, id, key)
+				})
 			}
 		}
+		if !keyedMethod(step.route) {
+			continue
+		}
+		row := step.name + " under a person's credential and a key" + beside
+		walk.requireAnsweredAsAbsent(t, row, func(id string, absent bool) string {
+			key := "ownerless-guard-missing-" + uuid.NewString()
+			request := step.request.withID(id)
+			request.As = person
+			var both []string
+			for send := range 2 {
+				answer := tour.send(t, step.route, request, key)
+				replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
+				if absent && replayed != (send == 1 && !private) {
+					t.Errorf("%s, send %d of an id no row holds: %s %v, want it on the second send alone, and on none where a project is private",
+						row, send+1, contracts.IdempotencyReplayedHeader, replayed)
+				}
+				both = append(both, normalizedAnswer(answer, id, key))
+			}
+			return strings.Join(both, "\nsent again under the key:\n")
+		})
 	}
-	answeredAsMissing("", false)
+}
 
-	type heldSend struct {
-		name       string
-		route      apiRoute
-		request    tourRequest
-		key        string
-		code       string
-		beforeBody bool
+func (walk *ownerlessWalk) sendHeld(t *testing.T, route apiRoute, request tourRequest, key string) (*heldBody, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	return serveHeld(t, walk.tour.handler, walk.tour.request(t, route, request, key))
+}
+
+func (walk *ownerlessWalk) requireNoKeyRow(t *testing.T, row, key string, since int) {
+	if claimedSince(walk.tour.statements, since, key) {
+		t.Errorf("%s: the keyed layer claimed its key %s before its refusal", row, key)
 	}
-	stateWrite := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
-		return step.route.Method+" "+step.route.Pattern == "PUT /api/v2/comments/{id}/state"
-	})
-	if stateWrite < 0 {
-		t.Fatal("the walk holds no PUT /api/v2/comments/{id}/state")
+	var stored int
+	if err := walk.tour.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatalf("count the request keys under %s: %v", key, err)
 	}
-	scopedState := walk[stateWrite].request
-	scopedState.As = scoped
-	heldSends := []heldSend{{
-		name: walk[stateWrite].name + " under a session's token that names a project, with a key", route: walk[stateWrite].route,
-		request: scopedState, key: "ownerless-guard-held-" + uuid.NewString(), code: "PROJECT_SCOPE", beforeBody: true,
-	}}
-	for _, step := range walk {
+	if stored != 0 {
+		t.Errorf("%s: request_keys holds %d rows under its key, want none", row, stored)
+	}
+}
+
+func (walk *ownerlessWalk) holdWrites(t *testing.T) {
+	walk.holdScopedState(t)
+	for _, step := range walk.steps {
 		if step.route.Method == http.MethodGet {
 			continue
 		}
 		request, under := step.request, "its own credential"
 		request.Key = ""
 		if request.Body == nil {
-			request.Body, request.As, under = map[string]any{}, tourBearer(tour.personToken), "a person's token and an empty object"
+			request.Body, request.As, under = map[string]any{}, tourBearer(walk.tour.personToken), "a person's token and an empty object"
 		}
-		name := step.name + " under " + under
-		heldSends = append(heldSends, heldSend{name: name + ", without a key", route: step.route, request: request, code: "THREAD_FORBIDDEN"})
+		keys := []string{""}
 		if keyedMethod(step.route) {
-			heldSends = append(heldSends, heldSend{name: name + ", with a key", route: step.route, request: request,
-				key: "ownerless-guard-held-" + uuid.NewString(), code: "THREAD_FORBIDDEN"})
+			keys = append(keys, "ownerless-guard-held-"+uuid.NewString())
+		}
+		for _, key := range keys {
+			name := step.name + " under " + under + ", without a key"
+			if key != "" {
+				name = step.name + " under " + under + ", with a key"
+			}
+			t.Run(name, func(t *testing.T) { walk.holdWrite(t, name, step.route, request, key) })
 		}
 	}
-	sendHeld := func(held heldSend, row, id, key string, copied bool) *httptest.ResponseRecorder {
-		t.Helper()
-		sending := tour.request(t, held.route, held.request.withID(id), key)
-		sending.Header.Set("Expect", "100-continue")
-		body := holdBody(row, sending.Body)
-		sending.Body = io.NopCloser(body)
-		served := make(chan *httptest.ResponseRecorder, 1)
-		go func() { served <- tour.serve(sending) }()
-		answer, read := body.first(t, served)
-		switch {
-		case read && held.beforeBody:
-			t.Errorf("%s read its body before its refusal", row)
-		case read && copied:
-			seedExec(t, tour.database, "the later build's copy of the message", `
-				insert into comments (id, issue_key, artifact_id, author, body)
-				select id, null, null, author, body from messages where id = $1
-			`, id)
-		case answer != nil && !held.beforeBody:
-			t.Errorf("%s answered before it read its body: status=%d body=%s", row, answer.Code, answer.Body.String())
-			return nil
-		}
-		if read {
-			close(body.release)
-			answer = awaitHeldAnswer(t, row, served)
-		}
-		return answer
-	}
-	for _, held := range heldSends {
-		id := directMessage()
-		row := fmt.Sprintf("%s, sent the message %s held at its body until the message's copy committed", held.name, id)
-		if held.beforeBody {
-			row = fmt.Sprintf("%s, sent the message %s with its body held", held.name, id)
-		}
-		since := tour.statements.mark()
-		if answer := sendHeld(held, row, id, held.key, true); answer != nil {
-			if strings.Contains(answer.Body.String(), messageMarker) || answer.Code != http.StatusForbidden || refusalCode(answer.Body.Bytes()) != held.code {
-				t.Errorf("%s: status=%d body=%s, want 403 %s with no text of the message", row, answer.Code, answer.Body.String(), held.code)
-			}
-		}
-		if held.key != "" {
-			if claimedSince(tour.statements, since, held.key) {
-				t.Errorf("%s: the keyed layer claimed its key %s before its refusal", row, held.key)
-			}
-			var stored int
-			if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, held.key).Scan(&stored); err != nil {
-				t.Fatalf("count the request keys under %s: %v", held.key, err)
-			}
-			if stored != 0 {
-				t.Errorf("%s: request_keys holds %d rows under its key, want none", row, stored)
-			}
-		}
+}
 
-		twinID, twinKey, absentID, absentKey := directMessage(), "", uuid.NewString(), ""
-		if held.key != "" {
-			twinKey, absentKey = "ownerless-guard-twin-"+uuid.NewString(), "ownerless-guard-twin-"+uuid.NewString()
-		}
-		twinRow := fmt.Sprintf("%s, sent the message %s held at its body and released with no copy", held.name, twinID)
-		twin := sendHeld(held, twinRow, twinID, twinKey, false)
-		if twin == nil {
-			continue
-		}
-		if held.beforeBody {
-			if twin.Code != http.StatusForbidden || refusalCode(twin.Body.Bytes()) != held.code {
-				t.Errorf("%s: status=%d body=%s, want 403 %s", twinRow, twin.Code, twin.Body.String(), held.code)
-			}
-			continue
-		}
-		sending := tour.request(t, held.route, held.request.withID(absentID), absentKey)
-		sending.Header.Set("Expect", "100-continue")
-		absent := tour.serve(sending)
-		if got, want := normalizedAnswer(twin, twinID, twinKey), normalizedAnswer(absent, absentID, absentKey); strings.Contains(got, messageMarker) || got != want {
-			t.Errorf("%s answers otherwise than an id no row holds:\n%s\nwant\n%s", twinRow, got, want)
-		}
+func (walk *ownerlessWalk) holdWrite(t *testing.T, name string, route apiRoute, request tourRequest, key string) {
+	tour := walk.tour
+	id := walk.directMessage(t)
+	row := fmt.Sprintf("%s, sent the message %s held at its body until the message's copy committed", name, id)
+	since := tour.statements.mark()
+	body, served := walk.sendHeld(t, route, request.withID(id), key)
+	testwait.UntilBeforeAnswer(t, "it read its body", row, served, body.wasRead)
+	seedExec(t, tour.database, "the later build's copy of the message", `
+		insert into comments (id, issue_key, artifact_id, author, body)
+		select id, null, null, author, body from messages where id = $1
+	`, id)
+	body.free()
+	answer := testwait.Receive(t, row+" to answer", served)
+	if strings.Contains(answer.Body.String(), messageMarker) || answer.Code != http.StatusForbidden || refusalCode(answer.Body.Bytes()) != "THREAD_FORBIDDEN" {
+		t.Errorf("%s: status=%d body=%s, want 403 THREAD_FORBIDDEN with no text of the message", row, answer.Code, answer.Body.String())
+	}
+	if key != "" {
+		walk.requireNoKeyRow(t, row, key, since)
 	}
 
+	twinID, twinKey, absentID, absentKey := walk.directMessage(t), "", uuid.NewString(), ""
+	if key != "" {
+		twinKey, absentKey = "ownerless-guard-twin-"+uuid.NewString(), "ownerless-guard-twin-"+uuid.NewString()
+	}
+	twinRow := fmt.Sprintf("%s, sent the message %s held at its body and released with no copy", name, twinID)
+	twinBody, twinServed := walk.sendHeld(t, route, request.withID(twinID), twinKey)
+	testwait.UntilBeforeAnswer(t, "it read its body", twinRow, twinServed, twinBody.wasRead)
+	twinBody.free()
+	twin := testwait.Receive(t, twinRow+" to answer", twinServed)
+	sending := tour.request(t, route, request.withID(absentID), absentKey)
+	sending.Header.Set("Expect", "100-continue")
+	absent := tour.serve(sending)
+	if got, want := normalizedAnswer(twin, twinID, twinKey), normalizedAnswer(absent, absentID, absentKey); strings.Contains(got, messageMarker) || got != want {
+		t.Errorf("%s answers otherwise than an id no row holds:\n%s\nwant\n%s", twinRow, got, want)
+	}
+}
+
+func (walk *ownerlessWalk) holdScopedState(t *testing.T) {
+	step := walk.steps[walk.stateWrite]
+	request, key, id := step.request, "ownerless-guard-held-"+uuid.NewString(), walk.directMessage(t)
+	request.As, request.Key = walk.scoped, ""
+	row := fmt.Sprintf("%s under a session's token that names a project, with a key, sent the message %s with its body held", step.name, id)
+	since := walk.tour.statements.mark()
+	body, served := walk.sendHeld(t, step.route, request.withID(id), key)
+	answer := testwait.Until(t, row+" to answer or read its body", func() (*httptest.ResponseRecorder, bool) {
+		if _, read := body.wasRead(); read {
+			return nil, true
+		}
+		select {
+		case answer := <-served:
+			return answer, true
+		default:
+			return nil, false
+		}
+	})
+	if answer == nil {
+		t.Errorf("%s read its body before its refusal", row)
+		body.free()
+		answer = testwait.Receive(t, row+" to answer", served)
+	}
+	if answer.Code != http.StatusForbidden || refusalCode(answer.Body.Bytes()) != "PROJECT_SCOPE" {
+		t.Errorf("%s: status=%d body=%s, want 403 PROJECT_SCOPE", row, answer.Code, answer.Body.String())
+	}
+	walk.requireNoKeyRow(t, row, key, since)
+}
+
+func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
 	_, v2Document := readOpenAPI(t, apiV2)
-	for _, step := range walk {
+	for _, step := range walk.steps {
 		if step.route.Version != apiV2 {
 			continue
 		}
@@ -1008,9 +1037,10 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			t.Errorf("%s answers THREAD_FORBIDDEN, which the /api/v2 document does not list on %s %s", step.name, step.route.Method, step.route.Pattern)
 		}
 	}
+}
 
-	alice := tourPerson("alice")
-	control := thread.controls[0]
+func (walk *ownerlessWalk) markThreads(t *testing.T) {
+	tour, alice, control := walk.tour, tourPerson("alice"), walk.thread.controls[0]
 	mounted := tour.served.routes()
 	threadReadIndex := slices.IndexFunc(mounted, func(route apiRoute) bool {
 		return route.Method+" "+route.Pattern == "PUT /api/v1/me/threads/{id}/read"
@@ -1019,7 +1049,6 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		t.Fatal("the server mounts no PUT /api/v1/me/threads/{id}/read")
 	}
 	readThrough := time.Now().UTC().Format(time.RFC3339)
-	marksFrom := lastEventID(t, tour.database)
 	for _, row := range []struct {
 		name    string
 		route   apiRoute
@@ -1037,7 +1066,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		}},
 	} {
 		var want *httptest.ResponseRecorder
-		for _, read := range thread.controls {
+		for _, read := range walk.thread.controls {
 			answered := tour.send(t, row.route, row.request(read.id), "")
 			if answered.Code != row.status {
 				t.Errorf("%s of %s: status=%d body=%s, want %d", row.name, read.name, answered.Code, answered.Body.String(), row.status)
@@ -1046,47 +1075,49 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				want = answered
 			}
 		}
-		answer := tour.send(t, row.route, row.request(post), "")
+		answer := tour.send(t, row.route, row.request(walk.post), "")
 		requireNoOwnerlessText(t, row.name+" of the ownerless thread", answer)
 		if answer.Code != row.status || !slices.Equal(answerMembers(t, answer), answerMembers(t, want)) {
 			t.Errorf("%s of the ownerless thread: status=%d body=%s, want %d with the members of %s's: status=%d body=%s",
 				row.name, answer.Code, answer.Body.String(), row.status, control.name, want.Code, want.Body.String())
 		}
 	}
+}
 
-	marksTo := lastEventID(t, tour.database)
-	for _, control := range thread.controls {
+func (walk *ownerlessWalk) listAnswers(t *testing.T) {
+	tour := walk.tour
+	for _, control := range walk.thread.controls {
 		awaitPublishedCommentCreated(t, tour.database, control.id)
 	}
 	answers := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/agents/"+tourRecipient+"/answers", nil, "alice")
 	requireNoOwnerlessText(t, "GET /api/v1/agents/"+tourRecipient+"/answers", answers)
 	listed := decodeBody[displaymodel.SessionAnswersResponse](t, answers)
-	at := slices.IndexFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == post || item.ID == reply })
+	at := slices.IndexFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool {
+		return item.ID == walk.post || item.ID == walk.reply
+	})
 	if answers.Code != http.StatusOK || at >= 0 {
 		t.Errorf("GET /api/v1/agents/%s/answers: status=%d, the ownerless thread at item %d, want 200 listing neither %s nor %s: %.3000s",
-			tourRecipient, answers.Code, at, post, reply, answers.Body.String())
+			tourRecipient, answers.Code, at, walk.post, walk.reply, answers.Body.String())
 	}
-	for _, control := range thread.controls {
+	for _, control := range walk.thread.controls {
 		if !slices.ContainsFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == control.id }) {
 			t.Errorf("GET /api/v1/agents/%s/answers lists no item of %s %s, which mentions the session: %.3000s",
 				tourRecipient, control.name, control.id, answers.Body.String())
 		}
 	}
+}
 
-	other := tour.issue(t).Key
-	for _, route := range mounted {
-		if _, held := walked[route.Method+" "+route.Pattern]; held || !strings.Contains(route.Pattern, "{id}") {
+func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
+	tour, other := walk.tour, walk.tour.issue(t).Key
+	for _, route := range tour.served.routes() {
+		if _, kinded := walk.kinded[route.Method+" "+route.Pattern]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
-		}
-		as := alice
-		if route.Auth == authBearer {
-			as = tourBearer(tour.personToken)
 		}
 		var body any
 		if route.Method != http.MethodGet {
 			body = map[string]any{}
 		}
-		for _, id := range []string{post, reply} {
+		for _, id := range []string{walk.post, walk.reply} {
 			path := map[string]string{}
 			for _, name := range patternWildcards(route.Pattern) {
 				switch name {
@@ -1099,33 +1130,56 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				case "kind":
 					path[name] = "thread"
 				case "block_id":
-					path[name] = thread.tailBlock
+					path[name] = walk.thread.tailBlock
 				default:
 					path[name] = "x"
 				}
 			}
-			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.send(t, route, tourRequest{Path: path, Body: body, As: as}, ""))
+			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.send(t, route, tourRequest{Path: path, Body: body, As: walk.person(route)}, ""))
 		}
 	}
+}
 
-	madePrivateUntilHeld(t, tour, tour.project(t))
-	refuseEach(", beside a private project")
-	refuseRepeat(", beside a private project")
-	answeredAsMissing(", beside a private project", true)
+func (walk *ownerlessWalk) refuseRepeat(t *testing.T) {
+	tour, step := walk.tour, walk.steps[walk.keyed]
+	repeated := "ownerless-guard-repeated-" + uuid.NewString()
+	for attempt := range 2 {
+		answer := tour.send(t, step.route, step.request.withID(walk.post), repeated)
+		requireOwnerlessRefused(t, "the keyed edit of the ownerless comment", answer, http.StatusForbidden, "THREAD_FORBIDDEN")
+		if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
+			t.Errorf("the keyed edit of the ownerless comment, sent %d times, is answered %s %q: a replay of a refusal", attempt+1, contracts.IdempotencyReplayedHeader, replayed)
+		}
+	}
+	var stored int
+	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, repeated).Scan(&stored); err != nil {
+		t.Fatalf("count the request keys under %s: %v", repeated, err)
+	}
+	if stored != 0 {
+		t.Errorf("request_keys holds %d rows under the key the keyed edit of the ownerless comment was sent twice under, want none", stored)
+	}
+	since := tour.statements.mark()
+	if answer := tour.send(t, step.route, step.setup(t, tour), repeated); answer.Code != http.StatusOK || answer.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Errorf("the keyed edit of a comment on an issue under the key the ownerless comment's was refused under: status=%d %s=%q body=%s, want 200, no replay",
+			answer.Code, contracts.IdempotencyReplayedHeader, answer.Header().Get(contracts.IdempotencyReplayedHeader), answer.Body.String())
+	}
+	if !claimedSince(tour.statements, since, repeated) {
+		t.Errorf("the keyed edit of a comment on an issue under %s: the tour's statements show no claim of its key", repeated)
+	}
+}
 
-	awaitBackgroundWrites(t, tour.served)
-	ownerlessAfter := thread.ownerlessRows(t)
+func (thread ownerlessThread) requireUnchangedSince(t *testing.T, before map[string]string, walkFrom, marksFrom, marksTo int64) {
+	awaitBackgroundWrites(t, thread.tour.served)
+	after := thread.ownerlessRows(t)
 	for _, table := range ownerlessTables {
-		if ownerlessBefore[table] != ownerlessAfter[table] {
-			t.Errorf("after the walk the rows of %s that name the post or its reply read %s, want them as before: %s",
-				table, ownerlessAfter[table], ownerlessBefore[table])
+		if before[table] != after[table] {
+			t.Errorf("after the walk the rows of %s that name the post or its reply read %s, want them as before: %s", table, after[table], before[table])
 		}
 	}
 	var named []string
-	if err := tour.database.Pool.QueryRow(context.Background(), `
+	if err := thread.database.Pool.QueryRow(context.Background(), `
 		select coalesce(array_agg(e.type || ' ' || e.payload::text order by e.id), '{}') from events e
 		where e.id > $1 and not (e.type = 'user_thread_state.updated' and e.id > $4 and e.id <= $5) and (strpos(e::text, $2) > 0 or strpos(e::text, $3) > 0)
-	`, walkFrom, post, reply, marksFrom, marksTo).Scan(&named); err != nil {
+	`, walkFrom, thread.post, thread.reply, marksFrom, marksTo).Scan(&named); err != nil {
 		t.Fatalf("read the events of the walk that name the post or its reply: %v", err)
 	}
 	if len(named) != 0 {
@@ -1133,55 +1187,44 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 }
 
-const heldRowBound = time.Minute
-
 type heldBody struct {
-	row              string
-	reached, release chan struct{}
-	once             sync.Once
-	unreleased       error
-	rest             io.Reader
+	reached, release   chan struct{}
+	reading, releasing sync.Once
+	rest               io.Reader
 }
 
-func holdBody(row string, rest io.Reader) *heldBody {
-	return &heldBody{row: row, reached: make(chan struct{}), release: make(chan struct{}), rest: rest}
+func serveHeld(t *testing.T, handler http.Handler, request *http.Request) (*heldBody, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: request.Body}
+	testcleanup.Add(t, body.free)
+	request.Body = io.NopCloser(body)
+	request.Header.Set("Expect", "100-continue")
+	served := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		served <- answer
+	}()
+	return body, served
 }
 
 func (body *heldBody) Read(p []byte) (int, error) {
-	body.once.Do(func() {
+	body.reading.Do(func() {
 		close(body.reached)
-		if _, released := testwait.Within(body.release, heldRowBound); !released {
-			body.unreleased = fmt.Errorf("%s: the test did not release the held body within %s", body.row, heldRowBound)
-		}
+		<-body.release
 	})
-	if body.unreleased != nil {
-		return 0, body.unreleased
-	}
 	return body.rest.Read(p)
 }
 
-func (body *heldBody) first(t *testing.T, served <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, bool) {
-	t.Helper()
-	bound := time.NewTimer(heldRowBound)
-	defer bound.Stop()
+func (body *heldBody) free() { body.releasing.Do(func() { close(body.release) }) }
+
+func (body *heldBody) wasRead() (struct{}, bool) {
 	select {
 	case <-body.reached:
-		return nil, true
-	case answer := <-served:
-		return answer, false
-	case <-bound.C:
-		t.Errorf("%s neither read its body nor answered within %s", body.row, heldRowBound)
-		return nil, false
+		return struct{}{}, true
+	default:
+		return struct{}{}, false
 	}
-}
-
-func awaitHeldAnswer(t *testing.T, row string, served <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-	t.Helper()
-	answer, answered := testwait.Within(served, heldRowBound)
-	if !answered {
-		t.Errorf("%s did not answer within %s of its body's release", row, heldRowBound)
-	}
-	return answer
 }
 
 func claimedSince(statements *statementCounter, since int, key string) bool {
@@ -1266,7 +1309,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 					query url.Values
 					word  string
 				}{
-					{url.Values{"to": {control.ref}}, control.reply},
+					{url.Values{"to": {control.ref}}, control.marker},
 					{url.Values{"to": {control.blockRef()}}, control.marker},
 					{url.Values{"from": {control.ref}}, control.blockRef()},
 					{url.Values{"from": {control.blockRef()}}, control.marker},

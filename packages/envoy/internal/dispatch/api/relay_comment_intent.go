@@ -28,6 +28,11 @@ type commentRelay struct {
 	renewed    attemptClaim
 }
 
+var commentAttemptLeftToLaterRelease = `
+	select ` + model.LaterReleaseCommentAttemptSQL("d") + `
+	from comment_deliveries d
+	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
+
 func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -54,14 +59,12 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var requestedBy *model.Actor
 	var heldUntil *time.Time
-	var laterRelease bool
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+model.LaterReleaseCommentAttemptSQL("d")+`
+		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil, &laterRelease)
+	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -72,13 +75,9 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if requestedBy != nil {
 		c.actor = *requestedBy
 	}
-	if laterRelease {
-		return relayAttemptState{laterRelease: true}, nil
-	}
-	if attempt.State != model.DeliveryStatePending {
-		return relayAttemptState{
-			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
-		}, nil
+	if state, decided, err := laterReleaseThenDone(ctx, tx, commentAttemptLeftToLaterRelease,
+		[]any{intent.PostID, intent.Target, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
+		return state, err
 	}
 
 	var deliveredLater, mentionGone, documentGone, commentDeleted bool

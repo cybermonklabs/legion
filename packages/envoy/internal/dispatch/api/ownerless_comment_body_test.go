@@ -17,7 +17,6 @@ import (
 )
 
 func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk []ownerlessWalkStep) {
-	t.Helper()
 	tour := thread.tour
 	const edit = "PATCH /api/v1/comments/{id}"
 	followers := []string{"PUT /api/v1/comments/{id}/followers/{session_id}", "DELETE /api/v1/comments/{id}/followers/{session_id}"}
