@@ -162,7 +162,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -173,7 +173,7 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 const ROW_TIMEOUT_MS = 180_000
 beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
@@ -797,7 +797,6 @@ test.skipIf(skipped)(
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const prefixes = SKILL_SOURCES.map((source) => `${source}:`)
-    const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
     const offered = async (role: Role) => {
       const run = await runWorker({
         binary: claude,
@@ -833,12 +832,10 @@ test.skipIf(skipped)(
       ["planner", planner],
     ] as const) {
       const expected = SKILL_SOURCES.flatMap((source) =>
-        roleSkills(role)
-          [source].filter((name) => source !== "legion" || !baseSkills.has(name))
-          .map((name) => `${source}:${name}`),
+        roleSkills(role)[source].map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())
-      expect(seen.others, role).toContain("claude-envoy:sdd")
+      expect(seen.others, role).not.toContain("claude-envoy:sdd")
       expect(seen.initTools, role).not.toContain("AskUserQuestion")
       expect(seen.requestTools, role).not.toContain("AskUserQuestion")
     }

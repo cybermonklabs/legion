@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -89,6 +90,7 @@ var checkKinds = map[string]checkClass{
 	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":               words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
 	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
