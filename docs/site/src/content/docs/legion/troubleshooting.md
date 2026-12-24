@@ -2520,11 +2520,8 @@ In the issue's workspace, `git log -1 --format=%P <commit>` prints that commit's
 If a parent is the `head` named by `workflow: the merge forward landed`, the step judged the code before the merge.
 The current phase's worker sends the task back to that step with `request_backward_move` and sets `return_to` to the step's place.
 
-The pull request's state as the daemon sees it:
-
-```sh
-legion state --config legion.yaml --json | jq '.issues["<KEY>"].pullRequest'
-```
+To find the pull requests attributed to the issue, read `GET /api/v2/issues/<KEY>?include=pull_request_heads` from Dispatch.
+The response's `pull_request_heads` lists the repository, number, state and recorded source head.
 
 The daemon reads the checks GitHub reports and judges none of them, so no state there holds work
 back and no state there moves it. Read on GitHub what the base branch requires and what the head's

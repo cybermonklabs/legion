@@ -252,7 +252,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	l.startTask()
 	tip, base := l.origin.Head(t, branch), l.origin.Head(t, merged.base)
 	l.note("%s's plan given and its gate opened at generation %d; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s; the base %s's head %s",
-		issue.key, l.d.state().Issues[issue.key].Generation, issue.key, l.originBranches(), merged.base, base)
+		issue.key, l.d.legacyState().Issues[issue.key].Generation, issue.key, l.originBranches(), merged.base, base)
 	if tip == "" || tip != base {
 		t.Fatalf("origin holds %s at %q once the branch row settled, want it at %s's head %s (the merged head is %s)", branch, tip, merged.base, base, merged.head)
 	}

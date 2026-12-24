@@ -176,7 +176,8 @@ raw_fetch() {
 state_raw() {
   local observation=$1
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-state.raw"
-  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 -K "$daemon_curl_config" "$LEGION_E2E_DAEMON_URL/legion/v1/state"
+  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 \
+    -K "$daemon_curl_config" -H 'Legion-Plugin-Contract: 402' "$LEGION_E2E_DAEMON_URL/legion/v1/state"
   printf '%s' "$file"
 }
 

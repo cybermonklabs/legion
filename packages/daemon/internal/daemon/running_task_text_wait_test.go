@@ -60,7 +60,7 @@ func (r *ownerStepsRig) childPullRequestMerges(child string, number int) {
 func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state record.PullRequestState) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%s's pull request #%d recorded %s", child, number, state), func() bool {
-		pr := r.d.state().Issues[child].PullRequest
+		pr := r.d.legacyState().Issues[child].PullRequest
 		return pr != nil && pr.Number == number && pr.State == string(state)
 	})
 }

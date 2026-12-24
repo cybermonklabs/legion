@@ -478,7 +478,7 @@ capture() {
   mkdir -p "$dir"
   date -u +%FT%T.%6NZ >"$dir/at.txt"
   read_to "$dir/issues.json" project_issues
-  read_to "$dir/state.json" daemon_state
+  read_to "$dir/state.json" legacy_daemon_state
   if [ "$1" = before ] && [ "$operation" != take-in ]; then
     mkdir -p "$dir/$issue_adopted"
     until_true 3600 "the open steps of $issue_adopted to have registered worker sessions" capture_open_steps "$dir"
@@ -593,7 +593,7 @@ release_taken_in() {
   note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
 }
 close_read_unavailable() {
-  record "$issue_adopted" | jq -e '
+  legacy_record "$issue_adopted" | jq -e '
     .phase == "verifying" and (.closeWait.unread.cause // "" | contains("repository_unreadable"))' >/dev/null || rest
 }
 await_close_stop() {

@@ -450,10 +450,7 @@ func (r *mergeWaitReadableLive) waitForIssue(key, what string, want func(api.Iss
 func (r *mergeWaitReadableLive) issuesJSON() map[string]map[string]json.RawMessage {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
-	}
+	body := r.d.legacyAnswer("/legion/v1/state")
 	var state struct {
 		Issues map[string]map[string]json.RawMessage `json:"issues"`
 	}

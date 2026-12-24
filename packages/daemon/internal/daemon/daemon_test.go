@@ -1533,6 +1533,43 @@ func (d *daemon) state() api.State {
 	return state
 }
 
+func (d *daemon) legacyAnswer(path string) []byte {
+	d.t.Helper()
+	ctx, cancel := replyContext(d.t)
+	defer cancel()
+	return d.legacyAnswerUnder(ctx, path)
+}
+
+func (d *daemon) legacyAnswerUnder(ctx context.Context, path string) []byte {
+	d.t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+path, nil)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	req.Header.Set("Legion-Plugin-Contract", "402")
+	response, err := d.client.Do(req)
+	if err != nil {
+		d.t.Fatalf("GET %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		d.t.Fatalf("GET %s: HTTP %d %s (%v)", path, response.StatusCode, body, err)
+	}
+	return body
+}
+
+func (d *daemon) legacyState() api.State {
+	d.t.Helper()
+	body := d.legacyAnswer("/legion/v1/state")
+	var state api.State
+	if err := json.Unmarshal(body, &state); err != nil {
+		d.t.Fatalf("decode the compatibility state %s: %v", body, err)
+	}
+	return state
+}
+
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)

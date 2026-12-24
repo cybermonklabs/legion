@@ -21,10 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func init() {
-	registerEngineContractCase("engine-replay", testEngineReplay)
-	registerEngineContractCase("replay", testEngineReplay)
-}
+func init() { registerEngineContractCase("replay", testEngineReplay) }
 
 func testEngineReplay(t *testing.T) {
 	r := startEngineContract(t)

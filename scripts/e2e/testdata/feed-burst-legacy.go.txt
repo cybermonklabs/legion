@@ -40,36 +40,31 @@ func TestLegacyFeedBurst(t *testing.T) {
 	seeder := &personHandoverRig{t: t, baseURL: board.base, cfg: config.Config{Project: project}}
 	scratchProject(t, board.base, project, repo)
 	busy := seeder.create(asPerson, "Burst of check states", nil)
-	other := seeder.create(asPerson, "Unrelated design approval", nil)
+	other := seeder.create(asPerson, "Unrelated issue status change", nil)
 	if busy.Key == other.Key {
 		t.Fatal("the legacy replay requires two issues")
 	}
-	review := seeder.approve(other.PrimaryArtifactID)
-	approval := seeder.newestEvent(other.Key, "artifact.approved", func(e scratchEvent) bool {
-		return e.version() == review.Version && e.Actor == review.Actor
-	})
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
-	approvalWire, found, err := client.IssueEvent(ctx, other.Key, approval.ID)
-	if err != nil || !found || approval.Seq <= 0 || review.Version <= 0 {
-		t.Fatalf("read back the planted approval %s of %s: found=%t, err=%v", approval.factID(), other.Key, found, err)
+	other = seeder.setStatus(other.Key, "todo")
+	if other.Status != "todo" || other.LastSeq <= 0 {
+		t.Fatalf("could not establish the unrelated issue's initial status: %+v", other)
 	}
 
 	pg := store.NewPool(testpg.ClonePool(t, "legion_feed_burst"))
 	pg.UseProject(project)
 	records := record.NewStore()
 	if err := store.Transact(ctx, pg, func(ctx context.Context, tx pgx.Tx) error {
-		for _, key := range []string{busy.Key, other.Key} {
-			if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Admitted, "in_progress")); err != nil {
-				return err
-			}
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(busy.Key, phase.Admitted, "in_progress")); err != nil {
+			return err
 		}
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: other.Key, Step: record.DesignStepSpec,
-			ArtifactID: other.PrimaryArtifactID, LatestVersion: review.Version})
+		row := acmeIssue(other.Key, phase.Admitted, other.Status)
+		row.LastDispatchSeq = other.LastSeq
+		return seedCheckStateIssue(ctx, tx, records, row)
 	}); err != nil {
-		t.Fatalf("seed the two daemon issues and a closed gate: %v", err)
+		t.Fatalf("seed the two daemon issues: %v", err)
 	}
-	if legacyBurstApproval(t, ctx, pg, other.Key, other.PrimaryArtifactID, review.Version) != 0 {
-		t.Fatal("the gate was open before any approval arrived on JetStream")
+	if status := legacyBurstStatus(t, ctx, pg, other.Key); status != "todo" {
+		t.Fatalf("the unrelated issue started at %q, want todo", status)
 	}
 
 	js := testnats.InProcessJetStream(t)
@@ -78,19 +73,19 @@ func TestLegacyFeedBurst(t *testing.T) {
 	en := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, en, 4, project, log)
-	w := &workflowRuntime{dispatch: client}
 	var durable jetstream.Consumer
-	var floorAtApproval atomic.Uint64
+	var statusEventID atomic.Int64
+	var floorAtStatusRead atomic.Uint64
 	consumers, err := intake.OpenConsumers(ctx, js, pg, intake.ConsumerSpec{
 		Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: log,
-		ReadDispatchProjectEvent: client.ProjectEvent, PrepareArtifact: w.prepareArtifact,
+		ReadDispatchProjectEvent: client.ProjectEvent,
 		ReadDispatchEvent: func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-			if key == other.Key && id == approval.ID {
+			if key == other.Key && id == statusEventID.Load() {
 				info, err := durable.Info(ctx)
 				if err != nil {
 					return nil, false, err
 				}
-				floorAtApproval.CompareAndSwap(0, info.AckFloor.Stream)
+				floorAtStatusRead.CompareAndSwap(0, info.AckFloor.Stream)
 			}
 			return client.IssueEvent(ctx, key, id)
 		},
@@ -108,8 +103,7 @@ func TestLegacyFeedBurst(t *testing.T) {
 	if info.Config.FilterSubject != filter && !slices.Contains(info.Config.FilterSubjects, filter) {
 		t.Fatalf("%s does not subscribe to %s", info.Name, filter)
 	}
-	t.Logf("legacy durable=%s filter=%s hot_issue=%s gate_issue=%s approval=%s seq=%d version=%d",
-		info.Name, filter, busy.Key, other.Key, approval.factID(), approval.Seq, review.Version)
+	t.Logf("legacy durable=%s filter=%s hot_issue=%s status_issue=%s", info.Name, filter, busy.Key, other.Key)
 
 	queued := seedLegacyBurst(t, ctx, board.database, busy.Key, repo)
 	defer queued.Close()
@@ -127,37 +121,45 @@ func TestLegacyFeedBurst(t *testing.T) {
 	before := legacyBurstConsumer(t, ctx, durable)
 	waiting := before.NumPending + uint64(before.NumAckPending)
 	if waiting == 0 {
-		t.Fatal("there was no check backlog when the unrelated approval was ready to publish")
+		t.Fatal("there was no check backlog when the unrelated status was ready to publish")
 	}
-	t.Logf("broker acknowledged %d check changes (last_check_stream_seq=%d ack_floor_before_approval=%d pending_at_approval=%d)",
+	t.Logf("broker acknowledged %d check changes (last_check_stream_seq=%d ack_floor_before_status=%d pending_at_status=%d)",
 		legacyBurstSize, last, before.AckFloor.Stream, waiting)
 
 	started := time.Now()
+	stoppedIssue := seeder.setStatus(other.Key, "backlog")
+	change := seeder.newestEvent(other.Key, "issue.updated", func(e scratchEvent) bool {
+		return e.Seq == stoppedIssue.LastSeq && e.status() == "backlog" && e.Actor == (scratchActor{Kind: "user", ID: "smoke"})
+	})
+	wire, found, err := client.IssueEvent(ctx, other.Key, change.ID)
+	if err != nil || !found || change.Seq <= other.LastSeq {
+		t.Fatalf("read back the stored status event of %s: found=%t, err=%v", other.Key, found, err)
+	}
+	statusEventID.Store(change.ID)
 	target := last
 	if os.Getenv("LEGION_E2E_LEGACY_BURST_CONTROL") != "omit-legacy-update" {
-		subject := "notifications.dispatch.issue." + project + "." + other.Key + ".artifact.approved"
-		ack, err := js.Publish(ctx, subject, legacyBurstEnvelope(t, subject, approval.ID, approvalWire))
+		subject := "notifications.dispatch.issue." + project + "." + other.Key + ".issue.updated"
+		ack, err := js.Publish(ctx, subject, legacyBurstEnvelope(t, subject, change.ID, wire))
 		if err != nil || ack.Duplicate || ack.Sequence != last+1 {
-			t.Fatalf("the gate approval did not immediately follow the burst on JetStream: ack=%+v err=%v", ack, err)
+			t.Fatalf("the status update did not immediately follow the burst on JetStream: ack=%+v err=%v", ack, err)
 		}
 		target = ack.Sequence
-		t.Logf("published %s at stream_seq=%d", approval.factID(), target)
+		t.Logf("published %s at stream_seq=%d", change.factID(), target)
 	} else {
-		t.Logf("control withheld publication of stored approval %s", approval.factID())
+		t.Logf("control withheld publication of stored status update %s", change.factID())
 	}
 
-	var closedAt, appliedAt time.Duration
+	var pendingAt, appliedAt time.Duration
 	observe := func() {
-		elapsed := time.Since(started)
-		switch seq := legacyBurstApproval(t, ctx, pg, other.Key, other.PrimaryArtifactID, review.Version); seq {
-		case 0:
-			closedAt = elapsed
-		case approval.Seq:
+		switch status := legacyBurstStatus(t, ctx, pg, other.Key); status {
+		case "todo":
+			pendingAt = time.Since(started)
+		case "backlog":
 			if appliedAt == 0 {
 				appliedAt = time.Since(started)
 			}
 		default:
-			t.Fatalf("the gate took sequence %d, not the planted approval %d", seq, approval.Seq)
+			t.Fatalf("unrelated issue took status %q, want todo or backlog", status)
 		}
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -179,43 +181,30 @@ func TestLegacyFeedBurst(t *testing.T) {
 	var held int
 	var marked bool
 	if err := pg.QueryRow(ctx, `select (select count(*) from check_states where issue = $1),
-		exists(select 1 from processed_events where source = 'dispatch' and event_id = $2)`, busy.Key, approval.factID()).Scan(&held, &marked); err != nil {
+		exists(select 1 from processed_events where source = 'dispatch' and event_id = $2)`, busy.Key, change.factID()).Scan(&held, &marked); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("drain: check_rows=%d delivered=%d acknowledged=%d pending=%d unacknowledged=%d ack_floor=%d approval_marked=%t ack_floor_at_approval_read=%d",
-		held, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumPending, info.NumAckPending, info.AckFloor.Stream, marked, floorAtApproval.Load())
+	t.Logf("drain: check_rows=%d delivered=%d acknowledged=%d pending=%d unacknowledged=%d ack_floor=%d status_marked=%t ack_floor_at_status_read=%d",
+		held, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumPending, info.NumAckPending, info.AckFloor.Stream, marked, floorAtStatusRead.Load())
 	if held != legacyBurstSize || info.AckFloor.Consumer != target || info.Delivered.Consumer != target {
 		t.Fatal("the real legacy intake did not apply and acknowledge every check exactly once")
 	}
 	if target == last || !marked || appliedAt == 0 {
-		fmt.Printf("feed-burst legacy result: UNKNOWN: drained %d check changes but did not witness approval %s opening gate %s\n",
-			held, approval.factID(), other.Key)
+		fmt.Printf("feed-burst legacy result: UNKNOWN: drained %d check changes but did not witness status update %s on %s\n",
+			held, change.factID(), other.Key)
 		return
-	}
-	if err := store.Transact(ctx, pg, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := records.GatesOf(ctx, tx, other.Key)
-		if err != nil {
-			return err
-		}
-		gate := record.SpecGate(gates)
-		if gate == nil || !record.GateOpen(*gate) {
-			return fmt.Errorf("the committed approval did not open the spec gate of %s", other.Key)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 
 	const limit = 10 * time.Second
 	if appliedAt <= limit {
-		fmt.Printf("feed-burst legacy result: PASS: gate %s took %s to apply %s during the %d-check replay\n",
-			other.Key, appliedAt.Round(time.Millisecond), approval.factID(), held)
-	} else if closedAt > limit && floorAtApproval.Load() == last {
-		fmt.Printf("feed-burst legacy result: FAIL: gate %s took %s to apply %s after all %d check changes drained (closed at %s; limit %s; last check and pre-approval ACK floor %d)\n",
-			other.Key, appliedAt.Round(time.Millisecond), approval.factID(), held, closedAt.Round(time.Millisecond), limit, last)
+		fmt.Printf("feed-burst legacy result: PASS: %s took %s to apply %s during the %d-check replay\n",
+			other.Key, appliedAt.Round(time.Millisecond), change.factID(), held)
+	} else if pendingAt > limit && floorAtStatusRead.Load() == last {
+		fmt.Printf("feed-burst legacy result: FAIL: %s took %s to apply %s after all %d check changes drained (still todo at %s; limit %s; last check and pre-update ACK floor %d)\n",
+			other.Key, appliedAt.Round(time.Millisecond), change.factID(), held, pendingAt.Round(time.Millisecond), limit, last)
 	} else {
-		t.Fatalf("did not establish a delay over %s behind the checks: closed at %s, first open at %s, ACK floor at approval read %d, last check %d",
-			limit, closedAt, appliedAt, floorAtApproval.Load(), last)
+		t.Fatalf("did not establish a delay over %s behind the checks: still todo at %s, first backlog at %s, ACK floor at status read %d, last check %d",
+			limit, pendingAt, appliedAt, floorAtStatusRead.Load(), last)
 	}
 }
 
@@ -228,16 +217,13 @@ func legacyBurstConsumer(t *testing.T, ctx context.Context, durable jetstream.Co
 	return info
 }
 
-func legacyBurstApproval(t *testing.T, ctx context.Context, pg *store.Pool, issue, artifact string, version int) int64 {
+func legacyBurstStatus(t *testing.T, ctx context.Context, pg *store.Pool, issue string) string {
 	t.Helper()
-	var seq int64
-	err := pg.QueryRow(ctx, `select case when approved_version = latest_version then approved_seq else 0 end
-		from design_gates where issue = $1 and step = 'spec' and artifact_id = $2 and latest_version = $3`,
-		issue, artifact, version).Scan(&seq)
-	if err != nil {
-		t.Fatalf("read the fixture's design gate for %s: %v", issue, err)
+	var status string
+	if err := pg.QueryRow(ctx, `select status from issues where key=$1`, issue).Scan(&status); err != nil {
+		t.Fatalf("read the fixture's daemon status for %s: %v", issue, err)
 	}
-	return seq
+	return status
 }
 
 func seedLegacyBurst(t *testing.T, ctx context.Context, dsn, issue, repo string) pgx.Rows {

@@ -296,14 +296,14 @@ func e6LateReceipt(t *testing.T) {
 		case <-timer.C:
 			t.Fatal("UNKNOWN: the old receipt was accepted, but no work reached its connection")
 		}
-		t.Fatalf("FAIL: the late receipt of %s at epoch %d was not refused: the retired connection took work", old.Token, first.RunEpoch)
+		t.Fatalf("ENGINE_CASE_FAIL skip-receipt-epoch: retired connection %s at epoch %d took work", old.Token, first.RunEpoch)
 	}
 	if !errors.Is(receipt, claim.SameAgentRefusal) || code != claim.SameAgentRefusal.Status || len(oldPrompts) != 0 || !pane.running() {
 		t.Fatalf("late ready did not refuse at the live receipt barrier: HTTP %d %s, receipt %v, prompts %d", code, body, receipt, len(oldPrompts))
 	}
 	drainE6RunStops(t, f, key, 1)
 	if !waitGone(pane, 3*time.Second) || alive(pane.pid) {
-		t.Fatalf("FAIL: old process %d remains live after epoch %d retired", pane.pid, first.RunEpoch)
+		t.Fatalf("ENGINE_CASE_FAIL retired-process: old process %d remains live after epoch %d retired", pane.pid, first.RunEpoch)
 	}
 	if row := e6RunStopIDs(t, f, key); len(row) != 0 {
 		t.Fatalf("old run still owes stops after its process exited: %v", row)
@@ -686,7 +686,7 @@ func e6DaemonBacklogReturn(t *testing.T) {
 	drainE6RunStops(t, f, key, len(open))
 	for task, pane := range old {
 		if !waitGone(pane, 3*time.Second) || alive(pane.pid) {
-			t.Fatalf("FAIL: backlog left the old %s process %d live", task, pane.pid)
+			t.Fatalf("ENGINE_CASE_FAIL retired-process: backlog left the old %s process %d live", task, pane.pid)
 		}
 	}
 	if os.Getenv(rigLeaveOutEnv) == "park-old-cursor" {
@@ -708,7 +708,7 @@ func e6DaemonBacklogReturn(t *testing.T) {
 			t.Fatalf("UNKNOWN: could not read returned task %s: %v", c.task, err)
 		}
 		if err != nil || pos != int64(positions[c.task]) || epoch != returned.RunEpoch {
-			t.Fatalf("FAIL: returned task %s at step %d epoch %d: %v; want step %d epoch %d", c.task, pos, epoch, err, c.step, returned.RunEpoch)
+			t.Fatalf("ENGINE_CASE_FAIL park-old-cursor: returned task %s at step %d epoch %d: %v; want step %d epoch %d", c.task, pos, epoch, err, c.step, returned.RunEpoch)
 		}
 	}
 	starts, err := f.w.pool.Query(ctx, `select id, payload->>'planTask', payload->>'task', run_epoch
@@ -728,14 +728,17 @@ func e6DaemonBacklogReturn(t *testing.T) {
 		err := row.Scan(&v.id, &v.task, &v.text, &v.epoch)
 		return v, err
 	})
-	if err != nil || len(queuedStarts) != len(open) {
-		t.Fatalf("FAIL: return offered %d work starts, error %v; want %d", len(queuedStarts), err, len(open))
+	if err != nil {
+		t.Fatalf("UNKNOWN: could not read the returned starts: %v", err)
+	}
+	if len(queuedStarts) != len(open) {
+		t.Fatalf("ENGINE_CASE_FAIL returned-start-count: return offered %d work starts, want %d", len(queuedStarts), len(open))
 	}
 	seen := map[string]bool{}
 	for _, s := range queuedStarts {
 		step, ok := taskStepOf(shimwire.Prompt{Message: s.text})
 		if !ok || seen[s.task] || step.task != s.task || step.place != positions[s.task] || s.epoch != returned.RunEpoch {
-			t.Fatalf("FAIL: task %s offered %+v, prompt %q; want only one start at step %d in epoch %d", s.task, s, s.text, positions[s.task], returned.RunEpoch)
+			t.Fatalf("ENGINE_CASE_FAIL returned-start: task %s offered %+v, prompt %q; want only one start at step %d in epoch %d", s.task, s, s.text, positions[s.task], returned.RunEpoch)
 		}
 		seen[s.task] = true
 		if err := f.w.outbox.runRow(ctx, record.OutboxRow{ID: s.id, Issue: key, Kind: record.OutboxKindSupervise}); err != nil {
@@ -745,22 +748,22 @@ func e6DaemonBacklogReturn(t *testing.T) {
 		pane := rt.current(token)
 		if pane == nil || pane == old[s.task] || pane.pid == old[s.task].pid || !pane.running() ||
 			pane.spec.Session.RunEpoch != returned.RunEpoch || len(rt.LaunchesOf(token)) != 2 {
-			t.Fatalf("FAIL: queued start %d did not launch exactly one current-epoch process for %s: %+v", s.id, s.task, rt.LaunchesOf(token))
+			t.Fatalf("ENGINE_CASE_FAIL returned-launch: queued start %d did not launch exactly one current-epoch process for %s: %+v", s.id, s.task, rt.LaunchesOf(token))
 		}
 		ready, prompts := worker.connect(pane)
 		if code, body := worker.ready(ready); code != http.StatusNoContent {
-			t.Fatalf("FAIL: task %s could not receive its returned work: HTTP %d %s", s.task, code, body)
+			t.Fatalf("ENGINE_CASE_FAIL returned-receipt: task %s could not receive its returned work: HTTP %d %s", s.task, code, body)
 		}
 		got := testwait.Receive(t, "the returned worker's first prompt", prompts)
 		place, parsed := taskStepOf(got)
 		if !parsed || place.task != s.task || place.place != positions[s.task] || len(prompts) != 0 {
-			t.Fatalf("FAIL: task %s received the wrong first work: %q", s.task, got.Message)
+			t.Fatalf("ENGINE_CASE_FAIL returned-first-work: task %s received the wrong first work: %q", s.task, got.Message)
 		}
 		if err := f.w.outbox.runRow(ctx, record.OutboxRow{ID: s.id, Issue: key, Kind: record.OutboxKindSupervise}); err != nil {
 			t.Fatal(err)
 		}
 		if len(rt.LaunchesOf(token)) != 2 || len(prompts) != 0 {
-			t.Fatalf("FAIL: retry of start %d started or prompted task %s twice", s.id, s.task)
+			t.Fatalf("ENGINE_CASE_FAIL returned-retry: retry of start %d started or prompted task %s twice", s.id, s.task)
 		}
 		t.Logf("task %s received step %d under epoch %d in process %d (was %d)", s.task, place.place, s.epoch, pane.pid, old[s.task].pid)
 	}

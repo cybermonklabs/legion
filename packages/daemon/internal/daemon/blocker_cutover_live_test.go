@@ -637,10 +637,7 @@ func (r *blockerCutoverLive) awaitState(t *testing.T, what string, want func(api
 
 func (r *blockerCutoverLive) readState(ctx context.Context, t *testing.T) api.State {
 	t.Helper()
-	status, body := r.d.requestUnder(ctx, http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := r.d.legacyAnswerUnder(ctx, "/legion/v1/state")
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)

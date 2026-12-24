@@ -879,7 +879,7 @@ func versionNewsSteps(views map[record.DesignStep]api.GatedStepView) string {
 
 func (r *versionNewsLive) stateIssue(key string) api.Issue {
 	r.t.Helper()
-	issue, ok := r.d.state().Issues[key]
+	issue, ok := r.d.legacyState().Issues[key]
 	if !ok {
 		r.fail("GET /legion/v1/state records no issue %s", key)
 	}

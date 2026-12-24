@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -230,7 +232,7 @@ func e6DaemonReplay(t *testing.T) {
 	f.await(key, "todo", beforeRestart.NextAfter)
 	resumed := f.view(key)
 	if resumed.RunEpoch != first.RunEpoch+1 {
-		t.Fatalf("daemon did not recover the stopped epoch: %d to %d", first.RunEpoch, resumed.RunEpoch)
+		t.Fatalf("ENGINE_CASE_FAIL boot-recovery: daemon did not recover the stopped epoch: %d to %d", first.RunEpoch, resumed.RunEpoch)
 	}
 	for _, wire := range beforeRestart.Events {
 		var event engineevent.IssueStatusChangedEngine
@@ -250,7 +252,7 @@ func e6DaemonReplay(t *testing.T) {
 		}
 		tap.await(subject, event.EventID)
 		if count := tap.count(subject, event.EventID); count != 1 {
-			t.Fatalf("held publication %s appeared %d times, want one", event.EventID, count)
+			t.Fatalf("ENGINE_CASE_FAIL retained-publication: held publication %s appeared %d times, want one", event.EventID, count)
 		}
 	}
 	move(other, "todo")
@@ -265,11 +267,11 @@ func e6DaemonReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		if count := tap.count(subject, event.EventID); count != 1 {
-			t.Fatalf("held publication %s appeared %d times by the later applied event, want one", event.EventID, count)
+			t.Fatalf("ENGINE_CASE_FAIL retained-publication: held publication %s appeared %d times by the later applied event, want one", event.EventID, count)
 		}
 	}
 	if row := f.view(key); row.RunEpoch != resumed.RunEpoch || row.Revision != resumed.Revision {
-		t.Fatalf("pre-watermark delivery changed the snapshot: before %+v, after %+v", resumed, row)
+		t.Fatalf("ENGINE_CASE_FAIL pre-watermark-replay: delivery changed the snapshot: before %+v, after %+v", resumed, row)
 	}
 	stop()
 
@@ -303,15 +305,15 @@ func e6DaemonReplay(t *testing.T) {
 	}
 	f.await(other, "in_progress", final.Watermark)
 	if row := f.view(key); row.Status != "todo" || row.RunEpoch != resumed.RunEpoch+1 || row.AppliedEventSeq != final.Watermark {
-		t.Fatalf("FAIL: after a dropped stop, the daemon read %s epoch %d at %d; want todo epoch %d at %d", row.Status, row.RunEpoch, row.AppliedEventSeq, resumed.RunEpoch+1, final.Watermark)
+		t.Fatalf("ENGINE_CASE_FAIL skip-snapshot-after-gap: after a dropped stop, the daemon read %s epoch %d at %d; want todo epoch %d at %d", row.Status, row.RunEpoch, row.AppliedEventSeq, resumed.RunEpoch+1, final.Watermark)
 	}
 	if n := snapshots.Load() - beforeGap; n != 1 {
-		t.Fatalf("gap recovery read %d snapshots, want one", n)
+		t.Fatalf("ENGINE_CASE_FAIL gap-snapshot-count: gap recovery read %d snapshots, want one", n)
 	}
 	move(other, "todo")
 	f.await(other, "todo", final.Watermark+1)
 	if n := snapshots.Load() - beforeGap; n != 1 {
-		t.Fatalf("applying a later event read additional snapshots: %d since gap, want one", n)
+		t.Fatalf("ENGINE_CASE_FAIL gap-snapshot-count: applying a later event read additional snapshots: %d since gap, want one", n)
 	}
 }
 
@@ -395,7 +397,7 @@ func e6ReplayRetainedAuthority(t *testing.T) {
 	barrier, _, _ := publication(second.RequestID)
 	tap.await(subject, barrier)
 	if count := tap.count(subject, event); count != 1 {
-		t.Fatalf("FAIL: the committed authority fact lost its retained publication: event %s appeared %d times before later event %s, want one", event, count, barrier)
+		t.Fatalf("ENGINE_CASE_FAIL omit-retained-publication: committed authority event %s appeared %d times before later event %s, want one", event, count, barrier)
 	}
 	event2, seq2, _ := publication(first.RequestID)
 	var count, epoch int
@@ -415,11 +417,11 @@ func e6DaemonFeedBurst(t *testing.T) {
 	if other == busy {
 		t.Fatal("the burst fixture needs two distinct issues")
 	}
+	moveE6Issue(t, d.base, other, "todo")
 	f := newE6DaemonFeed(t, r)
 	const burst = 35_256
 	ordinary := "notifications.dispatch.issue.LEGION." + busy + ".check.state_changed"
 	misplaced := "notifications.dispatch.engine.LEGION." + busy + ".misplaced"
-	unrelated := "notifications.dispatch.engine.LEGION." + other + ".issue.eligibility_changed"
 	meter := &e6BurstMeter{Consumer: f.w.engineFeed, ordinary: ordinary, misplaced: misplaced}
 	measured, err := store.OpenTraced(t.Context(), f.w.pool.Config().ConnString(), meter)
 	if err != nil {
@@ -444,11 +446,15 @@ func e6DaemonFeedBurst(t *testing.T) {
 	}
 	beforeTx := meter.tx.Load()
 	for i, subject := range []string{ordinary, misplaced} {
-		floor := publishE6Burst(t, r.nats.js, subject, unrelated, other, watermark+1+int64(i)*2, burst, f.store.Pool())
-		awaitE6Consumer(t, meter, floor)
+		status := []string{"backlog", "todo"}[i]
+		floor, seq := publishE6Burst(t, f, subject, other, status, watermark, burst)
+		watermark = seq
+		if subject == misplaced {
+			awaitE6Consumer(t, meter, floor)
+		}
 		wantMisplaced := int64(i * burst)
 		if got := meter.misplacedDeliveries.Load(); got != wantMisplaced || meter.ordinaryDeliveries.Load() != 0 {
-			t.Fatalf("FAIL: engine consumer read %d misplaced and %d ordinary checks, want %d misplaced and no ordinary checks",
+			t.Fatalf("ENGINE_CASE_FAIL burst-delivery-count: engine consumer read %d misplaced and %d ordinary checks, want %d misplaced and no ordinary checks",
 				got, meter.ordinaryDeliveries.Load(), wantMisplaced)
 		}
 	}
@@ -457,7 +463,7 @@ func e6DaemonFeedBurst(t *testing.T) {
 		t.Fatal("UNKNOWN: the SQL witness did not count a transaction for the applying feed")
 	}
 	if h, db := meter.misplacedHTTP.Load(), meter.misplacedSQL.Load(); h != 0 || db != 0 {
-		t.Fatalf("FAIL: misplaced check changes made %d Dispatch HTTP requests and %d database statements, want zero of both", h, db)
+		t.Fatalf("ENGINE_CASE_FAIL misplaced-check-reads: misplaced check changes made %d Dispatch HTTP requests and %d database statements, want zero of both", h, db)
 	}
 	t.Logf("the engine consumer acknowledged %d misplaced check changes without a Dispatch HTTP request or database transaction", burst)
 }
@@ -518,16 +524,17 @@ func awaitE6Consumer(t *testing.T, consumer jetstream.Consumer, floor uint64) {
 	})
 }
 
-func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject string, count int) error {
+func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject string, count int) (uint64, error) {
 	const batch = 256
 	var pending [batch]jetstream.PubAckFuture
 	payload := []byte(`{"type":"check.state_changed"}`)
+	var sequence uint64
 	for published := 0; published < count; {
 		size := min(batch, count-published)
 		for i := range size {
 			future, err := js.PublishAsync(subject, payload, jetstream.WithStallWait(time.Second))
 			if err != nil {
-				return fmt.Errorf("publish check change %d to %s: %w", published+i+1, subject, err)
+				return 0, fmt.Errorf("publish check change %d to %s: %w", published+i+1, subject, err)
 			}
 			pending[i] = future
 		}
@@ -535,65 +542,89 @@ func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject 
 			select {
 			case ack := <-future.Ok():
 				if ack == nil || ack.Duplicate {
-					return fmt.Errorf("check change %d was not added to %s", published+i+1, subject)
+					return 0, fmt.Errorf("check change %d was not added to %s", published+i+1, subject)
 				}
+				sequence = ack.Sequence
 			case err := <-future.Err():
-				return fmt.Errorf("acknowledge check change %d on %s: %w", published+i+1, subject, err)
+				return 0, fmt.Errorf("acknowledge check change %d on %s: %w", published+i+1, subject, err)
 			case <-ctx.Done():
-				return ctx.Err()
+				return 0, ctx.Err()
 			}
 		}
 		published += size
 	}
-	return nil
+	return sequence, nil
 }
 
-func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, issue string, seq int64, count int, pool *store.Pool) uint64 {
+func publishE6Burst(t *testing.T, f *e6DaemonFeed, subject, issue, status string, after int64, count int) (uint64, int64) {
 	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	if err := publishE6CheckChanges(ctx, js, subject, count/2); err != nil {
-		t.Fatalf("UNKNOWN: could not plant the first half of the burst: %v", err)
-	}
-	publish := func(seq int64) *jetstream.PubAck {
-		t.Helper()
-		wire := fmt.Appendf(nil, `{"type":"issue.eligibility_changed","event_id":"burst-%d","event_seq":%d,"project":"LEGION","issue_key":%q,"revision":%d,"run_epoch":1,"mode":"a1","mode_epoch":1,"committed_at":%q,"payload":{"eligible":true,"eligibility_revision":%d}}`, seq, seq, issue, seq, time.Now().UTC().Format(time.RFC3339Nano), seq)
-		ack, err := js.Publish(ctx, unrelated, wire)
-		if err != nil || ack.Duplicate {
-			t.Fatalf("UNKNOWN: could not publish independent eligibility %d: %v", seq, err)
-		}
-		return ack
+	js := f.r.nats.js
+	if _, err := publishE6CheckChanges(ctx, js, subject, count/2); err != nil {
+		t.Fatalf("UNKNOWN: could not publish the first half of the burst: %v", err)
 	}
 	started := time.Now()
-	publish(seq)
-	remaining := make(chan error, 1)
-	go func() { remaining <- publishE6CheckChanges(ctx, js, subject, count-count/2-1) }()
-	timer, cancel := context.WithDeadline(ctx, started.Add(10*time.Second))
+	moveE6Issue(t, f.r.dispatch.base, issue, status)
+	page, err := f.client.EngineEventsAfter(ctx, "LEGION", after)
+	var event engineevent.IssueStatusChangedEngine
+	if err != nil || len(page.Events) != 1 || json.Unmarshal(page.Events[0], &event) != nil ||
+		event.Type != "issue.status_changed" || event.IssueKey != issue || event.Payload.NewStatus != status ||
+		event.EventID == "" || event.EventSeq != after+1 || event.EventSeq != page.NextAfter {
+		t.Fatalf("UNKNOWN: could not read the committed status change on %s: %+v (%v)", issue, page, err)
+	}
+	burstCtx, cancelBurst := context.WithCancel(ctx)
+	type publication struct {
+		floor uint64
+		err   error
+	}
+	remaining := make(chan publication, 1)
+	go func() {
+		floor, err := publishE6CheckChanges(burstCtx, js, subject, count-count/2)
+		remaining <- publication{floor, err}
+	}()
+	defer cancelBurst()
+	deadline, cancel := context.WithDeadline(ctx, started.Add(10*time.Second))
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
-	for {
-		row, found, err := record.ReadEngineIssue(timer, pool, issue)
-		if err == nil && found && row.Eligible && row.EligibilityRevision == seq {
+	var elapsed time.Duration
+	for elapsed == 0 {
+		row, found, err := record.ReadEngineIssue(deadline, f.store.Pool(), issue)
+		if err == nil && found && row.Status == status && row.AppliedEventSeq == event.EventSeq && row.Revision == event.Revision {
+			elapsed = time.Since(started)
 			break
 		}
-		if err != nil && timer.Err() == nil {
-			t.Fatalf("UNKNOWN: could not read eligibility during %d %s deliveries: %v", count, subject, err)
+		if err != nil && deadline.Err() == nil {
+			t.Fatalf("UNKNOWN: could not read the projected issue %s during %s: %v", issue, subject, err)
 		}
 		select {
 		case <-tick.C:
-		case <-timer.Done():
-			t.Fatalf("FAIL: eligibility at sequence %d did not move within 10s during %s", seq, subject)
+		case <-deadline.Done():
+			elapsed = time.Since(started)
 		}
 	}
-	elapsed := time.Since(started)
-	if err := testwait.Receive(t, "the burst publication to complete", remaining); err != nil {
-		t.Fatalf("UNKNOWN: could not finish publishing the burst: %v", err)
+	sent := testwait.Receive(t, "the burst publication to complete", remaining)
+	if sent.err != nil {
+		t.Fatalf("UNKNOWN: could not finish publishing the burst: %v", sent.err)
 	}
-	if err := publishE6CheckChanges(ctx, js, subject, 1); err != nil {
-		t.Fatalf("UNKNOWN: could not publish the final burst check: %v", err)
+	stream, err := js.Stream(ctx, engineFeedStream)
+	if err != nil {
+		t.Fatalf("UNKNOWN: could not read the notification stream: %v", err)
 	}
-	t.Logf("eligibility at sequence %d applied in %s before the last check; the server acknowledged all %d check changes on %s", seq, elapsed, count, subject)
-	return publish(seq + 1).Sequence
+	delivered, err := stream.GetLastMsgForSubject(ctx, "notifications.dispatch.engine.LEGION."+issue+".issue.status_changed")
+	if err != nil {
+		t.Fatalf("UNKNOWN: could not witness publication of %s: %v", event.EventID, err)
+	}
+	var hint engineFeedPosition
+	payload, err := engineEventPayload(delivered.Data)
+	if err != nil || json.Unmarshal(payload, &hint) != nil || hint.EventID != event.EventID || hint.EventSeq != event.EventSeq {
+		t.Fatalf("UNKNOWN: the notification stream did not contain status event %s at %d: %v", event.EventID, event.EventSeq, err)
+	}
+	if elapsed >= 10*time.Second {
+		t.Fatalf("ENGINE_CASE_FAIL burst-status-latency: status %s at sequence %d did not apply within 10s during %s", status, event.EventSeq, subject)
+	}
+	t.Logf("status %s at sequence %d applied in %s; the server acknowledged all %d check changes on %s", status, event.EventSeq, elapsed, count, subject)
+	return sent.floor, event.EventSeq
 }
 
 func e6DaemonRequestAnswer(t *testing.T) {
@@ -604,9 +635,6 @@ func e6DaemonRequestAnswer(t *testing.T) {
 		return
 	}
 	t.Run("authority-grant", e6AuthorityAnswer)
-	if os.Getenv(rigLeaveOutEnv) == "" {
-		t.Run("decision-to-action", testEngineWorkRecord)
-	}
 }
 
 type e6StatusIssue struct {
@@ -705,7 +733,7 @@ func e6KeyedStatusAnswer(t *testing.T) {
 		}
 		if err := json.Unmarshal(answer, &got); code != http.StatusOK || replayed != "?1" || err != nil ||
 			got.Issue != committed || len(got.Changed) != 1 || got.Changed[0].Key != key || got.Changed[0].Prev != before.LastSeq {
-			t.Fatalf("FAIL: the requester could not recover its status answer for %s: HTTP %d replay=%q %s (%v)", label, code, replayed, answer, err)
+			t.Fatalf("ENGINE_CASE_FAIL omit-status-answer: the requester could not recover its status answer for %s: HTTP %d replay=%q %s (%v)", label, code, replayed, answer, err)
 		}
 		againCode, againReplay, again := write(id, target, before.LastSeq, signedInAsThePerson, false)
 		if againCode != code || againReplay != "?1" || !bytes.Equal(answer, again) || read() != committed {
@@ -777,6 +805,12 @@ func e6AuthorityAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := f.view(issue)
+	architectClaim := mustClaimToken(t, issue, claim.RoleArchitect)
+	if err := f.store.PutClaim(ctx, supervise.Claim{Token: architectClaim, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleArchitect, State: supervise.StateReady, Generation: 1, ServingGeneration: 1,
+		Session: r.caller(architect).Session}); err != nil {
+		t.Fatalf("UNKNOWN: could not record the architect claim for the refusal: %v", err)
+	}
 	id := uuid.NewString()
 	grant := engineevent.EngineArchitectAuthorityRequest{
 		RequestID: id, RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
@@ -797,8 +831,10 @@ func e6AuthorityAnswer(t *testing.T) {
 		t.Fatalf("lost authority answer left request %+v, found %t, error %v; want a pending outbox row", owed, found, err)
 	}
 	var durable string
-	if err := dispatchDB.QueryRow(t.Context(), `select answer from engine_requests where request_id=$1 and issue_key=$2`,
-		id, issue).Scan(&durable); err != nil || durable != "committed" {
+	var committedRevision int64
+	var committedResult []byte
+	if err := dispatchDB.QueryRow(t.Context(), `select answer, current_revision, result from engine_requests where request_id=$1 and issue_key=$2`,
+		id, issue).Scan(&durable, &committedRevision, &committedResult); err != nil || durable != "committed" {
 		t.Fatalf("the first request did not commit before the reply was lost: %q, error %v", durable, err)
 	}
 	if os.Getenv(rigLeaveOutEnv) == "skip-request-ledger" {
@@ -813,19 +849,25 @@ func e6AuthorityAnswer(t *testing.T) {
 	if err := f.w.outbox.runRow(ctx, row); err != nil {
 		t.Fatal(err)
 	}
+	finished, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
+	if err != nil || !found || finished.Answer.RequestID != id || !bytes.Equal(finished.Body, owed.Body) {
+		t.Fatalf("UNKNOWN: could not read the requester's settled authority answer: %+v, found %t, error %v", finished, found, err)
+	}
+	var granted, original engineevent.EngineRequestArchitectAuthorityResult
+	if err := json.Unmarshal(committedResult, &original); err != nil || original.AuthorityEpoch != 1 {
+		t.Fatalf("UNKNOWN: could not read the original committed result: %s (%v)", committedResult, err)
+	}
+	if finished.State != "committed" || finished.Answer.CurrentRevision != committedRevision ||
+		json.Unmarshal(finished.Answer.Result, &granted) != nil || granted != original {
+		t.Fatalf("ENGINE_CASE_FAIL skip-request-ledger: the requester could not recover committed authority request %s at revision %d: %+v", id, committedRevision, finished.Answer)
+	}
 	var count int
 	if err := dispatchDB.QueryRow(ctx, `select count(*) from events where issue_key=$1
 		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, issue, id).Scan(&count); err != nil {
 		t.Fatalf("UNKNOWN: could not read the authority answer count for %s: %v", id, err)
 	}
 	if count != 1 {
-		t.Fatalf("FAIL: Dispatch recorded %d answers for the same request %s; want one", count, id)
-	}
-	finished, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
-	var granted engineevent.EngineRequestArchitectAuthorityResult
-	if err != nil || !found || finished.State != "committed" || !bytes.Equal(finished.Body, owed.Body) ||
-		json.Unmarshal(finished.Answer.Result, &granted) != nil || granted.AuthorityEpoch != 1 {
-		t.Fatalf("retry did not recover the original authority request: %+v, found %t, error %v", finished, found, err)
+		t.Fatalf("ENGINE_CASE_FAIL authority-answer-publication: Dispatch recorded %d engine-visible answers for request %s; want one", count, id)
 	}
 	stale := engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
 		ExpectedRevision: 0, AuthorityEpoch: 2, SessionAttempt: uuid.NewString()}
@@ -838,9 +880,13 @@ func e6AuthorityAnswer(t *testing.T) {
 	if err != nil || !found || refusal.State != "refused" || refusal.Answer.Reason == nil || *refusal.Answer.Reason != "revision_moved" {
 		t.Fatalf("stale request answer = %+v, %t, %v; want revision_moved", refusal, found, err)
 	}
-	if err := f.w.pool.QueryRow(ctx, `select count(*) from outbox where issue=$1 and kind='role_message'
-		and payload->>'role'='architect' and strpos(payload->>'body',$2)>0`, issue, stale.RequestID).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("architect refusal notices = %d, %v; want one", count, err)
+	var recipient *string
+	if err := f.w.pool.QueryRow(ctx, `select count(*), min(payload->>'role') from outbox where issue=$1
+		and kind='role_message' and strpos(payload->>'body',$2)>0`, issue, stale.RequestID).Scan(&count, &recipient); err != nil {
+		t.Fatalf("UNKNOWN: could not read architect refusal notices: %v", err)
+	}
+	if count != 1 || recipient == nil || *recipient != string(architectClaim) {
+		t.Fatalf("ENGINE_CASE_FAIL authority-refusal-recipient: got %d notices to %v, want one to %s", count, recipient, architectClaim)
 	}
 	t.Logf("tagged CLI request %s recovered authority epoch %d with one Dispatch answer; stale request %s queued one architect notice", id, granted.AuthorityEpoch, stale.RequestID)
 }

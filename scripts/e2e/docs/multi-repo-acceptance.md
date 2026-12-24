@@ -85,7 +85,8 @@ Each item below names an observation, then what it judges; an item that names no
 
 - `second-owner <O child> <pod> [role]`
 
-  `.issues[<child>].pullRequest.repo` is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
+  The proof requests `Legion-Plugin-Contract: 402` so the state read retains `.issues[<child>].pullRequest` and the legacy generation used by the baseline checks.
+  The pull request's repository is O and the issue's phase is `verifying` or `done`.
   `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's phase alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
   The credential evidence is `lib/as-role.py`'s, streamed over `kubectl exec -i` into the pod's `roles` container and from there into the named role's own namespaces (the role's `legion launcher role-init`'s user, mount, PID and IPC namespaces, then its worker-shim's user namespace;
   `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:

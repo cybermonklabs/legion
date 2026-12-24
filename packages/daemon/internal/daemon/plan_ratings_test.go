@@ -44,7 +44,7 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
 
-	plan := workflow.PlanID(r.key, r.d.state().Issues[r.key].Generation)
+	plan := workflow.PlanID(r.key, r.d.legacyState().Issues[r.key].Generation)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's take of the plan "+plan+" of "+r.key, func() bool {
 		return r.unfinishedRows(record.OutboxKindPlanRecord) == 0
 	})
