@@ -179,24 +179,46 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     ts.forEachChild(node, collect);
   }
   collect(source);
-  for (let updated = true; updated; ) {
-    updated = false;
-    for (const node of binds) {
-      const value = callee(node.initializer);
-      if (!value) continue;
-      for (const [name, key] of ts.isObjectBindingPattern(node.name)
-        ? node.name.elements.map((item) => [
-            item.name,
-            value === "*"
-              ? simple(item.propertyName ?? item.name)
-              : `${value}.${simple(item.propertyName ?? item.name)}`,
-          ])
-        : [[node.name, value]]) {
-        if (!ts.isIdentifier(name) || aliases.has(symbol(name))) continue;
-        aliases.set(symbol(name), key);
-        updated = true;
+  function bindPattern(name, value, unread) {
+    if (ts.isIdentifier(name)) {
+      const key = symbol(name);
+      if (!key || aliases.has(key)) return false;
+      aliases.set(key, value);
+      return true;
+    }
+    const root = value.split(".")[0];
+    if (root !== "*" && root !== "unknown" && !roots.has(root) && !mockRoots.has(root))
+      return false;
+    if (!ts.isObjectBindingPattern(name)) {
+      unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
+      return false;
+    }
+    let updated = false;
+    for (const item of name.elements) {
+      const property = item.propertyName ?? item.name;
+      const member = ts.isComputedPropertyName(property)
+        ? literalText(property.expression)
+        : simple(property);
+      if (item.dotDotDotToken && name.elements.length === 1 && !item.initializer) {
+        updated = bindPattern(item.name, value, unread) || updated;
+      } else if (item.dotDotDotToken || member === null || item.initializer) {
+        unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
+      } else {
+        updated = bindPattern(item.name, value === "*" ? member : `${value}.${member}`, unread) || updated;
       }
     }
+    return updated;
+  }
+  function bindAliases() {
+    const unread = new Map();
+    for (let updated = true; updated; ) {
+      updated = false;
+      for (const node of binds) {
+        const value = callee(node.initializer);
+        if (value) updated = bindPattern(node.name, value, unread) || updated;
+      }
+    }
+    return unread;
   }
   function initializer(operand) {
     const declaration = ts.isIdentifier(operand) && symbol(operand)?.valueDeclaration;
@@ -649,6 +671,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     sites.length = 0;
     occurrence.clear();
     computedNames = false;
+    const unread = bindAliases();
+    if (unread.size) {
+      computedNames = true;
+      mocks.push(null);
+      for (const [node, problem] of unread) problems.push(`${file}:${lineOf(node)}: ${problem}`);
+    }
     inspect(source);
   }
   runInspect();
@@ -726,7 +754,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const use = outer.parent;
       const called = ts.isCallExpression(use) && use.expression === outer;
       const readMember = propertyAccess(use) && use.expression === outer;
-      const aliased = ts.isVariableDeclaration(use) && use.initializer === outer && ts.isIdentifier(use.name);
+      const aliased = ts.isVariableDeclaration(use) && use.initializer === outer;
       if (!called && !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
         mocks.push(null);
     }
