@@ -60,7 +60,7 @@ The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools i
 `LEGION_VERSION_ARGS` names them so a tools-only fix releases a legion version whose pin can deliver the image.
 Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper packages.
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
-`.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
+`.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
 
 ## The tar-build image is built on main and pinned after it
@@ -119,16 +119,7 @@ A dispatch on a branch gets these scopes too; its attestation is still refused, 
 certificate names the branch, never `refs/heads/main`.
 `docs/kubernetes.md`, "Pin by digest, never by tag", gives the verification command.
 
-## Why the CI build pushes and attests nothing
-
-The image target builds the run's commit into the runner's builder and stops there: the
-Dockerfile's last step has run `legion probe-image` on the image by then, and the target passes
-buildx no push. A merge group's commit is the one main gets when the group merges: the queue lands
-a group by pushing its tested head onto main (.github/workflows/main-bypass-check.yaml says so),
-and main takes a group's commits as the group built them (scripts/daemon-contract-order.sh). A push
-from the group would publish a `sha-<12>` tag of main's next commit that no run of main attested; a
-non-release run on that push would then keep an image main never built and could not attest it as
-main's build.
+## Why a build with `publish: false` pushes nothing
 
 worker-image.yaml's push and its Record digest step require `inputs.publish`, and the `attest` job
 requires the same term alongside its build-result and `skip_attest` terms. Its callers keep the
@@ -231,7 +222,7 @@ The script fails the job, and so hands no digest on, in these cases:
 
 The version label is its builder's text, so the script prints it with bash's `%q`: a newline in it cannot start a line the runner reads as a workflow command.
 
-A call with `publish: false` skips the step, so its build runs whatever the registry holds, and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).
+A call with `publish: false` skips the step, so its build runs whatever the registry holds, and pushes nothing ([its section](#why-a-build-with-publish-false-pushes-nothing)).
 The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
 Two runs of one commit therefore never read the tag at once: the later run reads what the earlier one pushed.
 The concurrency group ends with the build job, not with the attestation after `publish`.
@@ -371,8 +362,7 @@ Hosted proofs that read their checkout's own worker image use ghcr.io/cybermonkl
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
 The script scan in .github/scripts/select-e2e-proofs.test.sh finds those calls and wrapper scripts, requires the flag on their hosted rows, and checks the real selector's output for every hosted row.
 
-No pull request publishes that image now.
-ci.yaml builds the image target and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).
+No pull request or merge group builds that image.
 A branch commit may have no published `sha-` tag.
 The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
 When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.

@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -325,13 +326,8 @@ func parseForWriteReading(reader markdownReader, markdown string, live, held *No
 }
 
 func LineFeeds(text string) string {
-	if !strings.Contains(text, "\r") {
-		return text
-	}
-	return lineEndings.Replace(text)
+	return lineending.ToLF(text)
 }
-
-var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 func loneCRsAsLineFeeds(source []byte) bool {
 	wrote := false

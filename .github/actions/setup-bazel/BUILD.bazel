@@ -60,6 +60,7 @@ harness_test(
     name = "downloader_config_test",
     src = "downloader-config.test.sh",
     data = [
+        "downloader.cfg",
         "home-rc.sh",
         "testdata/downloader-config_test.go",
         "//bazel/tools:bazel",
@@ -109,6 +110,7 @@ with_tools_test(
 filegroup(
     name = "home_rc",
     srcs = [
+        "downloader.cfg",
         "home-rc.sh",
         "sandbox.bazelrc",
         "sandbox-rc.sh",
@@ -153,5 +155,5 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+# This package's go_files, and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()

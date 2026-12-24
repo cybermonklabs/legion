@@ -107,6 +107,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
+			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
 		})
 		if writeErr != nil {

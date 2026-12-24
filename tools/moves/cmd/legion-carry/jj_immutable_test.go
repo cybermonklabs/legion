@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,36 +15,47 @@ const sessionTrailer = "\n\nOmp-Session: moves-test"
 
 func immutableUnlessTrailed(t *testing.T) {
 	t.Helper()
-	f, err := os.OpenFile(os.Getenv("JJ_CONFIG"), os.O_APPEND|os.O_WRONLY, 0)
+	config := filepath.Join(t.TempDir(), "jj.toml")
+	const settings = `[user]
+name = "moves test"
+email = "moves@example.invalid"
+[revset-aliases]
+"immutable_heads()" = 'builtin_immutable_heads() | (ancestors(visible_heads(), 4) ~ ::builtin_immutable_heads() ~ description(glob:"*Omp-Session: moves-test*") ~ empty() ~ present(@) ~ (description(exact:"") ~ working_copies()))'
+`
+	if err := os.WriteFile(config, []byte(settings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JJ_CONFIG", config)
+}
+
+func inheritedJJ(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("jj", args...)
+	cmd.Dir = dir
+	out, err := testrepo.TryCommand(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
-	if _, err := f.WriteString(`[revset-aliases]
-"immutable_heads()" = 'builtin_immutable_heads() | (ancestors(visible_heads(), 4) ~ ::builtin_immutable_heads() ~ description(glob:"*Omp-Session: moves-test*") ~ empty() ~ present(@) ~ (description(exact:"") ~ working_copies()))'
-`); err != nil {
-		t.Fatal(err)
-	}
+	return out
 }
 
 func noCarryCommitsLeft(t *testing.T, ws string) {
 	t.Helper()
-	if got := testrepo.JJ(t, ws, "log", "--no-graph", "-r", `description(glob:"legion-carry:*")`, "-T", `commit_id.short() ++ " " ++ description.first_line() ++ "\n"`); got != "" {
+	if got := inheritedJJ(t, ws, "log", "--no-graph", "-r", `description(glob:"legion-carry:*")`, "-T", `commit_id.short() ++ " " ++ description.first_line() ++ "\n"`); got != "" {
 		t.Fatalf("the carry's own commits are left visible:\n%s", got)
 	}
-	if got := testrepo.JJ(t, ws, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(got, "legion-carry") {
+	if got := inheritedJJ(t, ws, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(got, "legion-carry") {
 		t.Fatalf("the carry's bookmarks are left:\n%s", got)
 	}
 }
 
 func parentsOf(t *testing.T, ws, rev string) string {
 	t.Helper()
-	return testrepo.JJ(t, ws, "log", "--no-graph", "-r", rev, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
+	return inheritedJJ(t, ws, "log", "--no-graph", "-r", rev, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
 }
 
 func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
 	immutableUnlessTrailed(t)
 
 	dir := testrepo.Init(t, baseFiles())
@@ -62,18 +74,18 @@ func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T
 	clone := func(t *testing.T) string {
 		t.Helper()
 		ws := filepath.Join(t.TempDir(), "ws")
-		testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--colocate", dir, ws)
+		inheritedJJ(t, filepath.Dir(ws), "git", "clone", "--colocate", dir, ws)
 		return ws
 	}
 
 	t.Run("a conflicted carry", func(t *testing.T) {
 		ws := clone(t)
-		testrepo.JJ(t, ws, "new", "conflicted@origin")
-		out := legionCarry("-C", ws, "main@origin")
+		inheritedJJ(t, ws, "new", "conflicted@origin")
+		out := legionCarryContext(testrepo.WithGitIdentity(t.Context()), "-C", ws, "main@origin")
 		if out.code != 2 {
 			t.Fatalf("want exit 2 for a conflict left, as under a plain configuration:\n%s", out)
 		}
-		if got := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@", "-T", "conflict"); got != "true" {
+		if got := inheritedJJ(t, ws, "log", "--no-graph", "-r", "@", "-T", "conflict"); got != "true" {
 			t.Fatalf("@ holds no jj conflict (conflict = %q)", got)
 		}
 		noCarryCommitsLeft(t, ws)
@@ -81,8 +93,8 @@ func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T
 
 	t.Run("a clean carry with --no-commit", func(t *testing.T) {
 		ws := clone(t)
-		testrepo.JJ(t, ws, "new", "clean@origin")
-		out := legionCarry("-C", ws, "--no-commit", "main@origin")
+		inheritedJJ(t, ws, "new", "clean@origin")
+		out := legionCarryContext(testrepo.WithGitIdentity(t.Context()), "-C", ws, "--no-commit", "main@origin")
 		if out.code != 0 {
 			t.Fatalf("want exit 0, as under a plain configuration:\n%s", out)
 		}
@@ -94,10 +106,10 @@ func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T
 
 	t.Run("apply", func(t *testing.T) {
 		ws := clone(t)
-		testrepo.JJ(t, ws, "new", base)
+		inheritedJJ(t, ws, "new", base)
 		testrepo.Write(t, ws, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
-		testrepo.JJ(t, ws, "commit", "-m", "the move's map"+sessionTrailer)
-		out := legionCarry("apply", "-C", ws, moveID)
+		inheritedJJ(t, ws, "commit", "-m", "the move's map"+sessionTrailer)
+		out := legionCarryContext(testrepo.WithGitIdentity(t.Context()), "apply", "-C", ws, moveID)
 		if out.code != 0 {
 			t.Fatalf("want exit 0, as under a plain configuration:\n%s", out)
 		}
@@ -109,8 +121,8 @@ func TestJJCarryWhereThePersonsConfigMakesTheCarrysCommitsImmutable(t *testing.T
 
 	t.Run("apply onto main", func(t *testing.T) {
 		ws := clone(t)
-		testrepo.JJ(t, ws, "new", move)
-		out := legionCarry("apply", "-C", ws, moveID, "late@origin")
+		inheritedJJ(t, ws, "new", move)
+		out := legionCarryContext(testrepo.WithGitIdentity(t.Context()), "apply", "-C", ws, moveID, "late@origin")
 		if out.code != 0 {
 			t.Fatalf("want exit 0, as under a plain configuration:\n%s", out)
 		}

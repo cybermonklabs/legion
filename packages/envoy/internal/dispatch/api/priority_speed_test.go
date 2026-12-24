@@ -302,7 +302,8 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
-	statement, bound := "explain (analyze, buffers, format json) "+query, arguments
+	const analyze = "explain (analyze, buffers, timing off, format json) "
+	statement, bound := analyze+query, arguments
 	if generic {
 		for _, setup := range []string{"set plan_cache_mode = force_generic_plan", "prepare speed_statement as " + query} {
 			if _, err := connection.Exec(ctx, setup); err != nil {
@@ -316,7 +317,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 				}
 			}
 		}()
-		statement, bound = "explain (analyze, buffers, format json) execute speed_statement"+speedLiterals(t, arguments), nil
+		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
 	explain := func() speedWork {
 		var raw []byte

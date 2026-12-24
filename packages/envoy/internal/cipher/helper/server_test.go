@@ -240,6 +240,40 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 	}
 }
 
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	child := sleeper(t)
+	r.callerPID.Store(int64(child.Process.Pid))
+	longest := MaxWaitSeconds
+	inRange := "0 to " + strconv.FormatInt(longest, 10)
+	for _, wait := range []int64{1 << 62, longest + 1, -1} {
+		resp := r.call(t, Request{Op: "register", WaitSeconds: int(wait)})
+		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, inRange) ||
+			strings.Contains(resp.Error, strconv.FormatInt(wait, 10)) {
+			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range %s, and not the value", wait, resp, inRange)
+		}
+	}
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
+		t.Fatalf("sessions after registers with their waits out of range: %+v; want none", s.Sessions)
+	}
+	if resp := r.call(t, Request{Op: "register", WaitSeconds: int(longest)}); !resp.OK {
+		t.Fatalf("register with wait_seconds %d = %+v; want the caller registered", longest, resp)
+	}
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 {
+		t.Fatalf("sessions after the register with the longest wait in range: %+v; want its one session", s.Sessions)
+	}
+}
+func TestTheLongestWaitPlusAnExchangeBoundPastAnHourDoesNotWrap(t *testing.T) {
+	t.Parallel()
+	longest := time.Duration(MaxWaitSeconds) * time.Second
+	for _, bound := range []time.Duration{24 * time.Hour, math.MaxInt64} {
+		s := &Server{ExchangeBound: bound}
+		if span := longest + s.exchangeBound(); span <= longest {
+			t.Errorf("the longest wait plus the exchange bound of a server whose ExchangeBound is %v wraps to %v", bound, span)
+		}
+	}
+}
 func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
@@ -342,7 +376,9 @@ func TestRegisterPinsCallerEnrollsAndSigns(t *testing.T) {
 	}
 	sess := r.srv.Registry.Get(os.Getpid())
 	v := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(context.Context, string) (string, bool, error) { return sess.identity().Thumbprint, true, nil },
+		Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sess.identity().Thumbprint}, true, nil
+		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	if sub, err := v.Verify(context.Background(), signed.Proof, "POST", url, time.Now()); err != nil || sub.EnrollmentID != resp.EnrollmentID {
 		t.Fatalf("the proof must verify with the session key for its enrollment: %q %v", sub.EnrollmentID, err)

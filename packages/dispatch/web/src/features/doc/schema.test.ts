@@ -65,7 +65,25 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-test("the compiled manifest creates the image's link and link title from 23, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+const changeRequest: Record<string, string[]> = {
+  check: ["statement", "procedure", "runner", "selector", "job", "time_limit", "base", "removes"],
+  component: ["name", "kind", "under", "joins", "base", "removes"],
+  conclusion: ["statement", "difference", "no_statement"],
+  requirement: ["kind", "under", "supports", "about", "base", "removes"],
+};
+
+function withoutChangeRequest(schema: BlockSchema): BlockSchema {
+  const stripped = Object.entries(changeRequest).reduce(
+    (held, [type, names]) => withoutAttributes(held, type, names),
+    schema
+  );
+  return {
+    ...stripped,
+    types: stripped.types.filter(({ name }) => name !== "component" && name !== "conclusion"),
+  };
+}
+
+test("the compiled manifest creates the image's link and link title from 24, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -76,9 +94,11 @@ test("the compiled manifest creates the image's link and link title from 23, and
     "decision",
     "reading",
     "plan_role",
+    "component",
+    "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(23);
+  expect(version).toBe(24);
   const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
   if (image === undefined) {
     throw new Error("the compiled manifest declares the image node");
@@ -89,9 +109,9 @@ test("the compiled manifest creates the image's link and link title from 23, and
     linkTitle: { creatable_since: version, since: version },
   });
   expect(schemaCreatable(compiledBlockSchema)).toBe(version);
-  const at22: BlockSchema = { ...compiledBlockSchema, version: 22 };
+  const at23: BlockSchema = { ...compiledBlockSchema, version: 23 };
   const withoutImage = withImageAttributes(compiledBlockSchema, undefined);
-  expect(schemaCreatable(at22)).toBe(18);
+  expect(schemaCreatable(at23)).toBe(18);
   expect(schemaCreatable(withoutImage)).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
@@ -154,7 +174,9 @@ test("the compiled manifest creates the image's link and link title from 23, and
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([24, 24, 24]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual(
+    Array.from({ length: 28 }, () => 25)
+  );
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -197,7 +219,7 @@ test("the compiled manifest creates the image's link and link title from 23, and
     const schema = { ...compiledBlockSchema, version: reads };
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
-  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(at22), "plan_task", [
+  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(at23), "plan_task", [
     "skills",
     "docs",
     "issue",
@@ -246,17 +268,17 @@ test("the compiled manifest creates the image's link and link title from 23, and
     versionsOf(merges).since
   );
 
-  expect(schemaCreatable(at22)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(at22)).toBe(18);
-  expect(schemaCreatable(withoutTaskMetadata(at22))).toBe(18);
-  expect(schemaCreatable(withoutBranches(at22))).toBe(17);
-  expect(schemaCreatable(withoutTaskIssue(withoutBranches(at22)))).toBe(16);
-  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at22))))).toBe(14);
+  expect(schemaCreatable(at23)).toBe(versionsOf(branches).since);
+  expect(schemaCreatable(at23)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(at23))).toBe(18);
+  expect(schemaCreatable(withoutBranches(at23))).toBe(17);
+  expect(schemaCreatable(withoutTaskIssue(withoutBranches(at23)))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at23))))).toBe(14);
   expect(
-    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at22)))))
+    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at23)))))
   ).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(at22)))).toBe(12);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(schemaCreatable(at22));
+  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(at23)))).toBe(12);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(schemaCreatable(at23));
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
     schemaCreatable(compiledBlockSchema)
   );
@@ -272,37 +294,53 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
     Object.keys(held).map((name) => [name, { creatable_since: version + 1, since: version }])
   );
   expect(Object.keys(staged).sort()).toEqual(["link", "linkTitle"]);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(23);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(24);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(18);
 });
 
-test("the task's pull_request, attests and workspace raise the page's creation version at 24", () => {
+test("the task's pull_request, attests and workspace raise the page's creation version at 25", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
     since: 20,
-    creatable_since: 24,
+    creatable_since: 25,
   });
   expect(task?.attributes.attests).toMatchObject({
     kind: "block[]",
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 24,
+    creatable_since: 25,
   });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
     choices: ["issue", "worktree", "pod"],
     since: 22,
-    creatable_since: 24,
+    creatable_since: 25,
   });
   const withoutImage = withImageAttributes(compiledBlockSchema, undefined);
   expect(schemaCreatable({ ...withoutImage, version: 20 })).toBe(18);
   expect(schemaCreatable(withoutImage)).toBe(18);
-  const at24 = { ...withoutImage, version: 24 };
-  expect(schemaCreatable(at24)).toBe(22);
-  expect(schemaCreatable(withoutAttributes(at24, "plan_task", ["workspace"]))).toBe(20);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
+  const at25 = { ...withoutImage, version: 25 };
+  expect(schemaCreatable(at25)).toBe(23);
+  expect(schemaCreatable(withoutChangeRequest(at25))).toBe(22);
+  expect(
+    schemaCreatable(withoutAttributes(withoutChangeRequest(at25), "plan_task", ["workspace"]))
+  ).toBe(20);
+});
+
+test("the reader release stages the change request types and attributes", () => {
+  for (const [name, attributes] of Object.entries(changeRequest)) {
+    const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
+    if (name === "component" || name === "conclusion") {
+      expect(type).toMatchObject({ since: 23, creatable_since: 25 });
+    }
+    for (const attribute of attributes) {
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 25 });
+    }
+  }
 });
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);

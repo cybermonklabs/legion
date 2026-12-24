@@ -29,8 +29,67 @@ type BrowserUpdate struct {
 	ContentChanged bool
 	Credit         *UpdateCredit
 	Observed       time.Time
+	admission      *schemaAdmission
+	instance       *roomInstance
 	guarded        []guardedRange
 	landed         []guardedRange
+	refusedCut     *[][2]uint64
+}
+
+var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
+
+type parkedWriteAdmissionKey struct{}
+
+func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
+	var scratch [4]*schemaAdmission
+	checked := scratch[:0]
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	check := func(admission *schemaAdmission) error {
+		if admission == nil || admission.canWrite == nil || slices.Contains(checked, admission) {
+			return nil
+		}
+		allowed, err := admission.canWrite(ctx, q, room)
+		if err != nil || !allowed {
+			cursor.dropRefused()
+			if err != nil {
+				return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
+			}
+			return errSocketProjectAccess
+		}
+		checked = append(checked, admission)
+		return nil
+	}
+	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
+		return check(parked)
+	}
+	var instance *roomInstance
+	for _, update := range updates {
+		if err := check(update.admission); err != nil {
+			return err
+		}
+		if instance == nil {
+			instance = update.instance
+		}
+	}
+	if instance != nil {
+		instance.unstoredMu.Lock()
+		var pending []*schemaAdmission
+		for _, admission := range instance.delivery.parkedChecks {
+			if !slices.Contains(checked, admission) && !slices.Contains(pending, admission) {
+				pending = append(pending, admission)
+			}
+		}
+		instance.unstoredMu.Unlock()
+		for _, admission := range pending {
+			if err := check(admission); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
@@ -58,6 +117,10 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 }
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	if flush != nil {
+		flush.service.awaitStoreDelay(ctx)
+	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -132,6 +195,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -177,6 +241,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+		return 0, err
+	}
 	updates, err = cutRefusedGuards(ctx, conn, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
@@ -199,6 +266,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("commit document update: %w", err)
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
@@ -326,4 +396,17 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
+}
+
+func (s *Service) awaitStoreDelay(ctx context.Context) {
+	delay := s.safeDeleteHooks.StoreDelay()
+	if delay <= 0 {
+		return
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

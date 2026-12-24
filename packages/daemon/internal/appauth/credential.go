@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -393,4 +394,40 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 		return ghconfig.Rendered{}, err
 	}
 	return ghconfig.RenderInstallation(lease.Token, string(appRole), lease.ExpiresAt, lease.Installation), nil
+}
+
+// LaunchFailure is err, the failure of a launch that minted GitHub tokens for its roles, as the
+// answer the supervisor acts on. GitHub's refusal of a mint for the owner's installation (an answer
+// leaveOutCause reads, or an App installed on no account, runtime.ErrNoGitHubOwner), and a
+// token_command the secrets broker refused with a code it calls final (brokerRefused), are
+// runtime.CredentialRefused, which holds the launch. GitHub's own trouble (TransientError), with
+// the wait its rate limit asked for (rateLimitWait), and a token_command that failed without saying
+// which of the two it met (commandFailed), with the wait its stderr names, are
+// runtime.CredentialWaits, which waits. Trouble is read first, as leaveOutCause reads it, so an
+// error that carries both waits. An error already marked is answered as it is. Every other failure
+// is err itself, which the launch is charged for. The daemon marks a launch's failure here where it
+// mints: the spec builder (internal/daemon's SpawnSpec), tmux's mintGitHubCredential, and the
+// Sandbox runtime's relaunch and leak-check read, since only this package reads its errors.
+func LaunchFailure(err error) error {
+	var trouble *TransientError
+	var failed *commandFailed
+	switch {
+	case err == nil, errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
+		return err
+	case errors.As(err, &trouble):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: rateLimitWait(err)}
+	case errors.Is(err, runtime.ErrNoGitHubOwner) || leaveOutReason(err) != "" || errors.As(err, new(*brokerRefused)):
+		return &runtime.CredentialRefused{Err: err}
+	case errors.As(err, &failed):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: failed.retryAfter}
+	}
+	return err
+}
+
+func rateLimitWait(err error) time.Duration {
+	var answered *AnswerError
+	if errors.As(err, &answered) && answered.Answer != nil && answered.Answer.RateLimited {
+		return answered.Answer.RetryAfter
+	}
+	return 0
 }

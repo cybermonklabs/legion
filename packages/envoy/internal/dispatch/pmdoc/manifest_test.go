@@ -234,19 +234,20 @@ func manifestWithImageAttributes(t *testing.T, change func(held map[string]Block
 }
 
 // The image's link and link title are node attributes of the manifest: each an element of its own,
-// read and created from version 23, the version that raised the manifest for them, while the
+// read and created from version 24, the version that raised the manifest for them, while the
 // image node keeps the versions it had, since every build reads a plain picture. This build
-// creates both, so its creatable version is 23: an editor built before them presents version 22,
+// creates both, so its creatable version is 24: an editor built before them presents version 23,
 // below it, and a process of this build admits that editor read-only (docs' schemaFleet). A
-// document needs version 23 only where an image holds a link: DocumentSince of a linked image is
-// 23, and of a plain picture, or of an image whose link and link title hold the editor's "" for
-// none, it is 1. The build at 22 declares neither attribute, so a linked image asks it for no
+// document needs version 24 only where an image holds a link: DocumentSince of a linked image is
+// 24, and of a plain picture, or of an image whose link and link title hold the editor's "" for
+// none, it is 1. The build at 23 declares neither attribute, so a linked image asks it for no
 // later version, and it creates up to the since of check's branches: plan_task's attests and
-// pull_request, read from 20, and its workspace, read from 22, are created from 24.
+// pull_request, read from 20, its workspace, read from 22, and the change request's blocks and
+// attributes, read from 23, are created from 25.
 //
 //nolint:paralleltest // it installs the process-wide manifest as of the version before.
 func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
-	const raises = 23
+	const raises = 24
 	for _, name := range []string{"link", "linkTitle"} {
 		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
 		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {
