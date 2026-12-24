@@ -24,8 +24,10 @@ func (c Check) appRun() AppRun {
 }
 
 func appRunTakes(next, current AppRun) bool {
-	return next.CheckRunID > current.CheckRunID || next.CheckRunID == current.CheckRunID &&
-		observationMayReplace(next.ObservedAt, current.ObservedAt, next.Status, current.Status)
+	if next.CheckRunID != current.CheckRunID {
+		return next.CheckRunID > current.CheckRunID
+	}
+	return next != current && observationMayReplace(next.ObservedAt, current.ObservedAt, next.Status, current.Status)
 }
 
 func (s *State) keepLegacyApp(name, app string, run AppRun) bool {

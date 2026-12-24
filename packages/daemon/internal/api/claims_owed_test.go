@@ -396,7 +396,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		heldByFailure(t, h, "LEGION-208", phase.Testing)
+		heldByStop(t, h, "LEGION-208", phase.Testing)
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")

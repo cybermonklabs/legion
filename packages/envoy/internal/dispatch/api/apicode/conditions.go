@@ -84,6 +84,9 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
+	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
+	RequestKeyMalformed = Condition{"request key malformed"}
 )
 
 // The conditions of a request's headers.
@@ -99,6 +102,12 @@ var (
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
 	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
+var (
+	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
+	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
 var (
@@ -155,6 +164,14 @@ var (
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
 	RestoreWithheld = Condition{"restore withheld"}
+	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
+	// and not the document-delete capability, to a document whose count of deletes is above 0: the
+	// page cannot see the delete, so its text can predate it.
+	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
+	// the document's, from a caller that is no earlier page: the document was deleted after the
+	// caller read it, so the write can carry text the delete took away.
+	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -188,6 +205,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// RequestKeyNotReceiving is the caller's key under which this process reads no body
+	// (receivingBodies).
+	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 
 // The conditions of a request body's members.
@@ -382,6 +402,13 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
+	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, waiting on a lock another writer held or on its own
+	// statements, so it rolled back and wrote nothing.
+	TransactionPastBound = Condition{"transaction past its bound"}
+	// CommitPastBound is a write whose bound of one server transaction ended while its COMMIT ran,
+	// so it may stand.
+	CommitPastBound = Condition{"commit past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.

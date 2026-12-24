@@ -41,9 +41,6 @@ import (
 
 const introspectionBatchPath = "/v1/oauth/introspect/batch"
 
-// batchStatementTracer traces the real primary connection. Arming excludes fixture writes.
-// No background service on this fixture reads token state. Gate standing reads are counted
-// separately, so they cannot disguise a per-token lookup loop as one statement.
 type batchStatementTracer struct {
 	armed atomic.Bool
 	mu    sync.Mutex
@@ -90,8 +87,6 @@ type batchBroker struct {
 	trace  *batchStatementTracer
 }
 
-// newBatchBroker uses the production gate and its primary-backed keeper, not a bulk hold fake.
-// Its provider has the same secret and library strategy that the scalar route uses.
 func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
@@ -165,9 +160,6 @@ func (b *batchBroker) rewrite(t *testing.T, token, set string) {
 	}
 }
 
-// insertMalformed inserts a genuine library-signed token row copied from seed with one stored
-// claim written malformed on insert, rather than updating a row whose recorded account or
-// creation time is immutable after creation.
 func (b *batchBroker) insertMalformed(t *testing.T, seed, session string, path []string, valueJSON string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -192,8 +184,6 @@ func (b *batchBroker) insertMalformed(t *testing.T, seed, session string, path [
 	return token
 }
 
-// narrow moves a genuine library-minted token to the narrowed namespace with the same stored
-// request. Only storage placement and its backing links change, which isolates NarrowedLive.
 func (b *batchBroker) narrow(t *testing.T, token, credential, subject string) {
 	t.Helper()
 	tag, err := b.Store.Pool.Exec(testwait.Context(t), `with moved as (
@@ -234,9 +224,6 @@ func batchResults(t *testing.T, got answered, count int) []oauthwire.Introspecti
 	return out.Results
 }
 
-// The library generates all token bytes. One array insert copies a normally minted session and
-// gives each position a distinct session name. No per-token HTTP calls or database round trips
-// make this population test expensive.
 func (b *batchBroker) population(t *testing.T, count, revoked int) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -620,8 +607,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	batchResults(t, listenerAnswer, 1)
 }
 
-// excessBatchBody fails if the reader consumes anything after the opening quote of token 50,001.
-// Its prefix is not EOF. A decoder that reads the array whole must ask for the missing remainder.
 type excessBatchBody struct {
 	prefix        *strings.Reader
 	readRemainder bool
