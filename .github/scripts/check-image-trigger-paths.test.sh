@@ -2454,7 +2454,8 @@ run_check "$root"
 check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 1)"
 check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
 
-# copied_file <root> <directory> <path>...: add a COPY of <directory> and create its files.
+# copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
+# line 3, and the tree holds each <path>.
 copied_file() {
   local root=$1 directory=$2
   shift 2
@@ -2464,25 +2465,32 @@ copied_file() {
     echo 'package tool' > "$root/$path"
   done
 }
-root=$(fixture context-tree-path-trigger)
+
+echo "case: a file under a directory the build copies whole that a path trigger leaves out"
+root=$(fixture copied-directory-path-trigger)
 copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
 run_check "$root"
-check "a file under a context tree that a path trigger leaves out fails" "$(is "$status" 1)"
-check "  with that trigger's remedy alone" \
+check "fails" "$(is "$status" 1)"
+check "  naming the trigger and its remedy" \
   "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
 
+echo "case: two builds whose .dockerignore patterns warn alike print the warning once"
 # Two builds whose .dockerignore patterns give one warning each, [[a] and [[b], from the same line
-# of workflow_paths.py: Python prints it once, so the run prints it once, beside both refusals. Its
-# whole output, stderr included, is that of the same two builds where only the first pattern warns,
-# which prints that warning once whatever the check does.
-# two_builds adds a second workflow build that reads docker/Secondfile and its own .dockerignore.
+# of workflow_paths.py: Python prints it once, so the run prints it once. Its whole output, stderr
+# included, is that of the same two builds where only the first pattern warns, which prints that
+# warning once whatever the check does.
+# two_builds <fixture> <the first build's .dockerignore> <the second build's .dockerignore>:
+# image.yaml's job builds docker/Secondfile too, a copy of docker/Dockerfile beside its own
+# .dockerignore; both copy packages/daemon, and image.yaml's push covers every path; out is the
+# output with the fixture's path made `<root>`.
 two_builds() {
   local root
   root=$(fixture "$1")
+  sed -i 's|      - "package.json"|      - "**"|' "$root/.github/workflows/image.yaml"
   copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
-  printf '**/dist\n[[a]\n' > "$root/.dockerignore"
+  printf '%b' "$2" > "$root/.dockerignore"
   cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
-  printf '%b' "$2" > "$root/docker/Secondfile.dockerignore"
+  printf '%b' "$3" > "$root/docker/Secondfile.dockerignore"
   cat >> "$root/.github/workflows/image.yaml" <<'YAML'
       - uses: docker/build-push-action@v6
         with:
@@ -2492,16 +2500,14 @@ YAML
   run_check "$root"
   out=${out//"$root"/<root>}
 }
-two_builds context-lists-warning-in-one-build '**/dist\n'
+warnings() { grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out" || true; }
+two_builds context-lists-warning-in-second-build '**/dist\n' '**/dist\n[[b]\n'
+check "a pattern only the second build's own file holds warns" "$(is "$(warnings)" 1)"
+two_builds context-lists-warning-in-one-build '**/dist\n[[a]\n' '**/dist\n'
 one_warning=$out
-two_builds context-lists-warning-across-builds '**/dist\n[[b]\n'
-check "two builds whose ignore patterns warn alike fail" "$(is "$status" 1)"
-check "  refusing the first build's file" \
-  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
-check "  and the second's" \
-  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Secondfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
-check "  printing their shared warning once" \
-  "$(is "$(grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out")" 1)"
+two_builds context-lists-warning-across-builds '**/dist\n[[a]\n' '**/dist\n[[b]\n'
+check "pass" "$(is "$status" 0)"
+check "  printing their shared warning once" "$(is "$(warnings)" 1)"
 check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
 
 summary "check-image-trigger-paths.sh"

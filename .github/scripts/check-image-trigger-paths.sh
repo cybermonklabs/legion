@@ -157,20 +157,20 @@
 # read green locally.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it through .github/scripts/graph-checks.sh, once in each run that selects tests (the last
-# step of test-arm64 leg 1, or the targets job on a release or another named dispatch).
-# Its tests run as //.github/scripts:check_image_trigger_paths_test.
+# CI runs it through .github/scripts/graph-checks.sh, whose header says where, and its tests as
+# //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# Keep the caller's PYTHONPATH for Bazel's declared PyYAML.
+# The path model (workflow_paths.py), in the repository this check inspects.
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import functools
 import json
 import posixpath
 import re
-import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -523,8 +523,8 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "the term reads the digest release.yaml's build-only call, worker_image, hands on; "
         "the production build publishes or keeps the pinned source's image and fails on an "
         "empty digest. With a digest the attest-only call skips its build job; without one "
-        "it would repeat the build and default to publish true. The build-only call and CI's "
-        "image target cover the image's inputs.",
+        "it would repeat the build and default to publish true. The build-only call covers "
+        "the image's inputs.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -1455,7 +1455,10 @@ if not builds:
 
 
 def docker_inputs(dockerfile: str, context: str) -> list[tuple[str, Sequence[str]]]:
-    """The Dockerfile, its .dockerignore, and the files read by COPY, ADD, or RUN bind mounts."""
+    """What a build of dockerfile from context reads, each with the files it stands for: the
+    Dockerfile, the .dockerignore that shapes the context and each COPY, ADD and RUN bind mount
+    source, read by the one Dockerfile grammar that check-image-build-inputs.sh reads too
+    (workflow_paths.py). An instruction this check cannot read is a problem of its own."""
     specific = f"{dockerfile}.dockerignore"
     general = posixpath.normpath(posixpath.join(context, ".dockerignore"))
     ignore_file = next((p for p in (specific, general) if Path(p).is_file()), None)
@@ -1569,8 +1572,8 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ),
         "derives the repository this build pushes to and hands it to the build and push steps "
         "through $GITHUB_ENV; .github/scripts/repo-paths.sh is the one file of the tree it "
-        "reads, which the image's build does not read and the image target's data do not hold, "
-        "so the step justifies no breadth of the trigger",
+        "reads, which the image's build does not read, so the step justifies no breadth of the "
+        "trigger",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "meta",
@@ -1842,5 +1845,7 @@ for problem in problems:
 if problems:
     print(f"::error::{len(problems)} image trigger problem(s)", file=sys.stderr)
     raise SystemExit(1)
-print(f"every image trigger covers every input its build reads ({len(builds)} image build(s))")
+print(
+    f"every image trigger covers every input its build reads ({len(builds)} image build(s))"
+)
 PY

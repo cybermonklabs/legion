@@ -1271,6 +1271,14 @@ outside `ENVOY_TRUSTED_PROXY_RANGES` in `envoy_listener_direct_refusals_total`, 
 names its caller in the same way, once a minute, as `listener: request refused without a broker
 token`; a refusal through a trusted proxy is counted in `envoy_listener_proxy_refusals_total`.
 
+A listener that takes broker tokens also exports `envoy_listener_broker_token_live_peak`, the
+most distinct tokens whose introspection answers were live at once since it started, counted
+whether or not its answer cache had room for them, and `envoy_listener_broker_token_cache_capacity`,
+the answers that cache holds at most (44,000). The capacity must stay at least twice the peak.
+Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
+listener answer is kept until the moment the listener sent its introspection, on its own clock,
+plus the answer's `valid_for`, at most eight seconds.
+
 Raising a bucket to `ENVOY_NATS_REPLICAS` copies is an update of the bucket's stream, so the
 listener's NATS user needs `$JS.API.STREAM.UPDATE.KV_<bucket>` for each of its buckets beside the
 info and create it already holds; the `envoy-infra` grant for a listener includes it. Under a grant
@@ -1647,8 +1655,8 @@ set may name an older one, so `up` builds its image from the checkout, on the pi
 move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
-The file pins nats-server 2.15.4 by digest: the upstream release of the version Envoy's go.mod
-requires, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
+on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server

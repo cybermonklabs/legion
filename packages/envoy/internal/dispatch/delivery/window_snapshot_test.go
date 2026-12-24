@@ -313,17 +313,9 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 			t.Fatal(err)
 		}
 		answers := mergewindow.Answers{}
-		if questions := mergewindow.Needed(snapshot); len(questions) != 0 {
-			response, err := h.Evaluator.Worker.Conflicts(t.Context(), conflicts.Request{
-				Repo: mergewindowtest.Repo, Base: snapshot.BaseSHA, Questions: questions,
-			})
-			if err != nil {
-				t.Fatalf("%s: read conflicts: %v", when, err)
-			}
-			for _, answer := range response.Answers {
-				q := answer.Question
-				answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
-			}
+		for _, q := range mergewindow.Needed(snapshot) {
+			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
+				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 		}
 		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
