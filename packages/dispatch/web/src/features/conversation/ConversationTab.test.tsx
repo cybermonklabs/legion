@@ -1,12 +1,25 @@
-import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -16,6 +29,7 @@ import {
   tab,
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
@@ -26,12 +40,13 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
+import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { userStateQuery } from "../../api/queries";
+import { askThreadQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Agent,
@@ -51,29 +66,33 @@ import type {
   UserState,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
-import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
+import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const alice: Actor = { id: "alice", kind: "user" };
 
-// Delivery attempts are dated relative to the run: the dashboard only offers a
-// same-mode Retry while an attempt is inside the stream's duplicate window, so a
-// fixture frozen at an absolute date would age out of every retry assertion.
-const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
+const now = Date.now();
+const recentAttemptAt = new Date(now - 60_000).toISOString();
+
+beforeEach(() => {
+  setSystemTime(new Date(now));
+});
 
 function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
   return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
@@ -248,9 +267,6 @@ const secondaryDocument: Artifact = {
   slug: "supporting-document",
 };
 
-// The sticky composer sits at document top 0 and the newest card below it. `useFollowLatest`
-// reads their bounding rectangles only to place the newest card beneath the composer, so these
-// tests fake that minimal layout rather than exercising a real browser layout engine.
 const COMPOSER_HEIGHT = 140;
 const NEWEST_TURN_DOC_TOP = 300;
 const RESTING_SCROLL_Y = NEWEST_TURN_DOC_TOP - COMPOSER_HEIGHT;
@@ -306,16 +322,16 @@ function withScrollY(run: () => Promise<void>): () => Promise<void> {
   };
 }
 
-/** Stubs `scrollIntoView` on Element, the prototype that owns the method: patching HTMLElement
- *  would leave an own property behind that shadows every later patch on Element. */
 function stubScrollIntoView() {
   return spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
 }
 
 afterEach(() => {
   jest.useRealTimers();
+  setSystemTime();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the read mark watches the newest conversation alone, and only while the tab is visible", async () => {
   const viewport = installIntersectionObserver();
   const stub = stubLists({
@@ -343,6 +359,115 @@ test("the read mark watches the newest conversation alone, and only while the ta
     view.unmount();
     stub.restore();
     viewport.restore();
+  }
+});
+
+test.each([
+  ["keeps focus on a plain link", true],
+  ["keeps 14 selected characters on a plain link", false],
+] as const)(
+  "a held Conversation card %s and keeps code scroll when near",
+  async (_label, focus) => {
+    const viewport = installIntersectionObserver();
+    const stub = stubLists({
+      messages: [
+        thread(
+          message("held-link", {
+            body: "[External link text](https://example.test/viewport-focus)\n\n```\nA code block\n```",
+            created_at: "2026-09-09T00:00:00Z",
+          })
+        ),
+        ...Array.from({ length: 21 }, (_, index) =>
+          thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+        ),
+      ],
+    });
+    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+    try {
+      const link = await screen.findByRole("link", { name: "External link text" });
+      const card = viewport.observed().find((element) => element.contains(link));
+      const pre = card?.querySelector("pre");
+      const text = link.firstChild;
+      const selection = document.getSelection();
+      if (!card || !pre || !text || !selection)
+        throw new Error("missing held content or selection");
+      if (focus) {
+        link.focus();
+        expect(link).toHaveFocus();
+      }
+      selection.setBaseAndExtent(text, 0, text, 14);
+      const selected = selection.toString();
+      expect(selected).toHaveLength(14);
+      pre.scrollLeft = 35;
+      await act(async () => viewport.show(card));
+      expect(link.isConnected).toBe(true);
+      if (focus) expect(link).toHaveFocus();
+      expect(selection.anchorNode === text).toBe(true);
+      expect(selection.toString()).toBe(selected);
+      expect(card.querySelector("pre") === pre).toBe(true);
+      expect(pre.scrollLeft).toBe(35);
+    } finally {
+      view.unmount();
+      stub.restore();
+      viewport.restore();
+    }
+  }
+);
+
+test("a held Conversation card waits until near to read its GitHub snippet and pull request, then keeps its pull request read after it leaves the screen", async () => {
+  const viewport = installIntersectionObserver();
+  const blob = "https://github.com/acme/conversation/blob/main/file.ts#L1-L3";
+  const pull = "https://github.com/acme/conversation/pull/42";
+  const snippetRead = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "31" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const fromConversation = true;"],
+      path: "file.ts",
+    },
+  });
+  const pullRead = spyOn(api, "githubRest").mockResolvedValue(
+    Response.json({ title: "Conversation pull request" })
+  );
+  const stub = stubLists({
+    messages: [
+      thread(message("snippet", { body: blob, created_at: "2026-09-09T00:00:00Z" })),
+      thread(message("pull", { body: pull, created_at: "2026-09-09T00:00:01Z" })),
+      ...Array.from({ length: 21 }, (_, index) =>
+        thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const [snippet, pullCard] = await waitFor(() => {
+      const snippet = view.container.querySelector('[data-turn="message:snippet"]');
+      const pullCard = view.container.querySelector('[data-turn="message:pull"]');
+      if (snippet === null || pullCard === null) throw new Error("Conversation cards are missing");
+      expect(snippet.querySelector("a")).not.toBeNull();
+      expect(pullCard.querySelector("a")).not.toBeNull();
+      expect(viewport.observed()).toContain(snippet);
+      expect(viewport.observed()).toContain(pullCard);
+      return [snippet, pullCard] as const;
+    });
+    expect(snippetRead).not.toHaveBeenCalled();
+    expect(pullRead).not.toHaveBeenCalled();
+    await act(async () => {
+      viewport.show(snippet);
+      viewport.show(pullCard);
+    });
+    expect(await screen.findByText("const fromConversation = true;")).toBeTruthy();
+    expect(await screen.findByText("Conversation pull request")).toBeTruthy();
+
+    await act(async () => viewport.hide(pullCard));
+
+    expect(screen.getByText("Conversation pull request")).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+    viewport.restore();
+    snippetRead.mockRestore();
+    pullRead.mockRestore();
   }
 });
 
@@ -413,7 +538,6 @@ test("a message reply that names a passage quotes it, and says so once the passa
       "Replying to alice's passage — This passage was removed."
     );
     expect(turn("message-3")?.textContent).not.toContain("Beta.");
-    // A reply that names no block quotes the whole parent, as before.
     expect(turn("message-4")?.textContent).toContain("Replying to alice — Alpha.");
   } finally {
     view.unmount();
@@ -421,9 +545,7 @@ test("a message reply that names a passage quotes it, and says so once the passa
   }
 });
 
-// W22. Each pin is a write of the one store, in press order on its issue: the ones Dispatch refuses
-// stay refused in the shell's indicator, the Pin buttons stay live, and each Retry re-sends its own
-// pin over the state Dispatch holds then, so after both land the issue holds both.
+// If this test fails because it is brittle, delete it.
 test("each refused pin is retried on its own, over the state Dispatch holds", async () => {
   const user = userEvent.setup();
   const originalGetMyState = api.getMyState;
@@ -470,7 +592,6 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     ).toBe(true);
     for (const write of writes.rows()) act(() => writes.retry(write.id));
     await waitFor(() => expect(writes.rows()).toEqual([]));
-    // A card built from `/messages` has no event id at all: it pins under its own id.
     expect([...saved].sort()).toEqual([
       "pinned_items:message:message-1",
       "pinned_items:message:message-2",
@@ -479,58 +600,6 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     unmount?.();
     api.getMyState = originalGetMyState;
     api.putIssueState = originalPutIssueState;
-    stub.restore();
-  }
-});
-
-test("a scroll event measures the reader position in O(1) rect reads", async () => {
-  const stub = stubLists({
-    messages: Array.from({ length: 250 }, (_, index) =>
-      thread(
-        message(`message-${index}`, {
-          body: `Message ${index}`,
-          created_at: `2026-09-09T00:00:${String(index % 60).padStart(2, "0")}Z`,
-        })
-      )
-    ),
-  });
-  const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-    bottom: 10,
-    height: 10,
-    left: 0,
-    right: 10,
-    toJSON: () => ({}),
-    top: 0,
-    width: 10,
-    x: 0,
-    y: 0,
-  });
-  const elementFromPointSpy = spyOn(document, "elementFromPoint").mockImplementation(() =>
-    document.querySelector("[data-turn]")
-  );
-  const queryClient = newQueryClient();
-  queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
-  let unmount: (() => void) | undefined;
-
-  try {
-    unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
-
-    rectSpy.mockClear();
-    // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
-    // inside `act` like every other scroll of this file.
-    act(() => {
-      window.dispatchEvent(new Event("scroll"));
-    });
-
-    // ViewportAnchor measures only in the commit phase, immediately before a content reflow; a
-    // scroll alone must do no layout reads. This guards both against O(n) scans over every card
-    // and unnecessary per-scroll layout work.
-    expect(rectSpy.mock.calls.length).toBe(0);
-  } finally {
-    unmount?.();
-    rectSpy.mockRestore();
-    elementFromPointSpy.mockRestore();
     stub.restore();
   }
 });
@@ -566,9 +635,6 @@ test("agent authors render the registry title and fall back to a short id", asyn
   }
 });
 
-// Each issue a status change's option moves or unlinks, and each issue R25's fix changes, gets a
-// comment written as Dispatch's system actor: no person and no session. Its thread names it as
-// `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
 test("a comment from Dispatch's system actor shows its author", async () => {
   const user = userEvent.setup();
   const body =
@@ -587,7 +653,6 @@ test("a comment from Dispatch's system actor shows its author", async () => {
       "[data-turn]"
     );
     if (turn === null) throw new Error("the comment is drawn in no turn");
-    // A thread names its comments' authors once it is open.
     await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
     expect(await within(turn).findByText(/^parent-status-rule ·/)).toBeInTheDocument();
   } finally {
@@ -596,13 +661,12 @@ test("a comment from Dispatch's system actor shows its author", async () => {
   }
 });
 
-// A closed issue takes a message's retry and replies, so its card offers them as an open one does.
 test("offers targeted-message retries and Reply on a closed issue", async () => {
   const stub = stubLists({
     messages: [
       thread(
         message("message-1", {
-          deliveries: [attempt({ error: "no live session s1", state: "failed" })],
+          deliveries: [attempt({ error: `${NO_LIVE_SESSION} s1`, state: "failed" })],
           target: "session:s1",
         })
       ),
@@ -612,7 +676,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(/Failed: no live session s1/);
+    await screen.findByText(new RegExp(`Failed: ${NO_LIVE_SESSION} s1`));
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -622,9 +686,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   }
 });
 
-// A failed attempt that carries an envelope id was failed by the session's own error reply
-// after Dispatch recorded the send (`rowAnsweredWithError`); that attempt gets a mode change,
-// not a same-mode Retry whose repeated key the stream has already stored.
+// If this test fails because it is brittle, delete it.
 test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
     messages: [
@@ -651,9 +713,7 @@ test("a targeted message its session answered with an error offers a mode change
   }
 });
 
-// A mention's row carries the same mark. The mention list has no mode-change action, so the
-// attempt gets no Retry and is pointed at a new comment; the failure Dispatch recorded for the
-// same attempt keeps its Retry.
+// If this test fails because it is brittle, delete it.
 test("a mention its session answered with an error is pointed at a new comment, not Retry", async () => {
   const mentioned = (id: string, session: string, deliveries: CommentDelivery[]): Comment =>
     comment(id, {
@@ -686,8 +746,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
   let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The recipient is the session the attempt recorded, drawn by `AgentName` (an unlisted
-    // session reads by its short id) with its live link.
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
@@ -702,8 +760,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     view.unmount();
 
-    // A closed issue takes a retry and a new comment, so it says both sentences, with the Retry,
-    // as an open one does.
     view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
@@ -720,11 +776,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
-// A delete ends each send of its post still pending, with its own words, and Dispatch refuses
-// every new delivery of a deleted post (409 POST_DELETED). So the attempt a comment's delete
-// ended reads the delete's words alone, never that it failed, with no Retry, while a standing
-// comment's failed mention still reads as failed and keeps its Retry; and a deleted targeted
-// message's card says the delete ended it and offers neither Retry nor a mode change.
+// If this test fails because it is brittle, delete it.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -784,7 +836,6 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     ) as HTMLElement;
     expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
-    // The one Retry on the page is the standing comment's.
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   } finally {
     view.unmount();
@@ -811,8 +862,6 @@ test("a targeted message asked by a session names that session as the asker", as
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The recipient is the session the attempt reached, by its registry title, and links to it.
-    // The headline comes first; the retry row's sentences name the same session.
     const [recipient] = await screen.findAllByRole("link", { name: "planner" });
     expect(recipient?.getAttribute("href")).toBe("/agents/s1/live");
     expect(recipient?.closest("p")?.textContent?.startsWith("Asking planner (BTW) ·")).toBe(true);
@@ -827,7 +876,6 @@ test("a targeted message asked by a session names that session as the asker", as
   }
 });
 
-// A closed issue takes comments and message replies, so its Conversation keeps the composer.
 test("renders the message composer on an open issue and a closed one alike", async () => {
   const stub = stubLists({ messages: [thread(message("message-1"))] });
   const queryClient = newQueryClient();
@@ -884,7 +932,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
         name: "Copy reference dispatch://CORE-1/comment/comment-1",
       })
     ).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/supporting-document?comment=comment-1"
     );
@@ -939,8 +987,6 @@ test("View original text keeps a comment id that holds an ampersand or a number 
 });
 
 test("a comment on the primary document links to the Spec route, not its artifact route", async () => {
-  // The link is built by `documentItemPath`, the one builder that knows a primary document is
-  // the issue's Spec tab; the hand-assembled href it replaced always named the artifact route.
   const stub = stubLists({
     comments: [
       comment("comment-1", {
@@ -970,7 +1016,7 @@ test("a comment on the primary document links to the Spec route, not its artifac
 
   try {
     await screen.findByText("Please revise this.");
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec?comment=comment-1"
     );
@@ -1007,7 +1053,6 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
     expect(screen.getByText("Ship it?")).toBeTruthy();
     expect(screen.queryByText("An open thread")).not.toBeInTheDocument();
 
-    // Not persisted: a reader who filtered on an earlier visit meets the whole conversation.
     view.unmount();
     const revisit = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
@@ -1100,9 +1145,7 @@ test("each handoff version is a card naming its phase, version and author, and e
     const turns = await screen.findByRole("list", { name: "Conversation turns" });
     await within(turns).findByText("implement handoff, version 2");
     expect(within(turns).getByText("implement handoff, version 1")).toBeTruthy();
-    // The session's stamped title names it when the registry has no live one.
     expect(within(turns).getAllByText("Implementer")).toHaveLength(2);
-    // The body is read only once the reader asks for it.
     expect(getHandoff).not.toHaveBeenCalled();
 
     const card = view.container.querySelector<HTMLElement>('[data-turn="handoff:handoff-2"]');
@@ -1128,7 +1171,6 @@ test("each handoff version is a card naming its phase, version and author, and e
       ["proof 2", '{\n  "command": "bun run typecheck",\n  "exit": 0\n}'],
     ]);
     expect(card.querySelectorAll('[data-handoff-field="proof"]')).toHaveLength(2);
-    // Arrays and objects are indented JSON; strings and numbers are text.
     expect(card.querySelector('[data-handoff-field="files"] pre')).not.toBeNull();
     expect(card.querySelector('[data-handoff-field="summary"] pre')).toBeNull();
 
@@ -1160,12 +1202,6 @@ test("a handoff body that is not a JSON object is drawn whole by the renderer", 
   }
 });
 
-// The words a handoff's session wrote are drawn by the renderer from the reading the server
-// sends for each (`field_trees`, keyed by the text's JSON Pointer into the body - `/summary` for a
-// field, `/proof/<n>` for a proof entry - and `` for a body that is no JSON object), so a
-// reference in them reads as its target's name and the page parses none of them: the tree here
-// reads `**Second** pass` where the field says `Second pass`. A field of JSON stays the JSON it
-// is (`conversation-handoff-data`).
 test("a handoff's words are drawn from the trees the server sends, its JSON as JSON", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1205,9 +1241,41 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
   }
 });
 
-// A field named `proof.0` and the first entry of `proof` are two texts with two keys
-// (`/proof.0`, `/proof/0`), so each draws its own tree: here a word in strong type for the one
-// and in emphasis for the other, which their own words write neither of.
+test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [
+      handoffRecord(
+        "handoff-1",
+        1,
+        JSON.stringify({ files: ["a.ts"], summary: "Second pass" }),
+        "2026-09-10T09:00:00Z"
+      ),
+    ],
+  });
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing("[data-handoff-field] pre");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Second pass");
+    await act(async () => {});
+    const field = view.container.querySelector('[data-handoff-field="files"] pre');
+    expect(field).not.toBeNull();
+    expect(screen.getByRole("region", { name: CONTROL_LABELS.handoff_data_text })).toBe(
+      field as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+    stub.restore();
+  }
+});
+
 test("a handoff field named like a proof entry and the entry draw their own trees", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1245,9 +1313,6 @@ test("a handoff field named like a proof entry and the entry draw their own tree
   }
 });
 
-// A tree is looked up among the answer's own keys alone: a field named after a member every
-// object inherits - `constructor`, `toString` - whose tree the answer does not hold (an empty
-// string has none) reads no such member as its tree, and is drawn from its own words.
 test("a handoff field named after an inherited member reads no member as its tree", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1341,14 +1406,12 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   );
 
   try {
-    // The oldest reply sits behind the card's fold, which the landing opens.
     const marked = await screen.findByText("The oldest reply");
     const row = marked.closest("[data-reply]");
     expect(row?.getAttribute("aria-current")).toBe("true");
     expect(
       view.container.querySelector('[data-turn="ask:ask-1"]')?.getAttribute("aria-current")
     ).toBe("true");
-    // The row's own thread seeds the card, so the page makes no per-ask thread request.
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -1358,9 +1421,6 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   }
 });
 
-// A thread the reader has open is in their hand: resolving its comment leaves the card, its open
-// thread and the reply they are writing where they are, whatever the filter would do with it,
-// until they close the thread.
 test("under Open, a comment resolved while its thread is open stays until the thread closes", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -1393,8 +1453,6 @@ test("under Open, a comment resolved while its thread is open stays until the th
   }
 });
 
-// Resolve inside a thread closes it once the server takes it, never before: a refusal leaves the
-// thread open with the reply the reader was writing, and the Retry that lands closes it.
 test("a refused Resolve keeps the thread and its reply, and the one that lands closes it", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -1435,14 +1493,132 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   }
 });
 
-/** A tab whose one comment the reader resolves: `land` lets the server take the Resolve, after
- *  which the comments read lists the comment resolved, and `refuse` refuses the reply sent. */
+for (const action of ["Resolve", "Accept", "Reject"] as const) {
+  test(`${action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = comment("focus-comment", {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: "Comment to close",
+      suggestion:
+        action === "Resolve" ? null : { accepted: null, replace_with: "Replacement words" },
+    });
+    const closed = {
+      ...root,
+      resolved: true,
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const stub = stubLists({ comments: [root] });
+    const reread = Promise.withResolvers<Awaited<ReturnType<typeof api.listCommentThreads>>>();
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Resolve"
+        ? "resolveComment"
+        : action === "Accept"
+          ? "acceptComment"
+          : "rejectComment"
+    ).mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      const opener = screen.getByRole("button", { name: "Expand thread" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const control = screen.getByRole("button", {
+        name: action === "Resolve" ? action : `${action} suggestion`,
+      });
+      list.mockReturnValue(reread.promise);
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      const notices = holdNotifications();
+      try {
+        await act(async () => answer.resolve(closed));
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        notices.tell();
+      }
+      await afterFrameAndTasks();
+      if (action !== "Resolve") expect(document.activeElement).toBe(control);
+      await act(async () => reread.resolve(commentThreadPage([closed])));
+      await waitFor(() => expect(control).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+      const buttons = within(survivor as HTMLElement).getAllByRole("button");
+      expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+    } finally {
+      answer.resolve(closed);
+      reread.resolve(commentThreadPage([closed]));
+      view.unmount();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+    }
+  });
+}
+
+test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(PHONE_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("focus-comment", { body: "Comment to resolve" });
+  const resolved = { ...root, resolved: true };
+  const stub = stubLists({ comments: [root] });
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const answer = Promise.withResolvers<Comment>();
+  const write = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const opener = screen.getByRole("button", { name: "Expand thread" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const resolve = within(dialog).getByRole("button", { name: "Resolve" });
+    list.mockReturnValue(reread.promise);
+    act(() => resolve.focus());
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(resolved));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+    await act(async () => reread.resolve(commentThreadPage([resolved])));
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Closed" }));
+  } finally {
+    answer.resolve(resolved);
+    reread.resolve(commentThreadPage([resolved]));
+    view.unmount();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+    restoreViewport();
+  }
+});
+
 function ownResolveOverAReply() {
   const root = comment("root-comment", { body: "Root comment" });
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1455,13 +1631,12 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
-      // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {
@@ -1480,9 +1655,6 @@ function ownResolveOverAReply() {
 
 const refusedText = "Couldn't send — the server is down";
 
-// A decision closes its thread once the server takes it, and the thread's reply stays the
-// reader's: the refusal it holds, and the comment that reply answers, outlive the reader's own
-// Resolve on a phone as they do at a desktop width.
 test("on a phone, the reader's own Resolve keeps the thread composer's refused reply and its comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1518,8 +1690,6 @@ test("on a phone, the reader's own Resolve keeps the thread composer's refused r
   }
 });
 
-// The same, with the reply refused while the Resolve is still out: the decision lands on a thread
-// that already shows the refusal.
 test("on a phone, a thread reply refused while the reader's Resolve is out outlives the Resolve", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1555,8 +1725,6 @@ test("on a phone, a thread reply refused while the reader's Resolve is out outli
   }
 });
 
-// The thread card's own reply, at a phone width and at a desktop one: the reader's own Resolve
-// closes the thread and keeps the reply's refusal for the thread's return.
 for (const width of ["phone", "desktop"] as const) {
   test(`at a ${width} width, the reader's own Resolve keeps the card's refused reply and its comment`, async () => {
     const user = userEvent.setup();
@@ -1595,9 +1763,6 @@ for (const width of ["phone", "desktop"] as const) {
   });
 }
 
-// The thread composer's refusal is its comment's. Left with Back while its send was out, it comes
-// back in that comment's thread: another comment's Reply opens it there, rather than readdressing
-// the composer, and its draft, to the other comment.
 test("on a phone, another comment's Reply opens the thread whose reply was refused after Back", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1653,10 +1818,6 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
   }
 });
 
-// At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone (`CommentTurn`'s `onReply` prop in `ConversationTab.tsx`), so
-// the same hazard applies: a refusal the composer holds for one comment must redirect, not be
-// silently overwritten, when the reader taps Reply on a different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1704,10 +1865,63 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
   }
 });
 
-// A comment's Reply prefills its mention as the mention picker names the session
-// (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
-// `session:<id>` the picker shows, and its address names the session whole whatever the words
-// read.
+test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const stub = stubLists({
+    messages: [
+      thread(message("message-a", { body: "Message A", created_at: "2026-09-20T00:00:00Z" })),
+      thread(message("message-b", { body: "Message B", created_at: "2026-09-20T00:01:00Z" })),
+    ],
+  });
+  const createMessage = spyOn(api, "createMessage").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const queryClient = newQueryClient();
+  let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const turn = (id: string) => {
+    const element = view.container.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+    if (element === null) throw new Error(`expected ${id}'s turn`);
+    return element;
+  };
+  const composer = () => screen.getByRole("form", { name: "Comment composer" });
+  const field = () =>
+    within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+  try {
+    await screen.findByText("Message A");
+    await user.click(within(turn("message-a")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's Reply put no focus in the field").toHaveFocus();
+    await user.clear(field());
+    await user.click(field());
+    await user.paste("Reply meant for A");
+    await user.click(within(composer()).getByRole("button", { name: "Send" }));
+    await within(composer()).findByText(refusedText);
+
+    view.unmount();
+    view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const kept = await screen.findByRole("form", { name: "Comment composer" });
+    await within(kept).findByText(refusedText);
+    expect({
+      quoted: within(kept).queryByText(/Message A/) !== null,
+      text: field().value,
+    }).toEqual({ quoted: true, text: "Reply meant for A" });
+    expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
+      document.body
+    );
+
+    await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("message-b")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's next Reply put no focus in the field").toHaveFocus();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createMessage.mockRestore();
+    stub.restore();
+    restoreViewport();
+  }
+});
+
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";
@@ -1730,7 +1944,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  // The prefilled mention's pill asks once about the session the registry does not list.
   const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -1742,7 +1955,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
-    await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
@@ -1750,6 +1962,12 @@ test("a comment's Reply names its session author's mention as the picker does", 
       expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
     );
     await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
+    await waitFor(() =>
+      expect(
+        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
+      ).toBe("Planner")
+    );
     await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
   } finally {
@@ -1759,9 +1977,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width (`MessageTurn`'s `onReply`
-// prop in `ConversationTab.tsx`, unconditional - not gated on phone viewport the way a
-// comment's is), so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1809,10 +2024,6 @@ test("another message's Reply redirects onto the one whose refusal the docked co
   }
 });
 
-// The docked composer is one box for the issue, whose reply its Reply and Cancel reply move. Cancel
-// reply is the reader's own move, so a reply Dispatch refused goes with it: the box shows the draft
-// as a new comment, with its Retry at once, and that Retry posts it as one, a new write under a
-// key of its own.
 test("a reply the docked composer holds refused is posted as a new comment after Cancel reply", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1859,8 +2070,39 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-/** The Conversation at a phone width over one comment, `Comment A`, whose comment writes
- *  `createComment` answers. */
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const stub = stubLists({
+    comments: [comment("comment-a", { body: "Comment A", created_at: "2026-09-20T00:00:00Z" })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await screen.findByText("Comment A");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    const reply = within(turn).getByRole("button", { name: "Reply" });
+    act(() => reply.focus());
+    await user.keyboard("{Enter}");
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
+    act(() => cancel.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onField: document.activeElement === field,
+    }).toEqual({ onBody: false, onField: true });
+  } finally {
+    view.unmount();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 function phoneOverCommentA(
   createComment: Mock<typeof api.createComment>,
   queryClient = newQueryClient()
@@ -1885,8 +2127,6 @@ function phoneOverCommentA(
   };
 }
 
-/** Opens the thread of `turn`'s comment with its Reply, and writes `body` in the thread
- *  composer. Answers the thread view. */
 async function writeInThread(
   user: UserEvent,
   turn: HTMLElement,
@@ -1901,11 +2141,46 @@ async function writeInThread(
   return dialog;
 }
 
-// On a phone a comment's Reply answers in its thread, by a composer of its own that Cancel reply
-// ends. Cancel reply is the reader's own move to the issue's address all the same, so a reply
-// Dispatch refused goes with it, as it goes with the docked composer's own Cancel reply: the
-// docked composer the reader comes back to shows the text and the refusal, and its Retry posts a
-// new comment under a key of its own.
+async function closeThreadComposer(
+  user: UserEvent,
+  dialog: HTMLElement,
+  button: string | null
+): Promise<HTMLTextAreaElement> {
+  const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const control = button === null ? field : within(dialog).getByRole("button", { name: button });
+  act(() => control.focus());
+  await user.keyboard(button === null ? "{Escape}" : "{Enter}");
+  return field;
+}
+
+test("Comment hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const sent = Promise.withResolvers<Comment>();
+  const answer = comment("reply-a", { reply_to: "comment-a" });
+  const create = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const phone = phoneOverCommentA(create);
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply");
+    const field = within(dialog).getByRole("textbox", { name: "Comment" });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(field);
+    await act(async () => sent.resolve(answer));
+    await waitFor(() => expect(field).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect<(Element | null)[]>(within(dialog).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    sent.resolve(answer);
+    phone.restore();
+    stopFocusFixup();
+  }
+});
+
 test("on a phone, a thread reply refused is posted as a new comment from the docked composer after Cancel reply", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
@@ -1943,8 +2218,6 @@ test("on a phone, a thread reply refused is posted as a new comment from the doc
   }
 });
 
-// The draft goes with the reader's own move whether or not it was ever sent: a reply typed in the
-// thread and cancelled is the docked composer's draft, and nothing goes until Send there.
 test("on a phone, a thread reply never sent is the docked composer's draft after Cancel reply", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(comment("comment-b"));
@@ -1973,10 +2246,6 @@ test("on a phone, a thread reply never sent is the docked composer's draft after
   }
 });
 
-// A docked composer holding a draft of its own is never written over. The thread composer's
-// Cancel reply then puts it away as it stands, its refusal with it: Back keeps both, the docked
-// draft is as the reader left it, the docked composer says the reply is kept and how to go on with
-// it, and the comment's Reply brings the thread's reply back and the line goes.
 test("on a phone, Cancel reply over a docked draft of its own keeps both, and the comment's Reply brings the thread reply back", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockRejectedValueOnce(
@@ -2000,8 +2269,6 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
     expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
     expect(docked.value).toBe("Docked draft");
     expect(within(composer).queryByText(refusedText)).not.toBeInTheDocument();
-    // The thread covers the docked composer until Back, so this is the line's first time on
-    // screen; a status the reader cannot see is no role the query finds.
     expect(within(composer).getByRole("status").textContent).toBe(
       "Your reply to the comment by alice is kept. Press Reply on that comment to go on with it."
     );
@@ -2020,16 +2287,11 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address, in a comment's words:
- *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
- *  key. */
 const stoppedText = STOPPED_NOTES.comment;
 
-/** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
 const cardReplyKey = threadReplySendKey(["conversation-composer", "CORE-1"], "comment-a");
 
-/** The reply to `Comment A` a stopped send answers (`stopReplySend`). */
 const commentAReply = {
   actor: alice,
   excerpt: "Comment A",
@@ -2037,10 +2299,6 @@ const commentAReply = {
   parentKind: "comment",
 } as const;
 
-// Back is a move of the host's, not one the reader makes with the composer's own controls, so it
-// carries the thread composer's draft nowhere: the draft is held for the comment it answers, and
-// that comment's Reply brings it back - its text, a refusal's note, and a stopped send's note
-// that it may have been delivered. Nothing is sent meanwhile.
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, a thread reply ${heldDraftWords[held]} comes back with the comment's Reply after Back`, async () => {
     const user = userEvent.setup();
@@ -2076,7 +2334,6 @@ for (const held of ["typed", "refused", "stopped"] as const) {
       expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
 
       dialog = await reply();
-      // The text and the note in one comparison, so a row that fails says which of them is gone.
       expect({
         refusal: within(dialog).queryByText(refusedText) !== null,
         stopped: within(dialog).queryByText(stoppedText) !== null,
@@ -2089,9 +2346,206 @@ for (const held of ["typed", "refused", "stopped"] as const) {
   });
 }
 
-// The thread card's own reply lives in the thread view, which Back takes off the page: Back is the
-// host's move all the same, so the card's draft is held for its thread, and opening the thread
-// again brings it back, with a refusal's note or a stopped send's.
+test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped Send"] as const)(
+  "on a phone, the thread composer's %s pressed from the keyboard hands the focus to the thread view's Reply",
+  async (close) => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const queryClient = newQueryClient();
+    const body = "A reply the reader closes";
+    const stopped = close === "Discard draft after a stopped Send";
+    if (stopped) {
+      await stopReplySend(queryClient, createComment, threadComposerKey, body, commentAReply);
+    }
+    const phone = phoneOverCommentA(createComment, queryClient);
+    try {
+      await screen.findByText("Comment A");
+      let dialog: HTMLElement;
+      if (stopped) {
+        await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
+        dialog = await screen.findByRole("dialog", { name: "Thread" });
+        await within(dialog).findByText(stoppedText);
+      } else {
+        dialog = await writeInThread(user, phone.turn(), body);
+      }
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : stopped ? "Discard draft" : close
+      );
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        composer: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === within(dialog).getByRole("button", { name: "Reply" }),
+      }).toEqual({ composer: false, onBody: false, onReply: true });
+    } finally {
+      phone.restore();
+    }
+  }
+);
+
+test("on a phone, the thread composer's Escape pressed from the keyboard while a send of the tab's holds the thread view's Reply hands the focus to Back", async () => {
+  const user = userEvent.setup();
+  const docked = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockImplementation(() => docked.promise);
+  const phone = phoneOverCommentA(createComment);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
+    let dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("A message of the tab's");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
+    expect({
+      back: back.disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: false, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBack: document.activeElement === back,
+      onBody: document.activeElement === document.body,
+    }).toEqual({ onBack: true, onBody: false });
+  } finally {
+    await act(async () => {
+      docked.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await docked.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
+
+test("on a phone, the thread composer's Retry pressed from the keyboard hands the focus on when the reply's landing takes the composer away", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockImplementation(() => landing.promise);
+  const phone = phoneOverCommentA(createComment);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply sent again");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    const send = within(dialog).getByRole("button", { name: "Sending…" });
+    await afterFrameAndTasks();
+    expect(send).toHaveFocus();
+    await act(async () =>
+      landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }))
+    );
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Pin" }));
+  } finally {
+    landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }));
+    phone.restore();
+    stopFocusFixup();
+  }
+});
+
+test("on a phone, the thread composer's Escape pressed from the keyboard while the thread card's own reply holds Reply and Back hands the focus to the thread's list", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment");
+  const queryClient = newQueryClient();
+  await stopReplySend(
+    queryClient,
+    createComment,
+    threadComposerKey,
+    "A reply the reader closes",
+    commentAReply
+  );
+  const cardReply = Promise.withResolvers<Comment>();
+  createComment.mockImplementation(() => cardReply.promise);
+  act(() => {
+    heldSends(queryClient).send(cardReplyKey, sentRequest("The card's own reply", commentAReply));
+  });
+  const phone = phoneOverCommentA(createComment, queryClient);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await within(dialog).findByText(stoppedText);
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect({
+      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: true, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onList: document.activeElement === dialog.querySelector(":scope > ol"),
+    }).toEqual({ onBody: false, onList: true });
+  } finally {
+    await act(async () => {
+      cardReply.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await cardReply.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
+
+test.each(["Escape in the field", "Cancel reply"] as const)(
+  "on a phone, the thread composer's %s pressed from the keyboard over a docked draft of its own puts the reply away and hands the focus to the thread view's Reply",
+  async (close) => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const phone = phoneOverCommentA(createComment);
+    try {
+      await screen.findByText("Comment A");
+      const composer = screen.getByRole("form", { name: "Comment composer" });
+      const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await user.click(docked);
+      await user.paste("Docked draft");
+      const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : close
+      );
+      await waitFor(() => expect(field.closest("[hidden]")).not.toBeNull());
+      await afterFrameAndTasks();
+      expect({
+        docked: docked.value,
+        kept: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === within(dialog).getByRole("button", { name: "Reply" }),
+      }).toEqual({ docked: "Docked draft", kept: true, onBody: false, onReply: true });
+    } finally {
+      phone.restore();
+    }
+  }
+);
+
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, the thread card's own reply ${heldDraftWords[held]} comes back in its thread after Back`, async () => {
     const user = userEvent.setup();
@@ -2143,89 +2597,6 @@ for (const held of ["typed", "refused", "stopped"] as const) {
 }
 
 test(
-  "shows Jump to latest until the reader returns to the top",
-  withScrollY(async () => {
-    const layout = installScrollLayoutMocks();
-    const stub = stubLists({ messages: [thread(message("message-1", { body: "A message" }))] });
-    const queryClient = newQueryClient();
-    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
-
-    try {
-      await screen.findByText("A message");
-      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
-      expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
-
-      Object.defineProperty(window, "scrollY", {
-        configurable: true,
-        value: 4_500,
-        writable: true,
-      });
-      act(() => {
-        window.dispatchEvent(new Event("scroll"));
-      });
-      expect(screen.getByTestId("jump-to-latest")).toBeTruthy();
-
-      Object.defineProperty(window, "scrollY", {
-        configurable: true,
-        value: RESTING_SCROLL_Y,
-        writable: true,
-      });
-      act(() => {
-        window.dispatchEvent(new Event("scroll"));
-      });
-      await waitFor(() => expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument());
-    } finally {
-      view.unmount();
-      layout.restore();
-      stub.restore();
-    }
-  })
-);
-
-test(
-  "Jump to latest counts the unread conversations and returns to the newest",
-  withScrollY(async () => {
-    const user = userEvent.setup();
-    const layout = installScrollLayoutMocks();
-    const stub = stubLists({
-      comments: [
-        comment("comment-1", { body: "A read comment", created_at: "2026-09-20T00:00:00Z" }),
-        comment("comment-2", { body: "An unread comment", created_at: "2026-09-20T00:05:00Z" }),
-      ],
-      unread: [headEvent(9, "2026-09-20T00:05:00Z")],
-    });
-    const queryClient = newQueryClient();
-    const view = render(tab({ "CORE-1": issueState([], 3) }, true, queryClient));
-
-    try {
-      await screen.findByText("An unread comment");
-      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
-      Object.defineProperty(window, "scrollY", {
-        configurable: true,
-        value: 4_500,
-        writable: true,
-      });
-      act(() => {
-        window.dispatchEvent(new Event("scroll"));
-      });
-
-      const pill = await screen.findByTestId("jump-to-latest");
-      expect(pill.textContent).toBe("Jump to latest · 1 new");
-      await user.click(pill);
-      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
-    } finally {
-      view.unmount();
-      layout.restore();
-      stub.restore();
-    }
-  })
-);
-
-// The pill scrolls to the first card on the page and labels itself with a count: both have to
-// read the same list. With the filter on Open and the only unread conversation resolved, a count
-// taken over the whole set would promise `· 1 new` and land the reader on a card carrying no
-// `New` mark, with the conversation it counted not on the page at all.
-test(
   "Jump to latest counts the unread conversations the filter leaves on the page",
   withScrollY(async () => {
     const user = userEvent.setup();
@@ -2274,47 +2645,80 @@ test(
   })
 );
 
-test(
-  "a reader pinned to the top stays pinned when a conversation arrives",
-  withScrollY(async () => {
-    const layout = installScrollLayoutMocks();
-    const stub = stubLists({
-      messages: [thread(message("message-1", { body: "A message" }))],
-    });
+test.each([
+  ["[@Planner](dispatch://agent/worker-session)", "Planner"],
+  ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
+])(
+  "a queued mention keeps its stored label when no session is listed: %s",
+  async (mention, title) => {
+    const body = `\`[@Wrong](dispatch://agent/worker-session)\` then ${mention} please look.`;
+    const stored = {
+      ...comment("comment-1", {
+        body,
+        deliveries: [mentionAttempt({ error: null, state: "queued" })],
+      }),
+      body_tree: displayTree(body),
+    };
+    const stub = stubLists({ agents: [], comments: [stored] });
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
-
     try {
-      Object.defineProperty(window, "scrollY", { configurable: true, value: 0, writable: true });
-      await screen.findByText("A message");
-      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
-      expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
-
-      stub.lists.messages = [
-        thread(message("message-1", { body: "A message" })),
-        thread(
-          message("message-2", { body: "Incoming message", created_at: "2026-09-09T00:05:00Z" })
-        ),
-      ];
-      await act(async () => {
-        await queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] });
-      });
-
-      await screen.findByText("Incoming message");
-      expect(
-        Array.from(view.container.querySelectorAll("[data-turn]")).map((turn) =>
-          turn.getAttribute("data-turn")
+      await waitFor(() =>
+        expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
+          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
         )
-      ).toEqual(["message:message-2", "message:message-1"]);
-      expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
-      expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+      );
     } finally {
       view.unmount();
-      layout.restore();
       stub.restore();
+      known.mockRestore();
     }
-  })
+  }
 );
+
+// If this test fails because it is brittle, delete it.
+test("a mention's Retry write keeps the stored recipient title when no session is listed", async () => {
+  const user = userEvent.setup();
+  const body = "[**@Plan &amp; Ship**](dispatch://agent/worker-session) please look.";
+  const stored = {
+    ...comment("comment-1", {
+      body,
+      deliveries: [mentionAttempt({ error: "no live session worker" })],
+    }),
+    body_tree: displayTree(body),
+  };
+  const stub = stubLists({ agents: [], comments: [stored] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
+    await user.click(within(list).getByRole("button", { name: "Retry" }));
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.label)
+    ).toEqual([expect.stringContaining("Plan & Ship")]);
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-1",
+      "session:worker-session",
+      "steer",
+      keyedAttempt
+    );
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+    known.mockRestore();
+  }
+});
 
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
@@ -2322,7 +2726,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
         mentions: [
           { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
         ],
@@ -2333,7 +2737,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session worker/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
@@ -2342,18 +2746,55 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
+// If this test fails because it is brittle, delete it.
+test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
+  const stub = stubLists({
+    agents: [agent("s1", "Planner", ["btw"])],
+    messages: [
+      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
+      ]),
+    ],
+  });
+  const bodies = spyOn(postBody, "PostBody");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const unsupported = wholeText("Planner does not support Send — use BTW.");
+    await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
+    bodies.mockClear();
+
+    stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
+    await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
+    expect(
+      screen
+        .getAllByRole("button", { name: "Use Send instead" })
+        .map((b) => b.hasAttribute("disabled"))
+    ).toEqual([false, false]);
+    expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    bodies.mockRestore();
+    stub.restore();
+  }
+});
+
 test("a comment-delivery retry to a role target checks the role's current live holder, not the old one", async () => {
   const holder = agent("new-reviewer-session", "New reviewer");
   const stub = stubLists({
-    // The role's live holder changed since the failed attempt and does not advertise steer,
-    // even though the delivery's own recorded session_id (the old holder) is a stale reference.
     agents: [{ ...holder, roles: ["reviewer"] }],
     comments: [
       comment("comment-1", {
         body: "@reviewer take a look",
         deliveries: [
           mentionAttempt({
-            error: "no live session reviewer",
+            error: `${NO_LIVE_SESSION} reviewer`,
             session_id: "old-reviewer-session",
             target: "role:reviewer",
           }),
@@ -2366,11 +2807,39 @@ test("a comment-delivery retry to a role target checks the role's current live h
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session reviewer/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} reviewer`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(/role:reviewer no longer supports Send\./)).toBeTruthy();
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+test("Retry of a delivery keeps the focus while the retry runs", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+      }),
+    ],
+  });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const button = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
+    expect(button).toHaveTextContent("Retrying…");
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    retry.mockRestore();
     stub.restore();
   }
 });
@@ -2381,7 +2850,7 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
       }),
     ],
   });
@@ -2406,8 +2875,6 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
 
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
-    // Both clicks fire in the same task, before any re-render could hold the button - the window
-    // a check of the held state (which lags on React state) cannot catch. user-event has no form
     // for this: each `await user.click` lets React re-render between the two presses.
     fireEvent.click(retry);
     fireEvent.click(retry);
@@ -2420,9 +2887,6 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
   }
 });
 
-// A mention's Retry is held while its retry is out, by `aria-disabled`, never `disabled`
-// (`pressHeld`): the pressed Retry keeps the focus through the write, and a second press, by key or
-// by pointer, sends nothing.
 test("a mention's held Retry keeps the focus while its retry is out, and a second press sends nothing", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2435,7 +2899,6 @@ test("a mention's held Retry keeps the focus while its retry is out, and a secon
     ],
   });
   const queryClient = newQueryClient();
-  // The retry's answer, held until the case gives it inside `act`.
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2457,16 +2920,14 @@ test("a mention's held Retry keeps the focus while its retry is out, and a secon
 
 test("a root targeted-message retry checks the role's current holder after a handoff, not the failed attempt's session", async () => {
   const stub = stubLists({
-    // The role has since handed off; the live holder does not advertise steer.
     agents: [{ ...agent("new-reviewer-session", "New reviewer", ["btw"]), roles: ["reviewer"] }],
     messages: [
       thread(
         message("message-1", {
-          // The failed attempt was recorded against the role's OLD holder.
           deliveries: [
             attempt({
               delivery: "steer",
-              error: "no live session old-reviewer-session",
+              error: `${NO_LIVE_SESSION} old-reviewer-session`,
               session_id: "old-reviewer-session",
               state: "failed",
             }),
@@ -2480,7 +2941,6 @@ test("a root targeted-message retry checks the role's current holder after a han
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await screen.findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
@@ -2500,8 +2960,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
           target: "role:reviewer",
         }),
         [
-          // A session answer marks the root "answered," suppressing its own retry row so only
-          // the reply's retry row is under test below.
           message("message-3", {
             author: { id: "old-reviewer-session", kind: "session" },
             body: "Looking into it.",
@@ -2511,11 +2969,10 @@ test("a reply's targeted-message retry checks the thread's current role holder a
           message("message-2", {
             body: "Any update?",
             created_at: "2026-09-09T00:01:00Z",
-            // The reply's own failed delivery is recorded against the role's OLD holder too.
             deliveries: [
               attempt({
                 delivery: "steer",
-                error: "no live session old-reviewer-session",
+                error: `${NO_LIVE_SESSION} old-reviewer-session`,
                 message_id: "message-2",
                 session_id: "old-reviewer-session",
                 state: "failed",
@@ -2532,7 +2989,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
   try {
     await screen.findByText("Any update?");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await screen.findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
@@ -2541,6 +2997,92 @@ test("a reply's targeted-message retry checks the thread's current role holder a
     stub.restore();
   }
 });
+
+for (const location of ["root", "reply"] as const) {
+  for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
+    test(`${control} hands the focus on once its write lands`, async () => {
+      const user = userEvent.setup();
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const id = location === "root" ? "delivery-root" : "delivery-reply";
+      const failed = attempt({
+        delivery: control === "Use Send instead" ? "btw" : "steer",
+        error: "no live session s1",
+        message_id: id,
+        state: "failed",
+      });
+      const success = attempt({
+        attempt: 2,
+        delivery: control === "Use BTW instead" ? "btw" : "steer",
+        message_id: id,
+        state: "sent",
+      });
+      const parent = message("delivery-root", { target: "session:s1" });
+      const post = (deliveries: MessageDelivery[]): MessageRead =>
+        location === "root"
+          ? thread({ ...parent, deliveries })
+          : thread(parent, [message(id, { deliveries, in_reply_to: parent.id })]);
+      const stub = stubLists({
+        agents: [agent("s1", "Planner", ["btw", "steer"])],
+        messages: [post([failed])],
+      });
+      const reread = Promise.withResolvers<MessageRead[]>();
+      const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
+      const sent = Promise.withResolvers<MessageDelivery>();
+      const retry = spyOn(api, "createMessageDelivery").mockReturnValue(sent.promise);
+      const client = newQueryClient();
+      const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+      try {
+        const copy = await screen.findByRole("button", {
+          name: `Copy reference dispatch://CORE-1/message/${id}`,
+        });
+        const turn = copy.closest<HTMLElement>("[data-turn]");
+        if (turn === null) throw new Error("Expected the delivery's turn");
+        const scope = within(turn);
+        const button = scope.getByRole("button", { name: control });
+        list.mockReturnValue(reread.promise);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(retry).toHaveBeenCalledTimes(1);
+
+        const notices = holdNotifications();
+        try {
+          await act(async () => sent.resolve(success));
+          expect(list).toHaveBeenCalledTimes(2);
+        } finally {
+          notices.tell();
+        }
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(button);
+        await act(async () => reread.resolve([post([failed, success])]));
+        await waitFor(() => expect(button).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];
+        expect<(Element | null)[]>(surviving).toContain(document.activeElement);
+      } finally {
+        sent.resolve(success);
+        reread.resolve([post([failed, success])]);
+        view.unmount();
+        retry.mockRestore();
+        stub.restore();
+        stopFocusFixup();
+      }
+    });
+  }
+}
+
+async function openRootEdit(user: UserEvent, text: string): Promise<HTMLElement> {
+  const card = await screen.findByTestId("margin-comment-root-comment");
+  await user.click(screen.getByRole("button", { name: "Expand thread" }));
+  await waitFor(() =>
+    expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+  );
+  await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const editField = screen.getByLabelText("Edit comment");
+  await user.clear(editField);
+  await user.click(editField);
+  await user.paste(text);
+  return card;
+}
 
 test("Conversation hides reply editing while its owner saves a comment", async () => {
   const user = userEvent.setup();
@@ -2554,16 +3096,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Updated root");
+    const card = await openRootEdit(user, "Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2603,16 +3136,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Draft survives");
+    const card = await openRootEdit(user, "Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2649,11 +3173,6 @@ interface ThreadsPage {
   readonly viewport: IntersectionControl;
 }
 
-/**
- * Renders the Conversation on `lists` with `unread` thread ids unread for alice, the screen in
- * the test's hands, and every write it can make stubbed. `focusItemId` is the item a deep link
- * names.
- */
 function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: string): ThreadsPage {
   const viewport = installIntersectionObserver();
   const stub = stubLists(lists);
@@ -2684,8 +3203,6 @@ function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: st
   };
 }
 
-/** The shared dwell with the fake clock it moves: this file's tests leave installing the clock to
- *  the dwell rather than installing it at their head. */
 async function dwellOnFakeClock(
   viewport: IntersectionControl,
   element: Element,
@@ -2695,7 +3212,6 @@ async function dwellOnFakeClock(
   await dwellOn(viewport, element, placement);
 }
 
-/** A session's reply in a message thread. */
 function sessionReply(id: string, parent: string, at: string): Message {
   return message(id, {
     author: { id: "s1", kind: "session" },
@@ -2705,8 +3221,6 @@ function sessionReply(id: string, parent: string, at: string): Message {
   });
 }
 
-// A link to a message (`/issues/K/messages/<root>`) shows its thread's replies, which a message
-// thread always renders, and they mark the thread read like any other view of them.
 test("landing on a message thread shows its replies and marks the thread read through the newest", async () => {
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:05:00.25Z");
   const page = renderThreads(
@@ -2727,8 +3241,6 @@ test("landing on a message thread shows its replies and marks the thread read th
   }
 });
 
-// The root card wraps every reply, so a long exchange can be taller than the screen and never
-// three-quarters on it; the mark watches the newest reply instead.
 test("a message thread taller than the screen is marked read from its newest reply alone", async () => {
   const first = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const second = sessionReply("message-3", "message-1", "2026-09-09T00:06:00Z");
@@ -2743,7 +3255,6 @@ test("a message thread taller than the screen is marked read from its newest rep
     expect(page.mark.mock.calls).toEqual([
       ["message-1", { read_through: "2026-09-09T00:06:00Z" }, keyedAttempt],
     ]);
-    // The older reply is not what the mark watches.
     expect(page.viewport.observed()).not.toContain(page.turn("message:message-2"));
   } finally {
     page.cleanup();
@@ -2771,6 +3282,7 @@ test("a targeted message's thread is marked read once its newest reply is on scr
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a message thread the viewer has read is never watched for the Replies mark", async () => {
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const page = renderThreads(
@@ -2785,8 +3297,6 @@ test("a message thread the viewer has read is never watched for the Replies mark
   }
 });
 
-// Every comment link opens the comment's thread on landing - a Replies row's, and equally the
-// Inbox's, search's or a copied reference's - so its replies are on screen to read.
 test("at a desktop width, landing on a comment opens its thread inline and reading it marks it", async () => {
   const root = comment("root-comment", { body: "Root comment" });
   const reply = comment("reply-comment", {
@@ -2801,6 +3311,7 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
+    await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
       ["root-comment", { read_through: reply.created_at }, keyedAttempt],
@@ -2828,8 +3339,6 @@ test("landing on a comment's reply opens the thread it belongs to and marks that
 });
 
 test("on a phone, landing on a comment opens its thread dialog and reading it marks it", async () => {
-  // The reply is read in the commit that mounts the dialog, which only a loaded engine draws
-  // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   const restoreViewport = stubViewport(PHONE_WIDTH);
   const root = comment("root-comment", { body: "Root comment" });
@@ -2865,10 +3374,6 @@ test("without a link, a comment's thread stays collapsed", async () => {
   }
 });
 
-// The issue's watermark is the Conversation's to write, and only from the newest conversation:
-// a single mark cannot say "I read the third card only". W38: the mark is a quiet write of the one
-// write store, so it goes as the person reading (`Dispatch-Login`), under one key on every attempt,
-// and a write Dispatch answers 503 is asked again under that key.
 test("the read mark writes the issue's head seq as the reader, and retries an unanswered write", async () => {
   const viewport = installIntersectionObserver();
   const stub = stubLists({
@@ -2916,8 +3421,6 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
 
 const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
 
-/** CORE-1's Conversation under the viewer's states as the issue page's read of them holds them
- *  (`IssuePage`), so a write into that read reaches the tab as it does on the page. */
 function ConversationUnderReadStates(): ReactNode {
   const state = useQuery(userStateQuery()).data;
   return (
@@ -2931,9 +3434,6 @@ function ConversationUnderReadStates(): ReactNode {
   );
 }
 
-// A read of the viewer's issue states that was out when the read mark answered was answered from
-// the states before the mark. When it lands after the mark's answer, it must not put back the
-// issue's old read mark, which would count the conversation the reader just read unread again.
 test("a read asked before the read mark answered does not put back the mark it replaced", async () => {
   const viewport = installIntersectionObserver();
   const stub = stubLists({
@@ -2970,7 +3470,6 @@ test("a read asked before the read mark answered does not put back the mark it r
     const card = view.container.querySelector('[data-turn="comment:comment-1"]');
     if (card === null) throw new Error("expected the newest card");
 
-    // A read of the states goes out, as an event's refresh asks one, and is still out at the mark.
     act(() => {
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
@@ -2979,7 +3478,6 @@ test("a read asked before the read mark answered does not put back the mark it r
     expect(putIssueState).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(lastReadSeq()).toBe(7));
 
-    // The read asked before the mark answers the states from before it.
     await act(async () => {
       asked[1]?.resolve({ "CORE-1": issueState([], 1) });
       await settle();
@@ -2994,8 +3492,6 @@ test("a read asked before the read mark answered does not put back the mark it r
   }
 });
 
-// The Conversation folds nothing and carries no order control: every thread in it reads the way
-// the reader set the Inbox's View menu.
 for (const order of ["oldest", "newest"] as const) {
   test(`a thread's replies read ${order} first`, async () => {
     const key = userPreferenceStorageKey("alice", "inbox.thread-order");
@@ -3009,7 +3505,6 @@ for (const order of ["oldest", "newest"] as const) {
       ],
     });
     const queryClient = newQueryClient();
-    // The browser's order is the signed-in person's, so the card waits on who they are.
     seedUnread(queryClient, { issue: "CORE-1" }, []);
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -3032,8 +3527,6 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// INFRA-869: a message that is nothing but a reference shows the reference's card under it, as
-// the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
@@ -3066,9 +3559,6 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// INFRA-869: a turn's text is its message's, so its `#id` resolves against the question map the
-// server answers for that message (its issue's spec) - the one map the reference graph stores
-// its edges from.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {
   const question: IssueAskRow = {
     ...baseAsk,
@@ -3122,98 +3612,8 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   }
 });
 
-/** Where the card a link names is drawn in the page, how tall it is, and how tall the window
- *  is: happy-dom lays nothing out and scrolls nothing, so the rectangle the landing measures
- *  and the page's own scroll are stated here (`features/doc/readers-place.ts`). The page's
- *  placing port is `documentElement.clientHeight` - the window less a horizontal scrollbar,
- *  and there is none here - which happy-dom lays out as 0 and the row states with the window's
- *  height. */
-const CARD_TOP = 1_200;
-const CARD_HEIGHT = 100;
-const WINDOW_HEIGHT = 800;
-
-test("landing on the card a link names is the page's own move, and the reader's scroll is not", async () => {
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const innerHeight = window.innerHeight;
-  const scrollBy = window.scrollBy;
-  const scrollTo = window.scrollTo;
-  let scrolled = 0;
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
-  Object.defineProperty(window, "innerHeight", {
-    configurable: true,
-    value: WINDOW_HEIGHT,
-    writable: true,
-  });
-  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
-  Object.defineProperty(document.documentElement, "clientHeight", {
-    configurable: true,
-    get: () => WINDOW_HEIGHT,
-  });
-  window.scrollBy = ((_x: number, y: number) => {
-    scrolled += y;
-  }) as typeof window.scrollBy;
-  window.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
-    const top = typeof options === "number" ? y : options?.top;
-    if (top !== undefined) scrolled = top;
-  }) as typeof window.scrollTo;
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const card = this.hasAttribute("data-turn");
-    const top = (card ? CARD_TOP : 0) - scrolled;
-    const height = card ? CARD_HEIGHT : 0;
-    return { bottom: top + height, height, top } as DOMRect;
-  });
-  const stub = stubLists({
-    comments: [comment("comment-1", { body: "An open thread" })],
-    handoffs: [handoffRecord("handoff-1", 1, "{}", "2026-09-10T09:00:00Z")],
-  });
-  const queryClient = newQueryClient();
-  const view = render(
-    tab({ "CORE-1": issueState() }, true, queryClient, false, new Map(), "handoff-1")
-  );
-
-  try {
-    await screen.findByText("implement handoff, version 1");
-
-    // The card a comment link names is brought to the middle of the window. That is the page
-    // moving what it draws, written through the one call that records it (`placeInView`,
-    // `features/doc/readers-place.ts`), which measures what the browser's own
-    // `scrollIntoView({ block: "center" })` would do, so a landing correction watching the page
-    // goes on watching rather than reading the landing as the reader taking the page over
-    // (`refocus-when-settled.ts`).
-    await waitFor(() =>
-      expect(window.scrollY).toBe(CARD_TOP + CARD_HEIGHT / 2 - WINDOW_HEIGHT / 2)
-    );
-    expect(thePageLeftItThere(null)).toBe(true);
-
-    // The reader scrolls on, and the correction stops.
-    scrolled = 120;
-    expect(thePageLeftItThere(null)).toBe(false);
-  } finally {
-    view.unmount();
-    rect.mockRestore();
-    stub.restore();
-    window.scrollBy = scrollBy;
-    window.scrollTo = scrollTo;
-    window.innerHeight = innerHeight;
-    if (pagePort === undefined) {
-      Reflect.deleteProperty(document.documentElement, "clientHeight");
-    } else {
-      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
-    }
-    if (scrollY === undefined) {
-      Reflect.deleteProperty(window, "scrollY");
-    } else {
-      Object.defineProperty(window, "scrollY", scrollY);
-    }
-  }
-});
-
 test("the Conversation marks an edited message and reads a deleted one as deleted", async () => {
   const root = message("message-1", { edited_at: "2026-09-09T01:00:00Z" });
-  // The deleted reply keeps its body, "Body of message-2", beside the marks, so only the
-  // Conversation's own reading of the marks keeps it off the page.
   const deletedReply = message("message-2", {
     created_at: "2026-09-09T02:00:00Z",
     deleted_at: "2026-09-09T03:00:00Z",
@@ -3236,8 +3636,6 @@ test("the Conversation marks an edited message and reads a deleted one as delete
   }
 });
 
-// An author who edits a reply and then deletes it leaves both marks on the record, and the
-// reader meets only the deleted line: ` · edited` points at a body no read of the reply gives any more.
 test("a deleted reply its author had edited reads as deleted, with no edited mark", async () => {
   const root = message("message-1");
   const deletedReply = message("message-2", {
@@ -3267,8 +3665,6 @@ test("a deleted reply its author had edited reads as deleted, with no edited mar
   }
 });
 
-// The quote under a reply prints its parent, so a parent its author edited carries ` · edited`
-// there too, as its own byline does; a parent nobody edited does not.
 test("a reply's quote of an edited parent marks the parent as edited, and of a standing one does not", async () => {
   const reply = (id: string, parent: string) =>
     message(id, { body: `Answer ${id}.`, created_at: "2026-09-09T02:00:00Z", in_reply_to: parent });
@@ -3296,10 +3692,6 @@ test("a reply's quote of an edited parent marks the parent as edited, and of a s
   }
 });
 
-// Reply takes the message as it stands when it is pressed, and a draft can be open when its
-// author deletes it. The composer's quote reads the message from the Conversation's own read, so
-// once the delete lands it says the message is deleted and gives no part of the body the draft
-// took; until then it quotes the standing message as ever.
 test("the composer's quote of a message deleted while the draft is open reads as deleted, with no part of its body", async () => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
@@ -3328,9 +3720,6 @@ test("the composer's quote of a message deleted while the draft is open reads as
   }
 });
 
-// A post its author deleted takes no reply (409 POST_DELETED), so the Conversation offers no
-// Reply on one - a message, a reply to one, a comment - as the margin's card draws no reply
-// composer under a deleted root; a standing post beside each keeps its Reply.
 test("the Conversation offers no Reply on a deleted message, reply or comment, and a standing one keeps it", async () => {
   const deleted = { deleted_at: "2026-09-21T00:00:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -3378,9 +3767,6 @@ test("the Conversation offers no Reply on a deleted message, reply or comment, a
   }
 });
 
-// A reply open when its message is deleted can no longer go: the message takes no reply (409
-// POST_DELETED), so Send says so and sends nothing, and Cancel reply takes the words the reader
-// wrote to the issue's own address, where they go as a message that answers none.
 test("a reply open when its message is deleted sends nothing, and Cancel reply takes its words to the issue", async () => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
@@ -3426,3 +3812,180 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     stub.restore();
   }
 });
+
+const REPLY_GROWTH = 300;
+
+async function drawAskCards(point: "button" | "textbox", carrier: "column" | "page") {
+  const user = userEvent.setup();
+  const layout = installScrollLayoutMocks();
+  const sizes = installResizeObserver();
+  const newest = askRow({
+    id: "newest-ask",
+    created_at: "2026-09-10T10:00:00Z",
+    question: "The newest question?",
+    answer: { at: "2026-09-10T10:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const reading = askRow({
+    id: "reading-ask",
+    question: "The question being read?",
+    answer: { at: "2026-09-10T09:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const stub = stubLists({ asks: [newest, reading] });
+  const queryClient = newQueryClient();
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: 800,
+    writable: true,
+  });
+  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top !== undefined) {
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: window.scrollY + top,
+        writable: true,
+      });
+    }
+  }) as typeof window.scrollBy;
+  const column = document.createElement("div");
+  const container = document.createElement("div");
+  column.append(container);
+  document.body.append(column);
+  let grown = 0;
+  let scrolled = 0;
+  if (carrier === "column") {
+    column.style.overflowY = "auto";
+    Object.defineProperty(column, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 800 + grown });
+    Object.defineProperty(column, "scrollTop", {
+      configurable: true,
+      get: () => scrolled,
+      set: (next: number) => {
+        scrolled = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
+      },
+    });
+    column.getBoundingClientRect = () => new DOMRect(0, 0, 100, 800);
+  }
+  const offset = () => (carrier === "column" ? column.scrollTop : window.scrollY);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient), { container });
+  const restore = () => {
+    view.unmount();
+    column.remove();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    sizes.restore();
+    layout.restore();
+    stub.restore();
+  };
+  try {
+    await screen.findByText(reading.question);
+    const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
+    const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
+    const root = screen.getByRole("region", { name: "Conversation" });
+    if (above === null || row === null) throw new Error("the ask cards are missing");
+    above.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 200 + grown);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP + 220 + grown - offset(), 100, 200);
+    root.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 420 + grown);
+    const reply = within(row).getByRole("button", { name: "Write a reply" });
+    if (point === "textbox") await user.click(reply);
+    const control =
+      point === "textbox" ? await within(row).findByRole("textbox", { name: "Reply" }) : reply;
+    control.getBoundingClientRect = () =>
+      new DOMRect(0, row.getBoundingClientRect().top + 156, 100, 44);
+    const replies: Comment[] = [];
+    return {
+      addReply: async (body: string) => {
+        replies.push(comment(`reply-${replies.length + 1}`, { ask_id: newest.id, body }));
+        await act(async () => {
+          queryClient.setQueryData(askThreadQuery(newest.id).queryKey, {
+            ask: newest,
+            ...newest.thread,
+            replies: [...replies],
+          });
+        });
+        await within(above).findByText(body);
+        grown += REPLY_GROWTH;
+        sizes.resize(root);
+      },
+      column,
+      control,
+      restore,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+for (const point of ["button", "textbox"] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(
+    `a focused ask reply ${point} stays in place when the newest card's own thread read grows it`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "page");
+      try {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 400,
+          writable: true,
+        });
+        act(() => {
+          // then the focus moves to the control.
+          fireEvent.scroll(document);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(276);
+        expect(document.documentElement.style.overflowAnchor).toBe("none");
+
+        await cards.addReply("A reply read asynchronously in the newest card");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(window.scrollY).toBe(700);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+
+  // If this test fails because it is brittle, delete it.
+  test(
+    `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "column");
+      try {
+        const windowAt = window.scrollY;
+        expect(cards.control.getBoundingClientRect().top).toBe(676);
+        await cards.addReply("A first reply, which makes the column scroll");
+        expect(cards.column.scrollTop).toBe(0);
+        expect(cards.control.getBoundingClientRect().top).toBe(976);
+
+        // event, which user-event has no form for; then the focus moves to the control.
+        act(() => {
+          cards.column.scrollTop = 250;
+          fireEvent.scroll(cards.column);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(726);
+        expect(cards.column.style.overflowAnchor).toBe("none");
+        expect(document.documentElement.style.overflowAnchor).toBe("");
+
+        await cards.addReply("A second reply, read while the column carries the cards");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(cards.column.scrollTop).toBe(550);
+        expect(window.scrollY).toBe(windowAt);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+}

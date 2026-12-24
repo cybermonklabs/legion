@@ -17,7 +17,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 # → "dispatch served addresses e2e: PASS in <n>s: <n> subtests passed", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun` and this repository's `node_modules`, `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), and `git` and `tar` where it builds the base commit — no Docker.
+Runs on any Linux host with `go`, `bun` and this repository's `node_modules`, `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), and `git` and `tar` where it builds the base commit, with `origin` reachable where it reads that commit itself — no Docker.
 It is the live proof of INFRA-5491's checks `c-l-served`, `c-l-record`, `c-l-proxy`, the API half of `c-l-refs` and `c-l-cli` (Verification v16):
 it builds the binaries and runs `TestServedAddressesLive` and `TestTrustedProxyLive` of `packages/envoy/cmd/dispatch/served_addresses_e2e_test.go` (build tag `e2e`), each of whose subtests is one step of one check and is named after it.
 
@@ -34,12 +34,14 @@ Each item below names an input and its default, then what it means.
 
 - `BASE_BIN` — unset
 
-  the base commit's `envoy-dispatch`, whose answers to `c-l-served` (1) to (4) this build's with no served or former list must equal (`c-l-served` (6)); unset, the script builds it from `BASE_COMMIT`'s tree, which it takes with `git archive` into its work directory, so the checkout is never touched
+  the base commit's `envoy-dispatch`, whose answers to `c-l-served` (1) to (4) this build's with no served or former list must equal (`c-l-served` (6)); unset, the script builds it from the base commit's tree, which it takes with `git archive` into its work directory, so the checkout is never touched
 
-- `BASE_COMMIT` — the script's `BASE_COMMIT` default
+- `BASE_COMMIT` — the merge base of `main` and the checkout's commit
 
-  the commit that build is built from when `BASE_BIN` is unset: the commit of `main` that the branch's latest merge of `main` took, which must be in this checkout's history.
-  A later merge of `main` into the branch moves it: the script's header says how
+  the commit that build is built from when `BASE_BIN` is unset, which must be in this checkout's history.
+  Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it.
+  A fixed commit would fall behind `main`: once `main` edits a migration that commit's build applied as another text, that build refuses the database this build migrates.
+  A checkout whose commit is not on `origin`, such as an unpushed head, or that is its own merge base with `main`, is refused: set `BASE_COMMIT` or `BASE_BIN` there
 
 - `ISSUER_BIN` — unset
 
@@ -50,6 +52,14 @@ Each item below names an input and its default, then what it means.
   the `bin/dispatch.ts` that `c-l-cli` runs with Bun, in a tree whose dependencies are installed; unset, this checkout's `packages/envoy-client/bin/dispatch.ts`
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `SERVED_ADDRESSES_E2E_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, and hands the tests their inputs as `SERVED_ADDRESSES_E2E_*` with `DISPATCH_TEST_DATABASE_URL`.
+[`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
+The test child receives `DISPATCH_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
+Both variables hold the DSN.
+
+No process argument contains the DSN.
+The subshell's export function disables xtrace only for the export.
+The test command and the rest of the script keep the caller's tracing setting.
+`bash -x` prints no DSN credentials.
 Every server runs with nothing of the caller's environment or home (`startDispatchProcessWith`), cookie identity, `DISPATCH_SERVER_URL=https://a.example.test`, the sign-in through `dev-oidc-issuer` and never the dev sign-in route, and the stub broker of `internal/ciphertoken/ciphertokentest` as its secrets broker (`DISPATCH_AGENT_SECRETS_URL`, an account token file).
 The issuer signs `ada@example.test` in at every authorization as a member of the sign-in pool group the servers admit (`--sign-in-as`, `--sign-in-group`, `DISPATCH_SIGNIN_GROUP`), since Dispatch takes a Workspace domain from Google's own issuer alone.
 The server of the checks adds `DISPATCH_SERVED_ORIGINS=https://b.example.test` and `DISPATCH_FORMER_ORIGINS=https://old.example.test`.
@@ -148,7 +158,7 @@ removed when the run passes, kept without the binaries and the base tree, and pr
 
 **Negative control.**
 Each run flips one input to a build of `d871b84a1739ae79852f93b22ccc839883846d89`, a commit of main from before Dispatch served a list of addresses, whose tree and build sit outside the checkout.
-It is not the script's `BASE_COMMIT` default, which already serves them.
+It is not the default base commit, a commit of `main`, which already serves them.
 That commit's `envoy-dispatch` as `DISPATCH_BIN` reads neither list, logs no `host` and reads no `DISPATCH_TRUSTED_PROXY_RANGES`, so it fails every subtest that holds a served or a former address, the `host` field or the proxy's client:
 the request lines name no `host`; the start at `b` names the canonical callback, which the issuer's client for `b` refuses, so no sign-in at `b` completes and each subtest that writes with its cookie or needs its person fails on it, `c-l-cli` among them; the proofs at `b` are refused in (4) and (4b), where the proof at the `DISPATCH_PROOF_ORIGINS` origin, which the base reads, is still taken;
 each of the eight starts of `c-l-served` (5) and `c-l-proxy` (5) still serves after 30 s; `c-l-proxy` (1) and (2) key both callers on `10.128.0.99`, and the refusals of (4) reach the broker.
@@ -159,7 +169,7 @@ The test of `auth.ForwardedAddress` for a peer outside every range that fails wi
 ```sh
 base=$(mktemp -d "$TMPDIR/served-addresses-base.XXXXXX")
 git -C <the checkout> archive d871b84a1739ae79852f93b22ccc839883846d89 | tar -x -C "$base"
-go -C "$base/packages/envoy" build -o "$base/envoy-dispatch" ./cmd/dispatch
+go -C "$base/packages/envoy" build -tags testhooks -o "$base/envoy-dispatch" ./cmd/dispatch
 (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
 LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy-dispatch" \
   bash scripts/e2e/dispatch-served-addresses.sh

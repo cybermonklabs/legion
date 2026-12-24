@@ -37,7 +37,7 @@
 -- An earlier release reads and writes none of this, so after a rollback it moves issues, and starts
 -- and ends their steps, with each row standing as this release left it. step_starts_rollback is
 -- what the rollback keeps of each issue with a row, run with the daemon stopped
--- (docs/kubernetes.md, "Rolling back the release that records each step"): the issue's tree,
+-- (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the release that records each step"): the issue's tree,
 -- step_run_witness of the issue then, and the moment of the rollback. At the roll forward
 -- 20261117064152 reads the witness again and compares the two for each row of the issue: a run
 -- open at the rollback that the earlier release ended gets its end, stopped at that moment, and a
@@ -69,6 +69,10 @@
 -- named, a kind of step, retro or merge, a step at its place from 1 and a retro or a merge at 0
 -- (workflow's stepOf, and the rule Dispatch's route holds a record's place to), and a count that
 -- starts at 0.
+--
+-- It carries no way back of its own: its tables and its function stay at a rollback, since an
+-- earlier release names none of them in a statement, and the way back of its release, which
+-- records each step, is the one 20261117064152_step_starts_roll_forward carries.
 create table step_starts (
   issue text not null,
   task text not null check (task <> ''),

@@ -13,32 +13,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The commits of a next change's branch: mergedCommit is the head the last pull request merged
-// (O), baseHead the base's head after its squash (M), laterCommit a commit pushed on the branch
-// after the merge, and holdingCommit a commit that descends from the base's head.
 const (
 	mergedCommit  = "0000000000000000000000000000000000000001"
 	baseHead      = "0000000000000000000000000000000000000002"
 	laterCommit   = "0000000000000000000000000000000000000003"
 	holdingCommit = "0000000000000000000000000000000000000004"
+	joinedCommit  = "0000000000000000000000000000000000000005"
 )
 
 const resetBranch = "legion/ACME-1"
 
-// reset is Reset of legion/ACME-1 on acme/widgets from base, with fallback, from the merged head,
-// with no private-name rules.
 func (g *github) reset(t *testing.T, base, fallback string) (Result, error) {
 	t.Helper()
 	api := g.serve(t)
 	return Reset(context.Background(), widgets(api), graphQL(api), ghrepo.MustParse("acme/widgets"), resetBranch, base, fallback, mergedCommit, nil)
 }
 
-// graphQL is GitHub's GraphQL endpoint under api, called with the installation token.
 func graphQL(api string) githubrest.Client {
 	return githubrest.Client{Token: "installation-token", API: githubrest.GraphQLEndpoint(api)}
 }
 
-// wantNoWrite fails the test for any create or move the fake answered.
 func (g *github) wantNoWrite(t *testing.T) {
 	t.Helper()
 	if len(g.creates) != 0 || len(g.patches) != 0 {
@@ -46,10 +40,6 @@ func (g *github) wantNoWrite(t *testing.T) {
 	}
 }
 
-// A branch that stands at the merged head moves to the base's head: one move of its own ref, with
-// force, since a squash merge leaves the base on a commit that does not descend from the merged
-// head, and made only while the branch still points at the merged head (updateRefs's beforeOid).
-// Nothing is created and nothing is compared.
 func TestResetMovesABranchAtTheMergedHeadToTheBase(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead, resetBranch: mergedCommit}}
 	got, err := g.reset(t, "main", "main")
@@ -71,8 +61,25 @@ func TestResetMovesABranchAtTheMergedHeadToTheBase(t *testing.T) {
 	}
 }
 
-// A move GitHub refuses while the branch still points at the merged head is an error naming the
-// ref, both commits and GitHub's answer.
+func TestResetMovesABranchWhoseTipTheMergedHeadHolds(t *testing.T) {
+	g := &github{refs: map[string]string{"main": baseHead, resetBranch: joinedCommit},
+		compared: map[string]string{baseHead + "..." + joinedCommit: "diverged", joinedCommit + "..." + mergedCommit: "ahead"}}
+	got, err := g.reset(t, "main", "main")
+	if err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if want := (Result{Outcome: Moved, Base: "main", Head: baseHead, Tip: joinedCommit}); got != want {
+		t.Fatalf("Reset = %+v, want %+v", got, want)
+	}
+	if len(g.patches) != 1 || g.patches[0].branch != resetBranch || g.patches[0].body["sha"] != baseHead ||
+		g.patches[0].body["before"] != joinedCommit || g.patches[0].body["force"] != true {
+		t.Fatalf("moves = %+v, want one of %s from %s to %s with force", g.patches, resetBranch, joinedCommit, baseHead)
+	}
+	if len(g.creates) != 0 {
+		t.Fatalf("creates %v, want none", g.creates)
+	}
+}
+
 func TestResetNamesTheMoveOfTheBranchGitHubRefused(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead, resetBranch: mergedCommit}, refuse: "Object does not exist"}
 	_, err := g.reset(t, "main", "main")
@@ -86,10 +93,6 @@ func TestResetNamesTheMoveOfTheBranchGitHubRefused(t *testing.T) {
 	}
 }
 
-// An answer to the move with no errors and no update moved nothing, and Reset says so: it reads the
-// branch again, and a branch still at the merged head is an error naming the ref and both commits,
-// never a move reported for having done nothing. Its control is
-// TestResetMovesABranchAtTheMergedHeadToTheBase, a move GitHub answers with its update.
 func TestResetReportsNoMoveForAnAnswerThatUpdatedNothing(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead, resetBranch: mergedCommit}, empty: true}
 	got, err := g.reset(t, "main", "main")
@@ -103,9 +106,6 @@ func TestResetReportsNoMoveForAnAnswerThatUpdatedNothing(t *testing.T) {
 	}
 }
 
-// An answer to the move with no errors and no update, after which the re-read finds no branch at
-// all, is an error that says so. It said the branch still pointed at the merged head, which sent
-// whoever read it after a commit that was no longer on any branch.
 func TestResetNamesABranchThatIsGoneAfterAnAnswerThatUpdatedNothing(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead, resetBranch: mergedCommit}, empty: true, emptyDeletes: true}
 	got, err := g.reset(t, "main", "main")
@@ -116,12 +116,6 @@ func TestResetNamesABranchThatIsGoneAfterAnAnswerThatUpdatedNothing(t *testing.T
 	}
 }
 
-// A branch another party creates between Reset's read of it and Reset's create is no refusal:
-// GitHub answers the create 422 "Reference already exists", as Create reads it (alreadyExists),
-// and Reset reads the branch again and judges its tip as any other. Read as the create's 422, it
-// ended the row for good as `unprocessable`, though a retry would have found the branch. The
-// control is a create GitHub refuses as unprocessable for another reason, which stays a refusal
-// (TestEachRefusalForGoodNamesItsKind).
 func TestResetJudgesABranchCreatedAfterItsRead(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead}}
 	g.create = func() (int, string) {
@@ -136,10 +130,6 @@ func TestResetJudgesABranchCreatedAfterItsRead(t *testing.T) {
 	}
 }
 
-// A push that lands on the branch between Reset's read of its tip and its move is not overwritten:
-// GitHub refuses the move, which names the merged head as the commit the branch must point at, and
-// Reset reads the branch again and judges its new tip as any other. A tip that holds commits the
-// base does not is left (Left), naming that tip, and one that holds the base stands (Stands).
 func TestResetKeepsAPushBetweenItsReadAndItsMove(t *testing.T) {
 	for _, tc := range []struct {
 		name, pushed, status string
@@ -165,7 +155,6 @@ func TestResetKeepsAPushBetweenItsReadAndItsMove(t *testing.T) {
 	}
 }
 
-// A branch GitHub does not have is created at the base's head, and nothing is moved.
 func TestResetMakesAMissingBranchAtTheBase(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead}, create: func() (int, string) { return http.StatusCreated, `{}` }}
 	got, err := g.reset(t, "main", "main")
@@ -180,15 +169,11 @@ func TestResetMakesAMissingBranchAtTheBase(t *testing.T) {
 	}
 }
 
-// A branch whose tip is not the merged head and does not hold the base's head is left as it
-// stands: it holds commits after the merge (GitHub's compare answers `diverged`), or it stands
-// behind the base. Nothing is written, and the answer names the tip, so the caller can tell whoever
-// must merge the base forward.
 func TestResetLeavesABranchWithCommitsAfterTheMerge(t *testing.T) {
 	for _, status := range []string{"diverged", "behind"} {
 		t.Run(status, func(t *testing.T) {
 			g := &github{refs: map[string]string{"main": baseHead, resetBranch: laterCommit},
-				compared: map[string]string{baseHead + "..." + laterCommit: status}}
+				compared: map[string]string{baseHead + "..." + laterCommit: status, laterCommit + "..." + mergedCommit: "diverged"}}
 			got, err := g.reset(t, "main", "main")
 			if err != nil {
 				t.Fatalf("Reset: %v", err)
@@ -197,15 +182,13 @@ func TestResetLeavesABranchWithCommitsAfterTheMerge(t *testing.T) {
 				t.Fatalf("Reset = %+v, want %+v", got, want)
 			}
 			g.wantNoWrite(t)
-			if want := []string{baseHead + "..." + laterCommit + "?per_page=1"}; !slices.Equal(g.compares, want) {
+			if want := []string{baseHead + "..." + laterCommit + "?per_page=1", laterCommit + "..." + mergedCommit + "?per_page=1"}; !slices.Equal(g.compares, want) {
 				t.Fatalf("compares %v, want %v", g.compares, want)
 			}
 		})
 	}
 }
 
-// A branch already at the base's head, or at a commit that holds it (GitHub's compare answers
-// `ahead`), is left as it stands, so a second reset of the same change writes nothing.
 func TestResetLeavesABranchAtOrHoldingTheBase(t *testing.T) {
 	for _, tc := range []struct {
 		name, tip string
@@ -228,10 +211,6 @@ func TestResetLeavesABranchAtOrHoldingTheBase(t *testing.T) {
 	}
 }
 
-// A base GitHub no longer has is replaced by the recorded default branch, and the branch moves to
-// that branch's head. Where neither is on GitHub, the repository is read, so a hidden one is
-// not-found; a repository GitHub shows gets the refusal that names the fallback, and nothing is
-// read of the branch or written.
 func TestResetFallsBackToTheDefaultBranchForAGoneBase(t *testing.T) {
 	g := &github{refs: map[string]string{"main": baseHead, resetBranch: mergedCommit}}
 	got, err := g.reset(t, "release/v7.1", "main")
@@ -256,8 +235,6 @@ func TestResetFallsBackToTheDefaultBranchForAGoneBase(t *testing.T) {
 	}
 }
 
-// A branch name the deployment's rules match is refused before anything is sent, as Create
-// refuses it.
 func TestResetRefusesABranchNameTheRulesMatch(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {

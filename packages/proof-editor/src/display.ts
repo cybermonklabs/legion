@@ -1,9 +1,3 @@
-/**
- * `@legion/proof-editor/display`: collab-free, editor-free entry point for drawing a shown
- * document (the server's display tree, its marks, block hosts, highlights and change decorations)
- * without constructing an `Editor` or `EditorView` and without loading any collaboration library.
- */
-
 export {
   type Attrs,
   type DOMOutputSpec,
@@ -22,6 +16,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
+export { drawCellLineWidths } from "./cell-line-widths";
 export {
   type BlockMark,
   type BlockWidget,
@@ -52,4 +47,5 @@ export type {
   OfferedReference,
   ReferenceCandidate,
   ReferenceTarget,
-} from "./reference-decorations";
+} from "./reference-titles";
+export { isTaskFormCommentParagraph } from "./task-form-comment";

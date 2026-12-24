@@ -1,0 +1,56 @@
+[
+  {
+    "id": "494cc3fe-485b-4377-bbc5-de226090a6d6",
+    "artifact_id": "4e7c6603-3169-435a-802a-41214767e5ce",
+    "version": 3,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": 1,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": "Carried forward from the approval of version 2: the answer to a decision block was the whole change since it.",
+    "ask_id": null,
+    "created_at": "2026-12-01T11:38:51.538323Z",
+    "content_sha256": "933a4f6f41302fa44cb80cd7bb51114a464a2c8ba79f3e620956480b91498da4",
+    "content_sha256_source": "insert"
+  },
+  {
+    "id": "1f6e5a70-4cd3-449f-951a-277205081f85",
+    "artifact_id": "4e7c6603-3169-435a-802a-41214767e5ce",
+    "version": 2,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": 1,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": "Carried forward from the approval of version 1: the answer to a decision block was the whole change since it.",
+    "ask_id": null,
+    "created_at": "2026-12-01T11:38:49.295124Z",
+    "content_sha256": "220065f96159c23a0fd0ed75308bdbc59f0a0d71c5d695d935722b9dde938c43",
+    "content_sha256_source": "insert"
+  },
+  {
+    "id": "755b4672-9786-41f0-b5ef-3d6f35fc9eff",
+    "artifact_id": "4e7c6603-3169-435a-802a-41214767e5ce",
+    "version": 1,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": null,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:38:47.216866Z",
+    "content_sha256": "a26b397531c34e5eb6198c851de93bee42b936649bcb4f11e1ab6fe02272384f",
+    "content_sha256_source": "insert"
+  }
+]

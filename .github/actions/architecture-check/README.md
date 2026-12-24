@@ -2,7 +2,7 @@
 
 This composite action checks the Dispatch architecture notes of a repository by the rules of the Dispatch server.
 A repository that calls the action runs it in a workflow job, after a checkout of its own tree.
-The action builds the `architecture-check` command (`packages/envoy/cmd/architecture-check`) from this repository at the commit the caller pins.
+By default, the action builds the `architecture-check` command (`packages/envoy/cmd/architecture-check`) from this repository at the commit the caller pins.
 Then it runs the command over the notes directory of the caller's checkout.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -39,7 +39,14 @@ So a note set that the action accepts is a note set that the server accepts, exc
 
 ## Inputs
 
-- `go`: `setup-go` or `path`.
+- `binary`: an absolute path to an `architecture-check` executable already built from the action's pinned revision.
+  The default is empty, which builds the command in the action.
+  When given, the action installs no Go, restores or saves no cache, and builds nothing.
+  It ignores `go`, removes the Go problem matcher, and runs that executable with the same arguments, output and exit-status handling.
+  A missing binary, a non-executable file or a directory exits 2.
+  The action does not fall back to building it.
+
+- `go`: `setup-go` or `path`, used only when `binary` is empty.
   The default is `setup-go`.
   With `setup-go`, the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
   With `path`, the action uses the Go already on `PATH` and does not install Go.
@@ -124,7 +131,7 @@ A format character is invisible or changes the order of the text, so it can make
 This escape is for the person who reads the log, and it does not stop a command.
 The command also writes every byte that is not UTF-8 as an escape, such as `\xff`.
 
-The Go setup of the action, `actions/setup-go`, adds a problem matcher with the owner `go`, and the runner reads every later line of the job through it.
+When the action installs Go, `actions/setup-go` adds a problem matcher with the owner `go`, and the runner reads every later line of the job through it.
 The matcher makes an error annotation of each line that holds `.go: ` or `.go:<line>:<column>: `, with the rest of the line as its message.
 So a file name such as `cmd.go: forged annotation` in the notes directory would become an error annotation with the text of its author.
 The action removes that matcher, as [The Go toolchain](#the-go-toolchain) says.
@@ -135,23 +142,25 @@ That is one more reason to run the action in a job of its own, beside the reason
 
 ## The Go toolchain
 
-With `go: setup-go` (the default), the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
+With no `binary` input and `go: setup-go` (the defaults), the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
 That action adds this Go to `PATH` and sets `GOTOOLCHAIN=local` for the rest of the caller's job.
 When it has added the Go `bin`, it also adds `$(go env GOPATH)/bin` to `PATH`.
 The runner puts each new entry at the start of `PATH`, so this Go comes before a Go that an earlier step added, and `$(go env GOPATH)/bin` (by default `~/go/bin`) comes before the Go `bin` for the rest of the job.
 In `actions/setup-go` at commit `b7ad1dad31e06c5925ef5d2fc7ad053ef454303e`, `addBinToPath` calls `core.addPath` on `<GOPATH>/bin` after the install added `<installDir>/bin` ([`src/main.ts`](https://github.com/actions/setup-go/blob/b7ad1dad31e06c5925ef5d2fc7ad053ef454303e/src/main.ts)).
 
-With `go: path`, the action uses the Go already on `PATH` and installs no Go.
+With no `binary` input and `go: path`, the action uses the Go already on `PATH` and installs no Go.
 It refuses when the release of that Go differs from the release `packages/envoy/go.mod` names: the `toolchain` line if present, else the `go` line, compared with `go env GOVERSION`.
 The refusal names both releases and says to install `go.mod`'s release before the action.
 A caller sets `go: path` when it has already installed a checked Go, for example with a digest-verified download, and wants the action to use that Go rather than installing another.
 
-In setup-go mode, setup-go adds a problem matcher with the owner `go` that [What the runner reads from the check's lines](#what-the-runner-reads-from-the-checks-lines) describes; in path mode, the caller's own Go install may have registered the same matcher (a go.dev archive install does not).
-The action builds only its own command and needs no Go matcher.
-So it removes the `go` matcher right after the Go setup.
+With `binary`, the caller supplies the executable and the action needs no Go.
+
+In setup-go mode, setup-go adds the problem matcher with owner `go` that [What the runner reads from the check's lines](#what-the-runner-reads-from-the-checks-lines) describes; in path mode or with `binary`, the caller's own Go install may have registered the same matcher (a go.dev archive install does not).
+The check needs no Go matcher.
+So the action removes it before the check, whether it builds the command or receives a binary.
 
 The runner keeps one problem matcher for each owner.
-In setup-go mode, the action's own setup-go replaced a `go` matcher an earlier step of the caller's job added; in path mode, the caller's own Go install may have registered the matcher.
+In setup-go mode, the action's own setup-go replaced a `go` matcher an earlier step of the caller's job added; in path mode or with `binary`, the caller's own Go install may have registered the matcher.
 The removal deletes it for the rest of the job, so a Go compiler error in the steps after the action gets no annotation.
 Put the action in a job of its own, or before the Go setup of the job, which adds the matcher again.
 The job must have no `container:`, as [Runners](#runners) says.
@@ -165,12 +174,13 @@ The script `.github/scripts/build-envoy-command.sh` of this repository makes thi
 
 ## The cache
 
-The action keeps the module cache and the build cache of the command under the key `architecture-check-<os>-<arch>-go<version>-<hash>`.
+With no `binary` input, the action keeps the module cache and the build cache of the command under the key `architecture-check-<os>-<arch>-go<version>-<hash>`.
 `<hash>` is the SHA-256 of `packages/envoy/go.sum` of this repository at the commit that the caller pins.
 It restores the cache on every run.
 It saves the cache only on a miss, and only in a `push`, `schedule` or `workflow_dispatch` run.
 A run of any other event can hold the code of another person, for example a `pull_request`, `pull_request_target`, `merge_group`, `issue_comment` or `workflow_run` run.
 Go trusts the module cache and the build cache that it reads, so such a run restores the cache and never saves it.
+With `binary`, the action skips these cache steps.
 
 On a miss, the restore falls back to the newest entry of the same Go version, which has the prefix `architecture-check-<os>-<arch>-go<version>-`.
 A fallback to an older entry is also a miss, so a `push`, `schedule` or `workflow_dispatch` run then saves the new key.

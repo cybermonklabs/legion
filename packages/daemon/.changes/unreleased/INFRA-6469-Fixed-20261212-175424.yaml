@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A check whose newest run GitHub concluded `skipped` no longer hides from the roles an older run
+    of it that failed or was cancelled. With graph-only CI a `pull_request` run skips a job that a
+    dispatched run of the same head ran, and the skipped run can have the higher check-run id. The
+    "CI settled" message, the failing and cancelled lists and the task of a worker a settlement
+    wakes now take the check's newest run that was not skipped, from any settlement of the head or
+    from the settlement's new `concluded_runs`; the fence keeps that run's id and verdict beside the
+    skipped run, so an older run reported later changes nothing. A `neutral` run still decides its
+    check. The fence keeps the skipped run as the check's newest, and the merge gate reads it green
+    as before. Changes to the shared CI conclusion vocabulary also release an updated daemon.
+time: 2026-12-12T17:54:24Z
+custom:
+    Issue: INFRA-6469

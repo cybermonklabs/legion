@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The merge-bot left-out reasons include issue_acceptance_not_passed for a head whose required owner acceptance has not passed at that head or at an earlier head with a proved clean-base-merge-only suffix.'
+time: 2026-12-11T02:07:06Z
+custom:
+  Issue: merge-bot-owner-acceptance

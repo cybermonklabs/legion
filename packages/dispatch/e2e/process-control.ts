@@ -1,29 +1,20 @@
-/** The worker's side of the stack's two-process control server (`e2e/harness-pool.ts`): reads
- *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `harnessPort`
- *  (`e2e/harness-ports.ts`) and stops, starts or restores Dispatch A and B.
- *
- *  This lives in its own module rather than `e2e/harness-processes.ts` because `e2e/harness-ports.ts`
- *  imports `e2e/harness-processes.ts`, so readers of the stack record that need both live here
- *  without a cycle. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { harnessPort } from "./harness-ports";
+import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
+import { sql } from "./psql";
 
-/** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
- *  record in two-process mode so a row can stop, start or restore Dispatch A or B. */
 export const controlPortVariable = "DISPATCH_E2E_CONTROL_PORT";
 
-/** Options for `startProcess`. */
+export const processLogVariable = "DISPATCH_E2E_PROCESS_LOG_DIR";
+
 export interface StartProcessOptions {
-  /** An absolute path to a web dist directory that overrides the process's initial build until
-   *  `restoreProcesses` (or another `startProcess`) puts it back. */
   readonly webDist?: string;
+  readonly binary?: string;
+  readonly settleDelayMs?: number;
 }
 
-/** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
- *  refuses a value that is not a port number, or returns undefined when the stack runs no control
- *  server. No OS chooses this port: with it unset `controlOrigin` refuses every control request, so
- *  the refusal ends on who sets the variable rather than on `harnessPort`'s own last sentence. */
 export function controlPort(env: NodeJS.ProcessEnv = process.env): number | undefined {
   const { port } = harnessPort(
     env,
@@ -33,7 +24,6 @@ export function controlPort(env: NodeJS.ProcessEnv = process.env): number | unde
   return port === 0 ? undefined : port;
 }
 
-/** The control server's origin for this worker's stack, or a refusal naming why this run has none. */
 function controlOrigin(env: NodeJS.ProcessEnv = process.env): string {
   const port = controlPort(env);
   if (port !== undefined) return `http://127.0.0.1:${port}`;
@@ -73,29 +63,74 @@ async function postControl(path: string, body?: Readonly<Record<string, unknown>
   }
 }
 
-/** Stops one Dispatch process (`a` or `b`) of this worker's stack through the stack's control
- *  server: the proxy routes around it first, then the process group receives SIGTERM and this
- *  resolves once it has exited. */
 export async function stopProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/stop/${target}`);
 }
 
-/** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
- *  optional web dist override, and resolves once `/healthz` answers 200 and the proxy routes to it
- *  again. */
+export async function killProcess(target: DispatchProcess): Promise<void> {
+  await postControl(`/kill/${target}`);
+}
+
+export async function deregisterKilledProcess(target: DispatchProcess): Promise<void> {
+  const instance = registeredInstance(target);
+  await sql(
+    `with gone as (delete from server_processes where instance = '${instance}' returning instance),
+      keywords as (delete from server_process_keyword_spec_vectors k using gone where k.instance = gone.instance),
+      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance)
+    select count(*) from gone`
+  );
+}
+
+function registeredInstance(target: DispatchProcess): string {
+  const registered = processLogLines(target)
+    .map((line) =>
+      /msg="dispatch: registered this server process" instance=([0-9a-f-]{36})(?:\s|$)/u.exec(line)
+    )
+    .filter((match) => match !== null)
+    .at(-1);
+  if (registered === undefined) {
+    throw new Error(
+      `Dispatch ${target.toUpperCase()} logged no registration, so its registry row cannot be named`
+    );
+  }
+  return registered[1] as string;
+}
+
 export async function startProcess(
   target: DispatchProcess,
   options?: StartProcessOptions
 ): Promise<void> {
-  await postControl(
-    `/start/${target}`,
-    options?.webDist === undefined ? undefined : { webDist: options.webDist }
-  );
+  const body = {
+    ...(options?.webDist === undefined ? {} : { webDist: options.webDist }),
+    ...(options?.binary === undefined ? {} : { binary: options.binary }),
+    ...(options?.settleDelayMs === undefined ? {} : { settleDelayMs: options.settleDelayMs }),
+  };
+  await postControl(`/start/${target}`, Object.keys(body).length === 0 ? undefined : body);
 }
 
-/** Starts every stopped Dispatch process of this worker's stack and restarts any process serving a
- *  web dist override back onto the build the run gave it. Does nothing when both already run as
- *  given. */
+export function processLogFile(directory: string, target: DispatchProcess): string {
+  return join(directory, `dispatch-${target}.log`);
+}
+
+export function processLogLines(
+  target: DispatchProcess,
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const directory = stackValue(env, processLogVariable) ?? "";
+  if (directory === "") {
+    throw new Error(
+      `Cannot read Dispatch ${target.toUpperCase()}'s log: ${processLogVariable} is unset; the ` +
+        "harness pool (e2e/harness-pool.ts) sets it for each stack it starts in two-process mode."
+    );
+  }
+  try {
+    return readFileSync(processLogFile(directory, target), "utf8").split("\n");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
 }

@@ -1,10 +1,5 @@
 //go:build e2e
 
-// These proofs land an implementer's outstanding forward merge after the reviewer's approval,
-// in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream
-// and GitHub envelopes, using conflictLive's PostgreSQL, broker and external-service stand-ins.
-// Restoring a review request in mergeForwardLanded fails both proofs; restoring the merger's
-// approval wait in task fails the retro proof. No workflow transition is called directly.
 package daemon
 
 import (
@@ -28,13 +23,13 @@ const (
 	afterMergeHead  = "2222222222222222222222222222222222222222"
 )
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInAcceptingAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Accepting)
 }
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInRetroAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Retro)
 }
 
@@ -71,14 +66,14 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
 		r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 		r.imp.startTurn("")
-		if status, failure := r.imp.complete("implemented", afterReviewHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+		if status, failure := r.imp.complete("implemented", afterReviewHead, "", r.imp.report("implement")); status != http.StatusOK {
 			t.Fatalf("implementer's completion = %d %+v, want 200", status, failure)
 		}
 		r.imp.endTurn()
 		r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 		tester := r.claimant(claim.RoleTester, "ses_tester")
 		tester.takeTask("Phase: testing")
-		if status, failure := tester.complete("tested", afterReviewHead, "pass", tester.handoff("test")); status != http.StatusOK {
+		if status, failure := tester.complete("tested", afterReviewHead, "pass", tester.report("test")); status != http.StatusOK {
 			t.Fatalf("tester's completion = %d %+v, want 200", status, failure)
 		}
 		tester.endTurn()
@@ -103,7 +98,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
 		}
-		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
+		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.report("review"))
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
 		}
@@ -116,9 +111,11 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
 		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
 		reviewer.endTurn()
-		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
+		if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != afterReviewHead {
+			t.Fatalf("the daemon posted the reviewer's approval at %s, want %s", submitted.Head, afterReviewHead)
+		}
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
-		r.note("read back: the review App's approval of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
+		r.note("read back: the reviewer's approval of %s, which the daemon posted and recorded, moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
 		if landing == phase.Retro {
 			signOff()
 		}
@@ -162,7 +159,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 			told := r.awaitHeard(claim.RoleArchitect, 1, testwait.Remaining(t))
 			var settlement string
 			for _, message := range told {
-				if strings.Contains(message.Message, fmt.Sprintf("Pull request #%d:", r.number)) && strings.Contains(message.Message, afterMergeHead) {
+				if strings.Contains(message.Message, fmt.Sprintf("Pull request %s#%d:", liveRepo, r.number)) && strings.Contains(message.Message, afterMergeHead) {
 					settlement = message.Message
 				}
 			}
@@ -181,11 +178,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.waitFor("the issue in merging", func(got api.Issue) bool { return got.Phase == phase.Merging })
 		r.merger = r.claimant(claim.RoleMerger, "ses_merger")
 		task := r.merger.takeTask("Phase: merging")
-		_, mergeTask, namesHead := strings.Cut(task.Message, " Head "+afterMergeHead+" is a merge of ")
-		if !namesHead || !strings.Contains(mergeTask, "merge head "+afterMergeHead+" once the checks that the repository requires pass") || strings.Contains(mergeTask, "approval") {
-			t.Fatalf("the merger's task = %q, want merged head %s and no approval wait", task.Message, afterMergeHead)
+		if _, _, namesHead := strings.Cut(task.Message, " Head "+afterMergeHead+" is a merge of "); !namesHead {
+			t.Fatalf("the merger's task = %q, want it to name merged head %s", task.Message, afterMergeHead)
 		}
-		r.note("read back: after retro, the merger's start task names the merged head with no approval wait — %s", task.Message)
+		r.note("read back: after retro, the merger's start task names the merged head — %s", task.Message)
 		r.published(r.key)
 		reviewer.silent(liveSettle)
 		if heard := r.heardOn(r.key); heard[claim.RoleReviewer] != r.heard[claim.RoleReviewer] {

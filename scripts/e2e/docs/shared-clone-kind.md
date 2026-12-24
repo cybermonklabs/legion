@@ -16,7 +16,7 @@ Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `kubectl`, `curl
 it installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), unless `LEGION_E2E_KIND` names a kind, whose own default node image it then takes.
 Its cluster is the lib's, `legion-shared-clone-<pid>`, deleted on any exit.
 A GKE Autopilot cluster cannot run it in a Job, since its policy refuses a privileged container (`autogke-disallow-privilege`), so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`:
-e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the branch's head, and never on the `e2e` label's merge commit or the nightly's main.
+e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the branch's head, and never on the nightly's main.
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
 `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
@@ -39,7 +39,7 @@ node of a hosted runner.
 |`gvisor-kernel`|the `roles` container's kernel is gVisor's|
 |`fsck`|`git fsck --connectivity-only --no-dangling` of the clone passes|
 |`keep-refs-packed`|in the first pod, no ref under the clone's `refs/jj` is loose after the launcher's first pass, whose `launcher: packed the refs under refs/jj` line the log holds (a loose ref is a regular file whose name neither begins with a dot nor ends in `.lock`, as the launcher counts them, so the `refs/jj/keep/.keep` it writes before each pack is not one); 500 refs written loose under `refs/jj/check-e2e/` (as uid 1000, the launcher's and the roles' uid) are fewer than 64 loose within 150 s, with a new such line, and `for-each-ref` lists them at their commit; three timed `git for-each-ref --format='%(refname)'` runs and the `/legion` mount are noted, then the refs are deleted|
-|`logs`|`git log -1 refs/remotes/origin/master` and `jj log -r master@origin`, run as the launched architect's agent, name the same commit|
+|`logs`|Git and jj, run as the launched architect's agent, read the same commit from origin's `master` branch|
 |`plain-fetch`|plain `git fetch` and `jj git fetch`, run as the launched architect, exit 0 and retain the narrow refs|
 |`named-fetch`|`jj git fetch --branch <another tmux/tmux branch>` adds that branch's `@origin` row|
 |`cache-second-pod`|the second pod's `workspace-init` logs a cache tar and a GitHub delta under 1 MiB|

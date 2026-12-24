@@ -2,11 +2,23 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createInboxNotifier, stopTurn, watchTurns } from "../src/legion-inbox"
+import {
+  createInboxNotifier,
+  paneCardText,
+  stopTurn,
+  trackPaneCards,
+  watchTurns,
+} from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
-const scratch = temporaryDirectories("claude-inbox")
+const prefix = "claude-inbox"
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("legion-inbox.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
 const servers: Server[] = []
 const sockets = new Set<Socket>()
 afterEach(() => {
@@ -18,13 +30,12 @@ afterEach(() => {
 interface InboxLine {
   readonly id: string
   readonly content?: string
+  readonly blocks?: readonly { readonly type: string; readonly text?: string }[]
   readonly message?: string
   readonly kind?: "stop" | "turns"
   readonly turn?: string
 }
 
-/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line and answers
- * it with `answer`. */
 async function inbox(answer: (line: InboxLine, socket: Socket) => object | undefined) {
   const dir = scratch()
   const socketPath = join(dir, "inbox.sock")
@@ -99,6 +110,25 @@ test("a person's message names its Dispatch message on its line", async () => {
   })
   expect(lines).toEqual([
     { id: "evt-person", content: "person's own words", message: "dispatch-person" },
+  ])
+})
+
+test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
+  const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
+  const cards = trackPaneCards(createInboxNotifier(socketPath), "ses_pane")
+  const content = "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created"
+  expect(
+    await cards.card({ content, dispatchMessageId: "dispatch-send", eventId: "evt-card" }),
+  ).toBe("taken")
+  expect(lines).toEqual([
+    {
+      blocks: [
+        { text: "envoy:\n  from: dispatch\n  dispatch:", type: "text" },
+        { text: "    type: message.created", type: "text" },
+      ],
+      content,
+      id: "evt-card",
+    },
   ])
 })
 
@@ -235,4 +265,22 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     unwatch()
     jest.useRealTimers()
   }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
+  const text = (value: string) => ({ text: value, type: "text" })
+  const head = "envoy:\n  from: Alice"
+  const tail = `  message: ${"x".repeat(1_000_000)}`
+  const started = performance.now()
+  const joined = paneCardText([text(head), text(tail)])
+  const took = performance.now() - started
+
+  expect(joined).toBe(`${head}\n${tail}`)
+  expect(took).toBeLessThan(1_000)
+  expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
+  expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
+  expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()
+  expect(paneCardText([text(head), text("")])).toBeUndefined()
+  expect(paneCardText([text(head), { type: "image" }])).toBeUndefined()
 })

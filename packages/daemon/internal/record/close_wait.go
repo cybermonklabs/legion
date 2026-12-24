@@ -1,86 +1,136 @@
 package record
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
-	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// CloseFacts is what an issue's close is judged on, read in one transaction (workflow's
-// closeWait). It holds the issue's own repository and its newest merge, the moment of its newest
-// entry into verifying, what still runs beneath and under it, the newest read of Dispatch's
-// states of its checks, its production check, its open defects and whether a next change of it
-// is open. CloseWaitOf judges them, and nothing else is read: a role's statement, a sign-off or
-// a handoff summary is none of them.
 type CloseFacts struct {
-	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
-	// every basis of a read that names no repository of its own.
-	Repo string
-	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first
-	// merge. A read decides a check only where it holds this merge.
-	Merge Merge
-	// Entered is the issue's newest entry into verifying, the stored wait's `entered`: a read
-	// counts only where it began after it. Zero before the issue's first entry.
-	Entered time.Time
-	// Beneath is each recorded issue beneath this one that is still in the workflow (OpenBeneath).
-	Beneath []string
-	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
-	// as open and the record does not hold in the workflow.
-	OpenChildren []string
-	// Read is the issue's newest read of Dispatch's states, nil before its first read.
-	Read *CheckRead
-	// Generation is the issue's generation, which each production check must carry.
-	Generation uint64
-	// Production holds every production check of the generation.
-	Production []ProductionCheck
-	// ProductionOn says that the issue's project runs a production check
-	// (Config.ProductionCheckRole != "").
-	ProductionOn bool
-	// Defects is the issue's open reasons of a next change: unwithdrawn rows that no merged
-	// change carried.
-	Defects []Defect
-	// OpenChange says that a next change of the issue has started and has neither merged nor
-	// ended.
-	OpenChange bool
+	Repo                  string
+	Merge                 Merge
+	Merges                []Merge
+	Renames               ghrepo.Renames
+	Entered               time.Time
+	EnteredGeneration     uint64
+	Beneath               []string
+	OpenChildren          []string
+	PullRequests          []HeldPullRequest
+	Read                  *CheckRead
+	Generation            uint64
+	Production            []ProductionCheck
+	ProductionOn          bool
+	Defects               []Defect
+	OpenChange            bool
+	NextChangeFollows     int
+	NextChangeFollowsRepo string
+	Told                  []string
+	Unmerged              []UnmergedHead
 }
 
-// CloseWait is what an issue's close waits for. Done is true only where nothing is listed and
-// nothing is unread.
+func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
+	facts := CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
+	scoped := false
+	for _, check := range checks {
+		if strings.TrimSpace(check.CIRepo) != "" {
+			scoped = true
+			break
+		}
+	}
+	if !scoped {
+		return facts, nil
+	}
+	sets, err := records.PullRequestSetsOf(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return CloseFacts{}, err
+	}
+	for _, pull := range sets[issue.Key] {
+		if IssueMerged(&pull) {
+			facts.Merges = append(facts.Merges, pull.MergeSnapshot())
+		}
+	}
+	return facts, nil
+}
+
+func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
+	scope := strings.TrimSpace(check.CIRepo)
+	if scope == "" {
+		return f.Merge, true
+	}
+	scope = ghconfig.RepositoryName(scope)
+	if _, err := ghrepo.Parse("check repository", scope); err != nil {
+		return Merge{}, false
+	}
+	var newest Merge
+	if f.Renames.Same(scope, f.Merge.Repo) {
+		newest = f.Merge
+	}
+	for _, merge := range f.Merges {
+		if !f.Renames.Same(scope, merge.Repo) || merge.Number == newest.Number && f.Renames.Same(merge.Repo, newest.Repo) {
+			continue
+		}
+		if newest.Merged() && (newest.MergedAt.IsZero() || merge.MergedAt.IsZero()) {
+			return Merge{}, false
+		}
+		if !newest.Merged() || merge.MergedAt.After(newest.MergedAt) || merge.MergedAt.Equal(newest.MergedAt) && merge.Number > newest.Number {
+			newest = merge
+		}
+	}
+	return newest, newest.Merged()
+}
+
+func (f CloseFacts) basisRepository(basis dispatch.CheckBasis) string {
+	if basis.Repo == "" {
+		return f.Repo
+	}
+	return basis.Repo
+}
+
 type CloseWait struct {
-	// Beneath and OpenChildren are CloseFacts' own: each issue beneath, and each open child, that
-	// holds the close.
 	Beneath, OpenChildren []string
-	// Checks is each check whose counted state for the recorded merge is not a pass, with its
-	// state and Dispatch's reason, in the order of the Verification document.
-	Checks []CheckWait
-	// Unapproved says that a check was removed or reworded since the Verification document's
-	// approved version. A block that only gains subject, program or both, where the approved
-	// block held neither, is not reworded. Any other change of them is.
-	Unapproved bool
-	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
-	// a read before the newest entry into verifying, or a check whose basis does not count for
-	// the recorded merge (checkAtNewestMerge).
-	Unread bool
-	// Production is the first reason the production term holds, or "" when it does not hold.
-	Production string
-	// Defects is the id of each reported defect that holds the close.
-	Defects []string
-	// Requests is the id of each open request for new work (DefectKindRequest) that holds the
-	// close, listed apart from the defects: a request is no defect of the change, and the wait names
-	// it as a request.
-	Requests []string
-	// OpenChange says that an open next change of the issue holds the close.
-	OpenChange bool
+	PullRequests          []HeldPullRequest
+	Checks                []CheckWait
+	Unlisted              []string
+	Unapproved            bool
+	Unread                bool
+	Production            string
+	Defects               []string
+	Requests              []string
+	OpenChange            bool
+	Tell, Told            []string
+	Unmerged              []UnmergedHead
 }
 
-// The values of CloseWait.Production. ProductionAwaitingChange is an open next change with no
-// production check of its generation yet: no earlier generation's outcome shows as a current
-// failure. ProductionOpening is no check of the newest merge yet. ProductionOpen,
-// ProductionNotRun and ProductionDefect describe a check of this generation that still holds.
+type UnmergedHead struct {
+	Task string `json:"task"`
+	Head string `json:"head"`
+}
+
+type HeldPullRequest struct {
+	Repo   string
+	Number int
+	Hold   PullRequestHold
+}
+
+type PullRequestHold string
+
+const (
+	PullRequestHoldOpen       PullRequestHold = "open"
+	PullRequestHoldUnread     PullRequestHold = "unread"
+	PullRequestHoldUnserved   PullRequestHold = PullRequestHold(LinkRefusedUnserved)
+	PullRequestHoldUnreadable PullRequestHold = PullRequestHold(LinkRefusedUnreadable)
+)
+
 const (
 	ProductionAwaitingChange = "awaiting_change"
 	ProductionOpening        = "opening"
@@ -89,28 +139,15 @@ const (
 	ProductionDefect         = "defect"
 )
 
-// CheckState is what the close makes of Dispatch's answer for one check (CloseCheckOf).
 type CheckState string
 
 const (
-	// CheckStatePass is a pass that stands: Dispatch answers yes.
-	CheckStatePass CheckState = "pass"
-	// CheckStateFail is Dispatch's computed fail (no, for the reason fail): the one state that
-	// starts the next change.
-	CheckStateFail CheckState = "fail"
-	// CheckStateNoResult is a check no result decides yet: no for the reason no_result, and a live
-	// check's unknown for a reason of its deploy (liveWaitsForResult). It waits for evidence.
+	CheckStatePass     CheckState = "pass"
+	CheckStateFail     CheckState = "fail"
 	CheckStateNoResult CheckState = "no_result"
-	// CheckStateUnknown is every other answer: a pass and a fail at one commit, a result Dispatch
-	// could not place, a read Dispatch could not make, and an answer the close does not know.
-	CheckStateUnknown CheckState = "unknown"
+	CheckStateUnknown  CheckState = "unknown"
 )
 
-// CheckWait is one check of the Verification document as the close reads it: its block id, its
-// state, and Dispatch's answer and reason as Dispatch gave them. Result is a fail's deciding
-// result (Dispatch's results[0]) and Commit its commit, both "" for every other state. An unknown
-// state whose Reason is none of Dispatch's reasons of an unknown answer is one the caller logs,
-// with the check and the answer.
 type CheckWait struct {
 	Check  string
 	State  CheckState
@@ -120,25 +157,16 @@ type CheckWait struct {
 	Commit string
 }
 
-// CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
-// CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
-// AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
-// only where another attributed pull request supplies the before_merge subjects and none names
-// that head: the close takes only its before_merge checks' answers. Children is each child of the
-// issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
-// the Verification document's newest approval and what it approved, nil where the issue has no
-// Verification document. MergeAncestry is positive directed evidence collected by the daemon,
-// bound to the recorded merge and the selected after_merge basis.
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Results          dispatch.IssueResults  `json:"results"`
+	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children         []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval         *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
+	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
 }
 
-// MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
-// An incomplete or differently bound tuple grants no authority.
 type MergeAncestry struct {
 	Repo          string `json:"repo"`
 	Base          string `json:"base"`
@@ -146,62 +174,46 @@ type MergeAncestry struct {
 	BasisMerge    string `json:"basis_merge"`
 }
 
-// CheckApproval is the Verification document's newest approval as the close read takes it: the
-// version a person approved, 0 for none, and the blocks of that version (Approved) and of the
-// document's latest version (Current), each as Dispatch reads it from that version's own text
-// (dispatch.HTTPClient.PlanDocument). The close compares their check blocks alone. Where Version
-// is 0 no approved set exists to weaken, and Approved is empty.
 type CheckApproval struct {
 	Version  int                      `json:"version"`
 	Approved []dispatch.DocumentBlock `json:"approved,omitempty"`
 	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
 }
 
-// checkBlockType is the block type of a check in a document version's blocks.
-const checkBlockType = "check"
+const CheckBlockType = "check"
 
-// The two attributes a check block may gain after its approval without rewording the check,
-// where the approved block held neither: what the check reads, and the program it reads.
 const (
 	checkSubjectAttribute = "subject"
 	checkProgramAttribute = "program"
 )
 
-// CloseWaitOf is the one predicate of an issue's close: what the close waits for, from the facts
-// the workflow read. Each term is read as follows.
-//
-//   - Beneath and OpenChildren are taken as the facts give them.
-//   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
-//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
-//   - Unapproved compares the approved version's check blocks with the current ones
-//     (unapprovedSince).
-//   - The production term reads every check of the issue's generation (productionTerm).
-//     It waits for a check of the newest merge to open and for each check to close as recorded.
-//   - Defects is each open defect that is no check's reason, no production check's reason and no
-//     request: the read answers a check's reason, and the production term a production reason, so
-//     neither holds the close as a defect. Requests is each open request for new work, listed
-//     apart, since it is no defect of the change.
-//   - OpenChange is taken as the facts give it.
 func CloseWaitOf(f CloseFacts) CloseWait {
-	wait := CloseWait{Production: productionTerm(f), OpenChange: f.OpenChange}
+	production := productionTerm(f)
+	wait := CloseWait{Production: production, OpenChange: f.OpenChange, Told: f.Told}
 	if len(f.Beneath) > 0 {
 		wait.Beneath = f.Beneath
 	}
 	if len(f.OpenChildren) > 0 {
 		wait.OpenChildren = f.OpenChildren
 	}
+	if len(f.PullRequests) > 0 {
+		wait.PullRequests = f.PullRequests
+	}
+	if len(f.Unmerged) > 0 {
+		wait.Unmerged = f.Unmerged
+	}
+	answer, counts := f.freshAnswer()
 	for _, defect := range f.Defects {
 		switch {
-		case !defect.Open() || defect.Kind == DefectKindCheck || defect.Kind == DefectKindProduction:
+		case !defect.Open():
 		case defect.Kind == DefectKindRequest:
 			wait.Requests = append(wait.Requests, strconv.FormatInt(defect.ID, 10))
+		case defect.Kind == DefectKindCheck && counts && (f.passesAll(answer, defect.Check) || approvedCheckRemoved(answer.Approval, defect.Check)),
+			defect.Kind == DefectKindProduction && f.ProductionOn && production == "":
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
 		}
 	}
-	answer, counts := f.freshAnswer()
 	if !counts {
 		wait.Unread = true
 		return wait
@@ -215,31 +227,66 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
+	wait.Unlisted = unlistedChecks(answer)
+	wait.Tell, wait.Told = nil, wait.Unlisted
+	for _, id := range wait.Unlisted {
+		if !slices.Contains(f.Told, id) {
+			wait.Tell = append(wait.Tell, id)
+		}
+	}
 	wait.Unapproved = unapprovedSince(answer.Approval)
 	return wait
 }
 
-// Done says that the close waits for nothing: no term is listed and the read is not unread.
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
-		w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && len(w.Unlisted) == 0 &&
+		!w.Unapproved && !w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
+		len(w.Unmerged) == 0
 }
 
-// CloseCheckOf is the one mapping of Dispatch's computed answer for a check to the close's state
-// of it. It reads Dispatch's answer and reason alone, so the rule of a pass is Dispatch's, and
-// where Dispatch's contract moves a name, this function alone changes:
-//
-//   - yes is a pass.
-//   - no for the reason fail is a fail, with results[0] as its deciding result and commit as its
-//     commit. It starts the next change.
-//   - no for the reason no_result is no result yet.
-//   - unknown for a reason of a live check's deploy (program_not_named, no_deploy,
-//     deploy_not_merged or no_result_from_deploy) is no result yet from the live system. The
-//     daily notice names the reason.
-//   - Every other answer is unknown: a pass and a fail at one commit (unknown, pass_and_fail),
-//     which the owner is told of at once; a result Dispatch could not place or a read it could not
-//     make (unknown, not_placed or read_failed), read again on the backoff; and an answer with no
-//     reason, or one the close does not know, which the caller logs.
+func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
+	listed := false
+	for _, check := range answer.Results.Checks {
+		if check.BlockID != id {
+			continue
+		}
+		state, fresh := f.checkAtNewestMerge(check, answer)
+		if !fresh || state.State != CheckStatePass {
+			return false
+		}
+		listed = true
+	}
+	return listed
+}
+
+func approvedCheckRemoved(approval *CheckApproval, id string) bool {
+	return approval != nil && approval.Version > 0 && !slices.ContainsFunc(approval.Approved, func(block dispatch.DocumentBlock) bool {
+		return block.Type == CheckBlockType && block.ID == id
+	})
+}
+
+func unlistedChecks(answer CheckReadAnswer) []string {
+	approval := answer.Approval
+	if approval == nil || approval.Version == 0 {
+		return nil
+	}
+	current := map[string]bool{}
+	for _, block := range approval.Current {
+		if block.Type == CheckBlockType {
+			current[block.ID] = true
+		}
+	}
+	var unlisted []string
+	for _, approved := range approval.Approved {
+		if approved.Type != CheckBlockType || !current[approved.ID] ||
+			slices.ContainsFunc(answer.Results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == approved.ID }) {
+			continue
+		}
+		unlisted = append(unlisted, approved.ID)
+	}
+	return unlisted
+}
+
 func CloseCheckOf(check dispatch.CheckBlock) CheckWait {
 	stands := check.PassStands
 	state := CheckWait{Check: check.BlockID, State: CheckStateUnknown, Answer: stands.Answer, Reason: stands.Reason}
@@ -258,11 +305,6 @@ func CloseCheckOf(check dispatch.CheckBlock) CheckWait {
 	return state
 }
 
-// liveWaitsForResult says whether reason is one Dispatch gives a live check (subject production
-// or graph) that no result from the live system decides yet: it names no program and Dispatch
-// holds the current deploys of several, no current deploy of its program is recorded, the
-// current deploy's commit does not hold the merge, or no result was recorded from that deploy.
-// Each waits for evidence, or for the check's author to name its program.
 func liveWaitsForResult(reason string) bool {
 	switch reason {
 	case dispatch.PassStandsReasonProgramNotNamed, dispatch.PassStandsReasonNoDeploy, dispatch.PassStandsReasonDeployNotMerged,
@@ -272,37 +314,31 @@ func liveWaitsForResult(reason string) bool {
 	return false
 }
 
-// freshAnswer is the newest read's answer where it counts for the close: the read answered, it
-// began after the issue's newest entry into verifying, so a read in flight across an entry is not
-// fresh, and its answer decodes. It answers false for every other read and for none.
 func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 	read := f.Read
-	if read == nil || read.Failure != "" || len(read.Answer) == 0 || !read.ReadAt.After(f.Entered) {
+	if read == nil || read.Failure != "" || f.Entered.IsZero() || f.EnteredGeneration != f.Generation || read.Generation != f.Generation ||
+		!read.ReadAt.After(f.Entered) {
+		return CheckReadAnswer{}, false
+	}
+	return DecodeCheckAnswer(read.Answer)
+}
+
+func (f CloseFacts) ReadCounts() bool {
+	_, counts := f.freshAnswer()
+	return counts
+}
+
+func DecodeCheckAnswer(raw json.RawMessage) (CheckReadAnswer, bool) {
+	if len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return CheckReadAnswer{}, false
 	}
 	var answer CheckReadAnswer
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	if err := json.Unmarshal(raw, &answer); err != nil {
 		return CheckReadAnswer{}, false
 	}
 	return answer, true
 }
 
-// checkAtNewestMerge is check as the close reads it, and whether the read holds the issue's newest
-// merge for it, by the check's class:
-//
-//   - An after_merge check: its first matching branch basis names the recorded merge, or
-//     daemon-collected ancestry binds that merge to the selected containing basis. A basis
-//     with no merge_commit is not fresh.
-//   - A default_branch check, which Dispatch compares with the default branch of each repository
-//     alone: where that entry of the merge's repository is the merge's base branch, the same test.
-//     Where it is another branch, the issue merged into an integration branch, and the entry names
-//     a merge_commit only where a pull request that landed that branch holds the newest merge.
-//     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
-//     work has not reached the default branch and Dispatch's answer is no result.
-//   - A before_merge check: its subject whose basis.commit is the newest merge's final head, else
-//     the check in the read at that head (atMergeHead), which names that head as its one basis.
-//
-// A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
@@ -313,8 +349,9 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 		if !named {
 			return CheckWait{}, false
 		}
-		if basis.Branch == f.Merge.Base {
-			return CloseCheckOf(check), sameCommit(basis.MergeCommit, f.Merge.SHA)
+		merge, _ := f.CheckMerge(check)
+		if basis.Branch == merge.Base {
+			return CloseCheckOf(check), sameCommit(basis.MergeCommit, merge.SHA)
 		}
 		return CloseCheckOf(check), true
 	case dispatch.CheckBeforeMerge:
@@ -323,31 +360,27 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 	return CheckWait{}, false
 }
 
-// mergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
-// the merge's base branch where onBase is set, and otherwise the first, which for a default_branch
-// check is the repository's default branch, the one branch Dispatch compares such a check with. A
-// basis that names no repository is of the issue's own. It answers false where no such basis is
-// named, and where the merge's repository, base branch or commit is not known: no reader invents
-// one.
 func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
-	if f.Merge.Repo == "" || f.Merge.Base == "" || f.Merge.SHA == "" {
+	merge, known := f.CheckMerge(check)
+	if !known || merge.Repo == "" || merge.Base == "" || merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
+	var fallback dispatch.CheckBasis
 	for _, basis := range check.ComparedWith {
-		repo := basis.Repo
-		if repo == "" {
-			repo = f.Repo
-		}
-		if basis.Kind != dispatch.CheckBasisBranch || !strings.EqualFold(repo, f.Merge.Repo) || onBase && basis.Branch != f.Merge.Base {
+		if basis.Kind != dispatch.CheckBasisBranch || basis.Branch == "" ||
+			!f.Renames.Same(f.basisRepository(basis), merge.Repo) {
 			continue
 		}
-		return basis, true
+		if !onBase || basis.Branch == merge.Base {
+			return basis, true
+		}
+		if fallback.Branch == "" {
+			fallback = basis
+		}
 	}
-	return dispatch.CheckBasis{}, false
+	return fallback, fallback.Branch != ""
 }
 
-// AfterMergeBasis selects an after_merge basis with the same policy as the close and checks
-// its equality or bound ancestry. No other check class can use this evidence.
 func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeAncestry) (dispatch.CheckBasis, bool) {
 	if check.When != dispatch.CheckAfterMerge {
 		return dispatch.CheckBasis{}, false
@@ -356,21 +389,19 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 	if !named || basis.MergeCommit == "" {
 		return basis, false
 	}
-	if sameCommit(basis.MergeCommit, f.Merge.SHA) {
+	merge, _ := f.CheckMerge(check)
+	if basis.Branch == merge.Base && sameCommit(basis.MergeCommit, merge.SHA) {
 		return basis, true
 	}
 	for _, proof := range ancestry {
-		if strings.EqualFold(proof.Repo, f.Merge.Repo) && proof.Base == f.Merge.Base &&
-			sameCommit(proof.RecordedMerge, f.Merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
+		if f.Renames.Same(proof.Repo, merge.Repo) && proof.Base == merge.Base &&
+			sameCommit(proof.RecordedMerge, merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
 			return basis, true
 		}
 	}
 	return basis, false
 }
 
-// LookTarget is the first accepted after_merge basis of a counted answer, or the recorded merge.
-// It changes only the normal look's target, never the merge or production check's identity.
-// The caller checks the read's time before passing its already-decoded answer.
 func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	var target string
 	for _, check := range answer.Results.Checks {
@@ -379,7 +410,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 			if !counts {
 				return f.Merge.SHA
 			}
-			if target == "" {
+			if target == "" && f.Renames.Same(f.basisRepository(basis), f.Merge.Repo) {
 				target = basis.MergeCommit
 			}
 		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
@@ -392,45 +423,82 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	return target
 }
 
-// checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of
-// the issue's newest merged pull request, which is the subject of the results read whose
-// basis.commit is that head, and where no subject names it, the check in the read at that head,
-// whose one basis names it. It answers false where neither read holds that head.
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
-	if f.Merge.Head == "" {
+	merge, known := f.CheckMerge(check)
+	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	for _, subject := range check.PassStands.Subjects {
-		if sameCommit(subject.Basis.Commit, f.Merge.Head) {
-			atHead := check
-			atHead.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
-			return CloseCheckOf(atHead), true
-		}
+	if check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
+		return CloseCheckOf(check), true
 	}
-	if atMergeHead == nil {
-		return CheckWait{}, false
-	}
-	for _, read := range atMergeHead.Checks {
-		if read.BlockID != check.BlockID || read.When != dispatch.CheckBeforeMerge {
-			continue
-		}
-		for _, basis := range read.ComparedWith {
-			if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
-				return CloseCheckOf(read), true
+	subject, atHead := f.subjectAtHead(check, merge)
+	useApplicableSubjects := len(check.Branches) > 0 || !atHead && !f.mergeHeadIsBasis(check, merge)
+	subjects := check.PassStands.Subjects
+	if useApplicableSubjects {
+		for _, subject := range subjects {
+			if !subject.Basis.Merged {
+				return CheckWait{}, false
 			}
 		}
 	}
-	return CheckWait{}, false
+	if !atHead && !useApplicableSubjects {
+		if atMergeHead == nil || !sameCommit(merge.Head, f.Merge.Head) || !f.Renames.Same(merge.Repo, f.Merge.Repo) {
+			return CheckWait{}, false
+		}
+		for _, read := range atMergeHead.Checks {
+			if read.BlockID != check.BlockID || read.When != dispatch.CheckBeforeMerge {
+				continue
+			}
+			for _, basis := range read.ComparedWith {
+				if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, merge.Head) {
+					return CloseCheckOf(read), true
+				}
+			}
+		}
+		return CheckWait{}, false
+	}
+	if !atHead {
+		if len(subjects) == 0 {
+			return CloseCheckOf(check), true
+		}
+		subject = subjects[0]
+		if strings.TrimSpace(check.CIRepo) != "" && !f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
+			return CheckWait{}, false
+		}
+	}
+	atSubject := check
+	atSubject.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
+	return CloseCheckOf(atSubject), true
 }
 
-// productionTerm requires a check of the newest merge and a recorded pass from every check of
-// the generation when production checking is on. Generation zero binds no generation, so
-// neither it nor a check of an earlier generation meets the term, even after a recorded pass.
-// Before the newest check opens the term is awaiting_change if a next change is open, opening
-// otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
-// The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
-// opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it.
+func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
+	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
+		len(check.Branches) > 0 {
+		return false
+	}
+	_, atHead := f.subjectAtHead(check, f.Merge)
+	return !atHead && f.mergeHeadIsBasis(check, f.Merge)
+}
+
+func (f CloseFacts) mergeHeadIsBasis(check dispatch.CheckBlock, merge Merge) bool {
+	for _, basis := range check.ComparedWith {
+		if basis.Kind == dispatch.CheckBasisPullRequest && sameCommit(basis.Commit, merge.Head) &&
+			f.Renames.Same(f.basisRepository(basis), merge.Repo) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispatch.PassStandsSubject, bool) {
+	for _, subject := range check.PassStands.Subjects {
+		if sameCommit(subject.Basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
+			return subject, true
+		}
+	}
+	return dispatch.PassStandsSubject{}, false
+}
+
 func productionTerm(f CloseFacts) string {
 	if !f.ProductionOn {
 		return ""
@@ -438,7 +506,7 @@ func productionTerm(f CloseFacts) string {
 	var holds string
 	var newest bool
 	for _, check := range f.Production {
-		if check.Generation == 0 || check.Generation != f.Generation {
+		if check.Generation == 0 || check.Generation != f.Generation || replacedAssessment(check, f.Generation, f.Merge, f.NextChangeFollows, f.NextChangeFollowsRepo) {
 			continue
 		}
 		newest = newest || check.CountsFor(f.Generation, f.Merge)
@@ -455,7 +523,6 @@ func productionTerm(f CloseFacts) string {
 	return holds
 }
 
-// ProductionCheckState is how a check holds the close, or "" once it passes.
 func ProductionCheckState(check ProductionCheck) string {
 	switch {
 	case check.Open():
@@ -468,33 +535,21 @@ func ProductionCheckState(check ProductionCheck) string {
 	return ProductionNotRun
 }
 
-// unapprovedSince says whether a check block of the approved version was removed or reworded in
-// the current version (UnapprovedChecks).
 func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks(approval)) > 0 }
 
-// UnapprovedChecks is the id of each check block of the approved version that the current version
-// removed or reworded, in the approved version's order: the checks the stored wait names as
-// waiting for a person's approval. A block the current version holds as it was approved is the
-// approved check. So is a block whose only difference is the attributes subject and program,
-// where the approved block held neither: the comparison takes the two out of both blocks, and
-// reads equal blocks as the approved check only where the approved block holds neither. Every
-// other difference is a rewording: a changed value, a removed value, and a mark gained where the
-// approved block held one of the two. A check added after the approval is no rewording: it holds
-// the close like any other check. Where no version is approved, no approved set exists to
-// weaken, and it is nil.
 func UnapprovedChecks(approval *CheckApproval) []string {
 	if approval == nil || approval.Version == 0 {
 		return nil
 	}
 	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
 	for _, block := range approval.Current {
-		if block.Type == checkBlockType {
+		if block.Type == CheckBlockType {
 			current[block.ID] = block
 		}
 	}
 	var unapproved []string
 	for _, approved := range approval.Approved {
-		if approved.Type != checkBlockType {
+		if approved.Type != CheckBlockType {
 			continue
 		}
 		if now, kept := current[approved.ID]; !kept || !sameCheckBlock(approved, now) {
@@ -504,33 +559,21 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	return unapproved
 }
 
-// sameCheckBlock says whether now is the check approved approved: the same text and attributes,
-// or, where the approved block holds neither subject nor program, the same once both are taken
-// out of each.
 func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
 	if approved.Text != now.Text {
 		return false
 	}
-	if maps.Equal(approved.Attributes, now.Attributes) {
-		return true
+	for name, value := range approved.Attributes {
+		if got, held := now.Attributes[name]; !held || got != value {
+			return false
+		}
 	}
-	_, subject := approved.Attributes[checkSubjectAttribute]
-	_, program := approved.Attributes[checkProgramAttribute]
-	if subject || program {
-		return false
+	for name := range now.Attributes {
+		if _, held := approved.Attributes[name]; !held && name != checkSubjectAttribute && name != checkProgramAttribute {
+			return false
+		}
 	}
-	return maps.Equal(withoutMarks(approved.Attributes), withoutMarks(now.Attributes))
+	return true
 }
 
-// withoutMarks is attributes without subject and program.
-func withoutMarks(attributes map[string]string) map[string]string {
-	kept := maps.Clone(attributes)
-	delete(kept, checkSubjectAttribute)
-	delete(kept, checkProgramAttribute)
-	return kept
-}
-
-// sameCommit says whether two commits name one: both known and equal, in either case of their hex
-// digits, as the close read's needsReadAtHead compares them. An unknown commit names none, so two
-// unknown commits are not the same merge.
 func sameCommit(a, b string) bool { return a != "" && strings.EqualFold(a, b) }

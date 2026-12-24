@@ -1,12 +1,28 @@
 package store
 
+import (
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
 const LargeArgumentBytesForTest = largeArgumentBytes
 
-// CountedArgumentBytesForTest is how many of arg's bytes argumentReleaser counts toward
-// largeArgumentBytes (knownArgumentBytes), 0 for a kind it does not count. A test in package api
-// reads every large write's arguments with it, so it holds those writes to the kinds the release
-// counts and not to a copy of that list.
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted
 }
+
+func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+func RetiredIndexRebuildsForTest() []string {
+	statements := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+	}
+	return statements
+}
+
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }

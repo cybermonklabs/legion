@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/priorities", Auth: authAny, Versions: onlyV2,
+		Sight: sightUntilPrivate,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
 			"in actor: title is required, and a title with nothing in it or over %[1]d characters is 400 "+
 			"PRIORITY_INPUT. A body that names no id takes the title written as a slug (lowercase ASCII letters and "+
@@ -27,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.createPriorityV2,
 		Resource: "priorities", Kind: kindCollection, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusCreated, Response: model.Priority{}},
+		Shape:    routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
 		Scope:    scopeDeployment,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
 	}

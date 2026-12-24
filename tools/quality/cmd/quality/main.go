@@ -1,5 +1,3 @@
-// Command quality reads this repository's census of file classes and reports what each standard
-// linter finds on a change. Exit codes: 0 done, 1 a failure or UNKNOWN, 2 a usage error.
 package main
 
 import (
@@ -22,23 +20,27 @@ import (
 )
 
 func main() {
-	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signalContext()
+	status := executeContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(status)
 }
 
-// usageError is a command line that names no command or flag the program has; it exits 2.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
-// failed is a command that ran and found a failure it has already printed; it exits 1.
 type failed struct{}
 
 func (failed) Error() string { return "failed" }
 
-func execute(args []string, stdout, stderr io.Writer) int {
+func executeContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
 	var usage usageError
 	code := 1
 	switch {
@@ -76,7 +78,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	return root
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {
@@ -137,8 +138,6 @@ func newCensus(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// repoDir returns dir as an absolute path, or the root of the repository that holds the working
-// directory.
 func repoDir(ctx context.Context, dir string) (string, error) {
 	if dir != "" {
 		return filepath.Abs(dir)

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "position": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "position"
+  ],
+  "type": "object"
+}

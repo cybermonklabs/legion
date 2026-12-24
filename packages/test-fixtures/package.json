@@ -9,6 +9,10 @@
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"
     },
+    "./bun-module-root": {
+      "types": "./src/bun-module-root.ts",
+      "bun": "./src/bun-module-root.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"
@@ -24,6 +28,10 @@
     "./fixture-secret": {
       "types": "./src/fixture-secret.ts",
       "bun": "./src/fixture-secret.ts"
+    },
+    "./go-command": {
+      "types": "./src/go-command.ts",
+      "default": "./src/go-command.ts"
     },
     "./hang-guard": {
       "types": "./src/hang-guard.ts",
@@ -48,6 +56,11 @@
     "./loopback-host": {
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"
+    },
+    "./memory-root": {
+      "types": "./src/memory-root.ts",
+      "bun": "./src/memory-root.ts",
+      "default": "./src/memory-root.ts"
     },
     "./names-whole": {
       "types": "./src/names-whole.ts",
@@ -77,6 +90,11 @@
       "types": "./src/row-deadline.ts",
       "bun": "./src/row-deadline.ts"
     },
+    "./socket-root": {
+      "types": "./src/socket-root.ts",
+      "bun": "./src/socket-root.ts",
+      "default": "./src/socket-root.ts"
+    },
     "./standin-body": {
       "types": "./src/standin-body.ts",
       "bun": "./src/standin-body.ts"
@@ -105,6 +123,10 @@
       "types": "./src/version-control-environment.ts",
       "bun": "./src/version-control-environment.ts"
     },
+    "./version-control-tools": {
+      "types": "./src/version-control-tools.ts",
+      "bun": "./src/version-control-tools.ts"
+    },
     "./wait": {
       "types": "./src/wait.ts",
       "bun": "./src/wait.ts"
@@ -112,7 +134,6 @@
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

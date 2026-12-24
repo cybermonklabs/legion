@@ -97,8 +97,13 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
+var (
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
+	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -109,8 +114,9 @@ var (
 	// DocumentOfConversation is a file of an agent's conversation on a route of a project
 	// document's comments, asks, events or subscribers, which a conversation has none of.
 	DocumentOfConversation = Condition{"file of an agent's conversation"}
-	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
-	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or
+	// a file of an agent's conversation: only a document of an issue or a project is deleted.
+	DeletedNotDocument = Condition{"delete of an artifact that is no document"}
 	// SpecRenamed is the title correction of an issue's spec, whose name is fixed.
 	SpecRenamed = Condition{"title correction of the spec"}
 	// RenamedNotDocument is the title correction of an artifact that is a file or an image.
@@ -121,6 +127,13 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
+	// followers, which an ask's thread has none of: the ask's are its own.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
+	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// followers, which name a thread by its root.
+	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
 // The conditions of the state the object a request's path names stands in.
@@ -131,9 +144,17 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
+	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
+	// marked, or that writes under the name or the slug such a document holds.
+	DocumentDeleted = Condition{"document deleted"}
 	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
-	// unsettled edit or anything that names it.
+	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
+	// is no document.
 	ArtifactTouched = Condition{"document touched"}
+	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
+	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
+	RestoreWithheld = Condition{"restore withheld"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -148,6 +169,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
@@ -159,12 +185,17 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
+	// request acts as, from a credential that does not hold the person scope.
+	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
 )
 
 // The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// SettingValueInvalid is a settings write with a missing or invalid value.
+	SettingValueInvalid = Condition{"setting value invalid"}
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
@@ -235,6 +266,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -267,14 +301,26 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
+	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
+	// credential but its project's Legion daemon's and a person's.
+	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
-	// LegionStatusWriteWithoutScope is a write of a Legion issue's status, a removal of its legion
-	// label, or a move that takes it out from under every labelled issue (R26, #4601), by a
-	// credential that holds neither the person scope nor legion-status, other than the owning
-	// architect's status write.
-	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, or holding issue-create but not person and naming a project
+	// other than the create's, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -289,12 +335,6 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
-	// SpecWriterNotArchitect is a write of the spec or the Verification document of an issue
-	// Legion runs - a version of the document, a create or a move under a parent, a close, a
-	// reopen, or a write that takes the issue out of Legion - by a session that is no person and
-	// no architect of the issue or of an issue above it, or by such an architect's session on a
-	// credential that does not prove it while the project's proven-sessions setting is on.
-	SpecWriterNotArchitect = Condition{"spec or Verification document of a Legion-run issue written by no person and no architect of it"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
@@ -323,16 +363,14 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
 	QuoteAmbiguous = Condition{"quote ambiguous"}
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
-	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
-	MessageTargetMoved = Condition{"message target changed"}
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}
@@ -354,6 +392,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
+	// result request whose check cannot yet be stamped with its current words.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
@@ -400,9 +441,12 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
-	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
+	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
+	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
+	// branches attribute names no branch or a name git does not take as a branch name.
+	CheckBranchesInvalid = Condition{"check branches invalid"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
 	DocumentPastSizeBound = Condition{"document past its size bound"}
@@ -439,6 +483,7 @@ var (
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
+	NeedsInvalid             = Condition{"needs invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
@@ -468,7 +513,12 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
-	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
@@ -480,10 +530,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -504,9 +558,9 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
-	// absent, empty or whitespace alone.
-	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// is absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
@@ -537,6 +591,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
+	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -554,8 +609,17 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
-	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
+	// project: the report counts the items of every project, so it is answered only to a caller
+	// that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
+	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"}
+	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
+	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
+	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
+	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
+	// search index still being built is no refusal: the search reads around it.
+	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -563,6 +627,22 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is an event stream beyond the per-process limit for a run or its author.
+	GoingStreamsFull = Condition{"going streams full"}
+	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
+	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	GoingRunModeUnknown = Condition{"going run mode unknown"}
+	// GoingRunMissing names a run that is missing or not the caller's.
+	GoingRunMissing = Condition{"going run missing"}
+	// GoingPlanMissing names an owned run that has not proposed a plan.
+	GoingPlanMissing = Condition{"going plan missing"}
+	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
+	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
+	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
+	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
+	// GoingRunQueueAtLimit is a start after the person filled their queue.
+	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}
@@ -615,12 +695,16 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
-// The conditions of the GitHub App's installation read and of the secrets broker's relays.
+// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -629,6 +713,15 @@ var (
 	// BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a
 	// code, or at a status, that the call does not declare (brokerCall in the api package).
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
+)
+
+// The condition of the routes that read a person's linked GitHub account, which belongs to the
+// immutable account a verified browser sign-in named.
+var (
+	// BrowserPrincipalMissing is a request whose credential names no verified browser principal: a
+	// machine credential (a personal or broker-issued token, the shared token), a header identity,
+	// or a session cookie no verified sign-in bound a principal to.
+	BrowserPrincipalMissing = Condition{"no verified browser principal"}
 )
 
 // The conditions of the refusals the secrets broker answers on the routes Dispatch's credential
@@ -649,6 +742,7 @@ var (
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
+	BrokerDatabaseUnavailable      = Condition{"DATABASE_UNAVAILABLE relayed from the secrets broker"}
 	BrokerDecideOnBrokerPage       = Condition{"DECIDE_ON_BROKER_PAGE relayed from the secrets broker"}
 	BrokerDispatchSigninOff        = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
 	BrokerGrantIDInput             = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}
@@ -722,6 +816,13 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
+	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
+	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
+	AsOfUnreadable = Condition{"as_of unreadable"}
+	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
+	// route reads one (GET /api/v2/me/inbox's issue and artifact).
+	QueryOwnersConflict = Condition{"query owners conflict"}
 	// LimitOutOfBounds is a limit that is no integer within the route's bound.
 	LimitOutOfBounds = Condition{"limit out of bounds"}
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.
@@ -757,6 +858,23 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
+	// /api/v2/reference-reads with no read.
+	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
+	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
+	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
+	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
+	// that is no RFC3339 time.
+	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -766,6 +884,34 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
+	// repositories of private projects. The handler decides it from the caller it resolves, by
+	// the api package's provesServiceAlone, before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
+	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
+	// checks the resolved caller with listsServiceAccount before reading anything.
+	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
@@ -807,6 +953,11 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
@@ -816,6 +967,16 @@ var (
 	// Dispatch that runs without its test hooks or that lists no test model of that name
 	// (DISPATCH_TEST_MODELS).
 	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of a person's Rewrite.
+var (
+	// RewriteInstructionsOverBound is a Rewrite whose instructions hold more characters than their
+	// bound, counted as code points once the white space at both ends is trimmed.
+	RewriteInstructionsOverBound = Condition{"rewrite instructions over their bound"}
+	// RewriteBodyGiven is a Rewrite with no instructions, POST /asks/{id}/rewrites, sent a body that
+	// holds anything: the route takes none.
+	RewriteBodyGiven = Condition{"rewrite body given"}
 )
 
 // The conditions of a person's Define and of the words a person asked about.
@@ -838,4 +999,64 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// The conditions of who may see a project and who changes that: a project's access record, the
+// deployment's members, the secrets broker's access answers, and the projects a personal token
+// lists.
+var (
+	// AccessInputInvalid is an access write naming neither an owner nor a visibility, a visibility
+	// that is neither public nor private, or a person by no email.
+	AccessInputInvalid = Condition{"project access input invalid"}
+	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
+	// project's owner, each a full member.
+	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
+	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
+	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
+	// DefaultAssigneeNotOwner is a project create, of a key no project holds, whose default assignee,
+	// who becomes its owner, is no full member who has signed in: a login nobody has signed in with
+	// and a restricted member's are one condition, whose one answer does not tell them apart (GET
+	// /api/v1/users, which lists everyone who has signed in, does).
+	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
+	// AccessListAtCapacity is a person added to an access list that names its most already.
+	AccessListAtCapacity = Condition{"project access list full"}
+	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an
+	// approval of theirs is being relayed to the secrets broker.
+	MachineApprovalPending = Condition{"machine login approval in flight during an access removal"}
+	// AdminMissing is a member route called by a person who is no administrator.
+	AdminMissing = Condition{"caller no administrator"}
+	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInputInvalid = Condition{"member input invalid"}
+	// MemberUnknown is a member write naming an email nobody has signed in with.
+	MemberUnknown = Condition{"member nobody signed in as"}
+	// MemberStillOwns is a person made restricted while they own a project or an access group.
+	MemberStillOwns = Condition{"member still owns a project or a group"}
+	// AccessAccountMissing is an access answer read by a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountMissing = Condition{"caller no access account"}
+	// AccessPersonMissing is a read of a person's access answer that names no person.
+	AccessPersonMissing = Condition{"access answer names no person"}
+	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
+	// the minting credential does not see, or on a read-only token.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
+	// TokenProjectsMissing is a restricted member's personal token that lists no project.
+	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
+	PrivateSwitchOff = Condition{"switch to private not available"}
+	// RestrictedMemberOff is a person made a restricted member, refused in every release before
+	// E6b's.
+	RestrictedMemberOff = Condition{"restricted member not available"}
+)
+
+// Conditions specific to the lens write and its whole-chain read.
+var (
+	LensInputInvalid        = Condition{"lens input invalid"}
+	LensKindMissing         = Condition{"lens kind missing"}
+	LensPointerInvalid      = Condition{"lens pointer invalid"}
+	LensPointerAlreadyHeld  = Condition{"lens pointer already held"}
+	LensTargetGone          = Condition{"lens target gone"}
+	LensVisibilityWider     = Condition{"lens visibility wider than parent"}
+	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
+	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
 )

@@ -19,15 +19,27 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "dev-oidc-issuer_test_plain",
+    basename = "dev-oidc-issuer",
+    embed = [":dev-oidc-issuer_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
+)
+
 go_test(
     name = "dev-oidc-issuer_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":dev-oidc-issuer_lib"],
     deps = [
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

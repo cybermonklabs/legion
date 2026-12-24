@@ -3,17 +3,22 @@ package bep_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// artifactDir is a captured pair, tools/bazelci/testdata/artifacts/<name>/{results,cache}, made by
-// `bazel-capture artifact` through bep.Bundle.
 func artifactDir(name string) string {
 	return filepath.Join("..", "testdata", "artifacts", name)
 }
@@ -27,7 +32,6 @@ func readArtifact(t *testing.T, name string) *bep.Artifact {
 	return a
 }
 
-// copyTree copies src into dst, keeping each symlink a symlink.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
@@ -58,7 +62,6 @@ func copyTree(t *testing.T, src, dst string) {
 	}
 }
 
-// copyResults copies an artifact's results directory into a directory of the test's own.
 func copyResults(t *testing.T, name string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "results")
@@ -87,8 +90,6 @@ func editManifest(t *testing.T, dir string, edit func(*bep.Manifest)) {
 	}
 }
 
-// requireRefused fails unless ReadArtifact refuses dir with an error that holds want, the check
-// the case is for.
 func requireRefused(t *testing.T, dir, why, want string) {
 	t.Helper()
 	a, err := bep.ReadArtifact(dir)
@@ -100,7 +101,6 @@ func requireRefused(t *testing.T, dir, why, want string) {
 	}
 }
 
-// reportsByName maps label and reference name to the report's copied bytes.
 func reportsByName(t *testing.T, a *bep.Artifact) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
@@ -114,6 +114,117 @@ func reportsByName(t *testing.T, a *bep.Artifact) map[string][]byte {
 		}
 	}
 	return out
+}
+
+func requireNativeRefused(t *testing.T, events, compact []byte, want string) {
+	t.Helper()
+	stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(compact))
+	if err == nil || stream != nil || log != nil {
+		t.Fatalf("returned a stream (%v), a log (%v) and error %v, want a refusal alone", stream != nil, log != nil, err)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("refused for another reason than %q: %v", want, err)
+	}
+}
+
+func encodeLog(t *testing.T, entries ...[]byte) []byte {
+	t.Helper()
+	var raw []byte
+	for _, e := range entries {
+		raw = protowire.AppendBytes(raw, e)
+	}
+	var out bytes.Buffer
+	enc, err := zstd.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enc.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestReadNativeRefusesMismatchedIncompleteAndMalformedPairs(t *testing.T) {
+	t.Parallel()
+	failureEvents, failureCompact := shapeFile(t, "failure", "bep.json"), shapeFile(t, "failure", "execution-log.binpb.zst")
+	coldEvents, coldCompact := shapeFile(t, "cold", "bep.json"), shapeFile(t, "cold", "execution-log.binpb.zst")
+	failureUUID, coldUUID := readShape(t, "failure").Started.UUID, readShape(t, "cold").Started.UUID
+	_, noStarted, _ := bytes.Cut(coldEvents, []byte("\n"))
+	emptyInvocation := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), nil)
+	withDigest := func(hash string) []byte {
+		digest := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), []byte(hash))
+		spawn := protowire.AppendBytes(protowire.AppendTag(nil, 16, protowire.BytesType), digest)
+		entry := protowire.AppendBytes(protowire.AppendTag(nil, 7, protowire.BytesType), spawn)
+		return slices.Concat(failureCompact, encodeLog(t, entry))
+	}
+	const malformedDigest = "lower-case hex SHA-256"
+	for _, row := range []struct {
+		name            string
+		events, compact []byte
+		want            string
+	}{
+		{"another invocation's compact log", failureEvents, coldCompact, fmt.Sprintf(
+			"bep.json's BuildStarted.uuid %s and the compact log's Invocation.id %s differ: they are two invocations", failureUUID, coldUUID)},
+		{"missing BuildStarted", noStarted, coldCompact, "no BuildStarted.uuid"},
+		{"empty BEP UUID", bytes.Replace(coldEvents, []byte(`"uuid":"`+coldUUID+`"`), []byte(`"uuid":""`), 1), coldCompact, "no BuildStarted.uuid"},
+		{"missing compact Invocation", coldEvents, nil, "no Invocation.id"},
+		{"empty compact UUID", coldEvents, encodeLog(t, emptyInvocation), "no Invocation.id"},
+		{"cut compact log", coldEvents, shapeFile(t, "cut", "execution-log.binpb.zst"), "the log is cut after"},
+		{"empty action digest", failureEvents, withDigest(""), malformedDigest},
+		{"upper-case action digest", failureEvents, withDigest(strings.Repeat("A", 64)), malformedDigest},
+		{"non-hex action digest", failureEvents, withDigest(strings.Repeat("g", 64)), malformedDigest},
+		{"short action digest", failureEvents, withDigest(strings.Repeat("a", 63)), malformedDigest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireNativeRefused(t, row.events, row.compact, row.want)
+		})
+	}
+}
+
+func TestReadNativeDoesNotOpenReportPaths(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	trap := filepath.Join(dir, "report-loop")
+	if err := os.Symlink("report-loop", trap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(trap); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("report path is not a symlink-loop trap: %v", err)
+	}
+	uri := "file://" + trap
+	in := stage(t, "cold", func(event map[string]any) {
+		if tr := testResultOf(event, "//:pass_test"); tr != nil {
+			tr["testActionOutput"].([]any)[0].(map[string]any)["uri"] = uri
+		}
+	})
+	events, err := os.Open(in.BEP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	compact, err := os.Open(in.ExecLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compact.Close()
+	stream, _, err := bep.ReadNative(events, compact)
+	if err != nil {
+		t.Fatalf("native streams followed a report path: %v", err)
+	}
+	for _, r := range stream.TestResults {
+		if r.ID.Label != "//:pass_test" {
+			continue
+		}
+		if len(r.Outputs) == 0 || r.Outputs[0].URI != uri {
+			t.Fatalf("parsed result %+v, want the unchanged trapping URI %s", r, uri)
+		}
+		return
+	}
+	t.Fatal("native streams lost //:pass_test")
 }
 
 func TestArtifactReportsForExecutedAndServedResults(t *testing.T) {
@@ -143,9 +254,6 @@ func TestArtifactReportsForExecutedAndServedResults(t *testing.T) {
 			t.Errorf("served %s: %+v, want a remote cache hit", r.ID.Label, r.ExecutionInfo)
 		}
 	}
-	// The served-download proof: with --remote_download_minimal and
-	// --remote_download_regex=.*testlogs/.*, every report the served run names is on disk and is the
-	// executed run's report, byte for byte.
 	want, got := reportsByName(t, executed), reportsByName(t, served)
 	if len(want) == 0 || len(got) != len(want) {
 		t.Errorf("the served run names %d reports and the executed run %d", len(got), len(want))
@@ -232,8 +340,6 @@ func TestArtifactRejectsInvocationMismatch(t *testing.T) {
 	}
 }
 
-// cutLog cuts the compact log at path short, inside its zstd stream, as a runner that stopped
-// leaves it.
 func cutLog(t *testing.T, path string) {
 	t.Helper()
 	data, err := os.ReadFile(path)

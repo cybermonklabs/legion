@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The client's issue read (`getIssue`, which `dispatch read` and most `dispatch` commands make)
+  asks Dispatch for no backlink count (`?referenced_by_count=none`), which no caller of the
+  client shows, so an issue many documents cite no longer costs the database a count on each
+  read. A Dispatch older than the parameter ignores it and counts.
+time: 2026-12-08T06:05:53Z

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// traceTool is a Tool of name whose Plan pins "1" and whose Run calls work in the side.
 type traceTool struct {
 	name string
 	work func(ctx context.Context, side run.Side) error
@@ -45,12 +44,10 @@ func (t traceTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.Plan
 	return run.Result{Version: "1", Inputs: len(side.Files)}, nil
 }
 
-// traceEnv is the Env of a report whose head is head and whose every changed path is of class.
 func traceEnv(t *testing.T, head, class string, deadline time.Duration) run.Env {
 	return run.Env{HeadRoot: head, Temp: t.TempDir(), Classes: classesAs(class), Deadline: deadline}
 }
 
-// traceRecord is one record of the trace: its kind and its fields, a quoted value unquoted.
 type traceRecord struct {
 	kind   string
 	fields map[string]string
@@ -72,8 +69,6 @@ var (
 	traceInt   = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
-// traceKeys is the class of each field a record may hold: a count or a time in milliseconds, a
-// boolean, a fixed label, or a repository path.
 var traceKeys = map[string]string{
 	"op": "int", "deadline_ms": "int", "report_left_ms": "int", "elapsed_ms": "int", "running_ms": "int", "exit": "int", "signal": "int",
 	"failed": "bool", "abandoned": "bool", "started": "bool", "finished": "bool",
@@ -81,8 +76,6 @@ var traceKeys = map[string]string{
 	"program": "path", "module": "path",
 }
 
-// traceRecords is every record of the trace in log. A trace line that is not a record of the
-// bounded fields, with each field once and of its class, fails the test.
 func traceRecords(t *testing.T, text string) []traceRecord {
 	t.Helper()
 	var records []traceRecord
@@ -134,7 +127,6 @@ func traceRecords(t *testing.T, text string) []traceRecord {
 	return records
 }
 
-// oneTraceRecord is the one record of kind whose fields hold each of want.
 func oneTraceRecord(t *testing.T, records []traceRecord, kind string, want map[string]string) traceRecord {
 	t.Helper()
 	var found []traceRecord
@@ -158,7 +150,6 @@ func oneTraceRecord(t *testing.T, records []traceRecord, kind string, want map[s
 	return found[0]
 }
 
-// requireTraceFields fails the test for each field of want that r does not hold with its value.
 func requireTraceFields(t *testing.T, r traceRecord, want map[string]string) {
 	t.Helper()
 	for k, v := range want {
@@ -168,7 +159,6 @@ func requireTraceFields(t *testing.T, r traceRecord, want map[string]string) {
 	}
 }
 
-// lockedLog is a log's output that a command can write to while the test reads it.
 type lockedLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -186,8 +176,6 @@ func (l *lockedLog) String() string {
 	return l.buf.String()
 }
 
-// captureLog sends the standard logger, which the trace writes to, into a buffer until the test
-// ends.
 func captureLog(t *testing.T) *lockedLog {
 	t.Helper()
 	l := &lockedLog{}
@@ -264,9 +252,6 @@ func TestCommandRecordStatesEachContextApart(t *testing.T) {
 	})
 }
 
-// traceDemoCopy, set in the copy of this test binary that
-// TestTraceInTheLogNamesTheInterruptedProgramAndModule starts, makes that test run the stages
-// whose log the test reads.
 const traceDemoCopy = "QUALITY_TEST_TRACE_COPY"
 
 // The report's trace on its standard output and error, read as .github/scripts/harness-pool.sh
@@ -342,15 +327,11 @@ func TestTraceInTheLogNamesTheInterruptedProgramAndModule(t *testing.T) {
 	})
 }
 
-// traceWork is one program's or module's command in traceDemo: true, which ends at once, or a
-// sleep that a deadline interrupts.
 type traceWork struct {
 	name string
 	argv []string
 }
 
-// traceDemo runs the two stages TestTraceInTheLogNamesTheInterruptedProgramAndModule reads the
-// trace of, in the copy it starts.
 func traceDemo(t *testing.T) {
 	head := t.TempDir()
 	programs := []traceWork{{"packages/quick/tsconfig.json", []string{"true"}}, {"packages/slow/tsconfig.json", []string{"sleep", "30"}}}
@@ -361,7 +342,7 @@ func traceDemo(t *testing.T) {
 		})
 	}}
 	row := run.Execute(context.Background(), tsc, traceEnv(t, head, "typescript", time.Second), []gitx.Change{{Status: 'A', Path: "packages/slow/src/a.ts"}})
-	if row.Status != run.StatusFailed || row.Reason != "head: did not end within 1s" {
+	if row.Status != run.StatusFailed || !strings.HasPrefix(row.Reason, "head: did not end within 1s: ") || !strings.Contains(row.Reason, context.DeadlineExceeded.Error()) {
 		t.Errorf("tsc's row %s %q, want FAILED past the side's deadline", row.Status, row.Reason)
 	}
 
@@ -378,7 +359,7 @@ func traceDemo(t *testing.T) {
 	ctx, cancel := context.WithTimeoutCause(context.Background(), time.Second, errors.New(cause))
 	defer cancel()
 	row = run.Execute(ctx, golangci, traceEnv(t, head, "go", time.Minute), []gitx.Change{{Status: 'A', Path: "packages/slow/a.go"}})
-	if row.Status != run.StatusFailed || row.Reason != "head: "+cause {
+	if row.Status != run.StatusFailed || !strings.HasPrefix(row.Reason, "head: "+cause+": ") || !strings.Contains(row.Reason, context.DeadlineExceeded.Error()) {
 		t.Errorf("golangci-lint's row %s %q, want FAILED with the report's cause", row.Status, row.Reason)
 	}
 }
@@ -387,7 +368,6 @@ func withField(fields map[string]string, key, value string) map[string]string {
 	return withFields(fields, map[string]string{key: value})
 }
 
-// withFields is fields with more added.
 func withFields(fields, more map[string]string) map[string]string {
 	out := maps.Clone(fields)
 	maps.Copy(out, more)

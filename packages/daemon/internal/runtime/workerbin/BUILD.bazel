@@ -7,13 +7,14 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/envoy/programfile",
     ],
 )
 
 go_test(
     name = "workerbin_test",
+    size = "medium",
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",
@@ -22,8 +23,11 @@ go_test(
         "//packages/daemon:docker/gh",  # keep
     ],
     embed = [":workerbin"],
+    tags = ["x86_64"],
     deps = [
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
 )

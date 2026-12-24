@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    Legion assembles each role's prompt at daemon boot in three parts: the principles of the role,
+    its workflow, and the steps it takes to work with Legion. The prompt explains when to use each
+    selected skill. Follow the role prompt when a skill's instructions conflict with Legion's
+    workflow. A role on Claude Code loads its own Legion plugin and one plugin for each community
+    package under that package's own name, and the boot and image probes require each of them.
+time: 2026-11-30T02:29:01Z
+custom:
+    Issue: pr7332

@@ -6,6 +6,9 @@
     "message": {
       "$ref": "#/components/schemas/MessageWithTrees"
     },
+    "replaced_session": {
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/MessageWithTrees"

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  An architect can ask its project's controller for an action on an agent or a move of a tree to
+  the backlog: `POST /legion/v1/escalations` (contract entry 20261130065724, architect-escalation)
+  takes the architect's grant, a `requestId` UUID and its `reason`, and queues one
+  `architect-escalation` controller notice on the architect's own issue, which the outbox
+  publishes to the controller's role topic as an escalation. The route changes nothing else. A
+  request under a `requestId` the same architect already sent queues nothing, so a call retried
+  across a daemon restart reaches the controller once. Any grant but an architect's is refused
+  `ARCHITECT_REQUIRED`. The held phase's escalation, `retry_or_escalate` with `escalate`, is
+  unchanged.
+time: 2026-11-30T06:57:24Z
+custom:
+  Issue: pr7332

@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+    The channel session (`startChannelSession`) no longer takes a Legion claim's task values:
+    `ChannelSessionOptions.taskValues` and the `ChannelTaskValues` type are gone, and the session's
+    relay no longer hands a taker each task value or each new epoch of the relay. No caller set
+    `taskValues`.
+time: 2026-12-09T18:30:00Z
+custom:
+    Issue: pr8611

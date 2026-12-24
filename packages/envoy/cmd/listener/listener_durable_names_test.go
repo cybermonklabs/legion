@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type durableRig struct {
+	uri     string
+	client  *bus.Client
+	conn    *natsgo.Conn
+	durable string
+}
+
+func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.ConnectOption) *durableRig {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithConsumerNames(mode)}, options...)...)
+	if err != nil {
+		t.Fatalf("connect the listener's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
+}
+
+func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
+	t.Helper()
+	return r.bindWith(t, func(msg *natsgo.Msg) { _ = msg.Ack() })
+}
+
+func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
+	t.Helper()
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
+	if err != nil {
+		t.Fatalf("bind %s: %v", r.durable, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := awaitDurableBound(context.Background(), clock.Real(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
+		t.Fatalf("wait for %s bound: %v", r.durable, err)
+	}
+	return sub
+}
+
+func (r *durableRig) current(t *testing.T) string {
+	t.Helper()
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", r.durable, err)
+	}
+	return record.Current
+}
+
+func (r *durableRig) removeFromOutside(t *testing.T, name string) {
+	t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteConsumer(bus.Stream, name); err != nil {
+		t.Fatalf("remove %s: %v", name, err)
+	}
+}
+
+func (r *durableRig) rebuild(t *testing.T) {
+	t.Helper()
+	probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
+	if err := rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil); err != nil {
+		t.Fatalf("rebuild %s: %v", r.durable, err)
+	}
+}
+
+type createSpy struct {
+	mu      sync.Mutex
+	creates []string
+}
+
+func spyOnCreates(t *testing.T, uri string) (*createSpy, *natsgo.Conn) {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	spy := &createSpy{}
+	sub, err := conn.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
+		tokens := strings.Split(msg.Subject, ".")
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		switch {
+		case len(tokens) >= 6 && tokens[3] == "CREATE" && tokens[4] == bus.Stream:
+			spy.creates = append(spy.creates, tokens[5])
+		case len(tokens) >= 7 && tokens[3] == "DURABLE" && tokens[4] == "CREATE" && tokens[5] == bus.Stream:
+			spy.creates = append(spy.creates, tokens[6])
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return spy, conn
+}
+
+func (s *createSpy) settled(t *testing.T, conn *natsgo.Conn) []string {
+	t.Helper()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.creates...)
+}
+
+func createdTwice(names []string, removed map[string]bool) string {
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] && removed[name] {
+			return name
+		}
+		seen[name] = true
+	}
+	return ""
+}
+
+//nolint:paralleltest // it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must record every create the server answered within 50 ms of its flush, which the load of the parallel tests could make it miss.
+func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	t.Run("the fresh mode", func(t *testing.T) {
+		r := newDurableRig(t, consumernames.ModeFresh)
+		spy, spyConn := spyOnCreates(t, r.uri)
+		r.bind(t)
+		removed := map[string]bool{}
+		for range 2 {
+			name := r.current(t)
+			removed[name] = true
+			r.removeFromOutside(t, name)
+			r.rebuild(t)
+		}
+		creates := spy.settled(t, spyConn)
+		if twice := createdTwice(creates, removed); twice != "" {
+			t.Fatalf("the fresh mode created %s again after its removal: %v", twice, creates)
+		}
+		for _, name := range creates {
+			if name == r.durable || !strings.HasPrefix(name, r.durable+"~") {
+				t.Fatalf("the fresh mode created %s, want only %s~<random> names: %v", name, r.durable, creates)
+			}
+		}
+		if len(removed) != 2 || len(creates) < 3 {
+			t.Fatalf("the spy heard %v over %d removals: it heard too little to judge", creates, len(removed))
+		}
+	})
+}
+
+func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	store := func(name string) uint64 {
+		t.Helper()
+		ack, err := r.client.JS().Publish(contracts.LegacyAgentSubject("ses_durable_first_create_"+name), []byte(name))
+		if err != nil {
+			t.Fatalf("store the message %s: %v", name, err)
+		}
+		return ack.Sequence
+	}
+	before := store("before")
+	taken := make(chan uint64, 64)
+	r.bindWith(t, func(msg *natsgo.Msg) {
+		if meta, err := msg.Metadata(); err == nil {
+			taken <- meta.Sequence.Stream
+		}
+		_ = msg.Ack()
+	})
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", r.durable, err)
+	}
+	current := record.Current
+	info, err := r.client.JS().ConsumerInfo(bus.Stream, current)
+	if err != nil {
+		t.Fatalf("read the durable's current %s: %v", current, err)
+	}
+	if info.Config.DeliverPolicy != natsgo.DeliverNewPolicy {
+		t.Errorf("the durable %s with no record was created at deliver policy %s, want \"new\"", current, deliverPolicyName(info.Config.DeliverPolicy))
+	}
+	if record.Start != before+1 {
+		t.Errorf("the record of %s saves start %d, want %d, the sequence after the stream's last at the reservation", r.durable, record.Start, before+1)
+	}
+	after := store("after")
+	if first := testwait.Receive(t, "the durable's handler to take a message", taken); first != after {
+		t.Fatalf("the durable's handler first took the message at %d, want %d, the one stored after the bind: the message at %d was stored before the create", first, after, before)
+	}
+}
+
+func TestEveryReaderFindsTheCurrentName(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	r.bind(t)
+	first := r.current(t)
+	r.removeFromOutside(t, first)
+	r.rebuild(t)
+	current := r.current(t)
+	if current == first || !strings.HasPrefix(current, r.durable+"~") {
+		t.Fatalf("the rebuild selected %q after %q, want a fresh %s~<random>", current, first, r.durable)
+	}
+	ctx := context.Background()
+	if _, err := r.client.JS().ConsumerInfo(bus.Stream, r.durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the fixed name %s read %v, want no consumer", r.durable, err)
+	}
+	if info, err := listenerDurable(t.Context(), r.client, r.durable); err != nil || info == nil || info.Name != current {
+		t.Fatalf("the start's check read %v, %v; want %s", info, err, current)
+	}
+	if info, err := durableInfo(ctx, r.client, r.durable); err != nil || info.Name != current {
+		t.Fatalf("durableInfo (/healthz's read) read %v, %v; want %s", info, err, current)
+	}
+	if err := durableProbe(ctx, r.client, r.durable); err != nil {
+		t.Fatalf("the probe of the bound current = %v, want nil", err)
+	}
+	if err := awaitDurableBound(ctx, clock.Real(), r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {
+		t.Fatalf("the bound wait = %v, want the current bound", err)
+	}
+	consumers, err := bus.ConnectSessionConsumers([]string{r.uri}, 0, nil, bus.WithConsumerNames(consumernames.ModeFresh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	sets, err := consumers.SessionConsumerSets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sessionID, set := range sets {
+		for _, info := range set {
+			if info.Name == current {
+				t.Fatalf("the session listing took the listener's durable %s for session %s", current, sessionID)
+			}
+		}
+	}
+	var byLogical []string
+	for name := range r.client.JS().ConsumerNames(bus.Stream) {
+		info, err := r.client.JS().ConsumerInfo(bus.Stream, name)
+		if err == nil && info.Config.Metadata[consumernames.LogicalMetadataKey] != "" {
+			byLogical = append(byLogical, name)
+		}
+	}
+	if !strings.Contains(" "+strings.Join(byLogical, " ")+" ", " "+current+" ") {
+		t.Fatalf("a listing by envoy.logical held %v, without the durable %s: the control cannot fail", byLogical, current)
+	}
+}

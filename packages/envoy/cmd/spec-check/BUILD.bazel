@@ -1,4 +1,15 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+# keep
+OTHER_GROUP = [
+    "TestPrintKeepsTheModeAndTheOwnerOfEachFile",
+    "TestSameOwnerAsksForWhatTheProcessMayGive",
+    "TestWriteDirChangesAllOrNone",
+]
+
+# keep
+EARLIER_BASH_CORPUS = ["TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus"]
 
 go_library(
     name = "spec-check_lib",
@@ -75,15 +86,14 @@ go_binary(
 
 go_test(
     name = "spec-check_test",
+    size = "small",
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
-        "cifiles_test.go",
         "citations_test.go",
         "compare_test.go",
         "exchange_test.go",
         "form_test.go",
-        "guard_test.go",
         "lock_test.go",
         "long_value_test.go",
         "main_test.go",
@@ -100,15 +110,28 @@ go_test(
         "state_refusal_test.go",
         "state_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
+    args = [
+        "-test.skip",
+        anchored(OTHER_GROUP + EARLIER_BASH_CORPUS),
+    ],  # keep
+    data = [
+        ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "spec-check",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :spec-check)",
+        }],
+    })},  # keep
+    package_test_files = False,  # keep
+    shards = 3,
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
@@ -156,7 +179,39 @@ go_test(
     }),
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+go_test_part(
+    name = "spec-check_earlier_bash_corpus_test",
+    size = "small",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(EARLIER_BASH_CORPUS),
+    ],
+    data = ["testdata/ci-files/earlier-bash.txt"],
+    deadline = 55,
+    shared = True,
+    tags = ["x86_64"],
+)
+
+# keep
+go_test_part(
+    name = "spec-check_groups_test",
+    size = "small",
+    timeout = "short",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(OTHER_GROUP),
+    ],
+    data = [],
+    deadline = 55,
+    env = {},
+    package_test_files = False,
+    tags = ["x86_64"],
+    tools = [],
+)
+
 # keep
 filegroup(
     name = "files_testdata_all",
@@ -164,4 +219,32 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/specgraph:__pkg__",
     ],
+)
+
+# keep
+harness_test(
+    name = "spec_files",
+    size = "small",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :spec-check)",
+        "tree",
+        "--dir",
+        ".dispatch/spec",
+        "--allow-empty",
+    ],
+    data = [
+        ":spec-check",
+        "//:dispatch_spec",
+    ],
+    tags = ["x86_64"],
+)
+
+# gazelle:exclude cifiles_test.go
+# keep
+go_test(
+    name = "spec-check_scanner_test",
+    srcs = ["cifiles_test.go"],
+    embed = [":spec-check_lib"],
+    package_test_files = False,
 )

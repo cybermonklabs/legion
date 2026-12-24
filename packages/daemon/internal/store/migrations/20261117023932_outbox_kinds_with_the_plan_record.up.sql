@@ -13,7 +13,7 @@
 -- version is the last word on any database, and a list that left out a kind below it would refuse
 -- every row of that kind and fail the upgrade of a database that holds one pending. A rollback
 -- leaves this list in the check, and the way back below restores none: the list names every kind
--- an earlier release writes, so it refuses nothing that release writes (docs/kubernetes.md,
+-- an earlier release writes, so it refuses nothing that release writes (docs/rollbacks/20261117023932_outbox_kinds_with_the_plan_record.md,
 -- "Rolling back the release that rates each plan").
 --
 -- A rollback of one project to an earlier image first deletes two kinds of that project's row,
@@ -23,11 +23,9 @@
 -- its own project's rows (split_part(issue, '-', 1)), so one project can roll back while another
 -- stays on this release: each delete names the project, <PROJECT>, which the operator replaces
 -- with its key, and leaves the rows another project's daemon still sends. The way back is the last
--- paragraph of this header (migrations.WayBack). docs/kubernetes.md carries the same block under
--- that heading, as the step an operator runs, and the two say the same thing: internal/textcheck's
--- TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide holds them to one text, and
--- internal/store's TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads and
--- TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run this one.
+-- paragraph of this header (migrations.WayBack). internal/store's
+-- TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads and
+-- TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run it.
 --
 -- -- The writes of the runs' plans and of the retros' ratings onto Dispatch, of one project.
 -- delete from outbox where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>';

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Accept needs and blocked_by on issue creates and patches, with non-null needs taking precedence unless both members carry identical JSON bytes, which use blocked_by's refusals. Treat null as absent and answer equal needs and blocked_by arrays in issue reads and events over current issue_links storage, keeping the blocked_by graph edge kind and event index.
+time: 2026-12-11T06:00:00Z
+custom:
+    Issue: pr8958

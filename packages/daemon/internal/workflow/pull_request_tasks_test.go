@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
-// task's first start gives it one (record.Store.AssignTaskBranch), and fails the test where the
-// plan holds no such task.
 func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update plan_tasks t set branch = $3 from issues i
@@ -29,8 +27,6 @@ func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) 
 	}
 }
 
-// pullRequestsOf is each pull request of key as the store reads it back whole
-// (record.Store.TaskPullRequests), by its number.
 func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record.PullRequest {
 	t.Helper()
 	var prs []record.PullRequest
@@ -45,8 +41,6 @@ func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record
 	return byNumber
 }
 
-// assertOtherRowsKept fails unless each pull request of before but number stands in after as it
-// stood in before: a fact of pull request number writes its own row and no other task's.
 func assertOtherRowsKept(t *testing.T, what string, number int, before, after map[int]record.PullRequest) {
 	t.Helper()
 	for other, was := range before {
@@ -60,20 +54,6 @@ func assertOtherRowsKept(t *testing.T, what string, number int, before, after ma
 	}
 }
 
-// The facts of the pull request on the issue's branch reach the task that holds that branch,
-// whatever task its row was recorded under: #42 is recorded on legion/LEGION-208, as the release
-// before recorded every row, and task a holds legion/LEGION-208 (its row names it, as the first task
-// to start takes it; or its row names none, as a task started at the release, while z, which
-// waits, names none either). a stands at its reviewer's step, b at its tester's on
-// legion/LEGION-208.b, whose pull request is #45. The issue stands in testing, b's phase. A CI
-// settlement of #42 is told to a's reviewer, the implementer and the architect, and never to b's
-// tester; a person's request for changes on #42 returns a to its implementer's step, leaves b
-// testing, and is recorded on #42's row. Neither fact changes #45's row.
-//
-// The fault it catches is a fact of a pull request read on the issue's own standing rather than on
-// the task whose branch the pull request is on (its control reads the issue's first running task),
-// and a write of a pull request row keyed by the issue alone (its control, under which #45's row
-// takes #42's writes).
 func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -126,24 +106,6 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 	}
 }
 
-// Each fact of a task's pull request reaches that task, and a fact of a done task's pull request
-// moves no task. Task a stands at its tester's step and b at its reviewer's, each with its own pull
-// request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
-// the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
-// phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, and never to b's reviewer. A person's request for changes on b's pull request
-// returns b to its implementer's step and leaves a testing. A request for changes on c's pull
-// request is recorded on c's row and moves no task. Each fact writes its own pull request's row and
-// leaves the other two as they were.
-//
-// Each of a and b runs a step of its own role: two tasks whose steps share a role share that
-// role's phases row, which is keyed by the issue and the role.
-//
-// The fault it catches is a fact of one task's pull request read as the issue's, or as another
-// task's (its control: the read of a pull request fact's task answers the issue's first running
-// task, a, so the request for changes on b's pull request is read at a's testing and returns
-// nothing), and a write keyed by the issue alone (its control, under which the other rows take
-// each fact's writes).
 func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -160,12 +122,19 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	seeded := pullRequestsOf(t, pool, root.Key)
 	mustTake(t, "the settlement of a's head", apply("a-settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 44, HeadSHA: "head-a",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Generation: 1, Snapshot: "head-a-1", Failing: []string{"unit"}}))
-	told := "Pull request #44: CI settled at head-a: \"build\" succeeded, \"unit\" failed. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
-	var want []record.RoleMessage
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: told})
+	var told, want []string
+	for _, message := range roleMessagesOf(t, pool, root.Key) {
+		if !strings.Contains(message.Body, "sjawhar/legion#44") || !strings.Contains(message.Body, "head-a") {
+			t.Fatalf("the settlement of a's head sent %q, want each message to name a's pull request sjawhar/legion#44 at head-a", message.Body)
+		}
+		told = append(told, message.Role)
 	}
-	assertRoleMessages(t, pool, root.Key, want)
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		want = append(want, roleToken(t, role))
+	}
+	if !slices.Equal(told, want) {
+		t.Fatalf("the settlement of a's head was told to %q, want %q: a's tester, its implementer and the architect, never b's reviewer", told, want)
+	}
 	settled := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the settlement of a's head", 44, seeded, settled)
 
@@ -192,7 +161,6 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 }
 
-// assertOpen fails unless key stands short of done and out of status done: no fact closed it.
 func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after string) {
 	t.Helper()
 	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Done || issue.Status == "done" {
@@ -200,21 +168,6 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 	}
 }
 
-// A fact of a stopped task's pull request moves no task, and the merge of the pull request of the
-// task that merges is the issue's merge even where that task was stopped at its merge: the merge is
-// the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
-// stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
-// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
-// request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
-//   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
-//     to its head and its merge each leave a waiting and b stopped at its review, and the issue
-//     open.
-//   - a stopped at its merge, b done: the merge of #42 moves the issue into verifying, at status
-//     testing, and a is done.
-//
-// The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
-// task was stopped at its merge never reaches its close (its control: the handler drops that merge,
-// under which the second subtest's issue stays in merging).
 func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
@@ -271,20 +224,6 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 	})
 }
 
-// A CI settlement of one task's pull request wakes the released workers of that task's steps, and
-// the owner of that task's acceptance, and no worker of another task. Task a stands at its step
-// `acceptance:owner` on the issue's branch, whose pull request is #42; task b at its implementer's
-// step on legion/LEGION-208.b, whose pull request is #45; c needs both and waits. A settlement of
-// #42 wakes the root's released architect, which owns a's acceptance, and not b's implementer; a
-// settlement of #45 wakes b's implementer and not the architect, since b stands at no acceptance.
-// TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker holds the settlement of a
-// pull request no one task holds, which wakes every step of the issue as before.
-//
-// The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: wakeOnSettlement calling settlementWakeRoles with the issue itself and the task "" in
-// place of the copy and the task settlementReach reads, so the roles are each open step's worker of
-// the issue and its architect wherever any task stands at its acceptance (taskAtAcceptance), under
-// which each settlement wakes both).
 func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -298,11 +237,12 @@ func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWakeRig(t)
-			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
-				planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
-				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+				seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
+					planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
+					planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			})
 			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
 			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,
@@ -318,6 +258,68 @@ func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 			if want := []claim.Token{wakeToken(t, tc.woke)}; !slices.Equal(woke, want) {
 				t.Fatalf("%s woke %v, want %v alone: a settlement wakes the steps of its own task and no other task's", tc.name, woke, want)
 			}
+		})
+	}
+}
+
+func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		stopped  bool
+		released bool
+	}{
+		{name: "the running reviewer is told"},
+		{name: "the stopped reviewer is told", stopped: true},
+		{name: "the woken reviewer is excluded", released: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			setWakeIssuePhase(t, rig.pool, phase.Reviewing)
+			state := record.TaskRunning
+			if tc.stopped {
+				state = record.TaskStopped
+			}
+			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
+				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)})
+			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
+			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
+			for place, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: role, StepTask: "b", StepPlace: place + 1,
+					Claim: agentClaim(t, "LEGION-208", claim.Agent(string(role)+"-b")), Entry: 2})
+			}
+			reviewer := agentClaim(t, "LEGION-208", "reviewer-a")
+			if tc.released {
+				if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+					session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, $2, 'LEGION-208', 'LEGION-208', 'reviewer', 1, 'session-reviewer-a', '', 'suspended', 'released', $3, 0, 0, 0, 0)`,
+					string(reviewer), wakeProjectToken(t), wakeIssueGeneration); err != nil {
+					t.Fatalf("seed the released reviewer-a claim: %v", err)
+				}
+			}
+
+			mustTake(t, "the settlement of a's pull request", rig.apply("a-settled", settlement("head1", "build")))
+
+			body := toldBody("CI settled at head1: \"build\" failed")
+			want := []record.RoleMessage{{Role: roleToken(t, claim.RoleArchitect), Body: body}}
+			if !tc.released {
+				want = append(want, record.RoleMessage{Role: string(reviewer), Body: body})
+			}
+			want = append(want, record.RoleMessage{Role: string(agentClaim(t, "LEGION-208", "implementer-a")), Body: body})
+			assertRoleMessages(t, rig.pool, "LEGION-208", want)
+			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
+			if tc.released {
+				if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Claim != reviewer {
+					t.Fatalf("the settlement's starts = %+v, want reviewer-a's claim %s alone", starts, reviewer)
+				}
+			} else if len(starts) != 0 {
+				t.Fatalf("the unwoken settlement's starts = %+v, want none", starts)
+			}
+			tasks := tasksOf(t, rig.pool, rig.engine, "LEGION-208")
+			assertTask(t, tasks, "a", state, stepPlace(2))
+			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 		})
 	}
 }

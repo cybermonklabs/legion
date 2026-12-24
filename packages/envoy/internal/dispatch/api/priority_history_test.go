@@ -1,14 +1,3 @@
-// priority_history_test.go drives GET /api/v1/priorities/{id}/history (priorities.go) against
-// the database store/storetest's Open clones from the server's migrated template, through the
-// server the neighbouring tests drive (newTestServer, dispatchRequest), whose clock's moment the
-// test holds and moves (clocktest.WithNow), so the moment each act carries is known.
-//
-// What it reads is the margin of the priority page: every act stated about one priority, newest
-// first, each naming what was stated, the value it wrote or the issue at its other end, whether
-// it asserts or retracts, who stated it and when. The acts are written the way a person writes
-// them — the create, three attribute writes, a move, an issue that advances the priority and the
-// retraction of that relation — so the reading is of the route and of the log beneath it alone,
-// and the acts of the second priority this one is moved below are no part of it.
 package api
 
 import (
@@ -20,15 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
 func TestPriorityHistory(t *testing.T) {
 	t.Parallel()
-	// The server stamps each act with its own clock's moment (s.clock()). Its clock here keeps its
-	// timers on the real clock and reads its moment off a fake the test moves a second before each
-	// write (clocktest.WithNow), so each act must carry the moment of the write it states.
 	stamps := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.WithNow(clock.Real(), stamps.Now)})
 	next := func() time.Time {
@@ -43,8 +30,6 @@ func TestPriorityHistory(t *testing.T) {
 	made := createTestPriority(t, handler, map[string]any{
 		"id": "ship-the-daemon", "title": "Ship the daemon", "owner": "alice",
 	}, "alice")
-	// A second priority, for the move below to land this one under. Its own acts are its own:
-	// no act of it is in this priority's history.
 	next()
 	createTestPriority(t, handler, map[string]any{"id": "cut-the-queue", "title": "Cut the queue"}, "bob")
 
@@ -61,8 +46,6 @@ func TestPriorityHistory(t *testing.T) {
 		"rank": map[string]any{"after": "cut-the-queue"},
 	}, "alice")
 
-	// An issue of one project advances the priority, and its relation is then retracted by
-	// somebody else: two acts of the same relation, asserted and not.
 	advancedAt := next()
 	issue := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{made.ID},
@@ -76,13 +59,8 @@ func TestPriorityHistory(t *testing.T) {
 			issue.Key, made.ID, retracted.Code, retracted.Body.String())
 	}
 
-	// The whole history, newest first: the two acts of the relation, the four writes above them
-	// in the order they were made, and the create's own six acts — the two the store states
-	// (its visibility and the state it was made in) and the four attributes it was written
-	// with, which Create states in the name order of the attributes. Each carries the moment
-	// the stamp clock stood at when its write was made.
 	acts := readPriorityHistory(t, handler, made.ID)
-	want := []model.PriorityAct{
+	want := []displaymodel.PriorityAct{
 		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: false, Actor: bob, At: retractedAt},
 		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: true, Actor: alice, At: advancedAt},
 		{Field: prioritystore.AttributeRank, Value: moved.Rank, Asserted: true, Actor: alice, At: movedAt},
@@ -114,21 +92,16 @@ func TestPriorityHistory(t *testing.T) {
 				index, act.At, acts[index-1].At)
 		}
 	}
-	// The moved priority's own order is the one its newest rank act states, and the first key
-	// it took is the one the create states, so the two rank acts are the move and the write
-	// before it rather than one act read twice.
 	if moved.Rank == made.Rank {
 		t.Fatalf("the move left %s where it was (%q), so the history holds one order and not two", made.ID, moved.Rank)
 	}
 
-	// The second priority's acts are its own: nothing of it is in this history.
 	for _, act := range acts {
 		if act.Value == "Cut the queue" {
 			t.Errorf("the history of %s holds an act of the other priority: %+v", made.ID, act)
 		}
 	}
 
-	// An id no priority carries is the 404 the two writes of an id answer.
 	missing := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities/no-such-priority/history", nil, "alice")
 	code, text := refusalOf(t, missing)
 	if missing.Code != http.StatusNotFound || code != apicode.PriorityNotFound.V1Name() {
@@ -140,13 +113,11 @@ func TestPriorityHistory(t *testing.T) {
 	}
 }
 
-// readPriorityHistory reads GET /api/v1/priorities/{id}/history: one priority's own acts, newest
-// first.
-func readPriorityHistory(t *testing.T, handler http.Handler, id string) []model.PriorityAct {
+func readPriorityHistory(t *testing.T, handler http.Handler, id string) []displaymodel.PriorityAct {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities/"+id+"/history", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the history of priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.PriorityAct](t, response)
+	return decodeBody[[]displaymodel.PriorityAct](t, response)
 }

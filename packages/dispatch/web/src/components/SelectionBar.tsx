@@ -16,18 +16,19 @@ import {
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { useFloatEdges } from "../hooks/useColumnEdges";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
+  armAtRowMarks,
   armHandOff,
   armOnPress,
   causedByReader,
   focusedOutOfSight,
   focusNoScroll,
   focusOwnStop,
-  isRowMark,
   LONE_MODIFIERS,
   landNearest,
   outOfSight,
@@ -559,11 +560,10 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   const drawLast = useCallback(
     (live: MarkedList, id: string): boolean => {
       if (live.drawRow === undefined) return false;
-      waitDrawn(live, {
-        abandon: live.drawRow(id, (mark) => refitAfterLand(latest.current, mark)),
-        id,
-        kind: "own",
-      });
+      let abandon: (() => void) | undefined;
+      // Waiting first puts the focus on the stop: the table's landing ends once the focus moves.
+      waitDrawn(live, { abandon: () => abandon?.(), id, kind: "own" });
+      abandon = live.drawRow(id, (mark) => refitAfterLand(latest.current, mark));
       return true;
     },
     [waitDrawn]
@@ -1141,7 +1141,10 @@ function markShown(
  * and the way out.
  *
  * It is normally `fixed`, over the list rather than in it, which is what keeps the list's
- * height: under the header on a narrow screen and at the foot of the screen from `sm`.
+ * height: under the header on a narrow screen and at the foot of the screen from `sm`. It is
+ * centred on the column of the list it stands over, and never wider than that column
+ * (`hooks/useColumnEdges.ts`): the window's middle lies over the Navigation beside the page, or
+ * outside a drawer at the window's side.
  * In the phone Inbox it instead replaces the list's bar or the reading strip at the top,
  * in a single 44 px line. The first row stays where it was in either case.
  *
@@ -1304,6 +1307,8 @@ function DrawnBar({
   const sm = useMediaQuery(SM_VIEWPORT_QUERY);
   const atFoot = standsAtFoot(phone !== undefined, sm);
   useFootInset(ref, atFoot, "page", roomProperty);
+  // Fixed over the list, it is placed against the edges of the list's column (`useFloatEdges`).
+  useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
   const overflowContent = useRef<HTMLDivElement>(null);
   useImperativeHandle(
@@ -1373,20 +1378,9 @@ function DrawnBar({
   const armAtRoot = (event: SyntheticEvent) => armOnPress(event, rows);
   // A press on a row's mark arms the hand-off while the bar is drawn (`armHandOff`), as a press
   // on the bar's own actions does at its root: unticking the last marked row by its mark takes
-  // the bar away, and that going is the reader's (`pressOnRowMark`). Heard on the document, in
-  // its capture phase, since the rows are the page's and stand outside the bar.
-  useEffect(() => {
-    const armOnMark = (event: Event) => {
-      const { target } = event;
-      if (target instanceof Element && isRowMark(target)) armHandOff(target);
-    };
-    document.addEventListener("click", armOnMark, true);
-    document.addEventListener("change", armOnMark, true);
-    return () => {
-      document.removeEventListener("click", armOnMark, true);
-      document.removeEventListener("change", armOnMark, true);
-    };
-  }, []);
+  // the bar away, and that going is the reader's (`pressOnRowMark`). Heard on the document
+  // (`armAtRowMarks`), since the rows are the page's and stand outside the bar.
+  useEffect(() => armAtRowMarks(() => true), []);
   // After every render that leaves the bar drawn. A press can take the focused control out of a
   // bar that stays - **Select all** - and the removal drops the focus onto the body with no
   // unmount for the cleanup above to read it in, so it is read here: the control gone from the
@@ -1430,7 +1424,7 @@ function DrawnBar({
       aria-label={label}
       className={
         phone === undefined
-          ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          ? `fixed top-14 right-[var(--column-end,0.5rem)] left-[var(--column-start,0.5rem)] z-30 mx-auto flex w-fit max-w-[calc(100%_-_var(--column-start,0.5rem)_-_var(--column-end,0.5rem))] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
           : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
       }
       data-control={CONTROL.selectionBar}

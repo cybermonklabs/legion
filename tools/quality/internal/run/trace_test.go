@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// lockedBuffer is a log's output that a stage left running can still write to while the test
-// reads it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -34,9 +32,6 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// traceLog sends the standard logger, which the trace writes to, into a buffer until the test
-// ends, and returns a reader of the trace's records there, each without the logger's time and
-// the "quality: trace " before it.
 func traceLog(t *testing.T) func() []string {
 	t.Helper()
 	buf := &lockedBuffer{}
@@ -54,7 +49,6 @@ func traceLog(t *testing.T) func() []string {
 	}
 }
 
-// oneRecord is the one record that starts with prefix.
 func oneRecord(t *testing.T, records []string, prefix string) string {
 	t.Helper()
 	var found []string

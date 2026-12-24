@@ -1,0 +1,143 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/url"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-url", uri}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+	}
+	if err := run([]string{"-url", uri, "-private-projects"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
+		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
+
+func withPassword(t *testing.T, raw string) string {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v", raw, err)
+	}
+	parsed.User = url.UserPassword("user", "s3cret")
+	return parsed.String()
+}
+
+func withToken(hostPort, token string) string {
+	return (&url.URL{Scheme: "nats", User: url.User(token), Host: hostPort}).String()
+}
+
+// If this test fails because it is brittle, delete it.
+func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
+	_, uri := testnats.Start(t)
+	own := strings.TrimPrefix(uri, "nats://")
+	list := withToken(own, "x") + "," + strings.TrimPrefix(withToken(own, "y"), "nats://")
+	var out bytes.Buffer
+	err := run([]string{"-url", list}, &out)
+	const want = "names a list of servers"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("fixturebuckets answered %v and printed %q for a list of servers, want a refusal that %s", err, out.String(), want)
+	}
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	js, jsErr := conn.JetStream()
+	if jsErr != nil {
+		t.Fatalf("jetstream: %v", jsErr)
+	}
+	if _, err := js.StreamInfo(bustest.MarkerStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the list's loopback server holds %s (read: %v): the refused fixture provisioned it", bustest.MarkerStream, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
+	rest := []string{"s3cret", "user", "nats://", "/a/path", "q=1", "frag", "db.example"}
+	held := func(message string) []string {
+		var found []string
+		for _, part := range rest {
+			if strings.Contains(message, part) {
+				found = append(found, part)
+			}
+		}
+		return found
+	}
+	t.Run("a server it provisions", func(t *testing.T) {
+		_, uri := testnats.Start(t)
+		server := strings.TrimPrefix(uri, "nats://")
+		var out bytes.Buffer
+		if err := run([]string{"-url", withPassword(t, uri)}, &out); err != nil {
+			t.Fatalf("provision %s: %v", server, err)
+		}
+		if found := held(out.String()); len(found) > 0 || !strings.Contains(out.String(), "provisioned the server at "+server+":") {
+			t.Fatalf("fixturebuckets printed %q, holding %q, want the server named as %s alone", out.String(), found, server)
+		}
+	})
+	t.Run("a URL it refuses", func(t *testing.T) {
+		for _, refused := range []string{
+			withPassword(t, "nats://db.example:4222/a/path?q=1#frag"),
+			"nats://s3cret:4222",
+			"nats://user:s3cret" + string(rune(64)) + "[::1/a/path?q=1#frag",
+		} {
+			var out bytes.Buffer
+			err := run([]string{"-url", refused}, &out)
+			const want = "the URL names no server on this machine's loopback that fixturebuckets can read (127.0.0.1, localhost or ::1): a fixture provisions only its own server"
+			if err == nil || err.Error() != want || out.Len() > 0 {
+				t.Fatalf("fixturebuckets answered %v and printed %q, want the refusal %q and nothing printed", err, out.String(), want)
+			}
+		}
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
+	_, uri := testnats.Start(t)
+	t.Setenv("FIXTUREBUCKETS_URL", withPassword(t, uri))
+	var out bytes.Buffer
+	if err := run(nil, &out); err != nil {
+		t.Fatalf("provision the server FIXTUREBUCKETS_URL names: %v", err)
+	}
+	if server := strings.TrimPrefix(uri, "nats://"); !strings.Contains(out.String(), "provisioned the server at "+server+":") {
+		t.Fatalf("fixturebuckets printed %q, want the server FIXTUREBUCKETS_URL names provisioned as %s", out.String(), server)
+	}
+}
+
+type refusedOutput struct{}
+
+func (refusedOutput) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestFixturebucketsReportsOutputItCannotWrite(t *testing.T) {
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, refusedOutput{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("provision with refused output: got %v, want %v", err, io.ErrClosedPipe)
+	}
+}

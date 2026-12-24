@@ -10,7 +10,7 @@ import {
   insertControl,
   type MenuChoice,
   positionMenuControl,
-  registerTableMenuShortcut,
+  registerMenuShortcut,
 } from "./editor-menu";
 import { insertHostOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
@@ -76,7 +76,7 @@ class TableMenu {
   ) {
     this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
     this.button.addEventListener("click", this.open);
-    this.unregisterShortcut = registerTableMenuShortcut(view, this.open);
+    this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
       this.choices.set(item, {
         label,

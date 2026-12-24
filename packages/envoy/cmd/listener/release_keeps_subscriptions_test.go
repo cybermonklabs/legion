@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBackWhenWoken
-// tests a session that follows two pull requests of other repositories as envoy_subscribe does.
-// The daemon's clean stop deletes its session entry and consumer. The release lasts past the
-// interest reaper's allowance, and a pass from another listener runs before the next process
-// registers with a new client instance and only its own agent subject, then claims its role.
-//
-// The resumed session must list both pull requests beside its agent subject and role lane.
-// Its new durable consumer must filter on both pull requests and deliver the message stored
-// during the release as well as one published on each topic after the wake.
 func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBackWhenWoken(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -71,7 +62,7 @@ func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBac
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pull, err := rig.consumers.Pull(ctx, id)
+	pull, err := rig.consumers.Pull(ctx, id, fixedConsumerName(t, id))
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}

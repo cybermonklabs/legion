@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The cases here are two traces, and the final credit they stand on. In each trace, a delivery's
-// confirmation credited news its turn's result has not yet made final, and something then built on
-// that credit: a start that computed its news from the row the credit raised, and the reconcile's
-// raise past it. The credit is then given back. Since a credit is the delivery's own and a raise is
-// a credit counted from the version its pair names, the give-back ends exactly that credit, and
-// whatever was counted from the version it gave reaches nothing: the news of the pair before it is
-// told, never lost. The third case is the credit no give-back can end, made final by the turn's
-// result through the machine that writes it.
-
-// creditRig is the reconcile rig with its child in implementing, its holder's row at version 3 of
-// the spec, its implementer's claim, and the daemon's claim store on the rig's pool.
 type creditRig struct {
 	*newsReconcileRig
 	store *store.Store
@@ -35,32 +24,29 @@ type creditRig struct {
 	child record.Issue
 }
 
-// newCreditRig is a creditRig on a database of its own.
 func newCreditRig(t *testing.T) *creditRig {
 	t.Helper()
 	r := &creditRig{newsReconcileRig: newNewsReconcileRig(t)}
 	r.child = r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileChild, record.AudienceHolder, 3)
-	// The root stands in reviewing, and its holder took the version the gate stands at, so the
-	// child's holder is the one row the tree owes anything.
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	r.store = outboxTreeStore(t, r.pool)
 	return r
 }
 
-// claim is the implementer's claim as the store holds it.
 func (r *creditRig) claim() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.store.Claims(r.ctx)
+	c, found, err := r.store.ReadClaim(r.ctx, r.token)
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}
-	return storedOf(r.t, claims, r.token)
+	if !found {
+		r.t.Fatalf("the store holds no claim %s", r.token)
+	}
+	return c
 }
 
-// confirmedTask writes the implementer's task id, whose prompt carried version to of the spec
-// since version from, as confirmed by its turn, its result not yet come: the delivery's credit.
 func (r *creditRig) confirmedTask(id string, from, to int) supervise.Delivery {
 	r.t.Helper()
 	news, err := json.Marshal(record.DeliveryNews{Task: "Implement the plan.", Items: []record.DeliveryNewsItem{
@@ -77,7 +63,6 @@ func (r *creditRig) confirmedTask(id string, from, to int) supervise.Delivery {
 	return d
 }
 
-// took is the version of the spec the child's holder took, as every reader reads it.
 func (r *creditRig) took() int {
 	r.t.Helper()
 	took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec)
@@ -87,7 +72,6 @@ func (r *creditRig) took() int {
 	return took
 }
 
-// owed is what record.OwedNews owes the child's holder now.
 func (r *creditRig) owed() []record.NewsItem {
 	r.t.Helper()
 	var items []record.NewsItem
@@ -103,14 +87,6 @@ func (r *creditRig) owed() []record.NewsItem {
 	return items
 }
 
-// Trace (a), a stale From. Task D1 told the implementer version 4 of the spec since version 3, its
-// turn confirmed it, and the turn's result has not come. The gate stands approved at version 5, so
-// a start for the same claim computes its news from the row D1's credit raised: version 5 since
-// version 4. A newer task then takes D1's place, which gives D1's credit back. The start's task is
-// sent after that, and its send renders it again from the record: it tells version 5 since version
-// 3, the version the holder took now, and the news it carries names that pair, so its credit
-// reaches the row as it stands. Carried as the start computed it, the task would tell the change
-// list of 4 to 5 alone, and nobody would be told what changed from 3 to 4.
 func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
@@ -162,12 +138,6 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 	}
 }
 
-// Trace (b), a raise past an unfinal credit. Task D1's confirmation credited version 4 of the spec
-// since version 3, and its turn's result has not come. Version 5 changed ask blocks alone
-// since version 4, so the reconcile raises the holder's row past that pair and sends nothing. D1 is
-// then retired before its result: its credit goes, and the raise, counted from the version D1 gave
-// the row, reaches nothing. The holder reads as having taken version 3 again, and is owed version 5
-// since version 3, whose change list says what changed from 3 to 4.
 func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
@@ -197,17 +167,6 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	}
 }
 
-// A tester's credit made final. The implementer's completion moves the issue into testing while its
-// holder's row stands at version 4 of the spec and the gate at 5. The reconcile the move queued
-// records what changed, and the tester's phase start carries version 5 since version 4. The
-// tester's turn confirms the task, a credit that stands; the turn's result says the turn ran, and
-// the write that records it folds the credit into the told row (supervise's promptResulted, the
-// claim store's settleDesignNews) before the task is retired. So the retirement ends no credit: the
-// row still says version 5, the record owes the issue nothing, and the sweep queues no reconcile
-// that would tell the tester that news again. A result that never made the credit final would leave
-// the retirement to end it, and version 5 would be news again. The model test cannot pin this
-// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold): no tester's turn there ends with its result
-// while its run stands.
 func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing})

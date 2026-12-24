@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Daemon tests that fail at a budget read now end, or wait for, the processes, workers, descriptors and database operations they started, and name any that did not return.
+time: 2026-12-10T13:43:59Z
+custom:
+    Issue: pr8652

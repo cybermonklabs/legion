@@ -17,7 +17,6 @@ import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
-/** The row's own `<li>` is measured and announces its place among all the loaded rows. */
 interface WindowSlot {
   readonly count: number;
   readonly index: number;
@@ -26,24 +25,16 @@ interface WindowSlot {
 
 export const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
 
-/** The list's `gap-3`. */
 const DISMISSED_ROW_GAP = 12;
 
-/** Estimates before the virtualizer has measured the short row or card. */
 export const DISMISSED_SHORT_ROW_PX = 58;
 export const DISMISSED_CARD_ROW_PX = 120;
 
 export interface DismissedWindowHandle {
-  /** Draws a loaded row, scrolling to it first if it is not drawn yet, and hands the drawn row to
-   *  `land` in the commit that draws it, for the selection bar's hand-off (`MarkedList`'s
-   *  `drawRow`). No move of the focus takes the landing back meanwhile: the hand-off owes it, and
-   *  takes it back itself with what this answers, which does nothing once the row is handed over.
-   *  A row the loaded rows lose before it is drawn is never handed over. */
   drawRow: (id: string, index: number, land: (row: HTMLElement) => void) => () => void;
-  /** Focuses a loaded row, scrolling to it first if needed. A range step extends only once its
-   *  destination takes focus; a cancelled request never calls `onFocus`. */
   focusRow: (id: string, index: number, align?: "auto" | "center", onFocus?: () => void) => void;
-  /** The still-loaded row whose focus fell to the page or drawer when the window passed it. */
+  focusTarget: () => string | undefined;
+  carryFocus: (id: string, index: number) => void;
   windowedOrigin: () => string | undefined;
 }
 
@@ -51,20 +42,24 @@ type RowFocus =
   | { readonly element: Element; readonly id: string }
   | { readonly fallback: HTMLElement | null; readonly id: string };
 
+interface PendingFocus {
+  readonly id: string;
+  readonly origin: Element | null;
+  readonly originId: string | undefined;
+  readonly onFocus: (() => void) | undefined;
+}
+
 interface DismissedWindowProps {
-  /** The list column's or drawer's scroller; undefined when the page scrolls. */
   readonly box: RefObject<HTMLElement | null> | undefined;
+  readonly hidden: boolean;
   readonly handle: RefObject<DismissedWindowHandle | null>;
-  /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
   readonly onNearEnd: (() => void) | undefined;
   readonly renderRow: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;
-  /** Every loaded row, including a restored row that the Inbox is still holding in place. */
   readonly rows: readonly InboxListRow[];
 }
 
-/** Both scrollers draw the same list, with at most `WINDOW_OVERSCAN` rows past either edge. */
 export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   return props.box === undefined ? (
     <DismissedPageWindow {...props} />
@@ -73,9 +68,10 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   );
 }
 
-function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
-  // TanStack remeasures the loaded list when the callback changes. Keep immutable key snapshots
-  // while the ordered IDs match, so old callbacks keep the sequence they captured.
+function useDismissedWindowOptions(
+  { hidden, rowHeight, rows }: DismissedWindowProps,
+  margin: number
+) {
   const keySequence = useRef<readonly string[]>([]);
   const before = keySequence.current;
   if (before.length !== rows.length || rows.some((row, index) => rowId(row) !== before[index])) {
@@ -88,9 +84,9 @@ function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, ma
     estimateSize: () => rowHeight,
     gap: DISMISSED_ROW_GAP,
     getItemKey,
-    // TanStack's visible range already includes one offscreen row at an edge in a row gap.
     overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,
+    useCachedMeasurements: hidden,
   };
 }
 
@@ -116,6 +112,7 @@ function DismissedBoxWindow(
 function DismissedRows({
   box,
   handle,
+  hidden,
   nextCursor,
   onMargin,
   onNearEnd,
@@ -127,14 +124,7 @@ function DismissedRows({
   readonly virtualizer: Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>;
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
-  const pendingFocus = useRef<{
-    readonly id: string;
-    readonly origin: Element | null;
-    readonly originId: string | undefined;
-    readonly onFocus: (() => void) | undefined;
-  } | null>(null);
-  // The selection bar's landing on a row the window has not drawn (`drawRow`), until the commit
-  // that draws the row hands it over.
+  const pendingFocus = useRef<PendingFocus | null>(null);
   const pendingLanding = useRef<{
     readonly id: string;
     readonly land: (row: HTMLElement) => void;
@@ -143,6 +133,14 @@ function DismissedRows({
   const focusedIn = useRef<RowFocus | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
+  const ownsFocus = ({ id, origin, originId }: PendingFocus): boolean =>
+    rows.some((row) => rowId(row) === id) &&
+    ((origin?.isConnected !== false && document.activeElement === origin) ||
+      (origin?.isConnected === false &&
+        originId !== undefined &&
+        focusLost() &&
+        drawnRow(originId) === null &&
+        rows.some((row) => rowId(row) === originId)));
 
   useImperativeHandle(handle, () => ({
     drawRow: (id, index, land) => {
@@ -178,6 +176,22 @@ function DismissedRows({
       pendingFocus.current = { id, onFocus, origin, originId };
       virtualizer.scrollToIndex(index, { align });
     },
+    focusTarget: () => {
+      const pending = pendingFocus.current;
+      return pending !== null && ownsFocus(pending) ? pending.id : undefined;
+    },
+    carryFocus: (id, index) => {
+      const pending = pendingFocus.current;
+      if (pending === null || !ownsFocus(pending)) return;
+      const row = drawnRow(id);
+      if (row !== null) {
+        pendingFocus.current = null;
+        row.focus({ preventScroll: true });
+        return;
+      }
+      pendingFocus.current = { ...pending, id, onFocus: undefined };
+      virtualizer.scrollToIndex(index, { align: "auto" });
+    },
     windowedOrigin: () => {
       const noted = focusedIn.current;
       if (noted === null || !("fallback" in noted)) return undefined;
@@ -187,20 +201,17 @@ function DismissedRows({
     },
   }));
 
-  // The header above the list can change height between commits. Measure from the scroll origin.
   useLayoutEffect(() => {
+    if (hidden) return;
     const element = list.current;
     if (element === null) return;
     const top = element.getBoundingClientRect().top;
     const scroller = box?.current ?? null;
-    // Measure from the box's border edge, not its inner scrollport.
     const scrollerTop = scroller?.getBoundingClientRect().top ?? 0;
     const start = top - scrollerTop + whereTheReaderIs(scroller);
     if (Math.abs(start - virtualizer.options.scrollMargin) >= 1) onMargin(start);
   });
 
-  // A real move spends both the pending request and the noted row, even if the new control
-  // blurs before the next redraw. The list's onFocus records the new row, if any.
   useLayoutEffect(() => {
     const cancelOnFocus = (event: FocusEvent) => {
       const pending = pendingFocus.current;
@@ -211,34 +222,20 @@ function DismissedRows({
     return () => document.removeEventListener("focusin", cancelOnFocus, true);
   }, []);
 
-  // The press already scrolled. Allow focus to fall to the body if the window moved past its
-  // origin, but not if the reader blurred a still-drawn control or that origin row was removed.
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
     if (pending === null) return;
-    const { id, origin, originId } = pending;
-    const stillOwnsFocus =
-      (origin?.isConnected !== false && document.activeElement === origin) ||
-      (origin?.isConnected === false &&
-        originId !== undefined &&
-        focusLost() &&
-        drawnRow(originId) === null &&
-        rows.some((row) => rowId(row) === originId));
-    if (!stillOwnsFocus || !rows.some((row) => rowId(row) === id)) {
+    if (!ownsFocus(pending)) {
       pendingFocus.current = null;
       return;
     }
-    const row = drawnRow(id);
+    const row = drawnRow(pending.id);
     if (row === null) return;
     pendingFocus.current = null;
     row.focus({ preventScroll: true });
     pending.onFocus?.();
   });
 
-  // The bar's landing (`drawRow`) is the hand-off's to take back, so no focus move spends it: it
-  // is handed over in the commit that draws its row, or dropped once the loaded rows lose it. The
-  // index scroll only drew the row; its measured mark takes over from there, so the scroll stops
-  // retargeting the box.
   useLayoutEffect(() => {
     const pending = pendingLanding.current;
     if (pending === null) return;
@@ -260,8 +257,6 @@ function DismissedRows({
     }
   }, [rows]);
 
-  // Scrolling a focused row out of the window is not a removal of that row from the list.
-  // Do not pull the reader back to it. In a modal drawer, focus the drawer itself, not the page.
   useLayoutEffect(() => {
     const noted = focusedIn.current;
     if (
@@ -277,7 +272,6 @@ function DismissedRows({
       return;
     const modal = list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? null;
     if (modal !== null) focusOwnStop(modal);
-    // Record the fallback after focusOwnStop's synchronous focusin. A later focusin spends it.
     if (modal === null || document.activeElement === modal) {
       focusedIn.current = { fallback: modal, id: noted.id };
     }
@@ -302,8 +296,6 @@ function DismissedRows({
       onBlur={(event) => {
         const noted = focusedIn.current;
         if (noted === null || !("element" in noted) || noted.element !== event.target) return;
-        // On removal, blur can fire before the node disconnects. An ordinary blur leaves it
-        // connected, but a tab or window blur leaves it as activeElement.
         queueMicrotask(() => {
           if (
             focusedIn.current === noted &&

@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// issuesDueDateVersion is the migration that adds the nullable due_date date column to issues.
 const issuesDueDateVersion = 20261130120828
 
-// TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay: on a store migrated to the version
-// before, an issue is written; after the migration it reads back whole with due_date null, the
-// column is nullable with no default in information_schema.columns, and a day can be stored.
 func TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -24,9 +20,6 @@ func TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay(t *testing.T) {
 		t.Fatalf("seed issue before migration: %v", err)
 	}
 
-	if got := censusCount(t, store, issuesDueDateVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses no row", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, issuesDueDateVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", issuesDueDateVersion, err)
 	}

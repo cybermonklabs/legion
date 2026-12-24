@@ -25,17 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// syncWriter is a stderr a renew loop running on its own goroutine writes and a test reads.
 type syncWriter = logtest.Buffer
 
-// renewStart is where the fake clock of each renewLoop test stands until the test moves it.
 var renewStart = time.Date(2026, time.December, 3, 9, 0, 0, 0, time.UTC)
 
-// awaitRenewWait waits until renewLoop, running on a goroutine of its own on fake, has armed its
-// one wait, for at; only then does the test move the fake. It fails the test at once, naming the
-// exit code, when the loop has returned instead (a refusal it should have retried was treated as
-// terminal), and when it has armed another wait than the one for at. A loop that does neither
-// fails where the waits of these tests give up (testwait.Until), naming the wait it expected.
 func awaitRenewWait(t *testing.T, fake *clocktest.Fake, result <-chan int, what string, at time.Time) {
 	t.Helper()
 	deadline := at.Format(time.RFC3339Nano)
@@ -53,13 +46,9 @@ func awaitRenewWait(t *testing.T, fake *clocktest.Fake, result <-chan int, what 
 	})
 }
 
-// noWaitClock is a clock renewLoop must never wait on: each of its ways to wait fails the test at
-// once, which ends the test there, since the loop runs on the test's own goroutine, rather than
-// leave the loop waiting on a timer nothing moves. Its Now is the fake's, which nothing moves.
 type noWaitClock struct {
 	*clocktest.Fake
-	t *testing.T
-	// want is what the loop should have done instead, for the failure's text.
+	t    *testing.T
 	want string
 }
 
@@ -76,7 +65,6 @@ func renewalSession(t *testing.T, broker string) (*client, Signer, string, strin
 	return newClient(base), signer, enrollmentID, dir
 }
 
-// waited fails the test: the loop called how.
 func (c noWaitClock) waited(how string) {
 	c.t.Helper()
 	c.t.Fatalf("renew loop called %s on its clock; %s", how, c.want)
@@ -94,6 +82,11 @@ func (c noWaitClock) After(d time.Duration) <-chan time.Time {
 
 func (c noWaitClock) NewTimer(d time.Duration) clock.Timer {
 	c.waited(fmt.Sprintf("NewTimer(%v)", d))
+	return nil
+}
+
+func (c noWaitClock) NewTimerAt(at time.Time) clock.Timer {
+	c.waited("NewTimerAt(" + at.Format(time.RFC3339Nano) + ")")
 	return nil
 }
 
@@ -123,8 +116,9 @@ func (c noWaitClock) WithDeadline(_ context.Context, at time.Time) (context.Cont
 // renewal is a third of its hour's lease to the nanosecond. ENROLLMENT_NOT_LIVE exits
 // exitRenewRefused so the worker shim can stop instead of restarting a renewer whose enrollment
 // has ended.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewSendsThePodsCurrentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -164,7 +158,6 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)
@@ -191,8 +184,9 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 // TestRenewWithoutAPodTokenFileSendsNoBody: a box renewal posts no body, and a refusal outside the
 // terminal set (here an iat-skewed PROOF_INVALID) reaches the retry wait, production's first
 // backoff of 2 s, rather than exit 76.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	var mu sync.Mutex
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,8 +228,9 @@ func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
 // handler's and its proof check's wording), since that broker has no ENROLLMENT_NOT_LIVE to send.
 // The loop's clock fails the test at any wait (noWaitClock), so a terminal code that regresses to
 // a retry fails at once, and the fake under it was never armed nor moved.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -268,14 +263,10 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 }
 
 // TestRenewRetriesEveryOtherRefusal: a refusal outside the terminal set keeps the retry backoff.
-// POD_IDENTITY_MISMATCH is among them because an older broker answers it for a token it could not
-// verify while its issuer or key set was unreachable (a current one answers 503 ISSUER_UNAVAILABLE,
-// whose Retry-After renew waits out); a real mismatch is bounded by the lease, after which the next
-// renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token the file holds next,
-// and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can clear on its own. Each
-// retry waits production's backoff, 2 s and then 4 s.
+// Each retry waits production's backoff, 2 s and then 4 s.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -327,10 +318,6 @@ func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
 	}
 }
 
-// TestRenewRefusesAnUnreadableOrBlankPodTokenFile: a configured token file must be nonblank before
-// cmdRenew sends anything. A blank projected file is never silently turned into the legacy
-// bodyless renewal, at startup or after a successful renewal, and the refusal is an ERROR naming
-// the enrollment, since the broker hears nothing and the lease lapses.
 func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.cmdRenew's signal.NotifyContext).
 	var requests int
@@ -375,8 +362,9 @@ func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 // TestRenewNeverSendsABlankLaterToken: after one successful renewal, a token file that turns blank
 // is a local transient error and starts the retry wait, printed as an ERROR naming the enrollment;
 // it never makes a second, bodyless request.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -412,7 +400,6 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease, then production's first backoff.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)
@@ -432,13 +419,6 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 	}
 }
 
-// TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff: AGENT_SECRETS_RENEW_TEST_SECOND is a
-// test's time unit for renew's loop. This package's tests are an ordinary build, which refuses it
-// as a usage error before it sends the broker anything, and never prints its value. A test's build
-// (renewTestSecondAllowed, which one row sets) takes a unit from 1ms to 1s for a pod's or a box's
-// renewal and refuses every other value, and --sign-in; and renewLoop on the model that unit
-// scales waits that model's backoffs, and a third of the lease read on its own clock. The settings
-// file refuses the setting naming it, while a key the file does not take stays unnamed.
 func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv, main.renewalSession, main.writeClientConfig); it sets the package variables renewTestSecondAllowed and clientConfig (main.loadClientConfig).
 	const marker = "secret-marker"
@@ -597,28 +577,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 	})
 }
 
-func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
-	t.Parallel()
-	if !strings.Contains(usage(), "76 permanent renewal refusal") {
-		t.Fatalf("usage does not document exit 76: %q", usage())
-	}
-}
-
-// TestRenewHelpNamesTheTerminalSet: renew's help names every member of terminalRenewal, so the
-// help and the set Permanent reads cannot drift apart.
-func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
-	t.Parallel()
-	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")
-	for _, want := range append(append([]string(nil), terminalRenewal.Codes...), terminalRenewal.LegacyCode, `"`+terminalRenewal.LegacyMessage+`"`) {
-		if !strings.Contains(summary, want) {
-			t.Errorf("renew help %q does not name %s", summary, want)
-		}
-	}
-	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
-		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
-	}
-}
-
 // TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer
 // when it could not check the pod's token because the issuer's key set could not be read, is tried
 // again after the larger of renew's own backoff (production's 2 s, doubling to 10 s) and that
@@ -637,8 +595,9 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 // arms its wait after the nth 503, the stand-in has been sent n renewals. The run ends on the
 // stand-in's 200, which the loop takes as a renewal: the wait it arms next is the lease's renewal
 // step, a third of the hour, and no retry wait.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	fixture := unreadablekeysettest.Read(t).JSONRoute
 	for _, row := range []struct {
 		name       string

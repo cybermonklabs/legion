@@ -2,6 +2,7 @@ package asks
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,14 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A follower row an earlier build wrote names no node. Once the ask's node stands, a follow by the
-// same session marks the row with that node (queueFollow's `on conflict ... do update`) and states
-// the ask node's followed_by to the session once, dated by the row's own since; a second follow
-// finds the row marked and states nothing more. root-deletes.txt lists that mark as
-// follower-row-mark.
 func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -67,5 +64,36 @@ func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	}
 	if len(stated) != 1 || !stated[0].Asserted || !stated[0].At.Equal(since) {
 		t.Fatalf("the ask's node states followed_by to %s as %+v, want one assertion at the row's since, %s", who.ID, stated, since)
+	}
+}
+
+func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	ask := seedFollowLockAsk(t, database)
+	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{Kind: "user", ID: "alice"}, followLockAt))
+	who := model.Actor{Kind: "session", ID: "follow-plan-session"}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the follow: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	plan, err := PlanFollowAuthor(ctx, tx, ask, who, followLockAt)
+	if err != nil {
+		t.Fatalf("plan the follow: %v", err)
+	}
+	if _, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent); err != nil {
+		t.Fatalf("mark the follower row after the plan read it: %v", err)
+	}
+	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		_, err := plan.Queue(b, graphstore.NoEvent)
+		return err
+	})
+	if err == nil {
+		t.Fatal("the planned follow ran over a row its plan did not read, want a refusal")
+	}
+	if !strings.Contains(err.Error(), ask) || strings.Contains(err.Error(), who.ID) {
+		t.Fatalf("the refusal %q, want one naming ask %s and not the session %s", err, ask, who.ID)
 	}
 }

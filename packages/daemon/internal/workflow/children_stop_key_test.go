@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The admission pass's stop of an issue whose key claim.IsIssueKey refuses (the admit tests'
-// lingering root) for an open child retires its stopped phase's task and sends the phase-ended
-// message, each in a row naming no claim. Such an issue has no claim token, so the stop reads no
-// worker for it (recordsSteps), where reading the role's own token failed the whole fact.
 func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const key = "LEGION-LINGER"
-	stepRootOf(t, pool, key, phase.Implementing)
+	seedAt(t, pool, stepRootOf(t, pool, key, phase.Implementing), phase.Implementing)
 	engine := readsAfter(3 * time.Minute)
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, key)
@@ -57,7 +53,6 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"
@@ -101,26 +96,27 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindIssueSuspend)); len(rows) != 1 {
 			t.Fatalf("the leave queued %d issue suspensions, want one because no claim was spared", len(rows))
 		}
-		// claimTargets names no role's worker for such a key, so the close reaches no claim: a
-		// target of the empty worker would queue an issue_close row naming no claim for each role.
 		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 0 {
 			t.Fatalf("the leave queued the issue closes %+v, want none: an issue whose key names no claim has no worker to close", closes)
 		}
 	})
-	t.Run("retroHoldsRole", func(t *testing.T) {
+	t.Run("retroHoldsCheck", func(t *testing.T) {
 		pool := migratedPool(t)
 		issue := stepRootOf(t, pool, key, phase.Done)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			ctx := t.Context()
 			records := record.NewStore()
-			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened); err != nil {
+			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
+				return err
+			}
+			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, retroOpened); err != nil {
 				return err
 			}
 			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
 		})
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			held, err := engine.retroHoldsRole(ctx, tx, issue, claim.RoleTester)
+			held, err := engine.retroHoldsCheck(ctx, tx, issue, record.ProductionCheck{Role: claim.RoleTester, Generation: issue.Generation})
 			if err == nil && held {
 				return fmt.Errorf("the tester holds the retro without a worker")
 			}
@@ -142,9 +138,13 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Run("reviewersClaim", func(t *testing.T) {
 		pool, _ := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			token, session, err := engine.reviewersClaim(ctx, tx, issue)
-			if err == nil && (token != "" || session != "") {
-				return fmt.Errorf("the reviewer has claim %q and session %q, want both empty", token, session)
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			token, err := engine.reviewersClaim(ctx, tx, s)
+			if err == nil && token != "" {
+				return fmt.Errorf("the reviewer has claim %q, want none", token)
 			}
 			return err
 		})
@@ -152,7 +152,11 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Run("tellStuckMergeState", func(t *testing.T) {
 		pool, row := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.tellStuckMergeState(ctx, tx, issue, row, stuck, "the reviewer")
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			return engine.tellStuckMergeState(ctx, tx, s, row, stuck, "the reviewer")
 		})
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindRoleMessage)); len(rows) != 0 {
 			t.Fatalf("the merge state queued %d role messages, want none without a reviewer claim", len(rows))
@@ -162,7 +166,11 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Run("tellStuckReview", func(t *testing.T) {
 		pool, _ := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.tellStuckReview(ctx, tx, issue, stuck, "the reviewer")
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			return engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer")
 		})
 		wantNotice(t, pool)
 	})

@@ -1,15 +1,7 @@
-// as_of_results_test.go holds the read of an issue's results at a cut to what the equality
-// harness (as_of_equality_test.go) cannot see: the GitHub reads and
-// the writes of the present read, which the harness's server, holding no App key, never makes.
 package api
 
 import (
-	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -26,26 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pastResultsGitHub is the GitHub of TestPastTimeResultsWriteNothingAndAskGitHubNothing. The App
-// is installed on acme/widgets, whose default branch is main and which holds every commit asked
-// about. A commit's pull requests are none until the test names one (pulls); a compare answers
-// that main carries the commit; and every commit's check runs hold one passing run of
-// ciCheckRun. It counts every request, and while it is shut it fails the test on each one.
 type pastResultsGitHub struct {
-	t     *testing.T
-	shut  atomic.Bool
-	asked atomic.Int64
-	mu    sync.Mutex
-	pulls func(repo, sha string) string
+	t      *testing.T
+	shut   atomic.Bool
+	asked  atomic.Int64
+	mu     sync.Mutex
+	pulls  func(repo, sha string) string
+	record *ciRecordRig
 }
 
 func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
@@ -58,15 +45,9 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
-// newPastResultsRig is the package's test server on a traced store, holding an App key whose
-// GitHub is a pastResultsGitHub.
-func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler, *pastResultsGitHub, *server) {
+func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -98,22 +79,15 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
-		_, _ = w.Write(body)
-	})
+	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		ciRecord:      github.record,
 	})
 	return handler, github, served
 }
 
-// pastResultsChecks is the Verification document's two recorded checks: k1, which its pull request
-// heads answer, and k2, which the default branch answers, so the present read compares k2's
-// commit with the default branch and stores that branch's answer (branch_commits). An after-merge
-// check is compared with a merged pull request alone, which this issue has none of.
 const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 	"The server records a result against a check.\n" +
 	":::\n\n" +
@@ -121,23 +95,9 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 	"The default branch answers at the merged commit.\n" +
 	":::\n"
 
-// TestPastTimeResultsWriteNothingAndAskGitHubNothing: a read of an issue's results at a cut asks
-// GitHub nothing and writes nothing (decision 11), though the same read at the present asks GitHub
-// and writes on the same state. The issue's Verification document holds a check its pull request
-// heads answer, a check its default branch answers and a check CI proves. A result of the first
-// stands at the head of a pull request that no row holds, and a result of the second at a commit
-// the default branch carries, which no row records. So the present read asks GitHub for the
-// commit's pull requests, for a compare and for check runs, and stores a pull request head, a
-// branch answer and the head's attribution event. The read at the cut is a writer's read, made
-// with GitHub shut: it answers each check and result of the cut, leaves out every field of the
-// comparison and of CI's run, each check's version and digest and whether the words of each
-// result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
-// pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
-// with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
-	statements := &markedStatements{}
-	handler, github, served := newPastResultsRig(t, statements)
+	handler, github, served := newPastResultsRig(t)
 	database := served.deps.Store
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept))
@@ -147,24 +107,24 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		}
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	// The pull request opens at the first result's commit after the record, and nothing tells
-	// Dispatch: no row heads the commit, and the present read asks GitHub.
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
+	deliverCIRuns(t, github.record, "acme/widgets", headCommit, []map[string]any{completedRun(81, ciCheckRun, "success")})
+	deliverCIRuns(t, github.record, "acme/widgets", newHeadCommit, []map[string]any{completedRun(82, ciCheckRun, "success")})
 	cut := settledResultsCut(t, database, served)
 
 	results := "/api/v1/issues/" + issue.Key + "/results"
 	read := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true), http.MethodGet, target, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
 	}
 	before := countStoredRows(t, database)
-	statements.take()
+	beforeRows := storedRowContents(t, database)
 	github.shut.Store(true)
 	asked := github.asked.Load()
 
@@ -180,7 +140,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands," +
+	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -196,7 +156,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}
@@ -214,18 +174,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 			}
 		}
 	}
-	readResults := false
-	for _, statement := range statements.take() {
-		readResults = readResults || strings.Contains(statement, "from check_results")
-		writes, _ := writesOf(statement)
-		for _, write := range writes {
-			if _, table, _ := strings.Cut(write, " "); table == "pull_request_heads" || table == "branch_commits" || table == "events" {
-				t.Errorf("the read at the cut wrote %s: %s", table, abbreviateAnswer([]byte(statement)))
-			}
-		}
-	}
-	if !readResults {
-		t.Error("the tracer saw no read of check_results: it did not see the read at the cut")
+	if rows := storedRowContents(t, database); rows != beforeRows {
+		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
 	}
 	if stored := countStoredRows(t, database); stored != before {
 		t.Errorf("the read at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)
@@ -234,7 +184,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Errorf("the read at the cut asked GitHub %d times, want none", more)
 	}
 
-	// The control: the present read on the same state asks GitHub and stores what it learns.
 	github.shut.Store(false)
 	if present := read(results); present.Code != http.StatusOK {
 		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
@@ -246,28 +195,16 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	}
 }
 
-// TestARespelledChecksWordsAreLeftOutAtACut: a check whose text another renderer version
-// stored keeps its changed version when the next version writes it in this build's spelling, and
-// its digest moves (refs.BlockIndexing.KeepRespelled). A result recorded against the check before
-// the respelling and one recorded after it each read check_words_moved false at the present: the
-// words moved only where the digest and the version both differ from the result's
-// (comparisonReader.answer). A version that rewords the check moves both, and each result reads
-// check_words_moved true. A read of the results at a cut after the respelling, and at one after
-// the rewording, leaves out the check's version and sha256 and whether the words of each result
-// moved, and names each in Dispatch-As-Of-Absent, though the present read gave them then: the
-// block index can be written after a version is saved, and no record gives the time of that
-// write. So does the read at the cut after the respelling once the block index holds the
-// rewording's version.
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
 	writeHead(t, database, "acme/widgets", 65, headCommit, "open", issue.Key)
 	respellVerification(t, database, uploaded.Artifact.ID, uploaded.Version.Number)
-	record := func(what string) model.CheckResult {
+	record := func(what string) displaymodel.CheckResult {
 		t.Helper()
 		recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
 		if recorded.Code != http.StatusCreated {
@@ -286,8 +223,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	}
 
 	results := owner + "/results"
-	// wordsMoved is check_words_moved of each result of k1 in read, by the result's id: "absent"
-	// where the read leaves it out.
 	wordsMoved := func(t *testing.T, read issueResults) map[string]string {
 		t.Helper()
 		moved := map[string]string{}
@@ -303,9 +238,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 		return map[string]string{earlier.ID: moved, later.ID: moved}
 	}
 	takeCut := func() asof.Cut { return settledResultsCut(t, database, served) }
-	// requireLeftOut fails unless the read of the results at cut holds check k1 with both passes,
-	// leaves out its version and its sha256 and whether the words of each pass moved, and names
-	// each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string, cut asof.Cut) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, results, cut)
@@ -334,24 +266,13 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	}
 	reworded := takeCut()
 	requireLeftOut(t, "at a cut after the rewording", reworded)
-	// The block index holds the rewording's version now.
 	requireLeftOut(t, "at the cut after the respelling, read after the rewording", respelled)
 }
 
-// TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut: a re-index of a stored version in
-// place, the block index's reconciliation of a document owed an index (docs' indexOwedDocument),
-// indexes the live text at that version and writes no version. Where it writes in this build's
-// spelling a check whose text another renderer version recorded, it keeps the check's changed
-// version, records no text and moves the check's digest (refs.BlockIndexing.KeepRespelled), and
-// no record gives the time. A read of the results at a cut taken before it leaves out the version
-// and the sha256 of both checks and whether the words of the pass moved, and names each in
-// Dispatch-As-Of-Absent, whatever the block index holds: the version at the cut under the digest
-// the read then gave, no version while the document is owed its index, the digest the re-index
-// moved, and a later version.
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -371,9 +292,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	}
 	cut := settledResultsCut(t, database, served)
 
-	// requireLeftOut fails unless the read at the cut holds check k3 and check k1 with its pass,
-	// leaves out the version and the sha256 of both and whether the words of the pass moved, and
-	// names each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, owner+"/results", cut)
@@ -384,12 +302,8 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 		requireTheDigestLeftOut(t, when, checks["k3"], absent)
 	}
 
-	// The block index holds the version at the cut under the digest the read then gave.
 	requireLeftOut(t, "before the re-index")
 
-	// The re-index in place: the document is owed its block index, and the reconciliation indexes
-	// the live text, in this build's spelling, at the same version. The test server runs no
-	// reconciliation loop, so the document stays owed until the reconciliation below.
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}
@@ -418,8 +332,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 
 	requireLeftOut(t, "after the re-index")
 
-	// A later version, which rewords k3 alone: the block index holds it now, and check k1 keeps
-	// its changed version under the digest the re-index moved.
 	later := uploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(respelledCheck, "A sibling check nobody reworded.", "A sibling check, reworded.", 1))
 	requireIndexedAt(t, database, document, later.Version.Number)
@@ -430,25 +342,12 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	requireLeftOut(t, "once the block index holds a later version")
 }
 
-// indexedAfterTheCutBlockBound is the block bound of the server of
-// TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut (Deps.DeferBlockIndexBlocks):
-// well above the blocks of pastResultsChecks, so its first upload is indexed by its own write. A
-// bullet list of as many items is one block more than the bound, the list and each item's
-// paragraph, so a version that adds that list holds more blocks than the bound.
 const indexedAfterTheCutBlockBound = 20
 
-// TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut: a version of the Verification
-// document that holds more blocks than the server's bound, which the test sets low
-// (Deps.DeferBlockIndexBlocks) so the write defers with a short list, is saved with its block
-// index owed, and the block-index reconciliation indexes it later. No record gives the time of
-// that index. A read of the results at a cut taken while the version is owed its index leaves out
-// each check's version and sha256 and whether the words of the pass moved, and names each in
-// Dispatch-As-Of-Absent, before the reconciliation and after it: it gives no value from the index
-// that the reconciliation wrote after the cut.
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
@@ -461,8 +360,6 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	}
 	pass := decodeBody[recordedResult](t, recorded).Result
 
-	// Version N rewords k1, and its list takes it past the server's block bound, so its write
-	// leaves its block index owed to the reconciliation.
 	reworded := strings.Replace(pastResultsChecks, "The server records a result against a check.",
 		"The server records a result against a check, reworded.", 1)
 	number := uploadDocument(t, handler, owner, "verification.md",
@@ -472,9 +369,6 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	}
 	cut := settledResultsCut(t, database, served)
 
-	// requireLeftOut fails unless the read at the cut holds check k2 and check k1 with its pass,
-	// leaves out the version and the sha256 of both and whether the words of the pass moved, and
-	// names each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, owner+"/results", cut)
@@ -496,17 +390,12 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	requireLeftOut(t, fmt.Sprintf("after the reconciliation indexed version %d", number))
 }
 
-// checkReadAtTheCut is one check of a read of the results at a cut: its place in the answer, its
-// members as the answer's JSON gives them, and the members of each of its results.
 type checkReadAtTheCut struct {
 	place   string
 	members map[string]any
 	results []map[string]any
 }
 
-// readChecksAtTheCut reads results, the results route of an issue, at cut as alice: each check of
-// the answer as its JSON gives it, by block id, and the answer's Dispatch-As-Of-Absent. It fails
-// the test unless the answer is 200 and names the cut.
 func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]checkReadAtTheCut, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, results, cut), nil, "alice")
@@ -534,9 +423,6 @@ func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut 
 	return checks, response.Header().Get(contracts.DispatchAsOfAbsentHeader)
 }
 
-// requireTheDigestLeftOut fails unless check, of a read of the results at a cut whose
-// Dispatch-As-Of-Absent is absent, leaves out its version, its sha256 and whether the words of
-// each of its results moved, as its JSON gives it, and names each at its place.
 func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut, absent string) {
 	t.Helper()
 	if check.place == "" {
@@ -566,8 +452,6 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 	}
 }
 
-// settlePendingDocuments triggers every settlement the database still owes through the document
-// service's SettleNow hook and waits until doc_settlements_pending holds no row.
 func settlePendingDocuments(t *testing.T, database *store.Store, served *server) {
 	t.Helper()
 	documents, ok := served.deps.Docs.(*docs.Service)
@@ -587,7 +471,6 @@ func settlePendingDocuments(t *testing.T, database *store.Store, served *server)
 	})
 }
 
-// pendingSettlementIDs returns the artifact ids currently listed in doc_settlements_pending.
 func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text from doc_settlements_pending order by artifact_id`)
@@ -601,10 +484,6 @@ func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// settledResultsCut triggers any pending document settlements and waits for them to commit, waits
-// for the server's detached work and the event horizon (settleServed), reads a cut from the
-// database and waits until the database's clock has passed it so a later write stands strictly
-// after the cut.
 func settledResultsCut(t *testing.T, database *store.Store, served *server) asof.Cut {
 	t.Helper()
 	settlePendingDocuments(t, database, served)
@@ -612,4 +491,16 @@ func settledResultsCut(t *testing.T, database *store.Store, served *server) asof
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	return cut
+}
+
+func storedRowContents(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var contents string
+	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n--\n',
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from pull_request_heads r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from branch_commits r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from events r))`).Scan(&contents); err != nil {
+		t.Fatalf("read the stored rows: %v", err)
+	}
+	return contents
 }

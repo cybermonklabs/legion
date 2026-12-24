@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,18 +13,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The dashboard reads a failed attempt row that carries an envelope id as one its session answered
-// with an error (rowAnsweredWithError in packages/dispatch/web/src/features/conversation/delivery.ts),
-// and offers it no same-mode Retry. That holds only while every failure sendResolvedDelivery reports
-// comes with no envelope id: one beside a failure would read as the session's own error answer.
 func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	t.Parallel()
 	session := "s1"
 	live := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
+	kept := keptForPlanner()
+	published := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+				t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
 	for _, tc := range []struct {
 		name         string
 		target       ResolvedMention
@@ -46,10 +55,6 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		{name: "the listener answered something unreadable", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":`))
 		}, wantFailure: true},
-		// The send lands and its answer, envelope and all, misses the client's window: the listener
-		// answers only once the request's context has ended, which the client's window, the one
-		// case marked late, ends. The body is read first, because net/http watches a request's
-		// connection for the caller going away only once its body has been read.
 		{name: "the listener answered too late", target: live, answer: func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
@@ -61,45 +66,46 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		{name: "the stream already held the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":"envelope-2","recipient":"s1","duplicate":true}`))
 		}, wantDup: true},
-		// A stopped target: the listener stored the message for the session and said so, so the
-		// send carries its envelope and the attempt it settles is queued, never failed.
 		{name: "the listener stored the send for a stopped session", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":"envelope-3","recipient":"s1","state":"stopped","last_seen":1700000000000}`))
 		}, wantEnvelope: true, wantQueued: true},
+		{name: "the listener kept the publish for the role's next holder", target: kept,
+			answer:       published(http.StatusAccepted, `{"event_id":"envelope-4","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`),
+			wantEnvelope: true, wantQueued: true},
+		{name: "a live holder of the role took the publish", target: kept,
+			answer:       published(http.StatusOK, `{"event_id":"envelope-5","holder":"s2","holder_state":"live"}`),
+			wantEnvelope: true},
+		{name: "the listener kept nothing of the publish", target: kept,
+			answer:      published(http.StatusNotFound, `{"error":"no holder for role planner","reason":"unclaimed"}`),
+			wantFailure: true},
+		{name: "the listener answered the publish too late", target: kept, answer: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"event_id":"envelope-late","kept":true}`))
+		}, late: true, wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A listener that is not there: a port the test holds and nothing listens on, so a
-			// dial to it is refused and no other program can answer it (testport.Refused).
 			url := "http://" + testport.Refused(t)
 			if tc.answer != nil {
 				listener := httptest.NewServer(tc.answer)
-				t.Cleanup(listener.Close)
+				testcleanup.Add(t, listener.Close)
 				url = listener.URL
 			}
-			// A listener that answers gets a window past the run (pastTheRun), so a loaded machine
-			// that carries a send or its answer slowly never turns the answer into a receipt timeout.
 			window := pastTheRun
 			if tc.late {
-				// The late listener answers only once the client has given up, so this window
-				// ends the call however long a loaded machine takes to end it.
 				window = 150 * time.Millisecond
 			}
-			// Dispatch presents an identity of its own, as a deployment does: without one it refuses
-			// every send (envoy.ErrNoListenerIdentity). The stand-in listener checks no bearer.
 			s := &server{deps: Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, url)))}}
 			ctx, cancel := context.WithCancel(context.Background())
 			answered, returned := make(chan sendOutcome, 1), make(chan struct{})
-			// Registered after the listener's Close, so it runs before it: the call's context ends,
-			// which ends its request, before the listener waits out its handlers, and the worker has
-			// returned before the subtest ends, whatever ended it.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				cancel()
 				testwait.Receive(t, "sendResolvedDelivery's worker to return once its context ended", returned)
 			})
 			go func() {
 				defer close(returned)
-				answered <- s.sendResolvedDelivery(
-					ctx, tc.target, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)
+				answered <- s.sendResolvedDelivery(ctx, testDelivery(tc.target, "session:s1"))
 			}()
 			outcome := testwait.Receive(t, "sendResolvedDelivery to answer", answered)
 			if (outcome.envelopeID != nil) != tc.wantEnvelope || outcome.duplicate != tc.wantDup ||
@@ -111,10 +117,180 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	}
 }
 
-// A listener 503 coded maybe_stored (listenerwire.CodeMaybeStored) is a send it published and could
-// not confirm stored, which may have reached the session: the attempt records that cause in its own
-// words (storeUnconfirmedText), not the receipt timeout's, and it is retryable under its key, as a
-// receipt timeout is. The control is the same 503 with no code: an ordinary unreachable failure.
+func keptForPlanner() ResolvedMention {
+	return ResolvedMention{
+		Target: "role:planner", Delivery: "steer",
+		redirect: &handoffRedirect[ResolvedMention]{
+			keepForRole:    "planner",
+			listenerAnswer: ResolvedMention{Target: "role:planner", Delivery: "steer", ResolveError: "no holder for role planner"},
+		},
+	}
+}
+
+func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		wantReached string
+		wantQueued  bool
+	}{
+		{name: "handed to the role's stopped agent", status: http.StatusOK,
+			body: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, wantReached: "stopped-2"},
+		{name: "taken by a live holder", status: http.StatusOK,
+			body: `{"event_id":"delivered-1","holder":"s2","holder_state":"live"}`, wantReached: "s2"},
+		{name: "control: a 200 naming neither", status: http.StatusOK, body: `{"event_id":"delivered-2"}`},
+		{name: "control: kept for a lapsed holder it names", status: http.StatusAccepted,
+			body:       `{"event_id":"kept-1","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed"}`,
+			wantQueued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+					t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			testcleanup.Add(t, listener.Close)
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
+			if outcome.failure != "" || outcome.envelopeID == nil || outcome.queued != tc.wantQueued || outcome.reached != tc.wantReached {
+				t.Fatalf("sendResolvedDelivery = %+v, want an envelope, queued %v and the session %q reached", outcome, tc.wantQueued, tc.wantReached)
+			}
+		})
+	}
+}
+
+var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
+
+func testDelivery(target ResolvedMention, route string) resolvedDelivery {
+	return resolvedDelivery{
+		target: target, route: route, post: testDeliveredPost, body: "body", idempotencyKey: "m1:steer",
+		wanted: contracts.ExpectsReplyOptional, frame: []byte(`{}`),
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		answer  http.HandlerFunc
+		failure string
+		late    bool
+	}{
+		{name: "nothing kept", answer: func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no holder for role planner","reason":"unclaimed"}`))
+		}, failure: "no holder for role planner"},
+		{name: "answered too late", answer: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			w.WriteHeader(http.StatusAccepted)
+		}, failure: receiptTimeoutText, late: true},
+		{name: "a listener that is starting", answer: func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		}, failure: listenerUnreachablePrefix + "listener returned 503: service starting"},
+		{name: "a publish the listener could not confirm stored", answer: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`))
+		}, failure: storeUnconfirmedText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := httptest.NewServer(tc.answer)
+			testcleanup.Add(t, listener.Close)
+			window := pastTheRun
+			if tc.late {
+				window = 150 * time.Millisecond
+			}
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
+			if outcome.failure != tc.failure || outcome.envelopeID != nil || outcome.queued {
+				t.Fatalf("sendResolvedDelivery = %+v, want failure %q with no envelope", outcome, tc.failure)
+			}
+		})
+	}
+}
+
+func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s: a connected-only send keeps nothing for a role", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	testcleanup.Add(t, listener.Close)
+	s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
+	kept := keptForPlanner()
+	delivery := testDelivery(kept, "role:planner")
+	delivery.connectedOnly = true
+	outcome := s.sendResolvedDelivery(context.Background(), delivery)
+	if outcome.failure != "no holder for role planner" || outcome.refused != &kept.redirect.listenerAnswer ||
+		outcome.envelopeID != nil || outcome.queued {
+		t.Fatalf("sendResolvedDelivery = %+v, want the listener's no-holder answer refused, with nothing kept", outcome)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer(t *testing.T) {
+	t.Parallel()
+	stopped := "stopped-2"
+	handedOff := ResolvedMention{
+		Target: "session:stopped-2", Delivery: "steer", SessionID: &stopped,
+		redirect: &handoffRedirect[ResolvedMention]{listenerAnswer: ResolvedMention{
+			Target: "session:stopped-2", Delivery: "steer", ResolveError: contracts.NoLiveSession + " stopped-2",
+			attemptSessionID: stopped,
+		}},
+	}
+	const stored = `{"event_id":"stored-1","recipient":"stopped-2","recipient_state":"gone","state":"stopped"}`
+	for _, tc := range []struct {
+		name    string
+		route   string
+		answer  string
+		refused bool
+	}{
+		{name: "a session the listener holds no record of", route: handedOff.Target, answer: stored, refused: true},
+		{name: "a role route's pinned session", route: "role:planner", answer: stored, refused: true},
+		{name: "a repeat of the stored send", route: handedOff.Target, refused: true,
+			answer: `{"event_id":"stored-1","recipient":"stopped-2","state":"stopped","duplicate":true}`},
+		{name: "a send handed to the daemon", route: "role:planner", answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+					t.Errorf("unexpected request %s %s, want the send", r.Method, r.URL.Path)
+				}
+				var sent listenerwire.SendRequest
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.Role != "" {
+					t.Errorf("the send carried role %q (decode: %v), want no role mark on a send to a session handed off", sent.Role, err)
+				}
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			testcleanup.Add(t, listener.Close)
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(handedOff, tc.route))
+			if !tc.refused {
+				if outcome.failure != "" || outcome.refused != nil || outcome.queued || outcome.envelopeID == nil ||
+					*outcome.envelopeID != "handed-off-1" {
+					t.Fatalf("sendResolvedDelivery = %+v, want it sent with the hand-off's envelope", outcome)
+				}
+				return
+			}
+			answer := &handedOff.redirect.listenerAnswer
+			if outcome.failure != answer.ResolveError || outcome.refused != answer || outcome.envelopeID != nil ||
+				outcome.queued || outcome.duplicate {
+				t.Fatalf("sendResolvedDelivery = %+v, want the listener's own answer %q refused, with no envelope and nothing queued",
+					outcome, answer.ResolveError)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *testing.T) {
 	t.Parallel()
 	session := "s1"
@@ -126,12 +302,9 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(body))
 		}))
-		t.Cleanup(listener.Close)
-		// A window past the run (pastTheRun): the listener answers at once, and a loaded machine
-		// that carries that answer slowly must not turn it into a receipt timeout.
+		testcleanup.Add(t, listener.Close)
 		s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
-		return s.sendResolvedDelivery(
-			context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)
+		return s.sendResolvedDelivery(context.Background(), testDelivery(live, "session:s1"))
 	}
 	maybe := send(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`)
 	if maybe.failure != storeUnconfirmedText || maybe.failure == receiptTimeoutText || maybe.envelopeID != nil {
@@ -146,12 +319,6 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 	}
 }
 
-// A send the listener answers with an outage - a 408 or a 429 from something in front of it (the
-// listener answers no 408, and its own 429s reach no Bearer caller such as Dispatch), a 502, or a
-// 501 or 505 from whatever sits in front of it - is a failure a later try can outlast: the
-// attempt records it under listenerUnreachablePrefix, and the take-over retry asks again
-// (retryableDeliveryFailure). The listener's own 500 (listenerwire.FaultStatus) and its 400 are
-// its answers, which settle the attempt at once.
 func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	session := "s1"
@@ -176,8 +343,7 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 			}))
 			defer listener.Close()
 			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
-			outcome := s.sendResolvedDelivery(
-				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(live, "session:s1"))
 			if outcome.failure == "" || outcome.envelopeID != nil {
 				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)
 			}

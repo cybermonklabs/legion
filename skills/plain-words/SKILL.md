@@ -39,7 +39,9 @@ Apply these to every sentence, in author mode as constraints and in edit or dete
 4. **One idea.** Would the reader have to reread or decode the sentence? Split it or spell it out. A sentence the reader gets on the first pass stays, however long.
 5. **Density.** One device proves nothing. Three or more distinct patterns in a passage, or one repeated across passages, is a finding.
 6. **Decision first.** Does the first sentence carry the outcome the reader needs?
-7. **Reader.** Can someone without the document or the code open act on this? Gloss the identifier or name the consequence.
+7. **Cold reader.** Can someone without your working context understand the text? Explain each label and unfamiliar term by what it means for them.
+8. **Links.** Does each pointer have a working link and words that describe its target? A bare ID or hash is not an explanation.
+9. **Causes.** What evidence establishes each claimed cause? Cite it. Distinguish an observed sequence from a cause, and label an inference as an inference.
 
 Keep exact identifiers, paths, commands, and thresholds. For wording choices, read `skill://plain-words/references/terminology.md`.
 

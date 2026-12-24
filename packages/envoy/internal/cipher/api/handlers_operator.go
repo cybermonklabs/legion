@@ -1,20 +1,3 @@
-// handlers_operator.go: GET /v1/operator/machines, POST /v1/operator/machines/{id}/revoke,
-// POST /v1/operator/machines/{id}/retire, GET /v1/operator/grants and
-// POST /v1/operator/grants/{id}/revoke — a person's own machine logins and live grants, listed and
-// ended from their machine under its machine login (launcherAuth). The grant routes answer as
-// Dispatch's Live grants page does through the UI routes; the machine routes cover the person's
-// own logins alone, their machines' logins and the token logins of the accounts
-// BROKER_POD_OPERATORS maps to them (enroll.Service.OwnLiveCredentials), a subset of Dispatch's
-// machine-logins page, which also lists every service's login, so ending the Legion daemon's
-// login stays a Dispatch sign-in's. Each acts for the calling credential's operator, and each
-// revoke records that machine login as its actor, since its launcher proof, not a Dispatch
-// sign-in, is what authenticated it. A retire is the calling login ending itself after its
-// machine logged in again, leaving its sessions running.
-//
-// Every route but the retire reads the operator through operatorOf, which refuses two kinds of
-// login. A person's pod login is 403 PERSON_POD_LOGIN, live or stale. A service's login is 403
-// SERVICE_CREDENTIAL. The retire reads no operator and refuses neither, because it ends only the
-// calling login.
 package api
 
 import (
@@ -49,8 +32,9 @@ func (s *server) operatorOf(w http.ResponseWriter, cred enroll.Credential) (stri
 
 // listOperatorMachines lists the calling credential's operator's own logins, as
 // GET /v1/launcher-credentials lists them for that person but without any service's login: their
-// machines' logins and the token logins of the accounts BROKER_POD_OPERATORS maps to them
-// (enroll.Service.OwnLiveCredentials), each not revoked, and unexpired or expired with a session
+// machines' logins, the token logins of the accounts BROKER_POD_OPERATORS maps to them and those
+// of their pods of a role namespace (enroll.Service.OwnLiveCredentials), each not revoked, and
+// unexpired or expired with a session
 // still running.
 func (s *server) listOperatorMachines(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	operator, ok := s.operatorOf(w, cred)
@@ -97,8 +81,10 @@ func (s *server) retireOperatorMachine(w http.ResponseWriter, r *http.Request, c
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listOperatorGrants lists the live grants of the calling credential's operator's sessions and
-// those the operator approved, as GET /v1/grants lists them for that person.
+// listOperatorGrants lists the calling credential's operator's grants as GET /v1/grants lists
+// them for that person (writeApproverGrants): each live grant whose recorded approver is the
+// operator or a group that lists the operator, and each live grant of a session that acts for the
+// operator now.
 func (s *server) listOperatorGrants(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	operator, ok := s.operatorOf(w, cred)
 	if !ok {
