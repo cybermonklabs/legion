@@ -45,6 +45,18 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "merger_submits_test",
+    src = "e2e/engine-cases/test/merger-submits.test.sh",
+    data = [
+        "e2e/engine-cases/merger-submits.jq",
+        "e2e/engine-cases/merger-submits.sh",
+        "//scripts/e2e/lib:rig-train.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
