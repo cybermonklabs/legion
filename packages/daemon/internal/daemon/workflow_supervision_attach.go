@@ -120,6 +120,13 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 }
 
 func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
+	if rt := w.idleActorRuntime(); rt != nil {
+		w.idlePeriod = time.Duration(rt.QuietMinutes()) * time.Minute
+		w.idleStore = supervision.supervisor.store
+		w.outbox.backstop = config.DefaultIdleRelease().Backstop()
+		w.attachIdleRecords()
+		return
+	}
 	release, ok := idleRelease(supervision.cfg)
 	if !ok {
 		return
@@ -130,11 +137,15 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 		return
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
-	})
+	w.attachIdleRecords()
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
 	w.outbox.idleReleases = true
 	w.outbox.pauseStopViews = supervision.issueStopViews
+}
+
+func (w *workflowRuntime) attachIdleRecords() {
+	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
+	})
 }

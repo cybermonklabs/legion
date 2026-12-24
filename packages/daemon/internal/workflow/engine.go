@@ -31,6 +31,7 @@ const HookEventWorkBack = "work_back"
 type Config struct {
 	Project              string
 	Pods                 Pods
+	ActorWakes           bool
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration

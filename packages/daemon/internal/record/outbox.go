@@ -284,6 +284,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 type OutboxRow struct {
 	ID             int64
 	Kind           OutboxKind
+	WriteMark      int64 `json:"-"`
 	Issue          string
 	Payload        json.RawMessage
 	Attempts       int

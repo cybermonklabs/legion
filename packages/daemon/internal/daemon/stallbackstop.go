@@ -30,6 +30,17 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 		if bound <= 0 || !last.Add(bound).Before(now) {
 			continue
 		}
+		frozen, err := supervise.ActorFrozen(ctx, s.supervisor.deps.Runtime, c.Locator)
+		if err != nil {
+			s.log.Warn("stall watchdog could not read actor state", "claim", c.Token, "error", err)
+		}
+		if err != nil || frozen {
+			continue
+		}
+		thawed, err := supervise.ActorThawedAt(ctx, s.supervisor.deps.Runtime, c.Locator)
+		if err != nil || (!thawed.IsZero() && !thawed.Add(bound).Before(now)) {
+			continue
+		}
 		s.supervisor.post(c.Token, supervise.StallBackstop{Claim: c.Token, Bound: bound, Deadline: last.Add(bound), Step: c.Step})
 	}
 }

@@ -129,6 +129,7 @@ type IssueRelease struct {
 	PodUID         string `json:"podUid,omitempty"`
 	ReadScope      string `json:"readScope,omitempty"`
 	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
+	Act            string `json:"act,omitempty"` // "suspend" retains the actor, the empty act releases a pod.
 }
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }

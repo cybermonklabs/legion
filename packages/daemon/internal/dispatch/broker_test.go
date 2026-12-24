@@ -23,8 +23,8 @@ import (
 
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }

@@ -227,7 +227,7 @@ func defaultsFor(port int) Config {
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
-		WorkerWakesPerMinute:                    8,
+		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
@@ -2837,5 +2837,31 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDaemonTLSConfiguration(t *testing.T) {
+	t.Parallel()
+	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
+	for _, tc := range []struct{ name, settings, missing string }{
+		{"key missing", "tls_cert_file: tls/server.pem\n", "tls_key_file"},
+		{"explicit HTTP", files + "daemon_url: http://daemon.example.test:13370\n", "https"},
+		{"default HTTP", files, "daemon_url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForLookup(writeConfigFile(t, minimalFile+tc.settings), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.missing) {
+				t.Fatalf("got %v, want a refusal naming %s", err, tc.missing)
+			}
+		})
+	}
+	file := writeConfigFile(t, minimalFile+files+"daemon_url: https://daemon.example.test:13370\n")
+	cfg, err := LoadForLookup(file, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(file)
+	if cfg.TLSCertFile != filepath.Join(dir, "tls/server.pem") || cfg.TLSKeyFile != filepath.Join(dir, "tls/server.key") {
+		t.Fatalf("TLS files not resolved against legion.yaml: %q, %q", cfg.TLSCertFile, cfg.TLSKeyFile)
 	}
 }

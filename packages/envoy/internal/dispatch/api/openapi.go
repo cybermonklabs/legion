@@ -798,6 +798,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 	}
 	switch route.Sight {
+	case sightProjectSettings:
+		codes = append(codes, apicode.RestrictedMember)
+		fallthrough
 	case sightPath:
 		notFound, _ := sightNotFound(route)
 		codes = append(codes, notFound)

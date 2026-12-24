@@ -27,12 +27,46 @@ type InboxDelivery struct {
 }
 
 type InboxAnswer struct {
-	ID        string    `json:"id"`
-	OK        bool      `json:"ok"`
-	Error     string    `json:"error,omitempty"`
-	Code      string    `json:"code,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"`
+	ID        string             `json:"id"`
+	OK        bool               `json:"ok"`
+	Error     string             `json:"error,omitempty"`
+	Code      string             `json:"code,omitempty"`
+	Outcome   string             `json:"outcome,omitempty"`
+	Withdrawn *[]string          `json:"withdrawn,omitempty"`
+	Admission *admissionSnapshot `json:"admission,omitempty"`
+}
+
+type admissionSnapshot struct {
+	Closed      bool `json:"closed"`
+	TurnRunning bool `json:"turn_running"`
+}
+
+type admissionRequest struct {
+	id, command string
+	answer      chan<- InboxAnswer
+}
+
+func (b *bridge) setActorAdmission(req admissionRequest) {
+	if !b.actorAdmission {
+		req.answer <- InboxAnswer{ID: req.id, Error: "this bridge is not an actor role"}
+		return
+	}
+	switch req.command {
+	case "close":
+		b.admissionClosed = true
+	case "open":
+		b.admissionClosed = false
+		if b.turn == "" && !b.holdingStartup() && len(b.queue) != 0 {
+			b.sendQueued()
+		}
+	case "status":
+	default:
+		req.answer <- InboxAnswer{ID: req.id, Error: "unknown actor admission command"}
+		return
+	}
+	req.answer <- InboxAnswer{ID: req.id, OK: true, Admission: &admissionSnapshot{
+		Closed: b.admissionClosed, TurnRunning: b.turn != "" || b.foreignTurn || b.holdingStartup() || len(b.queue) != 0 || len(b.taking) != 0,
+	}}
 }
 
 type inbox struct {
@@ -156,8 +190,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			var d struct {
 				InboxDelivery
-				Kind string `json:"kind"`
-				Turn string `json:"turn"`
+				Kind    string `json:"kind"`
+				Turn    string `json:"turn"`
+				Command string `json:"command"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -180,6 +215,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox stop line has no turn"
 			case d.Kind == "stop":
 				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+			case d.Kind == "actor-admission" && d.ID == "":
+				refusal = "an actor admission line has no id"
+			case d.Kind == "actor-admission":
+				request = event{admission: &admissionRequest{id: d.ID, command: d.Command, answer: answer}}
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}

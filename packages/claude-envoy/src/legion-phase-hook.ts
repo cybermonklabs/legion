@@ -77,9 +77,15 @@ export interface PhaseHookAnswer {
   readonly error?: string
 }
 
+export interface ClaudeActorWork {
+  readonly background_jobs: number
+  readonly earliest_wakeup: number | null
+}
+
 export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
+  readonly actorWork: () => ClaudeActorWork | undefined
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
@@ -454,6 +460,15 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   armOwedBound()
 
   return {
+    actorWork() {
+      const claim = deps.claim()
+      if (closed || claim === undefined) return undefined
+      const wake = reminder.phaseWake().nextReminderAt
+      return {
+        background_jobs: reportedWork(readingOf(claim)) ? 1 : 0,
+        earliest_wakeup: wake === null ? null : Date.parse(wake),
+      }
+    },
     bridgeStopSettled(outcome) {
       if (outcome !== "stopped" || closed) return
       const claim = deps.claim()
@@ -488,7 +503,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         }
       }
       const claim = deps.claim()
-      if (claim === undefined || claim.role === "architect") return {}
+      if (claim === undefined) return {}
+      const phaseWorker = claim.role !== "architect"
+      if (!phaseWorker && deps.env["LEGION_ACTOR_SUSPEND"] !== "1") return {}
       turnEvents += 1
       switch (event.event) {
         case "Stop": {
@@ -510,6 +527,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           keepReading(claim, { backgroundWork: tasks.running, toolSince: false, unreported })
           armOwedBound()
           const backgroundWork = tasks.running || unreported.length > 0
+          if (!phaseWorker) {
+            await sendActivity(claim, backgroundWork, reportActivityWithin)
+            return {}
+          }
           deps.log.debug("legion: a Claude Code phase worker's turn is settling", {
             issue: claim.issue,
             role: claim.role,
@@ -527,6 +548,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         }
         case "StopFailure": {
           retainBackgroundReading(claim)
+          if (!phaseWorker) return {}
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}
         }
@@ -550,7 +572,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, toolSince: true, unreported })
             armOwedBound()
           }
-          if (!workers) return {}
+          if (!workers || !phaseWorker) return {}
           reminder.apply({ kind: "tool-call" })
           return {}
         }
@@ -565,7 +587,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, unreported })
             armOwedBound()
           }
-          if (prompt === lastReminder) return {}
+          if (!phaseWorker || prompt === lastReminder) return {}
           reminder.apply({ kind: "inbound" })
           return {}
         }

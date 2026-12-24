@@ -140,9 +140,11 @@ func liveTask(root string, pid int, leader string) int {
 }
 
 type pidGuard struct {
-	mu     sync.Mutex
-	pids   map[int]bool
-	server map[int]bool
+	mu              sync.Mutex
+	pids            map[int]bool
+	server          map[int]bool
+	actorActivation func() (string, error)
+	actorStop       actorStopGate
 }
 
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
@@ -156,7 +158,7 @@ func (g *pidGuard) startServer(cmd *exec.Cmd) (int, error) {
 func (g *pidGuard) record(cmd *exec.Cmd, server bool) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := cmd.Start(); err != nil {
+	if err := g.spawnActorProcess(cmd.Start); err != nil {
 		return 0, err
 	}
 	pid := cmd.Process.Pid
@@ -350,13 +352,25 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
+	frozen := m.freezeRequested
 	m.mu.Unlock()
+	if active.group != nil && frozen {
+		if err := active.group.kill(); err != nil {
+			return err
+		}
+		select {
+		case <-active.done:
+			return active.freezerErr
+		case <-time.After(grace):
+			return fmt.Errorf("end frozen role %s: cgroup did not empty within %s", m.role, grace)
+		}
+	}
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err
 	}
 	select {
 	case <-active.done:
-		return nil
+		return active.freezerErr
 	case <-time.After(grace):
 	}
 	var swept error
@@ -367,5 +381,5 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		return errors.Join(swept, err)
 	}
 	<-active.done
-	return swept
+	return errors.Join(swept, active.freezerErr)
 }

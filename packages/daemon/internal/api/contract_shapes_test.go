@@ -235,7 +235,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		Settings:  rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
+		Settings:  SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n")),
 	}
 }
 

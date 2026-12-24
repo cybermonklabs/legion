@@ -64,6 +64,9 @@ func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placeme
 }
 
 func (s *server) podOfCaller(r *http.Request) (runtime.CallerPod, bool) {
+	if s.callerActor != nil {
+		return s.callerActor(r)
+	}
 	if s.callerPod == nil {
 		return runtime.CallerPod{}, false
 	}
@@ -864,12 +867,25 @@ func issueCarriesBackwardMoves(issue Issue) bool {
 }
 
 func recordsContract(c supervise.Claim) bool {
-	return c.Locator != nil && c.Locator.Sandbox != nil && c.PluginContract != 0
+	return c.Locator != nil && (c.Locator.Sandbox != nil || c.Locator.Actor != nil) && c.PluginContract != 0
+}
+
+func contractPlaceUID(c supervise.Claim) string {
+	if c.Locator == nil {
+		return ""
+	}
+	if c.Locator.Actor != nil {
+		return c.Locator.Actor.UID
+	}
+	if c.Locator.Sandbox != nil {
+		return c.Locator.Sandbox.PodUID
+	}
+	return ""
 }
 
 func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, recorded claim.Token) {
 	for _, c := range claims {
-		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || c.PluginContract >= shapedAnswersContract {
+		if !recordsContract(c) || contractPlaceUID(c) != pod || c.PluginContract >= shapedAnswersContract {
 			continue
 		}
 		if lowest == 0 || c.PluginContract < lowest {

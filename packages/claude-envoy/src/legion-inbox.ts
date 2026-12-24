@@ -80,6 +80,37 @@ function connectInbox(
   return socket
 }
 
+export type BridgeAdmissionCommand = "close" | "status" | "open"
+
+export function bridgeAdmission(
+  socketPath: string,
+  command: BridgeAdmissionCommand,
+): Promise<{ readonly closed: boolean; readonly turn_running: boolean }> {
+  const id = randomUUID()
+  const result = Promise.withResolvers<{ readonly closed: boolean; readonly turn_running: boolean }>()
+  const socket = connectInbox(socketPath, (line) => {
+    const answer = answerFor(line, id)
+    const state = answer["admission"]
+    if (answer["ok"] !== true || typeof state !== "object" || state === null ||
+      !("closed" in state) || typeof state.closed !== "boolean" ||
+      !("turn_running" in state) || typeof state.turn_running !== "boolean") {
+      throw new Error("the Claude Code bridge did not confirm actor admission")
+    }
+    if ((command === "close" && !state.closed) || (command === "open" && state.closed)) {
+      throw new Error("the Claude Code bridge did not change actor admission")
+    }
+    result.resolve({ closed: state.closed, turn_running: state.turn_running })
+  }, result.reject)
+  const timer = setTimeout(() => {
+    result.reject(new Error("the Claude Code bridge did not answer actor admission"))
+  }, 2_000)
+  socket.write(`${JSON.stringify({ id, kind: "actor-admission", command })}\n`)
+  return result.promise.finally(() => {
+    clearTimeout(timer)
+    socket.destroy()
+  })
+}
+
 export function createInboxNotifier(socketPath: string): {
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
 } {

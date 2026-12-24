@@ -1559,7 +1559,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 	}
 }
 
-func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
 		at := p

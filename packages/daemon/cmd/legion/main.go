@@ -1363,10 +1363,13 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
 	}
-	address := net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
-	if _, err := get(ctx, "http://"+address+"/healthz", ""); err != nil {
+	base := "http://" + net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
+	if cfg, err := config.LoadForLookup(entry.ConfigPath, nil); err == nil && cfg.APITLSRequested() {
+		base = cfg.DaemonURL
+	}
+	if _, err := get(ctx, base+"/healthz", ""); err != nil {
 		fmt.Fprintf(stderr, "legion %s: pid %d is alive but %s did not answer: %v\n",
-			team, entry.PID, address, err)
+			team, entry.PID, base, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s: running — pid %d, port %d, healthy, started %s\n",
@@ -1492,7 +1495,11 @@ func environmentOf(environ []string) map[string]string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if len(os.Args) > 2 && os.Args[1] == "launcher" && strings.HasPrefix(os.Args[2], "--") {
+		signals = signals[:1] // The launcher selects its own SIGTERM policy.
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

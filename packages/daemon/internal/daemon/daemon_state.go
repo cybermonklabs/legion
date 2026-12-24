@@ -205,6 +205,26 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	if s.runtime == runtime.RuntimeActors {
+		owners, err := store.ActorOwnersTx(ctx, tx, s.projectToken)
+		if err != nil {
+			return api.State{}, nil, err
+		}
+		for _, owner := range owners {
+			if owner.Key.Kind != "issue" || owner.ActorUID == "" {
+				continue
+			}
+			if view, ok := state.Issues[owner.Key.Key]; ok {
+				status := owner.IntendedState
+				if owner.Phase != "" {
+					status = owner.Phase
+				}
+				view.Actor = &api.ActorState{UID: owner.ActorUID, Atespace: owner.Atespace, State: status, Phase: owner.Phase,
+					LauncherGeneration: owner.LauncherGeneration, RecoveryGeneration: owner.RecoveryGeneration, OwedWake: owner.OwedWake}
+				state.Issues[owner.Key.Key] = view
+			}
+		}
+	}
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {

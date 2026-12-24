@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 var _ runtime.Conns = (*Listener)(nil)
@@ -68,6 +69,7 @@ type Listener struct {
 	wg sync.WaitGroup
 }
 
+// Listen shares the API listener for secure WebSockets so no second socket must be exposed.
 func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Options) (*Listener, error) {
 	if opts.RPCTimeout <= 0 {
 		return nil, fmt.Errorf("worker stream: the RPC timeout must be positive, got %s", opts.RPCTimeout)
@@ -77,13 +79,16 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		return nil, err
 	}
 	var ln net.Listener
-	if opts.Listen != nil {
-		ln, err = opts.Listen(network, address)
-	} else {
-		ln, err = listen(network, address, opts.RPCTimeout)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+	if network != "wss" {
+		if opts.Listen != nil {
+			ln, err = opts.Listen(network, address)
+		} else {
+			ln, err = listen(network, address, opts.RPCTimeout)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+		}
+		addr = network + "://" + ln.Addr().String()
 	}
 	if network == "unix" {
 		if err := opts.Modes.Apply(address, opts.Modes.Socket()); err != nil {
@@ -100,7 +105,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait = defaultLauncherWait
 	}
 	l := &Listener{
-		addr:              network + "://" + ln.Addr().String(),
+		addr:              addr,
 		ln:                ln,
 		resolve:           resolve,
 		timeout:           opts.RPCTimeout,
@@ -113,8 +118,10 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 	}
-	l.wg.Add(1)
-	go l.accept()
+	if ln != nil {
+		l.wg.Add(1)
+		go l.accept()
+	}
 	context.AfterFunc(ctx, l.shutdown)
 	return l, nil
 }
@@ -173,6 +180,13 @@ func (l *Listener) Conn(c claim.Token) (runtime.Conn, bool) {
 	return conn, true
 }
 
+func (l *Listener) HasGeneration(token claim.Token, generation uint64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	conn := l.conns[token]
+	return !l.closed && conn != nil && conn.generation == generation
+}
+
 func (l *Listener) Await(ctx context.Context, c claim.Token) (runtime.Conn, error) {
 	for {
 		l.mu.Lock()
@@ -211,7 +225,10 @@ func parseAddr(addr string) (network, address string, err error) {
 		}
 		return "tcp", hostPort, nil
 	}
-	return "", "", fmt.Errorf("worker stream address %q is neither unix:///<path> nor tcp://<host>:<port>", addr)
+	if strings.HasPrefix(addr, "wss://") {
+		return "wss", addr, transport.ValidateAddress(addr)
+	}
+	return "", "", fmt.Errorf("worker stream address %q must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path, addr)
 }
 
 func listen(network, address string, probeTimeout time.Duration) (net.Listener, error) {
@@ -256,17 +273,23 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
-		l.mu.Lock()
-		if l.closed {
-			l.mu.Unlock()
-			nc.Close()
-			continue
+		if l.trackOrClose(nc) {
+			go l.serve(nc)
 		}
-		l.accepted[nc] = struct{}{}
-		l.wg.Add(1)
-		l.mu.Unlock()
-		go l.serve(nc)
 	}
+}
+
+func (l *Listener) trackOrClose(nc net.Conn) bool {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		nc.Close()
+		return false
+	}
+	l.accepted[nc] = struct{}{}
+	l.wg.Add(1)
+	l.mu.Unlock()
+	return true
 }
 
 func (l *Listener) serve(nc net.Conn) {
@@ -470,7 +493,9 @@ func (l *Listener) shutdown() {
 	l.closed = true
 	close(l.registered)
 	close(l.launcherInstalled)
-	l.ln.Close()
+	if l.ln != nil {
+		l.ln.Close()
+	}
 	for nc := range l.accepted {
 		nc.Close()
 	}

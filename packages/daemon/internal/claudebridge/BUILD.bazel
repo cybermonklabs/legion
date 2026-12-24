@@ -33,6 +33,7 @@ go_test(
     name = "claudebridge_test",
     size = "medium",  # keep
     srcs = [
+        "admission_test.go",
         "background_result_test.go",
         "bounds_test.go",
         "bridge_stop_test.go",

@@ -56,6 +56,19 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if !c.ActivityBackground && !workflow.PastBound(c.Step.LastStep(), bound, now) {
 			continue
 		}
+		if s.supervisor != nil {
+			frozen, err := supervise.ActorFrozen(ctx, s.supervisor.deps.Runtime, c.Locator)
+			if err != nil {
+				s.log.Warn("silence watchdog could not read actor state", "claim", c.Token, "error", err)
+			}
+			if err != nil || frozen {
+				continue
+			}
+			thawed, err := supervise.ActorThawedAt(ctx, s.supervisor.deps.Runtime, c.Locator)
+			if err != nil || (!thawed.IsZero() && !workflow.PastBound(thawed, bound, now)) {
+				continue
+			}
+		}
 		silent := !workflow.ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now)
 		if silent {
 			silentIssues = append(silentIssues, c.Issue)

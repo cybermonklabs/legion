@@ -1,5 +1,23 @@
 # Idle release
 
+## Actor runtime
+
+With `runtime: actors`, quiet time can suspend an admitted issue without
+stopping its roles or deleting its actor. The daemon uses the actor runtime's
+quiet period (10 minutes by default). A turn, due task or local background job
+keeps the actor running. Local changes do not hold a suspend: the memory and
+volume are retained.
+
+The daemon records the transition before closing turn admission. Each role
+ends its own Envoy registration and hands back its claims before the launcher
+freezes it. A wake received before the suspend call aborts the transition. A
+wake that arrives during or after the call resumes the same actor. The daemon
+refreshes credentials before thawing. The roles reconnect and ask for their
+claims without displacing a new holder. Catch-up reads waiting Envoy mail
+subject to its 72-hour retention.
+
+## Kubernetes runtime
+
 An issue pod that no role is using is released: the daemon ends it and starts another at the next wake for one of its roles.
 A pod qualifies once it has had no turn in progress and no turn due for the idle period, `runtime.kubernetes.idle_release.idle_minutes` (10 minutes by default).
 A turn is due when the next phase reminder of a phase worker that owes its phase falls inside the idle period:

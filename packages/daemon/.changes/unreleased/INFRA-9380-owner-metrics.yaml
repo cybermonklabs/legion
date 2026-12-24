@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The actor runtime can report the last successful resume, timer and lifecycle outbox passes on /metrics,
+  alongside the age of the oldest overdue lifecycle row. The row keeps its first failure time through retries
+  and while a later attempt holds its lease.
+time: 2026-12-23T07:26:44Z
+custom:
+  Issue: INFRA-9380

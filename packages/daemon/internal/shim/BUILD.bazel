@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "shim",
     srcs = [
+        "admission.go",
         "agentsecrets.go",
         "commands.go",
         "config.go",
@@ -19,12 +20,14 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/redial",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/subreaper",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/steprecord",
@@ -35,6 +38,9 @@ go_test(
     name = "shim_test",
     size = "medium",  # keep
     srcs = [
+        "actor_host_admission_test.go",
+        "admission_internal_test.go",
+        "admission_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",
         "config_test.go",

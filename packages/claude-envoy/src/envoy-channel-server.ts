@@ -13,6 +13,7 @@ import {
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
+import { AdmissionGate, serveAdmissionSocket } from "@legion/envoy-client/admission-socket"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
   type CloseRefusal,
@@ -169,6 +170,7 @@ import {
   stopPane,
 } from "./legion-claim"
 import {
+  bridgeAdmission,
   createInboxNotifier,
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
@@ -176,6 +178,7 @@ import {
   trackPaneCards,
 } from "./legion-inbox"
 import {
+  type ClaudeActorWork,
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
   paneReminderLog,
@@ -400,6 +403,11 @@ export interface ChannelSessionOptions {
   readonly connection: ChannelConnection
   readonly notifier: ChannelNotifier
   readonly claudeStop?: ClaudeStopHost
+  readonly actorAdmission?: {
+    readonly path: string
+    readonly inbox: string
+    readonly work: () => ClaudeActorWork | undefined
+  }
   readonly capabilities: () => readonly DeliveryCapability[]
   readonly router?: (
     state: UserTurnState,
@@ -1171,6 +1179,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
   const userTopics = new Set<string>()
   let heldRole: string | undefined
+  let actorParked = false
+  let actorReattaching = false
   let shuttingDown = options.startSignal?.aborted === true
   options.startSignal?.addEventListener(
     "abort",
@@ -1360,6 +1370,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     readonly delivery: ConsumerDelivery
     readonly handoffs: Set<RelayHandoff>
     readonly state: ReplayStateWriter
+    registered: boolean
     subscription: ChannelTopicSubscription | undefined
     stopped: { readonly error: unknown } | undefined
   }
@@ -1504,6 +1515,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       delivery: consumer,
       handoffs: new Set(),
       state,
+      registered: false,
       subscription: undefined,
       stopped: undefined,
     }
@@ -1603,6 +1615,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   const renewRelayEpoch = (): void => {
     if (shuttingDown || relay === undefined) return
+    relay.registered = false
     relay.delivery.beginEpoch()
     serialized(register).catch((error: unknown) => {
       if (shuttingDown) return
@@ -1615,6 +1628,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
     if (sessionID !== identity.id || relay !== asked) return
     asked.delivery.answered(result.delivery)
+    asked.registered = true
   }
 
   const followedTopics: ChannelTopics = createChannelTopics(() => connection)
@@ -1708,7 +1722,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let stampFailureReported = false
 
   const register = async (): Promise<SubscribeResult | undefined> => {
-    if (shuttingDown) return
+    if (shuttingDown || actorParked) return
     if (handoffDeliveryPending && connectionLost === undefined) {
       await followSession?.()
       if (shuttingDown) return
@@ -1759,7 +1773,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ...(relayMissing === undefined ? {} : { relayMissing }),
       ownAgentSubject: directSubject,
       followed: () => followedTopics.topics(),
-      roles: heldRole === undefined ? [] : [heldRole],
+      roles: heldRole === undefined || actorReattaching ? [] : [heldRole],
       outage: inboundOutage,
       send: (topics, deliveryRequest) => {
         const registering = options.client.subscribe({
@@ -2047,13 +2061,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     dropRetry = undefined
   }
   const heartbeat = async (fromRetry = false): Promise<void> => {
-    if (shuttingDown) return
+    if (shuttingDown || actorParked) return
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
     try {
       await serialized(async () => {
-        if (shuttingDown) return
+        if (shuttingDown || actorParked) return
         await adoptHandoff()
         await resubscribeRelay()
         try {
@@ -2262,6 +2276,79 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   watchConnection(connection)
 
+  let stopAdmission: (() => void) | undefined
+  const actor = options.actorAdmission
+  if (actor !== undefined && !shuttingDown) {
+    const gate = new AdmissionGate(() => {})
+    const mailboxAttached = (): boolean =>
+      !actorParked && relay?.registered === true && relay.subscription !== undefined &&
+      connectionLost === undefined && !connection.isClosed()
+    try {
+      stopAdmission = await serveAdmissionSocket(
+        actor.path,
+        gate,
+        () => undefined,
+        (error) => sessionStderr(`envoy-channel: actor admission — ${messageFor(error)}\n`),
+        {
+          beforeClose: async () => {
+            await bridgeAdmission(actor.inbox, "close")
+          },
+          readStatus: async () => {
+            const bridge = await bridgeAdmission(actor.inbox, "status")
+            const work = actor.work()
+            if (work === undefined || (gate.closed && !bridge.closed)) return undefined
+            return { ...work, turn_running: bridge.turn_running, mailbox_attached: mailboxAttached() }
+          },
+          park: async () => {
+            actorParked = true
+            await serialized(async () => {
+              if (shuttingDown) throw new Error("the Claude Code session is stopping")
+              const sessionID = identity.id
+              closeRelay()
+              if (heldRole !== undefined) {
+                await options.client.unsubscribe({
+                  sessionID,
+                  topics: [ROLE_TOPIC_PREFIX + heldRole],
+                  clientInstanceID: options.clientInstanceID,
+                })
+              }
+              await deregister(sessionID)
+            })
+          },
+          beforeOpen: async () => {
+            await serialized(async () => {
+              if (shuttingDown) throw new Error("the Claude Code session is stopping")
+              if (actorParked) {
+                actorParked = false
+                actorReattaching = true
+                try {
+                  await closingRelays.get(identity.id)?.closed
+                  await stateWriter?.idle()
+                  if (relay === undefined) await restoreDelivery()
+                  await connection.flush()
+                  await register()
+                  if (!mailboxAttached()) throw new Error("the actor mailbox is not attached")
+                  await reassertRole(true) // The existing role path always asks for a soft claim.
+                  actorReattaching = false
+                  await register()
+                  if (!mailboxAttached()) throw new Error("the actor mailbox is not attached")
+                } catch (error) {
+                  actorParked = true
+                  throw error
+                } finally {
+                  actorReattaching = false
+                }
+              }
+              await bridgeAdmission(actor.inbox, "open")
+            })
+          },
+        },
+      )
+    } catch (error) {
+      sessionStderr(`envoy-channel: cannot serve actor admission — ${messageFor(error)}\n`)
+    }
+  }
+
   return {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -2346,6 +2433,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (shutdownStarted) return
       shutdownStarted = true
       shuttingDown = true
+      stopAdmission?.()
       turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       clearRetry()
@@ -2724,6 +2812,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
+  const actorAdmissionPath = process.env["LEGION_ACTOR_SUSPEND"] === "1"
+    ? configuredValue(process.env["AGENT_ADMISSION_SOCKET"])
+    : undefined
   const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
@@ -2877,11 +2968,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
         connection,
         notifier,
         claudeStop: {
+          // The bridge and hooks together cover all input and local background work.
           inboxSocket,
           stopSocket,
           ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
           ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
         },
+        ...(actorAdmissionPath === undefined || inboxSocket === undefined || phaseHook === undefined
+          ? {}
+          : { actorAdmission: { path: actorAdmissionPath, inbox: inboxSocket, work: phaseHook.actorWork } }),
         capabilities,
         router,
         ...(phaseHook === undefined

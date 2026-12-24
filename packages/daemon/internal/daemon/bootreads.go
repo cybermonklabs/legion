@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -36,9 +34,9 @@ type bootReads struct {
 	planGuidance           []byte
 	variantInstructions    []variantInstructions
 	hookPrompts            map[string]string
-	rolePrompts            []rolePrompt
 	tmux                   tmuxReads
 	sandbox                sandboxReads
+	actorStream            string
 	warnings               []string
 }
 
@@ -48,13 +46,6 @@ type variantInstructions struct {
 	experiment string
 	variant    config.Variant
 	contents   []byte
-}
-
-type rolePrompt struct {
-	name   claim.Role
-	source string
-	words  []byte
-	read   func() ([]byte, error)
 }
 
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
@@ -131,17 +122,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 		r.hookPrompts[hook.Name] = words
 	}
-	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
-		file := cfg.RolePromptFiles[role]
-		words, err := file.Read(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role, source: file.PathShown(role), words: words,
-			read: func() ([]byte, error) { return file.Read(role) },
-		})
-	}
 	for _, experiment := range cfg.ExperimentsDeclared() {
 		for _, variant := range experiment.Variants {
 			if variant.InstructionsPath == "" {
@@ -177,8 +157,10 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.sandbox.opts.GitCA = []byte(ca)
 		}
 		r.sandbox.opts.GitBaseURL = cfg.GitOrigin.Base
+	case "actors":
+		r.actorStream, err = actorStreamAddress(cfg, r.project)
 	default:
-		err = fmt.Errorf("runtime %q is neither tmux nor kubernetes", cfg.Runtime.Name)
+		err = fmt.Errorf("runtime %q is not tmux, kubernetes, or actors", cfg.Runtime.Name)
 	}
 	if err != nil {
 		return bootReads{}, err

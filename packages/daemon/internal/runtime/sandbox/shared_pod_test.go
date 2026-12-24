@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -233,7 +232,8 @@ func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 
 func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
+	hold, release := make(chan struct{}), make(chan struct{})
+	g := newRig(t, nil, withHeldSandboxInformer(hold, release))
 	testerLoc := g.spawn(workerSpec(t))
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer)); err != nil {
 		t.Fatal(err)
@@ -244,6 +244,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	g.launcher(reviewer.Claim)
+	close(hold)
 	spawned := make(chan error, 1)
 	go func() {
 		_, err := g.r.Spawn(g.ctx, reviewer)
@@ -254,7 +255,8 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
-	if err := testwait.Receive(t, "the reviewer's Spawn", spawned); err != nil {
+	close(release)
+	if err := testwait.Receive(t, "the reviewer's launch", spawned); err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}
 }
@@ -386,9 +388,11 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
+	held := make(chan struct{})
+	close(held)
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels),
 		podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning})},
-		withoutController(), withLaggingSandboxInformer(2*time.Second))
+		withoutController(), withHeldSandboxInformer(held, make(chan struct{})))
 	want := runtime.PodEnd("Evicted", evictedMessage)
 
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)

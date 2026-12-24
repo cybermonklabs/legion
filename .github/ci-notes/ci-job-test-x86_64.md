@@ -6,6 +6,8 @@ A source language alone is no reason to choose x86_64.
 `dispatch-e2e-prepare.sh` reads the leg's manifest facts, not the labels. When a test reaches `//packages/dispatch:e2e_data`, the `playwright` fact tells the script to build the contracts bundle. The `dispatch_host` fact comes from `leg-prepare:dispatch-host`. For that fact, the script also installs Dispatch's Chromium and pulls the pinned PostgreSQL image.
 A new target gets a preparation by declaring its tag; no list of names in a script decides it.
 
+The role freezer's test declares `LEGION_TEST_FREEZER_CGROUP` on `launcher_freezer_test`. Its leg delegates one child cgroup of the hosted job and makes only that subtree writable in Bazel's sandbox. The test joins the subtree before starting the detached writer. Preparation fails if the runner cannot delegate it; a run without a cgroup must not report a pass in CI.
+
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).

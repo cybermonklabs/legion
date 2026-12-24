@@ -41,7 +41,7 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
+func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "at step"
@@ -158,7 +158,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	})
 }
 
-func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
+func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
@@ -235,7 +235,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheCatchUpNamesTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)

@@ -1,0 +1,5 @@
+kind: Added
+body: Actor sessions can report pending work to their supervisor and hold incoming Envoy cards until it reopens turn admission.
+time: 2026-12-23T07:29:10.290215323Z
+custom:
+    Issue: INFRA-9380

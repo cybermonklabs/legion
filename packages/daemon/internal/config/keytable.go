@@ -116,6 +116,16 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DaemonURL = v }),
 		},
 		{
+			Name: "tls_cert_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_key_file` is set",
+			Description: "The TLS certificate chain in PEM format. With its key, the API port serves HTTPS and the worker stream at `/stream`. A relative path resolves from `legion.yaml`. Set `daemon_url` to the HTTPS name on the certificate.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSCertFile = v }),
+		},
+		{
+			Name: "tls_key_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_cert_file` is set",
+			Description: "The private key in PEM format for `tls_cert_file`. A relative path resolves from `legion.yaml`.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSKeyFile = v }),
+		},
+		{
 			Name: "worker_stream_port", Default: "`port` + 1", RequiredBy: "no",
 			Description: "The TCP port the worker stream listens on, which every pod's shim dials; it must differ from `port`.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerStreamPort = v }),
@@ -294,13 +304,13 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
-			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
+			Description: "Where the agents run: the scalar `tmux`, or a one-key mapping with `kubernetes`, `tmux`, or `actors`. Kubernetes and actors require their configuration blocks.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, err := readRuntime(value)
+				kubernetes, tmux, actors, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
-				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Kubernetes, file.Tmux, file.Actors = kubernetes, tmux, actors
 				return nil
 			},
 		},
@@ -325,11 +335,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
 		},
 		{
-			Name: rolePromptFilesKey, Default: "each step role uses Legion's job text", RequiredBy: "no",
-			Description: "Replace the job text of a built-in step role with a nonblank file. Each key is one of " + codeWords(rolePromptFileRoles) + ". Each value is one path, relative to `legion.yaml` if not absolute. The role keeps Legion's headless mechanics and worker protocol.",
-			Read:        reads(readRolePromptFiles, func(f *fileConfig, v map[claim.Role]string) { f.RolePromptFiles = v }),
-		},
-		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
 			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
@@ -340,8 +345,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
-			Name: "worker_wakes_per_minute", Default: "`8`", RequiredBy: "no",
-			Description: "How many wakes a minute the daemon lets out — the role processes it starts, and the tasks and notices it queues to wake a session that already runs — so that a restart or a plugin wave does not push a provider organization over its per-minute uncached-input cap; `0` turns the pacing off, and a value below 0 is refused.",
+			Name: "worker_wakes_per_minute", Default: "`0`", RequiredBy: "no",
+			Description: "The daemon paces role starts and work that wakes running sessions only if this key sets a positive rate in wakes per minute.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{

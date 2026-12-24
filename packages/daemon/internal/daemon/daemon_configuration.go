@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -39,6 +40,7 @@ import (
 
 type overrides struct {
 	runtime                 runtimeFactory
+	actorVolumeIssuer       actors.ActorVolumeIssuer
 	clock                   supervise.Clock
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
@@ -323,10 +325,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
-	if cfg.Runtime.Name == "kubernetes" {
+	switch cfg.Runtime.Name {
+	case "actors":
+		err = prepareActors(cfg, o, reads.actorStream, log, &p)
+	case "kubernetes":
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
-	} else {
+	default:
 		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
 	}
 	if err != nil {
@@ -336,7 +341,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 }
 
 func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
-	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
+	if cfg.Runtime.Name == "tmux" && reads.tmux.pane == nil {
 		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
 	}
 	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {

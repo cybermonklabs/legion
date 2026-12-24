@@ -234,10 +234,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	stackedMerge.Base = "release"
 	live := cwAfterMerge("c-live", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonProgramNotNamed))
 	live.Subject = dispatch.CheckSubjectProduction
-	deferred := cwCheck("c-whole", dispatch.CheckBeforeMerge, cwStands(dispatch.PassStandsNo, dispatch.PassStandsReasonNotYetDue))
-	deferred.ComparedNothing = dispatch.PassStandsReasonNotYetDue
-	atHeadWithDeferred := cwAtHead("c-before", cwPass)
-	atHeadWithDeferred.Checks = append(atHeadWithDeferred.Checks, cwAtHead("c-whole", cwPass).Checks...)
 	primaryBasis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: cwMergeHead, Merged: true}
 	missingPrimary := cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, false, dispatch.PassStandsYes, "", "r-other"))
 	missingPrimary.ComparedWith = append(missingPrimary.ComparedWith, primaryBasis)
@@ -499,15 +495,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				Reason: dispatch.PassStandsReasonNoPullRequestOnBranches}}}},
 		{name: "a check that applies at the merge head has no subject or diagnostic read there",
 			facts: passing(oneCheck(missingPrimary)), want: CloseWait{Unread: true}},
-		{name: "a whole-issue check that is not yet due keeps its wait reason without a diagnostic read",
-			facts: passing(oneCheck(deferred)),
-			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
-				Reason: dispatch.PassStandsReasonNotYetDue}}}},
-		{name: "another check's passing diagnostic read cannot decide a whole-issue check that is not yet due",
-			facts: passing(CheckReadAnswer{Results: cwResults(deferred, missingPrimary),
-				AtMergeHead: atHeadWithDeferred}),
-			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
-				Reason: dispatch.PassStandsReasonNotYetDue}}}},
 		{name: "C01_exact_merge_without_proof", facts: passing(oneCheck(cwAfterMerge("c-after", cwPass)))},
 		{name: "C02_repository_and_sha_case_preserved",
 			facts: passing(CheckReadAnswer{Results: cwResults(
@@ -595,11 +582,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 					cwSubject(cwPartHead, 9, false, dispatch.PassStandsYes, "", "r-open"))),
 				AtMergeHead: cwAtHead("c-part", cwPass)}, bound),
 			want: CloseWait{Unread: true}},
-		{name: "proved later basis does not override ordinary-read deferral",
-			facts: proved(CheckReadAnswer{Results: cwResults(afterLater("c-after", cwPass), deferred),
-				AtMergeHead: cwAtHead("c-whole", cwPass)}, bound),
-			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
-				Reason: dispatch.PassStandsReasonNotYetDue}}}},
 		{name: "proved later basis leaves the unmatched branch reason",
 			facts: proved(CheckReadAnswer{Results: cwResults(afterLater("c-after", cwPass), cwPart("c-part")),
 				AtMergeHead: cwAtHead("c-part", cwPass)}, bound),

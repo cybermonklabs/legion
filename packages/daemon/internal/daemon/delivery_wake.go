@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -71,7 +72,35 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 	return open, err
 }
 
+// actorDeliveryWake joins the owner's transition without taking its lifecycle
+// lock. A queued delivery must not turn a still-frozen role into a new process.
+func (r *outbox) actorDeliveryWake(ctx context.Context, issue string) error {
+	if r.supervisor == nil || issue == "" {
+		return nil
+	}
+	if _, ok := r.supervisor.deps.Runtime.(*actors.Runtime); !ok {
+		return nil
+	}
+	var owed bool
+	if err := store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		owed, err = store.RecordActorDeliveryWake(ctx, tx, store.ActorOwnerKey{Project: r.project, Kind: "issue", Key: issue})
+		return err
+	}); err != nil {
+		return err
+	}
+	if owed {
+		return wait.Routine(wait.Until(r.now().UTC().Add(deliveryWakeInRelease), "the actor's roles are not ready for delivery"))
+	}
+	return nil
+}
+
 func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64) error {
+	if wake.machine != nil {
+		if err := r.actorDeliveryWake(ctx, wake.view.Issue); err != nil {
+			return err
+		}
+	}
 	if wake.parked {
 		return r.launchParked(wake.view, detail)
 	}
@@ -233,7 +262,7 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 
 func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail string, wake store.DeliveryWake) {
 	if wake.OpenResumePause != 0 {
-		r.log.Info("wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing",
+		r.log.Info("wake: a released role's open resume is its pause's held wake; this wake resumes the role",
 			"issue", issue, "role", role, "detail", detail, "pause", wake.OpenResumePause)
 		return
 	}

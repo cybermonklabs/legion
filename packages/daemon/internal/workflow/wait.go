@@ -141,6 +141,9 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil || !ended {
 		return intake.Result{}, err
 	}
+	if _, err := e.recordActorIssueWake(ctx, tx, fact.Issue); err != nil {
+		return intake.Result{}, err
+	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
 	if e.cfg.Pods != nil {
 		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)

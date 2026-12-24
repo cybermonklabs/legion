@@ -45,6 +45,33 @@ func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
 	}
 }
 
+type frozenRegistrationRuntime struct {
+	runtime.Runtime
+	frozen bool
+}
+
+func (r *frozenRegistrationRuntime) ActorFrozen(context.Context, runtime.Locator) (bool, error) {
+	return r.frozen, nil
+}
+
+func TestFrozenActorDoesNotSpendRegistrationDeadline(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateRegistered)
+	rt := &frozenRegistrationRuntime{Runtime: h.m.deps.Runtime, frozen: true}
+	h.m.deps.Runtime = rt
+	h.advance(deadline)
+	h.wantCalls("Suspend", 0)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+	h.wantState(StateRegistered)
+	rt.frozen = false
+	h.advance(h.m.deps.Timeouts.Probe)
+	h.wantCalls("Suspend", 0)
+	h.advance(deadline)
+	h.wantCalls("Suspend", 1)
+	h.wantCalls("Resume", 1)
+}
+
 func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

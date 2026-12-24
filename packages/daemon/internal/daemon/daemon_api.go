@@ -96,11 +96,23 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
+	var workerStream http.Handler
+	tlsEnabled := cfg.APITLSRequested()
+	if tlsEnabled {
+		workerStream = s.stream
+	}
+	actorAttribution, attributionErr := newActorAttributionHandler(st, s.runtime, p.project, cfg.Project, tlsEnabled)
+	if attributionErr != nil {
+		return attributionErr
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+		WorkerStream:            workerStream,
+		ActorAttribution:        actorAttribution,
 		State:                   stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
 		CallerPod:               callerPodOf(s.runtime),
+		CallerActor:             callerActorOf(s),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
@@ -171,7 +183,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	serverStarted := make(chan struct{})
 	group.Go(func() error {
 		close(serverStarted)
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if tlsEnabled {
+			err = server.ServeTLS(listener, cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			err = server.Serve(listener)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve the API on %s: %w", server.Addr, err)
 		}
 		return nil

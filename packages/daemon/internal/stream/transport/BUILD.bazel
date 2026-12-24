@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "transport",
+    srcs = ["wss.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/stream/transport",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)
+
+go_test(
+    name = "transport_test",
+    srcs = [
+        "wss_backpressure_test.go",
+        "wss_test.go",
+    ],
+    embed = [":transport"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)

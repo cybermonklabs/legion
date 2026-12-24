@@ -196,6 +196,43 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 			}
 		}
 	}
+	if decision := idleQuiet(view, now, idle); decision.Hold != IdleHoldNone {
+		return decision
+	}
+	// A confirmation is not the clean read of every head that a pause stop requires.
+	if view.PauseStopCovers() {
+		view.Declined.Confirmation = pods.ReleaseConfirmation{}
+	}
+	if view.Declined.Stands(view, now) {
+		return IdleDecision{Hold: declineHold(view.Declined)}
+	}
+	return IdleDecision{Release: true, Claims: claims}
+}
+
+// ActorIdle uses the same quiet-work facts as pod release. A retained actor
+// needs neither an image check nor a workspace check, and may wait for people
+// and production checks without keeping its compute.
+func ActorIdle(view pods.IdleView, now time.Time, quiet time.Duration) IdleDecision {
+	if !view.Found || view.Releasing || view.Paused || view.PauseHeld ||
+		!pods.InWorkflowNotLingering(view.Standing(), view.RootStanding(), record.OutOfWorkflow) {
+		return IdleDecision{Hold: IdleHoldTreeNotLive}
+	}
+	claims := liveReleaseClaims(view)
+	if len(claims) == 0 {
+		return IdleDecision{Hold: IdleHoldNoLiveClaim}
+	}
+	for _, c := range view.Claims {
+		if c.Live() && (supervise.IsPodRound(c.UpdateRound) || !idleStateReleasable(c)) {
+			return IdleDecision{Hold: IdleHoldInTurn}
+		}
+	}
+	if decision := idleQuiet(view, now, quiet); decision.Hold != IdleHoldNone {
+		return decision
+	}
+	return IdleDecision{Release: true, Claims: claims}
+}
+
+func idleQuiet(view pods.IdleView, now time.Time, idle time.Duration) IdleDecision {
 	if view.Waiting {
 		return IdleDecision{Hold: IdleHoldDelivery}
 	}
@@ -224,13 +261,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	if !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldNotIdle}
 	}
-	if view.PauseStopCovers() {
-		view.Declined.Confirmation = pods.ReleaseConfirmation{}
-	}
-	if view.Declined.Stands(view, now) {
-		return IdleDecision{Hold: declineHold(view.Declined)}
-	}
-	return IdleDecision{Release: true, Claims: claims}
+	return IdleDecision{}
 }
 
 func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDecision {

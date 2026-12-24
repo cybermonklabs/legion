@@ -76,11 +76,50 @@ type IdleReleaseMark struct {
 	Generation     uint64
 	Role           claim.Role
 	SuspendsNoRole bool
+	ActorUID       string
 	Close          bool
 	Rows           []IdleReleaseRow
 }
 
 type IdleReleaseDecide = func(pods.IdleView) (IdleReleaseMark, error)
+
+func ActorWakePhase(phase string) bool {
+	switch phase {
+	case "suspend-queued", "suspend-admission", "suspend-release", "suspend-freeze",
+		"suspend-call", "suspended", "suspend-abort", "suspend-abort-frozen", "suspend-reopen", "resume-call", "resume-open", "resume-cold":
+		return true
+	}
+	return false
+}
+
+func RecordActorWake(ctx context.Context, tx pgx.Tx, key ActorOwnerKey) (bool, error) {
+	return recordActorWake(ctx, tx, key, false)
+}
+
+func RecordActorDeliveryWake(ctx context.Context, tx pgx.Tx, key ActorOwnerKey) (bool, error) {
+	return recordActorWake(ctx, tx, key, true)
+}
+
+func recordActorWake(ctx context.Context, tx pgx.Tx, key ActorOwnerKey, delivery bool) (bool, error) {
+	owner, err := LockActorOwner(ctx, tx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !ActorWakePhase(owner.Phase) {
+		return false, err
+	}
+	if delivery && owner.Phase == "suspend-queued" {
+		next := owner
+		next.Phase, next.TransitionID, next.OwedWake = "", "", false
+		return false, UpdateActorOwner(ctx, tx, owner, next)
+	}
+	if owner.OwedWake {
+		return true, nil
+	}
+	next := owner
+	next.OwedWake = true
+	return true, UpdateActorOwner(ctx, tx, owner, next)
+}
 
 const (
 	releaseKindIdle    = "idle"
@@ -279,6 +318,9 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 	if err != nil || !writes {
 		return false, err
 	}
+	if mark.ActorUID != "" {
+		return queueIdleActorSuspend(ctx, tx, project, issue, mark)
+	}
 	if mark.Close {
 		for _, row := range mark.Rows {
 			if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
@@ -334,6 +376,29 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 		}
 	}
 	return true, nil
+}
+
+func queueIdleActorSuspend(ctx context.Context, tx pgx.Tx, project, issue string, mark IdleReleaseMark) (bool, error) {
+	if len(mark.Rows) != 1 || mark.Close || mark.SuspendsNoRole || mark.Rows[0].Kind != "issue_release" {
+		return false, fmt.Errorf("actor suspend of %s needs one issue release row", issue)
+	}
+	owner, err := LockActorOwner(ctx, tx, ActorOwnerKey{Project: project, Kind: "issue", Key: issue})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if owner.ActorUID != mark.ActorUID || owner.IntendedState != "running" || owner.Phase != "" || owner.OwedWake || owner.MaintenanceOperation != nil {
+		return false, nil
+	}
+	row, err := insertOutboxRow(ctx, tx, project, issue, mark.Rows[0])
+	if err != nil {
+		return false, err
+	}
+	next := owner
+	next.Phase, next.TransitionID = "suspend-queued", fmt.Sprint(row)
+	return true, UpdateActorOwner(ctx, tx, owner, next)
 }
 
 func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow) (int64, error) {

@@ -48,11 +48,12 @@ var (
 )
 
 type event struct {
-	daemon   []byte
-	delivery *delivery
-	stop     *stopRequest
-	watch    *turnWatch
-	unwatch  *turnWatch
+	daemon    []byte
+	delivery  *delivery
+	stop      *stopRequest
+	admission *admissionRequest
+	watch     *turnWatch
+	unwatch   *turnWatch
 }
 
 type delivery struct {
@@ -84,8 +85,9 @@ type bridge struct {
 	frames           *shimwire.Writer
 	encoded          lineCopy
 
-	seeding bool
-	held    [][]byte
+	seeding                         bool
+	held                            [][]byte
+	actorAdmission, admissionClosed bool
 
 	turn                       string
 	native                     nativeStep
@@ -113,6 +115,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		logOut = io.Discard
 	}
 	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
+	b.actorAdmission = shimwire.EnvValue(cfg.Env, "LEGION_ACTOR_SUSPEND") == "1"
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	stop := make(chan struct{})
@@ -274,6 +277,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				if ev.stop != nil {
 					ev.stop.answer <- InboxAnswer{ID: ev.stop.id, Error: errClaudeExited.Error()}
 				}
+				if ev.admission != nil {
+					ev.admission.answer <- InboxAnswer{ID: ev.admission.id, Error: errClaudeExited.Error()}
+				}
 				if !ignoring {
 					ignoring = true
 					b.log.Printf("ignoring the shim's frames: Claude Code has exited")
@@ -284,6 +290,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
 				b.requestStop(*ev.stop, claudeIn == nil)
+			case ev.admission != nil:
+				b.setActorAdmission(*ev.admission)
 			case ev.watch != nil:
 				b.addWatch(ev.watch)
 			case ev.unwatch != nil:
@@ -414,7 +422,7 @@ func (b *bridge) fromDaemon(line []byte) {
 
 func (b *bridge) prompt(p shimwire.Prompt) {
 	b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
-	if b.turn != "" {
+	if b.turn != "" || b.admissionClosed {
 		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
 			Code: shimwire.CodeSessionBusy})
 		return
@@ -423,6 +431,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 }
 
 func (b *bridge) deliver(d delivery) {
+	if b.admissionClosed {
+		d.respond(errors.New("Claude Code actor turn admission is closed"))
+		return
+	}
 	b.queue = append(b.queue, d)
 	if b.turn != "" || b.holdingStartup() {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
@@ -433,6 +445,9 @@ func (b *bridge) deliver(d delivery) {
 }
 
 func (b *bridge) sendQueued() {
+	if b.admissionClosed {
+		return
+	}
 	d := b.queue[0]
 	d.uuid = uuid.NewString()
 	b.queue[0] = delivery{}
@@ -768,7 +783,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 			Code: shimwire.CodeSessionBusy})
 		b.promptRun = ""
 	}
-	if !pending && stepped && len(b.queue) > 0 {
+	if !pending && stepped && len(b.queue) > 0 && !b.admissionClosed {
 		b.sendQueued()
 		return
 	}

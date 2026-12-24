@@ -1829,3 +1829,7 @@ func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *test
 	}
 	g.stop(3)
 }
+
+func testDialTCP(ctx context.Context, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -21,6 +22,7 @@ import (
 
 const (
 	wakeTickInterval      = time.Minute
+	actorWakeTickInterval = 15 * time.Second
 	listenerReadyWindow   = 15 * time.Minute
 	parkedWakeBound       = 5 * time.Minute
 	deliveryWakeInRelease = 30 * time.Second
@@ -52,13 +54,30 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 }
 
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
-	if w.idlePeriod <= 0 || w.idleStore == nil {
+	actors := w.idleActorRuntime() != nil
+	if w.idleStore == nil || (w.idlePeriod <= 0 && !actors) {
 		return
 	}
-	interval := w.idleTick
-	if interval <= 0 {
-		interval = wakeTickInterval
+	var ran func()
+	if actors {
+		ran = func() { ownergauge.Ran("timer") }
 	}
+	runWakeTicker(ctx, wakeInterval(actors, w.idleTick), func(first bool) {
+		w.wakeTick(ctx, w.clockNow().UTC(), first)
+	}, ran)
+}
+
+func wakeInterval(actors bool, override time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	if actors {
+		return actorWakeTickInterval
+	}
+	return wakeTickInterval
+}
+
+func runWakeTicker(ctx context.Context, interval time.Duration, pass func(bool), ran func()) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	first := true
@@ -67,7 +86,10 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.wakeTick(ctx, w.clockNow().UTC(), first)
+			pass(first)
+			if ran != nil && ctx.Err() == nil {
+				ran()
+			}
 			first = false
 		}
 	}
@@ -236,6 +258,31 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return err
 	}
 	for _, c := range released {
+		if err := r.armBackstop(ctx, issue, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *outbox) armActorBackstops(ctx context.Context, issueKey string) error {
+	issue, err := r.issue(ctx, issueKey)
+	if err != nil {
+		return err
+	}
+	if issue.Phase == phase.Accepting {
+		owner, err := record.OwnerClaim(issue)
+		if err != nil {
+			return nil
+		}
+		return r.armReleasedBackstop(ctx, issue.Key, owner, claim.RoleArchitect,
+			"wake: an acceptance wake is already open", "wake: armed the suspended actor's acceptance backstop")
+	}
+	for _, machine := range r.claimsOfIssue(issue.Key) {
+		c := machine.Claim()
+		if c.RunsNothing() {
+			continue
+		}
 		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
 		}

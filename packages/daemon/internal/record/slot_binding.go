@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// SlotBinding identifies the effective approval that keeps an issue's admission slot through
+// the end of its task. Owed asks admission to account for the slot in the same transaction.
 type SlotBinding struct {
 	Tree        string
 	Generation  uint64
@@ -19,6 +21,8 @@ type SlotBinding struct {
 	Owed        bool
 }
 
+// LiveSlotBinding returns the binding of the issue's own tree and generation, or nil when none
+// stands. A move that doesn't carry the task must not carry its slot binding.
 func (issue Issue) LiveSlotBinding() *SlotBinding {
 	if b := issue.SlotBinding; b != nil && b.Tree == issue.Tree && b.Generation == issue.Generation {
 		return b
@@ -26,6 +30,7 @@ func (issue Issue) LiveSlotBinding() *SlotBinding {
 	return nil
 }
 
+// BindSlot writes the approval's identity and whether its slot is owed together.
 func (s *Postgres) BindSlot(ctx context.Context, tx pgx.Tx, issue string, b SlotBinding) error {
 	tag, err := tx.Exec(ctx, `update issues set slot_binding_tree = $2, slot_binding_generation = $3,
 		slot_binding_task = $4, slot_binding_pr = $5, slot_binding_entry = $6, slot_binding_head = $7,
@@ -38,10 +43,16 @@ func (s *Postgres) BindSlot(ctx context.Context, tx pgx.Tx, issue string, b Slot
 	return nil
 }
 
+// ClearSlotBinding ends the approval's claim to a slot without changing the slot itself. The
+// issue can still stand in the same phase after a new pull request, so its already written
+// past-review starts must no longer wait for a slot either. The outbox's other fences still apply.
 func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error {
 	return s.clearSlotBindings(ctx, tx, clearedIssue, issue)
 }
 
+// clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
+// lose the slot mark on their queued past-review starts, in the same statement. The overdue
+// gauge keeps the existing grant time, or the unmark time if the start was still in line.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
 	err := tx.QueryRow(ctx, `with cleared as (
@@ -50,7 +61,11 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 			slot_binding_at = null, slot_binding_owed = null
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
-		update outbox set payload = payload - 'needsSlot'
+		update outbox set payload = payload - 'needsSlot',
+			hold_released_at = greatest(hold_released_at,
+				coalesce(case when lease_until > now() then lease_slot_admitted_at end,
+					(select slots.admitted_at from slots where slots.issue = outbox.issue),
+					case when lease_until is null or lease_until <= now() then now() end))
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
@@ -64,6 +79,7 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 	return nil
 }
 
+// ClearSlotOwed keeps the approval's identity and clears the request to restore its slot.
 func (s *Postgres) ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error {
 	tag, err := tx.Exec(ctx, `update issues set slot_binding_owed = false where key = $1 and slot_binding_owed`, issue)
 	if err != nil {

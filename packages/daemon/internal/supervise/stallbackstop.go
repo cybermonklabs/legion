@@ -23,7 +23,17 @@ type StallBackstopStop struct {
 }
 
 func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) error {
+	if frozen, err := ActorFrozen(ctx, m.deps.Runtime, m.claim.Locator); err != nil || frozen {
+		return err
+	}
 	last := m.claim.Step.LastStep()
+	thawed, err := ActorThawedAt(ctx, m.deps.Runtime, m.claim.Locator)
+	if err != nil {
+		return err
+	}
+	if thawed.After(last) {
+		last = thawed
+	}
 	if m.steppedAt.After(last) {
 		last = m.steppedAt
 	}

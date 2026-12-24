@@ -245,7 +245,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee)
+	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee, call.key)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

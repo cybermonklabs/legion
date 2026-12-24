@@ -411,8 +411,19 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 		Trees: block.Trees, Blocked: block.Blocked, Held: block.Held, Rank: &block.Rank}
 }
 
+type ActorState struct {
+	UID                string `json:"uid"`
+	Atespace           string `json:"atespace"`
+	State              string `json:"state"`
+	Phase              string `json:"phase"`
+	LauncherGeneration int64  `json:"launcher_generation"`
+	RecoveryGeneration int64  `json:"recovery_generation"`
+	OwedWake           bool   `json:"owed_wake"`
+}
+
 type Issue struct {
 	Key                   string                         `json:"key"`
+	Actor                 *ActorState                    `json:"actor,omitempty"`
 	Generation            uint64                         `json:"generation"`
 	Phase                 phase.Phase                    `json:"phase"`
 	StepRole              string                         `json:"stepRole,omitempty"`

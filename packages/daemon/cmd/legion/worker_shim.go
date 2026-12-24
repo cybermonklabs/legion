@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,10 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
+const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port|wss://host:port" + transport.Path + "> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
 
 var workerShimGrace = shim.DefaultGrace
 
@@ -38,7 +40,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	var given workerShimFlags
-	flags.StringVar(&given.connect, "connect", "", "the daemon's worker stream: unix:///<path> or tcp://<host>:<port>")
+	flags.StringVar(&given.connect, "connect", "", "daemon worker stream: unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
 	flags.StringVar(&given.sessionEvidenceID, shimwire.SessionEvidenceFlag, "", "record the appended prompt and raw turn evidence for this native session")
@@ -51,6 +53,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
+	flags.Int("admission-fd", 0, "the actor launcher's inherited admission socket")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -80,6 +83,20 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	if err != nil {
 		printRefusal(stderr, "legion worker-shim", err)
 		return 1
+	}
+	if fd, _ := cmd.Flags().GetInt("admission-fd"); fd != 0 {
+		file := os.NewFile(uintptr(fd), "launcher-admission")
+		if fd < 3 || file == nil {
+			printRefusal(stderr, "legion worker-shim", errors.New("invalid admission socket descriptor"))
+			return 1
+		}
+		cfg.Admission, err = net.FileConn(file)
+		_ = file.Close()
+		if err != nil {
+			printRefusal(stderr, "legion worker-shim", fmt.Errorf("open admission socket: %w", err))
+			return 1
+		}
+		defer cfg.Admission.Close()
 	}
 	cfg.Log = redact.Writer(stdout)
 	code, err := shim.Run(ctx, cfg)
@@ -171,6 +188,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	cfg := shim.Config{
 		Network:           network,
 		Address:           address,
+		StreamCAFile:      os.Getenv(transport.CAFileEnv),
 		BootToken:         token,
 		Argv:              argv,
 		Env:               os.Environ(),

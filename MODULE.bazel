@@ -120,11 +120,6 @@ go_module_proxy_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-# Keep the fake's module separate so its dependencies cannot change what the daemon links.
-go_deps.module(
-    path = "go.ate.dev/substrate",
-    version = "v0.0.0-20261222091443-ef10c1dfc027",
-)
 go_deps.archive_override(
     path = "go.ate.dev/substrate",
     sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",

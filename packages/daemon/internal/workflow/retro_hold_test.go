@@ -436,7 +436,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
+func TestAHeldRetroAfterAPlanRoleStepGetsItsReport(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -542,7 +542,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	return pool, engine
 }
 
-func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldRetroNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const says = " Step 2 (checker) reported: pass. All clear."
 
@@ -568,7 +568,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	}
 }
 
-func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldMergeNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const (
 		says  = " Step 2 (checker) reported: pass. All clear."

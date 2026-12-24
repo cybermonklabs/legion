@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -41,6 +42,7 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
+	WorkerStream            http.Handler
 	State                   StateSource
 	StateTransactions       store.TxPool
 	StateReadBound          time.Duration
@@ -67,6 +69,7 @@ type Options struct {
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
 	CallerPod               func(addr netip.Addr) (runtime.CallerPod, bool)
+	CallerActor             func(*http.Request) (runtime.CallerPod, bool)
 	Ready                   func() bool
 	Stopping                context.Context
 	ProjectReleaseHolds     func() bool
@@ -113,6 +116,7 @@ type Options struct {
 	P0BoundConfigured       *int
 	PodReleases             PodReleaseConfirmer
 	IssuePods               runtime.IssuePodReader
+	ActorAttribution        http.Handler
 }
 
 type TreeLifecycles interface {
@@ -142,6 +146,7 @@ type server struct {
 	consumerLag               func(ctx context.Context) []intake.ConsumerLag
 	giveUps                   GiveUps
 	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
+	callerActor               func(*http.Request) (runtime.CallerPod, bool)
 	supervisor                Supervisor
 	awaitStream               func(ctx context.Context, token claim.Token)
 	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
@@ -240,6 +245,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		consumerLag:              opts.ConsumerLag,
 		giveUps:                  opts.Intake,
 		callerPod:                opts.CallerPod,
+		callerActor:              opts.CallerActor,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
 		streamPoint:              opts.StreamPoint,
@@ -342,6 +348,12 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
+	}
+	if opts.WorkerStream != nil {
+		mux.Handle("GET "+transport.Path, opts.WorkerStream)
+	}
+	if opts.ActorAttribution != nil {
+		mux.Handle(actorAttributionPattern, opts.ActorAttribution)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{

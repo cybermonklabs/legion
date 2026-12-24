@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -172,7 +174,7 @@ func (w *workflowRuntime) owedPauseStops(issue, pod string) pods.PauseStopPods {
 }
 
 func (w *workflowRuntime) tickIdle(ctx context.Context) {
-	if w.idlePeriod <= 0 || w.idleStore == nil || w.idleRuntime == nil {
+	if w.idlePeriod <= 0 || w.idleStore == nil || (w.idleRuntime == nil && w.idleActorRuntime() == nil) {
 		return
 	}
 	interval := w.idleTick
@@ -195,6 +197,10 @@ func (w *workflowRuntime) idlePass(ctx context.Context) {
 	if w.releaseMark.held() {
 		return
 	}
+	if w.idleActorRuntime() != nil {
+		w.releaseIdlePods(ctx)
+		return
+	}
 	w.releaseUnownedPods(ctx)
 	w.releaseIdlePods(ctx)
 }
@@ -212,7 +218,52 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		w.releaseIdlePod(ctx, issue)
+		if rt := w.idleActorRuntime(); rt != nil {
+			w.releaseIdleActor(ctx, rt, issue)
+		} else {
+			w.releaseIdlePod(ctx, issue)
+		}
+	}
+}
+
+func (w *workflowRuntime) idleActorRuntime() *actors.Runtime {
+	if w.outbox == nil || w.outbox.supervisor == nil {
+		return nil
+	}
+	rt, _ := w.outbox.supervisor.deps.Runtime.(*actors.Runtime)
+	return rt
+}
+
+func (w *workflowRuntime) releaseIdleActor(ctx context.Context, rt *actors.Runtime, issue string) {
+	owner, err := rt.ActorOwner(ctx, store.ActorOwnerKey{Project: w.projectID, Kind: "issue", Key: issue})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		w.log.Warn("idle suspend: cannot read actor owner", "issue", issue, "error", err)
+		return
+	}
+	if owner.IntendedState != "running" || owner.Phase != "" || owner.MaintenanceOperation != nil {
+		return
+	}
+	now := w.clockNow().UTC()
+	_, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		decision := workflow.ActorIdle(view, now, w.idlePeriod)
+		if !decision.Release {
+			return store.IdleReleaseMark{}, nil
+		}
+		rows := markRows{issue: issue, act: "suspend", now: now}
+		if err := rows.add(record.IssueRelease{Act: "suspend", Tree: view.Tree, Generation: view.Generation,
+			TreeGeneration: view.Root.Generation, PodUID: owner.ActorUID}, false); err != nil {
+			return store.IdleReleaseMark{}, err
+		}
+		return store.IdleReleaseMark{ActorUID: owner.ActorUID, Role: decision.Claims[0].Role, Rows: rows.rows}, nil
+	}, func(ctx context.Context) error {
+		pg.OnCommit(ctx, func() { w.wakeOutbox(issue, record.OutboxKindIssueRelease) })
+		return nil
+	})
+	if err != nil {
+		w.log.Warn("idle suspend: could not queue actor", "issue", issue, "error", err)
 	}
 }
 

@@ -160,7 +160,7 @@ func TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := runner.retryAt(ctx, leased, now, cause); err != nil {
+			if err := runner.retryAt(ctx, leased, now, cause, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

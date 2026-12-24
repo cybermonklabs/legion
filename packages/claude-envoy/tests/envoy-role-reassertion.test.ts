@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test"
+import { once } from "node:events"
+import { mkdtempSync, rmSync } from "node:fs"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
+import { createConnection, createServer } from "node:net"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
@@ -89,6 +93,98 @@ function registered(): SubscribeResult {
 
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 const OTHER_INSTANCE = "f0e1d2c3b4a596876543210fedcba987"
+
+test("a Claude actor parks its registration and cannot take back a role another session won", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "actor-"))
+  const inbox = join(directory, "inbox")
+  const path = join(directory, "host")
+  let bridgeClosed = false
+  const bridge = createServer((socket) => {
+    socket.setEncoding("utf8")
+    let request = ""
+    socket.on("data", (chunk: string) => {
+      request += chunk
+      if (!request.endsWith("\n")) return
+      const { id, command } = JSON.parse(request) as { id: string; command: string }
+      if (command !== "status") bridgeClosed = command === "close"
+      socket.end(`${JSON.stringify({ id, ok: true, admission: { closed: bridgeClosed, turn_running: false } })}\n`)
+    })
+  })
+  const request = async (command: string): Promise<unknown> => {
+    const socket = createConnection(path, () => socket.write(`${command}\n`))
+    try {
+      socket.setEncoding("utf8")
+      let body = ""
+      socket.on("data", (chunk: string) => { body += chunk })
+      await once(socket, "end")
+      return JSON.parse(body)
+    } finally {
+      socket.destroy()
+    }
+  }
+  const listening = once(bridge, "listening")
+  bridge.listen(inbox)
+  await listening
+  const calls: string[] = []
+  let holder = "ses_current"
+  const client: FakeClient = {
+    subscribe: async () => { calls.push("register"); return registered() },
+    getInterest: async () => interest(),
+    unsubscribe: async (input) => {
+      expect(input).toMatchObject({
+        sessionID: "ses_current", topics: ["notifications.role.reviewer"], clientInstanceID: INSTANCE,
+      })
+      calls.push("hand-back")
+      holder = "ses_other"
+    },
+    unregisterSession: async (input) => {
+      expect(input).toMatchObject({ sessionID: "ses_current", clientInstanceID: INSTANCE })
+      calls.push("end")
+    },
+    setRole: async (input) => {
+      calls.push(input.soft === true ? "soft" : "hard")
+      if (input.soft !== true) holder = input.sessionID
+      return holder === input.sessionID
+        ? { claimed: true, interest: interest(), warnings: [] }
+        : { claimed: false, holder }
+    },
+    getRole: async () => ({ role: "reviewer", holder, last_seen: 1, state: "live" }),
+  }
+  const stateDirectory = scratchState()
+  try {
+    const session = await startChannelSession({
+      identity: new SessionIdentity("ses_current", "/tmp"),
+      connection: new IdleNats(),
+      notifier,
+      capabilities: testCapabilities,
+      client,
+      heartbeatMs: 60_000,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      stateDirectory,
+      clientInstanceID: INSTANCE,
+      pluginName: "@sjawhar/claude-envoy",
+      pluginVersion: "source",
+      actorAdmission: { path, inbox, work: () => ({ background_jobs: 0, earliest_wakeup: null }) },
+    })
+    try {
+      await session.rememberRole("reviewer")
+      calls.length = 0
+      expect(await request("close")).toMatchObject({ turn_running: false })
+      expect(bridgeClosed).toBe(true)
+      expect(await request("park")).toMatchObject({ mailbox_attached: false })
+      expect(calls).toEqual(["hand-back", "end"])
+      expect(await request("open")).toMatchObject({ mailbox_attached: true })
+      expect(bridgeClosed).toBe(false)
+      expect(calls).toEqual(["hand-back", "end", "register", "soft", "register"])
+      expect(holder).toBe("ses_other")
+    } finally {
+      await session.shutdown()
+    }
+  } finally {
+    bridge.close()
+    rmSync(directory, { recursive: true })
+  }
+})
 
 test("reasserts a restored role after a successful registration heartbeat loses it", async () => {
   const stateDirectory = scratchState()

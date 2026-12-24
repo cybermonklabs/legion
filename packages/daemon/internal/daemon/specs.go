@@ -43,7 +43,6 @@ type specs struct {
 	secrets                 map[string]string
 	prompts                 *prompts.Composer
 	gitBase                 string
-	rolePromptFiles         map[claim.Role]config.RolePromptFile
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
@@ -275,8 +274,7 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews ||
-			(pr != nil && pr.State == record.PullRequestOpen) {
+		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews {
 			return err
 		}
 		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
@@ -333,20 +331,9 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
-		return selected, false, err
-	}
-	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
-	}
-	if assignment.OwnPullRequest != ownNumber {
-		return selected, false, nil
 	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil
@@ -595,8 +582,6 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			compose := s.prompts.Compose
 			if mode == prompts.Replace {
 				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err

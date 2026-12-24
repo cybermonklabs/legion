@@ -57,6 +57,21 @@ test_suite(
     tests = [":" + name for name in _TEST_MODULES],
 )
 
+_LEDGER_TEST_MODULES = [
+    "ledger_inputs_test",
+    "ledger_reconstruct_test",
+    "ledger_test",
+    "screens_test",
+]
+
+deadline_test(
+    name = "ledger_unittest_test",
+    size = "medium",
+    src = "//bazel/sh:python-unittest.sh",
+    args = ["tools/instruction-analysis"] + _LEDGER_TEST_MODULES,
+    data = _PYTHON_SOURCES + [module + ".py" for module in _LEDGER_TEST_MODULES] + ["//:bazel_pins"],
+)
+
 filegroup(
     name = "all_files",
     srcs = glob(

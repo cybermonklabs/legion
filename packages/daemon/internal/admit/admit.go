@@ -3242,16 +3242,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 }
 
 func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
-	if held == nil || held.State != supervise.StateRetired {
-		return false
-	}
-	if owed.WriteMark > held.RetiredAtWriteMark {
-		return false
-	}
-	if p := held.Pending; p != nil && p.StillWorked(owed.Generation, owed.Phase, held.State) {
-		return false
-	}
-	return true
+	return held != nil && held.State == supervise.StateRetired && owed.WriteMark <= held.RetiredAtWriteMark
 }
 
 func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {

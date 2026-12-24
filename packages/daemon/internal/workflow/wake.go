@@ -208,6 +208,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	if owed, err := e.recordActorIssueWake(ctx, tx, named.Issue); err != nil || owed {
+		return intake.Result{}, err
+	}
 	switch {
 	case named.Released():
 		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
@@ -217,6 +220,17 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) recordActorIssueWake(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	if !e.cfg.ActorWakes || issue == "" {
+		return false, nil
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	return store.RecordActorWake(ctx, tx, store.ActorOwnerKey{Project: project, Kind: "issue", Key: issue})
 }
 
 func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
@@ -318,6 +332,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	roles := settlementWakeRoles(*issue, hold, steps)
 	if len(roles) == 0 {
 		return nil, nil
+	}
+	if owed, err := e.recordActorIssueWake(ctx, tx, issue.Key); err != nil || owed {
+		return nil, err
 	}
 	fact.Failing, fact.Cancelled, fact.Statuses = settled.Failing, settled.Cancelled, keptStatuses(settled, fact.HeadSHA)
 	project, err := claim.ProjectToken(issue.Project)
@@ -648,6 +665,9 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	if owed, err := e.recordActorIssueWake(ctx, tx, fact.Issue); err != nil || owed {
 		return intake.Result{}, err
 	}
 	released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, fact.Issue, fact.Claim)

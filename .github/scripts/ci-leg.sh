@@ -490,6 +490,23 @@ cmd_prepare() {
     # unprivileged process by default.
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
   fi
+  if [[ " ${inherited[*]} " == *" LEGION_TEST_FREEZER_CGROUP "* ]]; then
+    local membership freezer
+    IFS= read -r membership < /proc/self/cgroup || fail "cannot read the runner's cgroup"
+    [[ $membership == 0::/?* ]] || fail "the freezer test needs a non-root cgroup v2, got $membership"
+    membership="/sys/fs/cgroup${membership#0::}"
+    freezer="$membership/legion-test-role-freezer"
+    # As for the test Docker, migration needs write permission at the
+    # destination and the common ancestor (this hosted job's cgroup).
+    if ! sudo -n mkdir -m 0700 "$freezer" ||
+       ! sudo -n chown "$(id -u)" "$membership/cgroup.procs" "$freezer" "$freezer/cgroup.procs"; then
+      fail "cannot delegate the hosted job's freezer subtree at $freezer"
+    fi
+    [ -w "$freezer/cgroup.procs" ] || fail "the delegated cgroup is not writable: $freezer"
+    mkdir -p "$rc_lines"
+    printf 'test:ci --test_env=LEGION_TEST_FREEZER_CGROUP=%s\ntest:ci --sandbox_writable_path=%s\n' \
+      "$freezer" "$freezer" > "$rc_lines/launcher-freezer.bazelrc"
+  fi
   if [ "$bun_checkout" = true ]; then
     bazel run --config=ci //bazel/tools:publish_bun_checkout
   else

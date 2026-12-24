@@ -38,6 +38,7 @@ type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
+	Actors     *Actors
 }
 
 type ControllerLaunch string
@@ -53,19 +54,20 @@ const (
 )
 
 type Config struct {
-	Revision         string
-	SourceDigest     [sha256.Size]byte
-	Project          string
-	Port             int
-	Bind             string
-	AdvertiseHost    string
-	PostgresDSN      string
-	ConfigFile       string
-	StateDir         string
-	Runtime          Runtime
-	AdmissionCap     int
-	AdmissionP0Bound *int
-	FactScope        string
+	Revision                string
+	SourceDigest            [sha256.Size]byte
+	Project                 string
+	Port                    int
+	Bind                    string
+	TLSCertFile, TLSKeyFile string
+	AdvertiseHost           string
+	PostgresDSN             string
+	ConfigFile              string
+	StateDir                string
+	Runtime                 Runtime
+	AdmissionCap            int
+	AdmissionP0Bound        *int
+	FactScope               string
 
 	DaemonURL               string
 	OmpInvocation           string
@@ -132,7 +134,6 @@ type Config struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]RolePromptFile
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	StallLimits                 StallLimits
@@ -144,11 +145,16 @@ type Config struct {
 	Warnings                    []string
 }
 
+// APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
+}
+
 const (
 	defaultPort                 = 13370
 	defaultBind                 = "127.0.0.1"
 	defaultAdmissionCap         = 4
-	defaultWorkerWakesPerMinute = 8
+	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
@@ -183,6 +189,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
 var migrationKeys = map[string]string{
@@ -209,7 +216,10 @@ type fileConfig struct {
 	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
+	Actors           *Actors
 	DaemonURL        *string
+	TLSCertFile      *string
+	TLSKeyFile       *string
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
@@ -258,7 +268,6 @@ type fileConfig struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]string
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
@@ -321,15 +330,6 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		}
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
-	}
-	if purpose != loadLookup {
-		for _, role := range rolePromptFileRoles {
-			if file, ok := cfg.RolePromptFiles[role]; ok {
-				if _, err := file.Read(role); err != nil {
-					return Config{}, err
-				}
-			}
-		}
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -450,32 +450,35 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil
-		case "kubernetes":
-			return nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, nil
+		case "kubernetes", "actors":
+			return nil, nil, nil, fmt.Errorf("runtime.%s is required when runtime is %s", value.Value, value.Value)
 		}
-		return nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, errors.New("runtime must be 'tmux', 'kubernetes', or 'actors'")
 	}
-	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
+	shape := errors.New("runtime accepts a mapping with one key: kubernetes, tmux, or actors")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, shape
+		return nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
-		return k, nil, err
+		return k, nil, nil, err
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, err
+		return nil, t, nil, err
+	case "actors":
+		a, err := readActors(value.Content[1])
+		return nil, nil, a, err
 	}
-	return nil, nil, shape
+	return nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -1028,6 +1031,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
+	if file.Actors != nil {
+		cfg.Runtime = Runtime{Name: "actors", Actors: file.Actors}
+	}
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
 	}
@@ -1105,11 +1111,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
-	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err
@@ -1288,6 +1289,16 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 		cfg.DaemonURL = normalized
+	}
+	if (file.TLSCertFile == nil) != (file.TLSKeyFile == nil) {
+		return errors.New("tls_cert_file and tls_key_file must be set together")
+	}
+	if file.TLSCertFile != nil {
+		if !strings.HasPrefix(cfg.DaemonURL, "https://") {
+			return errors.New("tls_cert_file and tls_key_file require an https:// daemon_url")
+		}
+		cfg.TLSCertFile = underConfig(*file.TLSCertFile, configDir)
+		cfg.TLSKeyFile = underConfig(*file.TLSKeyFile, configDir)
 	}
 
 	if file.OmpInvocation != nil {

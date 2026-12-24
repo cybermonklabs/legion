@@ -227,6 +227,7 @@ require (
 	github.com/xo/terminfo v1.2.0 // indirect
 	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
+	go.ate.dev/substrate v0.0.0-20261222091443-ef10c1dfc027
 	go.opencensus.io v0.24.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0 // indirect
@@ -285,3 +286,5 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // conflicting replacements, and //bazel/images/nats-hub:nats_hub_image_test holds it to envoy's
 // and to the nats-hub image's server.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
+
+replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027

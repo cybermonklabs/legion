@@ -1708,11 +1708,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
-	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
+	claude := standinClaudeLauncher(t)
 	r := newRig(t, func(o *Options) { o.Launchers[runtime.BackendClaude] = claude })
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleImplementer)
@@ -1732,7 +1728,7 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Fatalf("Probe with both launchers = %+v, want alive", obs)
 	}
-	env := procEnviron(t, descendant(t, pid, "sleep"))
+	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
