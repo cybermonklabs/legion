@@ -184,8 +184,6 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 // 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
 const linearViewsClickHouseMemory = 4 << 30
 
-// viewBeside makes the view as the migration file writes it, as events.<view><suffix>, as the
-// schema login, and answers its name; the test's end drops it.
 func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix string) string {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
@@ -206,8 +204,6 @@ func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix str
 	return name
 }
 
-// viewInPlace makes the store's view as the migration file writes it, as the schema login, so the
-// views that read it read that one; restore makes it as its newest migration writes it.
 func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
