@@ -98,7 +98,8 @@ const (
 // provider's to decide: the broker's wiring reads it from the deployment's configuration and
 // hands it over whole.
 type ExchangeConfig struct {
-	ActorPilot *exchange.ActorPilot
+	ActorPilot      *exchange.ActorPilot
+	ActorRegistrars map[string]exchange.ActorRegistrar
 	// Registry is the broker's identity providers (internal/cipher/identity/boot): the token
 	// types each adds to the exchange, configured or not, the decision each makes for its own
 	// subject tokens, and the listed identities of all of them. A nil Registry is a deployment

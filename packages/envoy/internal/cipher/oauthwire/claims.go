@@ -373,7 +373,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		bad.add(ClaimBootstrapRoute, fmt.Errorf("requires a binding and a known bootstrap route"))
 	}
 	readString(extra, ClaimBindingKind, &c.BindingKind, &bad)
-	if c.BindingKind != "" && (c.BindingGeneration == 0 || c.BindingKind != "launcher") {
+	if c.BindingKind != "" && (c.BindingGeneration == 0 || (c.BindingKind != "launcher" && c.BindingKind != "role")) {
 		bad.add(ClaimBindingKind, fmt.Errorf("requires a binding and a known binding kind"))
 	}
 	if len(bad.Claims) > 0 {

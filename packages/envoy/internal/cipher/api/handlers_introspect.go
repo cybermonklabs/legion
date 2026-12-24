@@ -82,5 +82,12 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
 		return
 	}
+	if answer.BindingKind == "role" {
+		writeJSON(w, http.StatusOK, struct {
+			oauthwire.Introspection
+			PersonPod bool `json:"person_pod"`
+		}{answer, false})
+		return
+	}
 	writeJSON(w, http.StatusOK, answer)
 }

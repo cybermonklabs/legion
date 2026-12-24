@@ -97,6 +97,12 @@ func NewActorBootstrap(cfg ActorBootstrapConfig) (*Client, error) {
 	return internal.NewActorBootstrap(cfg)
 }
 
+type ActorRoleConfig = internal.ActorRoleConfig
+
+func NewActorRole(cfg ActorRoleConfig) (*Client, error) {
+	return internal.NewActorRole(cfg)
+}
+
 // NewTokenFileClient presents the session runtime's token for the selected kind without trading.
 func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
 	return internal.NewTokenFileClient(getenv, read, asOf)

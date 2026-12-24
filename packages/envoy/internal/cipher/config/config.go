@@ -837,7 +837,8 @@ type Config struct {
 	PodRegistrars api.PodRegistrars
 	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
 	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
-	ActorPilot *exchange.ActorPilot
+	ActorPilot      *exchange.ActorPilot
+	ActorRegistrars map[string]exchange.ActorRegistrar
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -3659,6 +3660,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.ActorRegistrars, err = loadActorRegistrars(getenv("BROKER_ACTOR_REGISTRARS"), cfg); err != nil {
 		return Config{}, err
 	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {

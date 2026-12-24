@@ -143,6 +143,7 @@ type Token struct {
 	BindingID         string
 	BindingGeneration int64
 	Owner             string
+	BindingKind       string
 	// CredentialExpiresAt is when that credential lapses (oauthwire.ExtraCredentialExpiresAt),
 	// zero where the answer carries none.
 	CredentialExpiresAt time.Time
@@ -1015,6 +1016,7 @@ type tokenAnswer struct {
 	BindingID           string      `json:"binding_id"`
 	BindingGeneration   int64       `json:"binding_generation"`
 	Owner               string      `json:"owner"`
+	BindingKind         string      `json:"binding_kind"`
 	CredentialExpiresAt string      `json:"credential_expires_at"`
 	Scope               string      `json:"scope"`
 	ApproveRequest      *struct {
@@ -1267,6 +1269,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		BindingID:         answer.BindingID,
 		BindingGeneration: answer.BindingGeneration,
 		Owner:             answer.Owner,
+		BindingKind:       answer.BindingKind,
 		Scope:             answer.Scope,
 	}
 	if answer.CredentialExpiresAt != "" {

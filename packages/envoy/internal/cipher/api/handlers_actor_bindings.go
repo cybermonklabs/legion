@@ -18,7 +18,10 @@ type actorBindingBody struct {
 	// Generation is the positive binding generation to register or end.
 	Generation int64 `json:"binding_generation"`
 	// Thumbprint is the first key's thumbprint. The end request does not use it.
-	Thumbprint string `json:"thumbprint"`
+	Thumbprint         string `json:"thumbprint"`
+	BindingKind        string `json:"binding_kind"`
+	Role               string `json:"role"`
+	LauncherGeneration int64  `json:"launcher_generation"`
 }
 
 type actorBindingResponse struct {
@@ -35,11 +38,13 @@ type actorBindingResponse struct {
 	// Owner is the registrar's configured owner name.
 	Owner string `json:"owner"`
 	// Thumbprint names the public key the session proves at bootstrap and renewal.
-	Thumbprint string `json:"thumbprint"`
+	Thumbprint  string `json:"thumbprint"`
+	BindingKind string `json:"binding_kind,omitempty"`
 }
 
 func (b actorBindingBody) binding() oauthstore.ActorBinding {
-	return oauthstore.ActorBinding{Session: b.Session, ActorUID: b.ActorUID, Generation: b.Generation, Thumbprint: b.Thumbprint}
+	return oauthstore.ActorBinding{Session: b.Session, ActorUID: b.ActorUID, Generation: b.Generation, Thumbprint: b.Thumbprint,
+		CredentialKind: b.BindingKind, Role: b.Role, LauncherGeneration: b.LauncherGeneration}
 }
 
 func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
@@ -54,7 +59,7 @@ func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, re
 	}
 	writeJSON(w, http.StatusOK, actorBindingResponse{
 		ID: binding.ID, Session: binding.Session, ActorUID: binding.ActorUID, Generation: binding.Generation,
-		Registrar: binding.Registrar, Owner: binding.Owner, Thumbprint: binding.Thumbprint,
+		Registrar: binding.Registrar, Owner: binding.Owner, Thumbprint: binding.Thumbprint, BindingKind: binding.CredentialKind,
 	})
 }
 

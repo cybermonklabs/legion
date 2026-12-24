@@ -35,6 +35,7 @@ type actorBootstrap struct {
 	// Protected by the client's trade mutex; retained after Drop so a refusal cannot trigger bootstrap.
 	id, owner  string
 	generation int64
+	kind       string
 }
 
 // NewActorBootstrap uses the gateway's assertion on the first exchange and only a fresh proof
@@ -56,6 +57,34 @@ func NewActorBootstrap(cfg ActorBootstrapConfig) (*Client, error) {
 	}
 	return &Client{brokerURL: bootstrap, key: cfg.Key, http: cfg.HTTP, log: cfg.Log,
 		bootstrap: &actorBootstrap{renewal: renewal}, wake: make(chan struct{}, 1), now: time.Now, after: time.After}, nil
+}
+
+type ActorRoleConfig struct {
+	BrokerURL  cipheraddr.Address
+	Key        *ecdsa.PrivateKey
+	HTTP       *http.Client
+	Log        *slog.Logger
+	BindingID  string
+	Owner      string
+	Generation int64
+}
+
+// NewActorRole mints and renews only the daemon-registered role binding. It
+// never presents a bootstrap assertion or exchanges the launcher's token.
+func NewActorRole(cfg ActorRoleConfig) (*Client, error) {
+	broker, err := actorOrigin(cfg.BrokerURL)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.BindingID == "" || strings.ContainsAny(cfg.BindingID, "/\\") || cfg.Owner == "" || cfg.Generation <= 0 || cfg.Key == nil {
+		return nil, errors.New("cipherclient: actor role requires its binding, owner, generation and key")
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = http.DefaultClient
+	}
+	return &Client{brokerURL: broker, key: cfg.Key, http: cfg.HTTP, log: cfg.Log,
+		bootstrap: &actorBootstrap{renewal: broker, id: cfg.BindingID, owner: cfg.Owner, generation: cfg.Generation, kind: "role"},
+		wake:      make(chan struct{}, 1), now: time.Now, after: time.After}, nil
 }
 
 func actorOrigin(address cipheraddr.Address) (cipheraddr.Address, error) {
@@ -87,9 +116,9 @@ func (c *Client) tradeActor(ctx context.Context) (*Token, error) {
 	if token.BindingID == "" || strings.ContainsAny(token.BindingID, "/\\") || token.Owner == "" || token.BindingGeneration <= 0 {
 		return nil, errors.New("cipherclient: actor exchange omitted binding metadata")
 	}
-	if b.id != "" && (token.BindingID != b.id || token.Owner != b.owner || token.BindingGeneration != b.generation) {
+	if b.id != "" && (token.BindingID != b.id || token.Owner != b.owner || token.BindingGeneration != b.generation || token.BindingKind != b.kind) {
 		return nil, errors.New("cipherclient: actor renewal changed the binding")
 	}
-	b.id, b.owner, b.generation = token.BindingID, token.Owner, token.BindingGeneration
+	b.id, b.owner, b.generation, b.kind = token.BindingID, token.Owner, token.BindingGeneration, token.BindingKind
 	return token, nil
 }

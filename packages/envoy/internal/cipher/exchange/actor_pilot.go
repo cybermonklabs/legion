@@ -7,4 +7,9 @@ type ActorPilot struct {
 	Session, Person, Project                     string
 }
 
+type ActorRegistrar struct {
+	Owner   string
+	Project string
+}
+
 func (p ActorPilot) Principal() string { return "google:" + p.Account }

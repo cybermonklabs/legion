@@ -52,7 +52,7 @@ func corpusFields() []reflect.StructField {
 	for i := range fields.NumField() {
 		field := fields.Field(i)
 		switch field.Name {
-		case "renewsAt", "BindingID", "BindingGeneration", "Owner":
+		case "renewsAt", "BindingID", "BindingGeneration", "Owner", "BindingKind":
 		default:
 			read = append(read, field)
 		}

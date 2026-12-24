@@ -2,9 +2,13 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -18,12 +22,38 @@ var (
 	ErrActorBindingInvalid      = errors.New("the binding requires a positive generation and a key thumbprint")
 )
 
+var actorRoleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
+var actorSessionName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+
 func (p *Provider) actorBindingForRegistrar(registrar string, b *oauthstore.ActorBinding) error {
-	pilot := p.exchange.ActorPilot
-	if pilot == nil || pilot.Registrar != registrar || pilot.ActorUID != b.ActorUID || pilot.Session != b.Session {
-		return ErrActorRegistrarNotAllowed
+	if configured, ok := p.exchange.ActorRegistrars[registrar]; ok {
+		if b.ActorUID == "" || len(b.ActorUID) > 256 || strings.TrimSpace(b.ActorUID) != b.ActorUID {
+			return ErrActorBindingInvalid
+		}
+		b.Registrar, b.Owner = registrar, configured.Owner
+		switch b.CredentialKind {
+		case "launcher":
+			if b.Session != "" || b.Role != "" || b.LauncherGeneration != 0 {
+				return ErrActorBindingInvalid
+			}
+			b.Session = fmt.Sprintf("legion-launcher-%x", sha256.Sum256([]byte(b.Owner+"\x00"+b.ActorUID)))
+		case "role":
+			if !actorRoleName.MatchString(b.Role) || !actorSessionName.MatchString(b.Session) ||
+				strings.HasPrefix(b.Session, "legion-launcher-") || b.LauncherGeneration <= 0 || b.LauncherGeneration > 1<<53-1 {
+				return ErrActorBindingInvalid
+			}
+			b.CredentialProjects = []string{configured.Project}
+		default:
+			return ErrActorBindingInvalid
+		}
+	} else {
+		pilot := p.exchange.ActorPilot
+		if pilot == nil || pilot.Registrar != registrar || pilot.ActorUID != b.ActorUID || pilot.Session != b.Session ||
+			b.CredentialKind != "" || b.Role != "" || b.LauncherGeneration != 0 {
+			return ErrActorRegistrarNotAllowed
+		}
+		b.Registrar, b.Owner = registrar, pilot.Owner
 	}
-	b.Registrar, b.Owner = registrar, pilot.Owner
 	if b.Generation <= 0 || b.Generation > 1<<53-1 {
 		return ErrActorBindingInvalid
 	}
@@ -86,7 +116,7 @@ func stampActorClaims(claims *oauthwire.Claims, b oauthstore.ActorBinding) {
 	if b.ID != "" {
 		claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
 		claims.BootstrapRoute = b.BootstrapRoute
-		if b.CredentialKind == "launcher" {
+		if b.CredentialKind == "launcher" || b.CredentialKind == "role" {
 			claims.BindingKind = b.CredentialKind
 		}
 	}
@@ -99,6 +129,9 @@ func (p *Provider) trackActorResponse(ctx context.Context, b oauthstore.ActorBin
 	response.SetExtra("binding_id", b.ID)
 	response.SetExtra("owner", b.Owner)
 	response.SetExtra("binding_generation", b.Generation)
+	if b.CredentialKind == "launcher" || b.CredentialKind == "role" {
+		response.SetExtra("binding_kind", b.CredentialKind)
+	}
 	return nil
 }
 
@@ -152,7 +185,22 @@ func (p *Provider) bindingClaims(b oauthstore.ActorBinding) (string, oauthwire.C
 	case "launcher":
 		// A launcher is not a session and must not inherit any session grant.
 		if b.CredentialPerson == "" && len(b.CredentialProjects) == 0 {
+			if strings.HasPrefix(b.Session, "legion-launcher-") {
+				registrar, ok := p.exchange.ActorRegistrars[b.Registrar]
+				if !ok || registrar.Owner != b.Owner {
+					return "", oauthwire.Claims{}, actorBindingRefusal()
+				}
+				principal := "kubernetes:" + b.Registrar
+				return principal, oauthwire.Claims{Introspectors: []string{principal}}, nil
+			}
 			return "actor/" + b.ActorUID, oauthwire.Claims{}, nil
+		}
+	case "role":
+		registrar, ok := p.exchange.ActorRegistrars[b.Registrar]
+		if ok && registrar.Owner == b.Owner && b.CredentialPerson == "" && actorSessionName.MatchString(b.Session) &&
+			len(b.CredentialProjects) == 1 && b.CredentialProjects[0] == registrar.Project {
+			return "actor/" + b.ActorUID, oauthwire.Claims{Session: b.Session,
+				Projects: b.CredentialProjects, ProjectScope: oauthwire.ProjectScopeNamed}, nil
 		}
 	case "session":
 		if b.Session != "" && b.CredentialPerson != "" && oauthwire.ValidProjects(b.CredentialProjects) == nil {
@@ -191,7 +239,11 @@ func (p *Provider) mintActorBinding(ctx context.Context, uid, id, jkt string) (o
 		return fail(err)
 	}
 	at := p.exchange.lifetimeClock().Now()
-	if err != nil || !bindingLive(b, at) || b.Thumbprint != jkt || b.Bootstrapped != (uid == "") {
+	// A role's first proof-bound mint is a renewal of the daemon's registration,
+	// not an actor bootstrap. The store has already locked its live parent.
+	validRoute := b.CredentialKind == "role" && uid == "" ||
+		b.CredentialKind != "role" && b.Bootstrapped == (uid == "")
+	if err != nil || !bindingLive(b, at) || b.Thumbprint != jkt || !validRoute {
 		return nil, nil, actorBindingRefusal()
 	}
 	if uid != "" {

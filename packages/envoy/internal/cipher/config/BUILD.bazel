@@ -4,6 +4,7 @@ go_library(
     name = "config",
     srcs = [
         "actor_pilot.go",
+        "actor_registrars.go",
         "config.go",
         "edge.go",
         "nats.go",
@@ -52,6 +53,7 @@ go_test(
     name = "config_test",
     srcs = [
         "actor_pilot_test.go",
+        "actor_registrars_test.go",
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",

@@ -225,3 +225,74 @@ func TestActorBootstrapUsesRegisteredBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestLegionRoleBindingUsesItsRegistrarAndEndsWithLauncher(t *testing.T) {
+	t.Parallel()
+	const other = "system:serviceaccount:legion:other-project"
+	f := newFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.ActorRegistrars = map[string]exchange.ActorRegistrar{
+			registrar: {Owner: "legion-test", Project: "TEST"},
+			other:     {Owner: "legion-demo", Project: "DEMO"},
+		}
+	})
+	roleKey, launcherKey := newKey(t), newKey(t)
+	const actorUID = "legion-actor-a"
+	ctx := t.Context()
+	launcher := oauthstore.ActorBinding{CredentialKind: "launcher", ActorUID: actorUID, Generation: 1, Thumbprint: thumbprint(t, launcherKey)}
+	role := oauthstore.ActorBinding{CredentialKind: "role", ActorUID: actorUID, Role: "tester", Session: "role-session", Generation: 3,
+		LauncherGeneration: 1, Thumbprint: thumbprint(t, roleKey)}
+	if _, err := f.provider.RegisterActorBinding(ctx, registrar, role); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("role before parent = %v, want unavailable", err)
+	}
+	parent, err := f.provider.RegisterActorBinding(ctx, registrar, launcher)
+	if err != nil || parent.Owner != "legion-test" {
+		t.Fatalf("register launcher = %+v, %v", parent, err)
+	}
+	if status, _, _ := f.post(t, "/actor-bindings/"+parent.ID+"/renew", nil, launcherKey); status != http.StatusBadRequest {
+		t.Fatalf("unbootstrapped launcher renew = %d, want 400", status)
+	}
+	if _, err := f.provider.RegisterActorBinding(ctx, registrar, role); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("role before parent bootstrap = %v, want unavailable", err)
+	}
+	const target = "https://bootstrap.example.test/v1/oauth/token"
+	request := httptest.NewRequest(http.MethodPost, target, nil)
+	request.Header.Set("DPoP", dpopProof(t, launcherKey, target))
+	recorder := httptest.NewRecorder()
+	f.provider.MintActorBootstrap(recorder, request, target, actorUID)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("bootstrap verified actor: %d, %s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := f.provider.RegisterActorBinding(ctx, other, role); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("another registrar claimed the parent's role: %v", err)
+	}
+	child, err := f.provider.RegisterActorBinding(ctx, registrar, role)
+	if err != nil || child.Owner != "legion-test" {
+		t.Fatalf("register role = %+v, %v", child, err)
+	}
+	path := "/actor-bindings/" + child.ID + "/renew"
+	if status, _, _ := f.post(t, path, nil, launcherKey); status != http.StatusBadRequest {
+		t.Fatalf("role mint with launcher key = %d, want 400", status)
+	}
+	status, _, body := f.post(t, path, nil, roleKey)
+	token := accessTokenOf(t, status, body)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !answer.Active || answer.BindingKind != "role" || answer.Session != role.Session ||
+		answer.Owner != child.Owner || answer.ActorUID != actorUID || answer.BindingGeneration != 3 ||
+		answer.Thumbprint != role.Thumbprint || answer.Service != "" || answer.PersonPod {
+		t.Fatalf("role introspection = %+v, %v", answer, err)
+	}
+	if err := f.provider.EndActorBinding(ctx, registrar, launcher); err != nil {
+		t.Fatal(err)
+	}
+	answer, err = f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || answer.Active {
+		t.Fatalf("role token remained active after parent ended: %+v, %v", answer, err)
+	}
+	if status, _, _ := f.post(t, path, nil, roleKey); status != http.StatusBadRequest {
+		t.Fatalf("role renewal after parent end = %d, want 400", status)
+	}
+	role.Generation++
+	if _, err := f.provider.RegisterActorBinding(ctx, registrar, role); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("new role on ended parent = %v, want unavailable", err)
+	}
+}
