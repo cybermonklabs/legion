@@ -204,7 +204,6 @@ func (startup *startupState) configureRuntime() {
 	database.Pool.ObserveAcquires(met)
 	liveDelivery := events.NewLiveDelivery(met, clock.Real())
 	broker.TimeDelivery(liveDelivery)
-	// Stamps must survive context cancellation and pool closure until the final metrics are written.
 	stamps, stopStamps := context.WithCancel(context.Background())
 	sender := &commitStampSender{pool: database.Pool}
 	var stamping sync.WaitGroup

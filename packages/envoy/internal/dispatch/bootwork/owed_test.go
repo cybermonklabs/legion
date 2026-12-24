@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// settle runs on database the boot work a server does on a migrated database that holds nothing
-// yet, with the server's own functions: the fills, the meaning vector partitions and graphs, the
-// search indexes, the index retirement, a pass of the display tree fill and the coverage counts'
-// fill. It fails naming each Work the database owes after them.
 func settle(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -74,7 +70,6 @@ func settle(t *testing.T, database *store.Store) {
 	}
 }
 
-// workNamed is the Work of Works named name.
 func workNamed(t *testing.T, name string) Work {
 	t.Helper()
 	for _, work := range Works {
@@ -86,8 +81,6 @@ func workNamed(t *testing.T, name string) Work {
 	return Work{}
 }
 
-// plantedByTheServer are the Works whose debt needs a document or an item the server indexed,
-// with the test that plants it on a real server's rows and holds Owed's caller to it.
 var plantedByTheServer = map[string]string{
 	"block_index_documents":   "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
 	"comment_block_index":     "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
@@ -100,7 +93,6 @@ var plantedByTheServer = map[string]string{
 	"doc_settlements_pending": "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
 }
 
-// owe makes each Work owed on a settled database, by the row or the state its read finds owed.
 var owe = map[string][]string{
 	"document_search_backfill":        {`update document_search_backfill set done = false`},
 	"session_titles_backfill":         {`insert into session_titles_backfill default values`},

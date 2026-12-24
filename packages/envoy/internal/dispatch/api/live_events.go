@@ -163,8 +163,6 @@ type socketEventDelivery struct {
 	ended  <-chan struct{}
 }
 
-// sendLive sends event, which the relay published live, as the fresh delivery a socket times from
-// the event's commit (sendLiveEvent); a replayed or caught-up event goes through sendPage, untimed.
 func (d *socketEventDelivery) sendLive(ctx context.Context, after int64, event relayedEvent) bool {
 	return d.sendEach(ctx, after, []relayedEvent{event}, sendLiveEvent)
 }

@@ -41,11 +41,6 @@ func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privatePro
 	return tx.Commit(ctx)
 }
 
-// copyDeltaSearchSQL makes the function that sets the search vector of each delta version it is
-// handed from the text that version's chain builds, as artifact_versions_search sets a whole
-// version's: that trigger answers a null vector for the null markdown of each delta row the copy
-// writes, the private scrub's update and each replica's insert. A chain the server's read refuses
-// keeps the vector it holds, as it keeps its corrupt text.
 var copyDeltaSearchSQL = `
 create or replace function pg_temp.loadtest_delta_search(ids uuid[]) returns void
 language plpgsql as $f$
@@ -74,9 +69,6 @@ func rebuildDeltaSearch(ctx context.Context, tx pgx.Tx, where string, args ...an
 	return nil
 }
 
-// rebuildPrivateDeltaSearch rebuilds the search vector of every delta version of the private
-// projects' documents, once the id rule has written the last of their text, so no vector holds a
-// word the scrub replaced.
 func rebuildPrivateDeltaSearch(ctx context.Context, pool *store.Pool, privateProjects []string) error {
 	where, err := scrubWhereClause(copyRules["artifact_versions"])
 	if err != nil {

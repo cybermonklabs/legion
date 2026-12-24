@@ -179,9 +179,6 @@ func (f *mixFlags) scheduleOptions(o mixReplayOptions, path string, duration tim
 	return o, nil
 }
 
-// readMixScheduleWindow reads the schedule at path and checks it against the run's flags that
-// need no copy record; it returns the schedule and the -mix-hour the run takes, the schedule's
-// hour when -mix-hour was not given.
 func readMixScheduleWindow(path string, start int, duration time.Duration, hour string, hourGiven bool, phaseCopies int) (*mixScheduleInput, string, error) {
 	switch {
 	case start < 0 || start > 59:

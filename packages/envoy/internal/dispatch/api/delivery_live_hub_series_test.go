@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// hubSeriesReading is one histogram of the hub's series as the registry's exposition writes it:
-// its count, its sum and its cumulative count at each bound, keyed by the le label's text.
 type hubSeriesReading struct {
 	count   int64
 	sum     float64
@@ -70,7 +68,6 @@ func TestTheHubObservesTheDirtyAgeAndTheRecomputeTimeOfEachRecompute(t *testing.
 			}
 		}
 	})
-	// Registered after the rig's, so it runs first: a failed test never leaves the hub held.
 	testcleanup.Add(t, releaseOnce)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()

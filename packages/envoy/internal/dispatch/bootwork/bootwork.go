@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// countCap is the most rows a queue's count reads: enough to say how much is owed, and a poll of
-// a queue of millions reads no more than this many.
 const countCap = 1000
 
 // Work is one boot fill, queue or debt a server owes after it boots and does on its own.
@@ -105,10 +103,8 @@ var Works = []Work{
 		},
 	},
 	{
-		Name: "index_retirement",
-		What: "the drop of each index this release retires",
-		// The read is of the catalog alone, and owes nothing where a retired index's table is not
-		// there, so it needs only a database Dispatch migrated.
+		Name:  "index_retirement",
+		What:  "the drop of each index this release retires",
 		Needs: []string{"schema_migrations"},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
 			owed, err := store.IndexRetirementOwed(ctx, q)
@@ -116,10 +112,8 @@ var Works = []Work{
 		},
 	},
 	{
-		Name: "text_tree_rebuild",
-		What: "the display tree fill's pass at the display tree version of the build that started last",
-		// The version is the one the serving build recorded (texttreefill.RecordBuild), not this
-		// binary's, since a caller can be of another build than the server it reads.
+		Name:   "text_tree_rebuild",
+		What:   "the display tree fill's pass at the display tree version of the build that started last",
 		Needs:  []string{"text_tree_rebuild", "text_tree_builds"},
 		Tables: []string{"text_tree_rebuild"},
 		count: rowCount(`select case when exists (select from public.text_tree_rebuild r where r.done and r.version = (
@@ -170,8 +164,6 @@ var Works = []Work{
 	queue("meaning_vectors_owner_repairs", "the meaning vector owners queued for a repair"),
 }
 
-// fill is the boot fill whose progress row the store's own read of done reads (done): a missing
-// row or a null done still owes it, so no wait reads settled a fill that recorded no finish.
 func fill(table, what string, done func(context.Context, store.Queryer) (bool, error)) Work {
 	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
@@ -183,19 +175,16 @@ func fill(table, what string, done func(context.Context, store.Queryer) (bool, e
 		}}
 }
 
-// emptied is the boot fill whose progress row in table its last batch deletes.
 func emptied(table, what string) Work {
 	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
 		count: rowCount(`select count(*) from public.` + table)}
 }
 
-// queue is the queue or the table of debts in table, each row owed until a loop deletes it.
 func queue(table, what string) Work {
 	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
 		count: rowCount(`select count(*) from (select from public.` + table + ` limit ` + fmt.Sprint(countCap) + `) owed`)}
 }
 
-// itemBlockIndex is the debt of the items of kind whose block index is owed (owed_at).
 func itemBlockIndex(kind string) Work {
 	table := kind + "_block_state"
 	return Work{Name: kind + "_block_index", What: "the " + kind + "s owed a block index",
@@ -203,7 +192,6 @@ func itemBlockIndex(kind string) Work {
 		count: rowCount(`select count(*) from (select from public.` + table + ` where owed_at is not null limit ` + fmt.Sprint(countCap) + `) owed`)}
 }
 
-// itemWindows is the debt of the items of kind whose search windows do not stand for their blocks.
 func itemWindows(kind refs.ItemKind) Work {
 	table := string(kind) + "_block_state"
 	return Work{Name: string(kind) + "_windows", What: "the " + string(kind) + "s whose search windows do not stand for their blocks",
@@ -214,7 +202,6 @@ func itemWindows(kind refs.ItemKind) Work {
 		}}
 }
 
-// rowCount is a count that statement, given args, answers in one row.
 func rowCount(statement string, args ...any) func(context.Context, store.Queryer) (int64, error) {
 	return func(ctx context.Context, q store.Queryer) (int64, error) {
 		var n int64
@@ -223,7 +210,6 @@ func rowCount(statement string, args ...any) func(context.Context, store.Queryer
 	}
 }
 
-// owedUnless is 0 where settled, else 1.
 func owedUnless(settled bool) int64 {
 	if settled {
 		return 0
@@ -271,10 +257,6 @@ func (w Work) Owed(ctx context.Context, q store.Queryer) (int64, error) {
 	return n, nil
 }
 
-// presentStatement is one statement that reads whether every relation of needs is there. It
-// starts with to_regclass, the table check every caller's fake of the database answers, and names
-// each relation as a constant of the code, this package's or a store fill's table, never one read
-// from input.
 func presentStatement(needs []string) string {
 	var parts []string
 	for _, need := range needs {

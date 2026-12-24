@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// mapInsertsIn runs versions.MapInserts on artifactIDs in a transaction it commits, and answers
-// MapInserts' error, rolling the transaction back on one.
 func mapInsertsIn(t *testing.T, db *store.Store, artifactIDs []string, insert func(string) string) error {
 	t.Helper()
 	ctx := context.Background()
@@ -34,7 +32,6 @@ func mapInsertsIn(t *testing.T, db *store.Store, artifactIDs []string, insert fu
 	return nil
 }
 
-// deltaElements decodes a stored delta into its elements, each copy and insert as JSON.
 func deltaElements(t *testing.T, delta string) []json.RawMessage {
 	t.Helper()
 	var elements []json.RawMessage
@@ -44,8 +41,6 @@ func deltaElements(t *testing.T, delta string) []json.RawMessage {
 	return elements
 }
 
-// mappedElements is before's elements with each insert mapped through insert and each copy as it
-// is.
 func mappedElements(t *testing.T, before string, insert func(string) string) []string {
 	t.Helper()
 	var want []string

@@ -514,8 +514,6 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 	}
 }
 
-// scheduledLiveOpens runs the live opens of a window at source minute 59 against the Dispatch at
-// dispatch, and returns the window's row and the number of opens the window scheduled.
 func scheduledLiveOpens(t *testing.T, dispatch string) (mixScheduleMinute, int) {
 	t.Helper()
 	url, err := liveSocketURL(dispatch)

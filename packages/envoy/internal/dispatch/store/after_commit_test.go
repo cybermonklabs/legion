@@ -17,14 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// hookRuns is what one CommitHook a test made saw: the values of each of its runs, and whether the
-// connection each ran on was outside any transaction by then.
 type hookRuns struct {
 	values [][]string
 	idle   []bool
 }
 
-// recordedHook is a CommitHook that keeps each run in the hookRuns it answers.
 func recordedHook(name string) (*CommitHook[string], *hookRuns) {
 	runs := &hookRuns{}
 	return NewCommitHook(name, func(_ context.Context, conn *pgx.Conn, values []string) error {
@@ -34,8 +31,6 @@ func recordedHook(name string) (*CommitHook[string], *hookRuns) {
 	}), runs
 }
 
-// acquiredConn is one connection of database's shared pool, given back when the test ends, so
-// every transaction a test begins on it runs on the one connection.
 func acquiredConn(t *testing.T, database *Store) *pgxpool.Conn {
 	t.Helper()
 	conn, err := database.Pool.Acquire(context.Background())
@@ -313,7 +308,6 @@ func TestAPooledConnectionCarriesNoValueIntoItsNextTransaction(t *testing.T) {
 	}
 }
 
-// acquiredFrom acquires pool's one connection; the caller gives it back.
 func acquiredFrom(t *testing.T, pool *pgxpool.Pool) *pgxpool.Conn {
 	t.Helper()
 	conn, err := pool.Acquire(context.Background())

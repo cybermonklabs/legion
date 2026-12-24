@@ -443,8 +443,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
-		// Every send of owned has its answer by now: the moment a published event's publish is
-		// timed to (observeBusDeliveries), read before the record's statements.
 		acked := deps.Broker.Delivery().Now()
 		var outcomes []outcome
 		var settled []*batchEvent
@@ -668,7 +666,6 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // a probe of its connection failing after its sends failed for the connection. excluded
 // is a read that left the owners the batches beside it held out (lanes.reserve): it may have read
 // past their events, so the scan reads again once every batch has given its owners back.
-// commitToAck is the slowest of its bus deliveries over every settle it recorded.
 type batchResult struct {
 	sendable, sent, published int
 	firstID, lastID           int64

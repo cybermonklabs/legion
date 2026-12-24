@@ -304,10 +304,6 @@ func rankBefore(row string, steps int) string {
 	return key
 }
 
-// opensIssue is whether event is the first of its issue, seq 1, which is the issue's
-// `issue.created`: production appends one with every issue the create route writes (api's
-// createIssue), so a reader that counts the log's creates by type and project, as the load test's
-// copy census does, finds one of every seeded issue.
 func opensIssue(event eventRow) bool {
 	return event.owner == "issue" && event.seq == 1
 }

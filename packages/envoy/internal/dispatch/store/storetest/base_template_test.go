@@ -15,7 +15,6 @@ import (
 func TestATemplateMadeFromABaseHoldsTheBasesRowsAndItsOwn(t *testing.T) {
 	t.Parallel()
 	ready(t)
-	// Keys of this run's own, so a later run of the row in the binary (-count) makes both again.
 	baseKey, key := randomName(t, "base_template_test_"), randomName(t, "derived_template_test_")
 	var baseMigrates, derivedFills atomic.Int64
 	baseMigrate := func(databaseURL string) error {

@@ -448,7 +448,6 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		w.cancelReads = cancelReads
 		done := make(chan readResult, 1)
 		w.reads = done
-		// Only this goroutine's HTTP calls run beside polling; the caller owns conn.
 		go func() {
 			visible, err := seen(bounded, projectsOf(w.docs))
 			if err != nil {

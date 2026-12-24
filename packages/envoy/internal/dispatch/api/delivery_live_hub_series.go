@@ -22,14 +22,10 @@ var (
 	DeliveryViewRecomputeBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.3, 0.5, 1, 2.5, 5}
 )
 
-// deliveryHubSeries are the hub's two histograms; each is nil, and observes nothing, for a hub
-// whose server has no registry.
 type deliveryHubSeries struct {
 	dirtyAge, recompute *metrics.Histogram
 }
 
-// registerDeliveryHubSeries adds the hub's two series to registry, and registers none on a nil
-// registry.
 func registerDeliveryHubSeries(registry *metrics.Registry) deliveryHubSeries {
 	if registry == nil {
 		return deliveryHubSeries{}

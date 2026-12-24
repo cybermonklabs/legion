@@ -1223,8 +1223,6 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// Each replica's version rows were inserted with every trigger on, which gives a delta row a
-	// null vector; its chain reads whole once checkReplicaDeltaVersions has passed.
 	if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
 		return fmt.Errorf("replicas: %w", err)
 	}

@@ -233,8 +233,6 @@ var routes = compile([]route{
 			"performed_via_github_app": map[string]int{"id": appID},
 		})
 	}},
-	// The fake keeps no labels: an add answers the labels it was asked to add, and a removal answers
-	// none left.
 	{method: "POST", pattern: "/repos/{owner}/{repo}/issues/{number}/labels", answer: func(c *call) answer {
 		var added struct {
 			Labels []string `json:"labels"`

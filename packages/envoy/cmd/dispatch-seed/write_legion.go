@@ -472,8 +472,6 @@ func momentAttribute(name string, value time.Time) workflowAttribute {
 	return workflowAttribute{name, jsonString(formatted), formatted}
 }
 
-// jsonString is value as a JSON string. json.Marshal refuses no string, since it replaces
-// invalid UTF-8, so the error is dropped.
 func jsonString(value string) json.RawMessage {
 	encoded, _ := json.Marshal(value)
 	return encoded

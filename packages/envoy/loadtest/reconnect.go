@@ -210,10 +210,6 @@ type liveLife struct {
 
 type upgradeWriteMark struct{}
 
-// markUpgradeWrites wraps the connection of each dial of d whose context holds an
-// upgradeWriteMark, setting the mark once a write returns without error: the pinned gorilla
-// dialer writes the upgrade request itself and calls no httptrace WroteRequest. A wss dial's TLS
-// handshake runs below the wrapper, so its bytes do not set the mark.
 func markUpgradeWrites(d *websocket.Dialer) {
 	tcp := &net.Dialer{}
 	tlsDialer := &tls.Dialer{NetDialer: tcp, Config: d.TLSClientConfig}

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireOldestUnsent fails unless the gauge reads want, or no sample when sampled is false.
 func requireOldestUnsent(t *testing.T, unsent *oldestUnsent, want int64, sampled bool, state string) {
 	t.Helper()
 	if got, ok := unsent.value(); ok != sampled || (sampled && got != want) {
@@ -96,9 +95,6 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	fake.Set(created.Add(42*time.Second + oldestUnsentStale + time.Second))
 	requireOldestUnsent(t, unsent, 0, false, "the last read older than 30 s")
 
-	// The gauge on /metrics is the holder's alone: it has a sample while the outbox publishes and
-	// none once it stops. The outbox runs as cmd/dispatch wires it, publishing on its own pool and
-	// reading the gauge through the shared one (Deps.UnsentReads).
 	registry := metrics.New()
 	_, url := testnats.Start(t)
 	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) {
@@ -139,9 +135,6 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 	stop := runOn(t, outbox)
 	defer stop()
 	waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
-	// The holder reads once as it takes the hold, before any event is owed, and arms its next tick
-	// one interval in only once that read has returned (readEvery), so the sample is there as soon
-	// as the tick is armed: a holder that made no read fails here, not at the binary's deadline.
 	tick := began.Add(oldestUnsentReadEvery)
 	fake.AwaitArmedAt(t, "the gauge's tick after its read at the hold's start", tick)
 	requireOldestUnsent(t, outbox.unsent, 0, true, "the holder's first read, with no event owed")
@@ -155,8 +148,6 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
 		t.Fatalf("read the event's created_at: %v", err)
 	}
-	// The send is held from the event's commit on: the first step is the gauge's first tick after
-	// it, and each step after that is one tick, until the send has been held past 35 s.
 	for !tick.After(created) {
 		tick = tick.Add(oldestUnsentReadEvery)
 	}
@@ -237,7 +228,6 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	requireOldestUnsent(t, unsent, int64(next.Sub(created)/time.Second), true, "the event committed after the late tick, read by the tick after it")
 }
 
-// busSeries is the bus path of LiveDeliveryMetric: its count and its sum.
 func busSeries(t *testing.T, registry *metrics.Registry) (int64, float64) {
 	t.Helper()
 	var count int64

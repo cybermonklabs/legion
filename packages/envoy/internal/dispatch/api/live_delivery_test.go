@@ -30,11 +30,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// deliveryEpoch is the moment every live delivery test's delivery clock starts at.
 var deliveryEpoch = time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
 
-// deliveryRig is a live socket rig whose broker times its deliveries (events.LiveDelivery) on a
-// fake clock that moves only when the test moves it, with one issue its events are written on.
 type deliveryRig struct {
 	*liveSocketRig
 	delivery *events.LiveDelivery
@@ -43,8 +40,6 @@ type deliveryRig struct {
 	key      string
 }
 
-// newDeliveryRig is the rig at at, with an issue of its own: one a project LIVE holds, made unless
-// options names a store another rig already made it on.
 func newDeliveryRig(t *testing.T, options testServerOptions, at time.Time) deliveryRig {
 	t.Helper()
 	shared := options.store != nil
@@ -60,7 +55,6 @@ func newDeliveryRig(t *testing.T, options testServerOptions, at time.Time) deliv
 	return deliveryRig{liveSocketRig: rig, delivery: delivery, registry: registry, clock: clock, key: key}
 }
 
-// sendStamps runs the rig's sender of commit stamps on its own database until the test ends.
 func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, payloads []string) error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -75,9 +69,6 @@ func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, p
 	})
 }
 
-// listenStamps runs the rig's stamp listener on its own database until the test ends: a LISTEN on
-// store.CommitsChannel whose every notification the rig's delivery hears, as cmd/dispatch holds
-// one.
 func (rig deliveryRig) listenStamps(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -92,8 +83,6 @@ func (rig deliveryRig) listenStamps(t *testing.T) {
 	})
 }
 
-// socketSeries is the socket path of the rig's live delivery series: its count, its sum and its
-// cumulative count at each bound.
 func socketSeries(t *testing.T, registry *metrics.Registry) (int64, float64, map[string]int64) {
 	t.Helper()
 	var count int64
@@ -118,8 +107,6 @@ func socketSeries(t *testing.T, registry *metrics.Registry) (int64, float64, map
 	return count, sum, buckets
 }
 
-// awaitSocketObservations waits until the socket path holds want observations and answers its sum
-// and buckets.
 func awaitSocketObservations(t *testing.T, registry *metrics.Registry, want int64) (float64, map[string]int64) {
 	t.Helper()
 	var sum float64
@@ -132,12 +119,10 @@ func awaitSocketObservations(t *testing.T, registry *metrics.Registry, want int6
 	return sum, buckets
 }
 
-// message is a message event on the rig's issue, as a route writes one.
 func (rig deliveryRig) message(body string) model.Event {
 	return messageOn(rig.key, body)
 }
 
-// messageOn is a message event on issue key.
 func messageOn(key, body string) model.Event {
 	return model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -145,8 +130,6 @@ func messageOn(key, body string) model.Event {
 	}
 }
 
-// begin opens a write transaction of the rig's database, rolled back at the test's end unless it
-// committed.
 func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -158,7 +141,6 @@ func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// appendIn appends event in tx through the server's broker.
 func (rig deliveryRig) appendIn(t *testing.T, tx pgx.Tx, event model.Event) model.Event {
 	t.Helper()
 	appended, err := rig.served.deps.Events.Append(context.Background(), tx, event)
@@ -168,8 +150,6 @@ func (rig deliveryRig) appendIn(t *testing.T, tx pgx.Tx, event model.Event) mode
 	return appended
 }
 
-// commitAndPublish commits tx, whose answered COMMIT is the moment the broker stamps its events,
-// and hands them to the broker, as a route does once its Commit returned.
 func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...model.Event) {
 	t.Helper()
 	if err := tx.Commit(context.Background()); err != nil {
@@ -178,8 +158,6 @@ func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...mod
 	rig.served.deps.Events.Publish(appended...)
 }
 
-// subscribed is a socket of alice's page, which names its build as a signed-in page must,
-// subscribed to the event feed from where the relay stands.
 func (rig deliveryRig) subscribed(t *testing.T) *socketClient {
 	t.Helper()
 	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice")).read()
@@ -187,7 +165,6 @@ func (rig deliveryRig) subscribed(t *testing.T) *socketClient {
 	return client
 }
 
-// heldReads holds the relay's reads while held is set, until release closes.
 type heldReads struct {
 	held    atomic.Bool
 	release chan struct{}
@@ -234,8 +211,6 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	t.Run("a frame another writer held back is timed from its commit", func(t *testing.T) {
 		t.Parallel()
 		rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
-		// On an issue of its own, made before the feed starts: a writer on the rig's issue would wait
-		// for the holder's owner lock.
 		other := createPlainIssue(t, rig.handler, "HOLD")
 		client := rig.subscribed(t)
 		holder := rig.begin(t)
@@ -262,7 +237,6 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		var first *liveSocket
 		turns := make(chan struct{}, 16)
 		turns <- struct{}{}
-		// The gate opens for good as the test ends, before the rig waits for the sockets to close.
 		ungated := make(chan struct{})
 		testcleanup.Add(t, func() { close(ungated) })
 		rig.served.liveWriterBeforePick = func(socket *liveSocket, _ bool) {
@@ -280,7 +254,6 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 			}
 		}
 		one := rig.subscribed(t)
-		// The second socket's writer takes one turn for its events_start, then waits for the next.
 		two := rig.subscribed(t)
 		tx := rig.begin(t)
 		event := rig.appendIn(t, tx, rig.message("two readers"))

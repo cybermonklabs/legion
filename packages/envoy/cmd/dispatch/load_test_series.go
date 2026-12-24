@@ -17,13 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// Include every Dispatch series so a process that stops between scrapes still contributes its final values.
 const loadTestSeriesPrefix = "envoy_dispatch_"
 
 var plantedIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 
-// Reading the route table during boot would place its handlers' event appends before the
-// parent-status repair in the copy-lock order guard.
 func testRouteHooks(env settingValues, testHooksEnabled bool, problems *settingProblems) api.TestRouteHooks {
 	var hooks api.TestRouteHooks
 	read := func(name string) (route, value string, ok bool) {
@@ -85,7 +82,6 @@ func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.
 }
 
 func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, registry *metrics.Registry, complete bool) {
-	// Stamps from another process may still be in transit after local deliveries stop.
 	delivery.AwaitStamps(finalStampWait)
 	delivery.GiveUpWaiting()
 	lines := 0
@@ -101,8 +97,6 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 
 const commitStampsApplication = "dispatch commit stamps"
 
-// A dedicated connection survives pool shutdown, so commits during the drain can still be stamped.
-// SendCommits owns the sender from one goroutine.
 type commitStampSender struct {
 	pool *store.Pool
 	conn *pgx.Conn
@@ -127,15 +121,12 @@ func (s *commitStampSender) close() {
 	if s.conn == nil {
 		return
 	}
-	// Bound Terminate so a half-open connection cannot hold process exit.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = s.conn.Close(ctx)
 	s.conn = nil
 }
 
-// This listener outlives the process context so frames written during drain can still receive stamps.
-// Reading the newest event on connection also dates deliveries whose stamps predate the LISTEN.
 func commitStampListener(delivery *events.LiveDelivery, pool *store.Pool) *pglisten.Listener {
 	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: delivery.Heard,
 		OnConnected: func() { hearFrom(delivery, pool) }}

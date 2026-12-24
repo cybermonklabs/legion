@@ -306,7 +306,6 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 	return lastSeqs, rows.Err()
 }
 
-// eventPayload is the JSON payload of an events row, in the form Dispatch writes for that event type.
 type eventPayload json.RawMessage
 
 func (d *delivery) payloadResult(encoded []byte, err error) (eventPayload, error) {

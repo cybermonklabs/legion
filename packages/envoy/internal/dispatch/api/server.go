@@ -1536,9 +1536,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the route table holds a route whose request declarations the decoder cannot read: " + strings.Join(undecodable, "; "))
 	}
 	if unmounted := unmountedTestRouteHooks(deps.TestRouteHooks, routes); len(unmounted) > 0 {
-		// A load test's hook on a route this table does not mount would delay or plant into
-		// nothing, and the run that set it would be judged as though it had, so the server refuses
-		// to start, naming the hook, rather than serve without it (test_route_hooks.go).
 		panic("api.Register: a test route hook names a route the table does not mount: " + strings.Join(unmounted, "; "))
 	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
@@ -1651,8 +1648,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// Innermost, so a hook's delay runs inside every layer's time and the item it plants is added
-	// to the route's own JSON, before any layer compresses it (routeOwnHandler, testRouteHooks).
 	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)

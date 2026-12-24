@@ -352,15 +352,6 @@ func hnswIndexesOf(t *testing.T, database *store.Store) map[string]hnswIndexStat
 	return indexes
 }
 
-// assertHNSWIndexesRebuilt holds a seeded database to the seed's rule for the HNSW indexes of
-// embeddings (writeEmbeddings): every index the migrated database held before the seed is dropped
-// before the vector writes and built again after them, so after the seed each is a new index of
-// the same name, valid and ready, and holds one tuple for each row with a vector that its predicate
-// takes, as the seed's closing vacuum counted them. An index the seed left standing through the
-// writes keeps its oid and took each vector as one insertion; one it dropped and never built is
-// gone. The per-kind indexes of migrations 20261206023335 to 20261206023337 must be among those
-// the database held, so each is held to the rule; migration 0072's embeddings_cosine is not, since
-// the harness retires it after its migrations (store's retiredIndexes).
 func assertHNSWIndexesRebuilt(t *testing.T, database *store.Store, before map[string]hnswIndexState) {
 	t.Helper()
 	for _, name := range []string{"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
