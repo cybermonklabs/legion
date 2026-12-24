@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -125,7 +124,7 @@ func newWakeFirstStart(t *testing.T, evidence string, s wakeFirstStartSettings, 
 	r := wakePluginRig(t, f.name)
 	f.r = r
 	dsn := testpg.Clone(t, "legion_daemon_run")
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		r.fails("own-database", "open %s's database: %v", f.name, err)
 	}
