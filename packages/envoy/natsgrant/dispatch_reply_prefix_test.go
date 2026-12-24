@@ -32,14 +32,15 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 			t.Run(name+"/"+machine, func(t *testing.T) {
 				t.Parallel()
 				outbox := natsgrant.DispatchReplyPrefix(machine) + ".outbox"
-				want := map[string][]string{}
+				var want []string
 				if name == "Dispatch("+machine+")" {
-					want["subscribe"] = []string{natsgrant.DispatchReplyPrefix(machine) + ".>"}
+					want = []string{natsgrant.DispatchReplyPrefix(machine) + ".>"}
 					for _, subscription := range plainInboxSubscriptions(outbox) {
-						require.True(t, admitsPlain(grant, subscription), "%s does not admit %q", name, subscription)
+						require.True(t, subscribes(t, grant, subscription), "%s does not admit %q", name, subscription)
 					}
 				}
-				require.Equal(t, want, reachingEntries(grant, outbox+".>"))
+				require.Empty(t, reachingEntries(grant.Publish, outbox+".>"), "%s publishes under %s", name, outbox)
+				require.Equal(t, want, reachingEntries(grant.Subscribe, outbox+".>"), "%s's subscribe entries that reach %s", name, outbox)
 			})
 		}
 	}
@@ -69,11 +70,12 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 				} else {
 					grant.Subscribe = []string{row.entry}
 				}
-				want := map[string][]string{}
+				var want []string
 				if row.reaches {
-					want[direction] = []string{row.entry}
+					want = []string{row.entry}
 				}
-				require.Equal(t, want, reachingEntries(grant, outbox+".>"), "%s entry %q", direction, row.entry)
+				require.Equal(t, want, slices.Concat(reachingEntries(grant.Publish, outbox+".>"), reachingEntries(grant.Subscribe, outbox+".>")),
+					"%s entry %q", direction, row.entry)
 			}
 		})
 	}
@@ -89,7 +91,7 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 		}
 		for name, grant := range map[string]natsgrant.Permissions{"Dispatch(n)": natsgrant.Dispatch("n"), "a queue group on the row": queued} {
 			for _, subscription := range plainInboxSubscriptions(outbox) {
-				require.False(t, admitsPlain(grant, subscription), "%s admits %q", name, subscription)
+				require.False(t, subscribes(t, grant, subscription), "%s admits %q", name, subscription)
 			}
 		}
 	})
@@ -99,30 +101,13 @@ func plainInboxSubscriptions(inbox string) []string {
 	return []string{inbox + ".Fq3kZ.*", inbox + ".Fq3kZ", inbox + ".Fq3kZ.>"}
 }
 
-// reachingEntries is each allow entry of grant, by direction, whose subject overlaps the subject
-// family family.
-func reachingEntries(grant natsgrant.Permissions, family string) map[string][]string {
-	reach := map[string][]string{}
-	for direction, allow := range map[string][]string{"publish": grant.Publish, "subscribe": grant.Subscribe} {
-		for _, entry := range allow {
-			if fields := strings.Fields(entry); len(fields) > 0 && natsserver.SubjectsCollide(fields[0], family) {
-				reach[direction] = append(reach[direction], entry)
-			}
+// reachingEntries is each entry of allow whose subject overlaps the subject family family.
+func reachingEntries(allow []string, family string) []string {
+	var reach []string
+	for _, entry := range allow {
+		if fields := strings.Fields(entry); len(fields) > 0 && natsserver.SubjectsCollide(fields[0], family) {
+			reach = append(reach, entry)
 		}
 	}
 	return reach
-}
-
-// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
-// group: nats-server admits one only through an allow entry that carries no queue group and covers
-// it, and refuses it on a deny entry with no queue group that overlaps it.
-func admitsPlain(grant natsgrant.Permissions, subject string) bool {
-	plain := func(entry string, matches func(string, string) bool) bool {
-		fields := strings.Fields(entry)
-		return len(fields) == 1 && matches(subject, fields[0])
-	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(entry string) bool { return plain(entry, natsserver.SubjectsCollide) }) {
-		return false
-	}
-	return slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return plain(entry, natsserver.SubjectMatchesFilter) })
 }

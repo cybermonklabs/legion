@@ -189,8 +189,7 @@ func EdgeInboxPrefix(machineID string) string {
 // ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
 // so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
 // subscribes every subject under it, and no other grant's allow entry reaches its outbox token
-// (<prefix>.outbox). The hub and the auth service refuse a machine id that holds '%' or a space,
-// whose spelling another id can share, so no machine's prefix covers or equals another's.
+// (<prefix>.outbox).
 func DispatchReplyPrefix(machineID string) string {
 	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
 }
