@@ -167,7 +167,8 @@ export function experimentScopeSql(
 ): { members: string; bindings: Bindings } {
   return {
     members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
+      "experiment"
     )}) WHERE from_at < $to AND to_at > $from)`,
     bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };

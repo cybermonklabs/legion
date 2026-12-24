@@ -4,7 +4,14 @@ const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const previous = "fromUnixTimestamp64Milli({previous:Int64}, 'UTC')";
 const issueFilter = "(empty({issueKeys:Array(String)}) OR issue_key IN {issueKeys:Array(String)})";
 const pairs = "(SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
-const memberBounds = `started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower})`;
+// The store does not move the end it keeps with a link when the session works on, so a link also
+// enters the generation when its session's transcript, as loaded by the observation, overlaps the
+// window. The stored span still admits a link whose session has no transcript row.
+const activeSessions = `(SELECT host, session_id FROM transcripts.sessions
+    WHERE started_at < ${upper} AND ended_at > ${lower}
+      AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}))`;
+const memberBounds = `((started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower}))
+    OR (host, session_id) IN ${activeSessions})`;
 const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
 const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
@@ -100,30 +107,12 @@ function intervalRevisions(selected: string) {
     ORDER BY host, sessionId`;
 }
 
-export const queries = {
-  issues: `WITH public_issues AS (
-    SELECT issue_key, argMax(toString(project), tuple(issued_at, event_id, written_at)) AS eventProject,
-      argMaxIf(payload, tuple(issued_at, event_id, written_at), ${snapshotType}) AS snapshot,
-      countIf(${snapshotType}) > 0 AS observedSnapshot
-    FROM events.dispatch_events_public
-    WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
-    GROUP BY issue_key
-  ), member_issues AS (
-    SELECT DISTINCT issue_key ${memberRows}
-  )
-  SELECT coalesce(nullIf(p.issue_key, ''), m.issue_key) AS key,
-    if(empty(ifNull(p.issue_key, '')), NULL, p.eventProject) AS project,
-    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'title'), '') AS title,
-    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'status'), '') AS status,
-    arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(
-      JSONExtract(ifNull(p.snapshot, ''), 'ancestors', 'Array(String)'),
-      JSONExtractString(ifNull(p.snapshot, ''), 'parent')))) AS ancestors,
-    CAST(ifNull(p.observedSnapshot, 0), 'Bool') AS hasSnapshot
-  FROM public_issues AS p FULL OUTER JOIN member_issues AS m ON p.issue_key = m.issue_key
-  ORDER BY key`,
-
-  members: `WITH members AS (
-    SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role
+// A root claim row (agent-infra#19395) keeps its session's transcript span in `started_at` and
+// `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
+// migration, so the reader asks for it only when `claimPeriodsColumn` finds it.
+function members(claimPeriods: boolean) {
+  return `WITH members AS (
+    SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${claimPeriods ? ", claim_periods" : ""}
     ${memberRows}
   ), metadata AS (
     SELECT host, session_id, title, cwd
@@ -151,11 +140,46 @@ export const queries = {
         OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
       if(m.found_by = 'claim' OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', '')
-    ]) AS evidence
+    ]) AS evidence${
+      claimPeriods
+        ? `,
+    arrayMap(p -> (toUnixTimestamp64Milli(tupleElement(p, 'claimed_at')),
+      if(isNull(tupleElement(p, 'released_at')), NULL,
+        toUnixTimestamp64Milli(assumeNotNull(tupleElement(p, 'released_at'))))), m.claim_periods) AS claimPeriods`
+        : ""
+    }
   FROM members AS m
   LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
   LEFT JOIN claims AS c ON (m.issue_key, m.session_id) = (c.issue_key, c.session_id)
-  ORDER BY issueKey, host, sessionId`,
+  ORDER BY issueKey, host, sessionId`;
+}
+
+export const queries = {
+  issues: `WITH public_issues AS (
+    SELECT issue_key, argMax(toString(project), tuple(issued_at, event_id, written_at)) AS eventProject,
+      argMaxIf(payload, tuple(issued_at, event_id, written_at), ${snapshotType}) AS snapshot,
+      countIf(${snapshotType}) > 0 AS observedSnapshot
+    FROM events.dispatch_events_public
+    WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
+    GROUP BY issue_key
+  ), member_issues AS (
+    SELECT DISTINCT issue_key ${memberRows}
+  )
+  SELECT coalesce(nullIf(p.issue_key, ''), m.issue_key) AS key,
+    if(empty(ifNull(p.issue_key, '')), NULL, p.eventProject) AS project,
+    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'title'), '') AS title,
+    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'status'), '') AS status,
+    arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(
+      JSONExtract(ifNull(p.snapshot, ''), 'ancestors', 'Array(String)'),
+      JSONExtractString(ifNull(p.snapshot, ''), 'parent')))) AS ancestors,
+    CAST(ifNull(p.observedSnapshot, 0), 'Bool') AS hasSnapshot
+  FROM public_issues AS p FULL OUTER JOIN member_issues AS m ON p.issue_key = m.issue_key
+  ORDER BY key`,
+
+  members: members(false),
+  membersWithClaimPeriods: members(true),
+  claimPeriodsColumn: `SELECT count() AS n FROM system.columns
+  WHERE database = 'events' AND table = 'issue_sessions' AND name = 'claim_periods'`,
 
   sessionKeys: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId ${memberRows} ORDER BY host, sessionId`,
 

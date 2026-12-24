@@ -32,6 +32,12 @@ export interface IntervalRevision extends SessionKey {
   refused?: boolean;
 }
 
+/** One claim of an issue by a session: from the claim to its release, or open (`to` null). */
+export interface ClaimPeriod {
+  from: number;
+  to: number | null;
+}
+
 export interface MembershipRecord extends SessionKey {
   issueKey: string;
   title: string | null;
@@ -39,6 +45,8 @@ export interface MembershipRecord extends SessionKey {
   startedAt: number;
   endedAt: number | null;
   evidence: Evidence[];
+  /** The store's claim periods of a root claim row; none before the store records them. */
+  claimPeriods?: readonly ClaimPeriod[];
 }
 
 export interface ActivityRecord extends SessionKey {

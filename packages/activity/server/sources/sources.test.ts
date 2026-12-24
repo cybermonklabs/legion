@@ -209,6 +209,9 @@ test("regroups interleaved store rows so each session arrives once with all its 
   await expect(collect(drifted)).rejects.toThrow("invalid interval row");
 });
 
+// How many `claim_periods` columns the fake store reports for `events.issue_sessions`.
+let claimColumns = 0;
+
 async function fixture(
   run: (source: Sources, requests: FormData[]) => Promise<void>,
   issues: unknown[] = [],
@@ -224,6 +227,25 @@ async function fixture(
       const form = await request.formData();
       requests.push(form);
       const sql = String(form.get("query"));
+      if (sql.replaceAll("\r\n", "\n") === queries.claimPeriodsColumn)
+        return new Response(`${JSON.stringify({ n: String(claimColumns) })}\n`);
+      if (sql.replaceAll("\r\n", "\n") === queries.membersWithClaimPeriods)
+        return new Response(
+          `${JSON.stringify({
+            issueKey: "DEMO-1",
+            host,
+            sessionId,
+            title: null,
+            role: "implementer",
+            startedAt: cut.from,
+            endedAt: cut.to,
+            evidence: ["claim"],
+            claimPeriods: [
+              [String(cut.from + 10), String(cut.from + 20)],
+              [String(cut.from + 30), null],
+            ],
+          })}\n`
+        );
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
         return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervalRevisions)
@@ -364,7 +386,7 @@ test("rejects malformed projects reported by a public event", async () => {
 });
 
 test("reads the canonical membership identity and preserves each evidence kind", async () => {
-  await fixture(async (source) => {
+  await fixture(async (source, requests) => {
     expect(await collect(source.memberships(cut, new AbortController().signal))).toEqual([
       {
         issueKey: "DEMO-1",
@@ -375,9 +397,44 @@ test("reads the canonical membership identity and preserves each evidence kind",
         startedAt: cut.from,
         endedAt: null,
         evidence: ["title", "folder", "parent", "claim"],
+        claimPeriods: [],
       },
     ]);
+    // Before the store has `claim_periods`, the reader does not name it.
+    expect(requests.map((form) => String(form.get("query")).replaceAll("\r\n", "\n"))).toEqual([
+      queries.claimPeriodsColumn,
+      queries.members,
+    ]);
   });
+});
+
+test("reads each claim period of a root claim row once the store has the column", async () => {
+  claimColumns = 1;
+  try {
+    await fixture(async (source, requests) => {
+      expect(await collect(source.memberships(cut, new AbortController().signal))).toEqual([
+        {
+          issueKey: "DEMO-1",
+          host,
+          sessionId,
+          title: null,
+          role: "implementer",
+          startedAt: cut.from,
+          endedAt: cut.to,
+          evidence: ["claim"],
+          claimPeriods: [
+            { from: cut.from + 10, to: cut.from + 20 },
+            { from: cut.from + 30, to: null },
+          ],
+        },
+      ]);
+      expect(String(requests.at(-1)?.get("query")).replaceAll("\r\n", "\n")).toBe(
+        queries.membersWithClaimPeriods
+      );
+    });
+  } finally {
+    claimColumns = 0;
+  }
 });
 
 test("binds transcript scope and a tie-breaking cursor as typed parameters", async () => {

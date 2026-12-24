@@ -44,8 +44,9 @@ After a new generation publishes, it reads the new timestamp arrays from SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and its counted intervals.
-When a claim is its only evidence for an issue, it belongs to that issue from the claim to the release, inside that span.
-The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them.
+When a claim is its only evidence for an issue, it belongs to that issue during each claim period the store records (`claim_periods`, agent-infra#19395), inside that span.
+The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
+A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
 Every Timeline number counts a session only while it belongs to the row, and once per row: session and coverage counts, density, state totals, roles, session rows, totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
@@ -78,7 +79,7 @@ A generation from an earlier artifact has no work sums, so the next refresh rebu
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts the receipt's own member sessions that belong in the window and have activity in it, and whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
+A host's interval receipt counts the receipt's own member sessions that belong in the window, with or without activity, and whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.

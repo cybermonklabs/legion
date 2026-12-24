@@ -125,11 +125,17 @@ async function publish(data: Sources) {
 }
 
 // The same rule read at query time, with periods merged by SQL window functions instead of at publish.
-function live(model: Model, members: string, from: number, to: number) {
+function live(
+  model: Model,
+  members: string,
+  from: number,
+  to: number,
+  kind: "issue" | "experiment" = "issue"
+) {
   return readWork(
     model.db,
     `WITH RECURSIVE population AS (SELECT rowKey, host, session_id, from_at, to_at
-      FROM (${belongingPeriods(members)}))`,
+      FROM (${belongingPeriods(members, kind)}))`,
     { from, to }
   );
 }
@@ -207,7 +213,13 @@ test("prepared target sums equal the query-time read for random memberships and 
           to
         );
         expect(experiments).toEqual(
-          live(model, "SELECT *, experiment_id AS rowKey FROM experiment_memberships", from, to)
+          live(
+            model,
+            "SELECT *, experiment_id AS rowKey FROM experiment_memberships",
+            from,
+            to,
+            "experiment"
+          )
         );
         for (const [kind, target, filter] of [
           ["project", "DEMO", "i.project = 'DEMO'"],

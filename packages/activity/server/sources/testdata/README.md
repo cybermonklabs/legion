@@ -19,7 +19,10 @@ One session has an older committed batch and a newer batch that the latest class
 The emitted certification query rejects that result one millisecond before the new commit and exactly at it, then accepts it one millisecond after it.
 Before the commit, Timeline reports unknown work for that session. Afterward, even while its host is pending, Timeline counts 892 ms of stalled time and 92 ms outside the classifier.
 A window past the same host's import cutoff keeps that subtotal and reports partial coverage. A second session whose classifier result does not cover the newly visible batch still contributes no state time.
-The Timeline summary reports four sessions under `DEMO-2`, five for project `DEMO`, and six across all projects.
+The Timeline summary reports one session with an observed span under `DEMO-2`, one under `DEMO-6`, two for project `DEMO`, and two across all projects.
+`DEMO-6`'s link has a stored end before the window, and its session's transcript overlaps the window, so the session counts.
+The inline `system.columns` has no `claim_periods`, as the store does not before agent-infra#19395, so the workload reads memberships without claim periods.
+A separate control reads a root claim row in that change's shape on ClickHouse: the session's span in `started_at` and `ended_at`, and two claims, one still open, in `claim_periods`.
 
 The source read certifies a session with an observed block-zero load. Separate sessions fail certification when their only load is exactly at the observation, their result belongs to an old classifier epoch, their result predates an invalidation, or their newest result refuses classification.
 An invalidation exactly at the observation is not visible either; a result that covers it can certify one millisecond later, but a stale result cannot.

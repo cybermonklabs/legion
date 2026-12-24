@@ -70,10 +70,10 @@ export function publishTargetWork(db: Database, generation: string) {
   for (const row of db
     .query<Row, []>(
       `SELECT 'issue' AS kind, issue_key AS target, project, host, session_id, from_at, to_at
-      FROM (${belongingPeriods("SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)")})
+      FROM (${belongingPeriods("SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)", "issue")})
       UNION ALL
       SELECT 'experiment', experiment_id, NULL, host, session_id, from_at, to_at
-      FROM (${belongingPeriods("SELECT * FROM experiment_memberships")})`
+      FROM (${belongingPeriods("SELECT * FROM experiment_memberships", "experiment")})`
     )
     .iterate()) {
     const period: Period = [row.from_at, row.to_at];

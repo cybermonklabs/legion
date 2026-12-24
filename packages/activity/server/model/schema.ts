@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { activityIndexMigrationSql } from "./activity-index";
 import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
-import { sessionSpansMigrationSql } from "./session-spans";
+import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
 import { workSumsMigrationSql } from "./work-sums";
 
 export interface Migration {
@@ -37,6 +37,7 @@ export const tables = {
   experiment_memberships: experimentMembershipColumns,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
+  membership_claims: membershipClaimColumns,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -50,6 +51,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   markers: "issue_key, id, at, kind, label, href, host, session_id",
   coverage: "source, host, through, state, detail, complete_through",
   session_work_coverage: "host, session_id, complete_through",
+  membership_claims: "issue_key, host, session_id, from_at, to_at",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -177,6 +179,12 @@ const uncountedWork: Migration = {
 // A rolled-back writer publishes without refreshing `session_spans`; the stamp tells a reader and
 // the next incremental refresh whether those rows describe the current generation.
 const sessionSpans: Migration = { id: "core.014", sql: sessionSpansMigrationSql };
+// The store's claim periods of root claim rows (agent-infra#19395). The writer that fills them
+// also stamps `session_spans_generation_id`, so a reader that accepts the spans reads these too.
+const membershipClaims: Migration = {
+  id: "core.015",
+  sql: `CREATE TABLE membership_claims (${membershipClaimColumns}) STRICT;`,
+};
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
@@ -192,6 +200,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     workSums,
     uncountedWork,
     sessionSpans,
+    membershipClaims,
     ...migrations,
   ];
   const ids = new Set<string>();

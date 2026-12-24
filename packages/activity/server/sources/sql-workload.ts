@@ -608,11 +608,13 @@ export async function runSqlWorkload(read: ReadSql) {
     );
 
     selection.delete("root");
-    // Every scope holds the one session with an observed span.
+    // DEMO-2 holds one session with an observed span. DEMO-6's link has a stored end before the
+    // window, but its session's transcript overlaps the window, so it counts there and above.
     for (const [parameter, value, count] of [
       ["root", "DEMO-2", 1],
-      ["project", "DEMO", 1],
-      ["scope", "all", 1],
+      ["root", "DEMO-6", 1],
+      ["project", "DEMO", 2],
+      ["scope", "all", 2],
     ] as const) {
       selection.set(parameter, value);
       const response = await get("/api/timeline/summary", selection);

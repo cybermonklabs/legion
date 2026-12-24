@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { experimentMembershipQuery } from "./experiments";
+import { createSources } from "./index";
 import { queries } from "./queries";
 import {
   at,
@@ -42,9 +43,11 @@ const tables: Record<string, string> = {
     ('DEMO-9','${h}','membership-only',${time(-10)},NULL,'title','','worker',0,1),
     ('A-DEMO-9','${h}','other-project',${time(10)},${time(500)},'title','','worker',0,1),
     ('DEMO-007','fixture-unverified','malformed-link',${time(10)},${time(500)},'title','','worker',0,1),
-    ('DEMO-10','${h}','deleted-only',${time(10)},${time(500)},'title','','worker',1,1))`,
+    ('DEMO-10','${h}','deleted-only',${time(10)},${time(500)},'title','','worker',1,1),
+    ('DEMO-6','${h}','stale-link',${time(-100)},${time(-50)},'title','','worker',0,1))`,
   "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
     ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',NULL,NULL,${time(6)},${time(990)}),
+    ('${h}','stale-link',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('${other}','${s}',1,NULL,'/legion/workspaces/example/job/demo-2',NULL,NULL,${time(1002)},${time(1997)}),
     ('uncovered','farm',1,NULL,'/example/agents/farm/demo-1-implementer',NULL,NULL,${time(11)},NULL),
     ('${experimentHost}','${experimentSession}',1,'',NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${experimentRole}',${time(59_000)},${time(61_000)}),
@@ -143,11 +146,14 @@ const tables: Record<string, string> = {
     ('DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
+  // The store has no `claim_periods` column until agent-infra#19395 applies.
+  "system.columns": `values('database String, table String, name String',
+    ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymax arraymin arraypushback arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast coalesce concat count countif distinct empty extract from
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
    length match max maxornull min minornull multiif not nullif on or over qualify select sha256 startswith substring substringutf8
@@ -155,7 +161,12 @@ const localFunctions = new Set(
    tupleelement upper prewhere where with`.split(/\s+/)
 );
 
-export function fixtureQuery(sql: string, params: BoundParameters): string {
+export function fixtureQuery(
+  sql: string,
+  params: BoundParameters,
+  replaced: Record<string, string> = {}
+): string {
+  const relations = { ...tables, ...replaced };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
     (value[0] === "{" ? "?" : "").padEnd(value.length)
   );
@@ -212,9 +223,9 @@ export function fixtureQuery(sql: string, params: BoundParameters): string {
     }
     const sessionView = name === "transcripts.sessions_latest";
     const rows = sessionView
-      ? tables["transcripts.sessions"]
-      : Object.hasOwn(tables, name)
-        ? tables[name]
+      ? relations["transcripts.sessions"]
+      : Object.hasOwn(relations, name)
+        ? relations[name]
         : undefined;
     assert(rows, `No synthetic fixture relation for ${name}`);
     const latest = sessionView
@@ -316,6 +327,62 @@ if (import.meta.main) {
   ]);
   console.log(
     "raw membership control: contradictory live revisions, a tombstone, a malformed key and a hostless claim"
+  );
+
+  // The claim-period read on ClickHouse, with the columns agent-infra#19395 adds: a root claim row
+  // keeps the session's span in started_at and ended_at, and each claim in claim_periods.
+  const claimRelations = {
+    "system.columns": `values('database String, table String, name String',
+      ('events','issue_sessions','claim_periods'))`,
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64, claim_periods Array(Tuple(event_id UInt64, claimed_at DateTime64(6, \\'UTC\\'), released_at Nullable(DateTime64(6, \\'UTC\\'))))',
+      ('DEMO-5','${h}','claimer-5',${time(10)},${time(5000)},'claim','','worker',0,1,[(11,${time(20)},${time(40)}),(12,${time(60)},NULL)]),
+      ('DEMO-5','${h}','titled-5',${time(10)},${time(5000)},'title','','worker',0,1,[]))`,
+  };
+  const claimStore = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      assert(names.has(sql), "The claim control accepts only emitted Activity source SQL");
+      form.delete("query");
+      const params = Array.from(form, ([key, value]): [string, string] => [
+        key.slice("param_".length),
+        String(value),
+      ]);
+      return new Response(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
+    },
+  });
+  try {
+    const claimRows = await Array.fromAsync(
+      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: claimStore.url.href }).memberships(
+        { ...sqlCut, previous: null, issueKeys: ["DEMO-5"] },
+        AbortSignal.timeout(60_000)
+      )
+    );
+    assert.deepEqual(
+      claimRows.map(({ sessionId, evidence, claimPeriods }) => ({
+        sessionId,
+        evidence,
+        claimPeriods,
+      })),
+      [
+        {
+          sessionId: "claimer-5",
+          evidence: ["claim"],
+          claimPeriods: [
+            { from: at + 20, to: at + 40 },
+            { from: at + 60, to: null },
+          ],
+        },
+        { sessionId: "titled-5", evidence: ["title"], claimPeriods: [] },
+      ]
+    );
+  } finally {
+    await claimStore.stop(true);
+  }
+  console.log(
+    "claim-period control: a root claim row's two claims, one still open, from ClickHouse"
   );
   const { modernOnly, configured, afterCut } = await runSqlWorkload(recording.read);
   console.log(

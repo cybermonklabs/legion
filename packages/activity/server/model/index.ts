@@ -6,7 +6,12 @@ import {
   publishActivityIndex,
 } from "./activity-index";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
-import { createSpanStager, publishSessionSpans, stageSessionSpansSql } from "./session-spans";
+import {
+  createSpanStager,
+  mergeClaimPeriods,
+  publishSessionSpans,
+  stageSessionSpansSql,
+} from "./session-spans";
 import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
@@ -174,6 +179,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     EXCEPT SELECT issue_key FROM stage_issues`);
   const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
   const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const claimPeriod = db.query("INSERT INTO stage_membership_claims VALUES (?, ?, ?, ?, ?)");
   const putExperiment = db.query(
     "INSERT INTO stage_experiment_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
@@ -323,6 +329,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             row.endedAt,
             JSON.stringify(row.evidence)
           );
+          for (const period of mergeClaimPeriods(row.claimPeriods ?? []))
+            claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
         }
         if (sources.experiments) {
           operation = "reading experiment memberships";

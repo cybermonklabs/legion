@@ -5,14 +5,18 @@ It does not supply a store hostname or a credential.
 The endpoint can authenticate its caller, or the reader can use a projected token file or a configured metadata identity endpoint.
 
 - Public Dispatch events supply issue keys, including events before the start of the retained window.
-  Live session memberships that overlap the retained window also supply issue keys.
+  Live session memberships in the retained window also supply issue keys.
   Only Dispatch snapshots supply titles, states, and ancestors.
   A missing snapshot gives unknown ancestors, not an empty list.
   The reader uses the recorded event project or, for membership alone, the issue key's project prefix.
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
   Memberships with no recorded end are open, including when they started before the window.
-  The read model does not use a membership's start or end to place its session in time, except for the dates of a claim that is the only evidence.
+  A membership is in the window when its stored start and end overlap it, or when its session's transcript, from batches committed before the observation, overlaps it.
+  The store does not move a link's stored end when the session works on, so the stored span alone would leave out a session that is still working.
+  The read model does not use a membership's start or end to place its session in time.
+  Once `events.issue_sessions` has `claim_periods` (agent-infra#19395), the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
+  Before that column exists, a claim-only link belongs from its stored start to its stored end.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.

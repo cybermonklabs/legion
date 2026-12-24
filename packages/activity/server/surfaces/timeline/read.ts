@@ -149,9 +149,12 @@ export class TimelineRead {
     return this.db.query<T, Bindings>(sql).all({ ...this.bindings, ...extra });
   }
 
-  /** Membership rows that match `filter`, each with the period in which its session belongs. */
+  /** Membership rows that match `filter`, one for each period in which its session belongs. */
   private members(filter: string): string {
-    return belongingPeriods(`SELECT * FROM ${this.memberTable} WHERE ${filter}`);
+    return belongingPeriods(
+      `SELECT * FROM ${this.memberTable} WHERE ${filter}`,
+      this.memberKey === "issue_key" ? "issue" : "experiment"
+    );
   }
 
   private targets(kind: TargetKind, targets: readonly string[], rowKey?: string): Population {
@@ -448,7 +451,8 @@ export class TimelineRead {
   ): Membership[] {
     const [at, host, sessionId] = after ?? [Number.MIN_SAFE_INTEGER, "", ""];
     return this.all<Membership>(
-      `SELECT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
+      // A row with several claim periods in the window is one session row.
+      `SELECT DISTINCT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
         p.evidence
       FROM (${this.members(`${this.memberKey} = $issue AND role IS $role`)}) p
       JOIN session_spans s USING (host, session_id)

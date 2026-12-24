@@ -20,6 +20,9 @@ type Link = {
   role: string | null;
   startedAt: number;
   endedAt: number | null;
+  // The store's claim periods (agent-infra#19395). Its root claim row keeps the session's span
+  // in `startedAt` and `endedAt`.
+  claimPeriods?: [number, number | null][];
 };
 type Session = {
   id: string;
@@ -171,6 +174,29 @@ const sessions: Session[] = [
     certified: true,
   },
   {
+    // A root claim row in the store's shape: the session's span in startedAt and endedAt, and
+    // three claims, two of which start at the same time and overlap.
+    id: "store-claims",
+    links: [
+      {
+        issue: "DEMO-2",
+        evidence: ["claim"],
+        role: "worker",
+        startedAt: W + H,
+        endedAt: W + 9 * H,
+        claimPeriods: [
+          [W + 2 * H, W + 3 * H],
+          [W + 2 * H, W + 4 * H],
+          [W + 6 * H, null],
+        ],
+      },
+    ],
+    span: [W + H, W + 9 * H],
+    activity: [W + H + M, W + 2 * H + M, W + 5 * H, W + 7 * H],
+    intervals: [{ from: W + H, to: W + 9 * H, state: "model" }],
+    certified: true,
+  },
+  {
     id: "other",
     links: [
       {
@@ -239,6 +265,7 @@ function fixture(): Sources {
             startedAt: link.startedAt,
             endedAt: link.endedAt,
             evidence: link.evidence,
+            claimPeriods: link.claimPeriods?.map(([from, to]) => ({ from, to })),
           };
     },
     async *experiments() {
@@ -303,15 +330,22 @@ function observed(session: Session): Period | null {
   [lo, hi] = [Math.max(lo, cut.from), Math.min(hi, cut.to)];
   return hi > lo ? [lo, hi] : null;
 }
-function belongs(session: Session, link: Pick<Link, "evidence" | "startedAt" | "endedAt">) {
+function belongs(
+  session: Session,
+  link: Pick<Link, "evidence" | "startedAt" | "endedAt" | "claimPeriods">
+): Period[] {
   const span = observed(session);
-  if (!span) return null;
-  if (link.evidence.length !== 1 || link.evidence[0] !== "claim") return span;
-  const period: Period = [
-    Math.max(span[0], link.startedAt),
-    Math.min(span[1], link.endedAt ?? Number.POSITIVE_INFINITY),
-  ];
-  return period[1] > period[0] ? period : null;
+  if (!span) return [];
+  if (link.evidence.length !== 1 || link.evidence[0] !== "claim") return [span];
+  const claims = link.claimPeriods ?? [[link.startedAt, link.endedAt]];
+  return union(
+    claims.map(
+      ([from, to]): Period => [
+        Math.max(span[0], from),
+        Math.min(span[1], to ?? Number.POSITIVE_INFINITY),
+      ]
+    )
+  ).filter(([a, b]) => b > a);
 }
 function union(periods: Period[]): Period[] {
   const merged: Period[] = [];
@@ -327,23 +361,23 @@ function row(pick: (session: Session, link: Link) => boolean): Row {
   const result: Row = new Map();
   for (const session of sessions)
     for (const link of session.links ?? []) {
-      const period = pick(session, link) && belongs(session, link);
-      if (period) result.set(session, [...(result.get(session) ?? []), period]);
+      const periods = pick(session, link) ? belongs(session, link) : [];
+      if (periods.length > 0) result.set(session, [...(result.get(session) ?? []), ...periods]);
     }
   return result;
 }
 function experimentRow(ids: string[]): Row {
   const result: Row = new Map();
   for (const session of sessions) {
-    const period =
-      session.experiment &&
-      ids.includes(session.experiment.id) &&
-      belongs(session, {
-        evidence: [session.experiment.evidence as Evidence],
-        startedAt: session.experiment.startedAt,
-        endedAt: session.experiment.endedAt,
-      });
-    if (period) result.set(session, [period]);
+    const periods =
+      session.experiment && ids.includes(session.experiment.id)
+        ? belongs(session, {
+            evidence: [session.experiment.evidence as Evidence],
+            startedAt: session.experiment.startedAt,
+            endedAt: session.experiment.endedAt,
+          })
+        : [];
+    if (periods.length > 0) result.set(session, periods);
   }
   return result;
 }

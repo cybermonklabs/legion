@@ -36,14 +36,21 @@ const issue = z
     status,
     ancestors: hasSnapshot ? ancestors : null,
   }));
-const membership = session.extend({
-  issueKey: key,
-  title: nullableText,
-  role: nullableText,
-  startedAt: integer,
-  endedAt: nullableInteger,
-  evidence: z.array(z.enum(["title", "folder", "parent", "claim"])).min(1),
-});
+const membership = session
+  .extend({
+    issueKey: key,
+    title: nullableText,
+    role: nullableText,
+    startedAt: integer,
+    endedAt: nullableInteger,
+    evidence: z.array(z.enum(["title", "folder", "parent", "claim"])).min(1),
+    claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
+  })
+  .transform(({ claimPeriods, ...row }) => ({
+    ...row,
+    claimPeriods: (claimPeriods ?? []).map(([from, to]) => ({ from, to })),
+  }));
+const columnCount = z.object({ n: integer });
 const activity = session.extend({ at: integer, count: integer.refine((n) => n > 0) });
 const revisionId = text.regex(/^\d+$/);
 const interval = session
@@ -230,8 +237,22 @@ export function createSources(
     issues(cut, signal) {
       return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
     },
-    memberships(cut, signal) {
-      return read(queries.members, parameters(cut), decoder("membership", membership), signal);
+    async *memberships(cut, signal) {
+      // The store adds `claim_periods` with agent-infra#19395; read it once it is there.
+      let found = 0;
+      for await (const { n } of read(
+        queries.claimPeriodsColumn,
+        {},
+        decoder("column count", columnCount),
+        signal
+      ))
+        found = n;
+      yield* read(
+        found > 0 ? queries.membersWithClaimPeriods : queries.members,
+        parameters(cut),
+        decoder("membership", membership),
+        signal
+      );
     },
     experiments(cut, signal) {
       return readExperimentMemberships(read, cut, legacy, signal);
