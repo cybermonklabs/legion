@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fillNativesCache, parseCacheOf } from "./omp-natives";
@@ -15,10 +15,11 @@ if (output === undefined || extensions.length === 0 || binary === null) {
 
 const root = await mkdtemp(path.join(tmpdir(), "omp-natives-"));
 try {
-  const natives = await fillNativesCache(root, binary);
-  const kept = parseCacheOf(natives);
-  await warmParseCache(binary, natives, kept, extensions);
-  await copyFile(kept, parseCacheOf(path.join(output, path.basename(natives))));
+  const natives = await fillNativesCache(root, binary, { everyVariant: true });
+  await warmParseCache(binary, natives, extensions);
+  const into = path.join(output, path.basename(natives));
+  await copyFile(parseCacheOf(natives), parseCacheOf(into));
+  await rename(natives, into);
 } finally {
   await rm(root, { recursive: true, force: true });
 }
