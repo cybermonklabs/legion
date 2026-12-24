@@ -214,11 +214,10 @@ private theorem workNeverReceived (n id : Nat) : ActualSenderReceipt run n (.wor
   have event : ∀ got, run.event n ≠ .request (.receive got) := by
     intro got
     samples n
-  unfold ActualSenderReceipt
-  split
-  · rename_i got c label _
-    exact (event got label).elim
-  · rfl
+  cases label : run.event n <;> try rfl
+  case request action =>
+    cases action <;> try rfl
+    case receive got => exact (event got label).elim
 
 theorem originalRunMeetsCorrectedTransport :
     Boots run ∧ CausalInputs run input ∧ Temporal run ∧
@@ -256,15 +255,15 @@ private theorem noLiveWorker (id : SessionId) (key : EscalationKey) :
     cases h
   · have empty : (world liveCut).daemon.attempts id = none := by
       change put _ 8 _ id = none
-      simp only [put, if_neg same]
+      simp only [put, ite_eq_right same]
       try rfl
       all_goals
         change put _ 8 _ id = none
-        simp only [put, if_neg same]
+        simp only [put, ite_eq_right same]
         try rfl
         all_goals
           change put _ 8 _ id = none
-          simp only [put, if_neg same]
+          simp only [put, ite_eq_right same]
     rw [empty]
     intro h
     cases h
@@ -293,7 +292,8 @@ private noncomputable def liveTail : Runner Original where
       have edge := Engine.V7.Proofs.R12b.settledClockStep (rules := Original)
         liveCut (liveCut.fleet.now + n) rfl rfl rfl rfl noLiveWorker
       simpa only [Nat.succ_sub_one, Nat.add_assoc] using
-        (CloseMail.normalLocalStep (mail := liveExpired) edge (by simp [Rules.allowsNormal]))
+        (CloseMail.normalLocalStep (mail := liveExpired) edge
+          (by change Original.allowsNormal liveCut.native; trivial))
 
 private noncomputable def livePrefix : FairContinuation.Prefix Original 9 where
   state := base.state
@@ -315,10 +315,12 @@ theorem stillOwedSilenceFails : ¬ AllReplyTransport liveRun (project liveRun in
       (liveRun.sender (m + 1)).reply turnRequest else none) = none
     apply ite_eq_right
     by_cases early : m < 9
-    · rw [(livePrefix.joinBefore liveTail rfl rfl rfl).2 m early |>.2.2]
+    · change (livePrefix.join liveTail rfl rfl rfl).senderEvent m ≠ _
+      rw [(livePrefix.joinBefore liveTail rfl rfl rfl).2 m early |>.2.2]
       change turnSenderEvent m ≠ _
-      samples m
+      samples m <;> omega
     · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+      change (livePrefix.join liveTail rfl rfl rfl).senderEvent (9 + j) ≠ _
       rw [livePrefix.joinSenderEventAtTail liveTail rfl rfl rfl]
       cases j <;> simp [liveTail]
   obtain ⟨m, later, done⟩ := transport.2.2 9 turnRequest
@@ -328,13 +330,13 @@ theorem stillOwedSilenceFails : ¬ AllReplyTransport liveRun (project liveRun in
     cases received
   · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le later
     obtain ⟨request, found, replacement⟩ := discharged
-    rw [livePrefix.joinStateAtTail liveTail rfl rfl rfl] at found
     change (fleet liveCut).finalRequests 8 = some request at found
     have exactRequest : request = StopCleanup.request := by
       exact Option.some.inj (found.symm.trans rfl)
     subst request
     obtain ⟨row, atRow, closed | stopped | other⟩ := replacement
     all_goals
+      change (world ((livePrefix.join liveTail rfl rfl rfl).state (9 + j))).dispatch.issues _ = _ at atRow
       rw [livePrefix.joinStateAtTail liveTail rfl rfl rfl] at atRow
       let initial : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
       let active : Issue := { initial with row := initial.row.edit .in_progress false }
