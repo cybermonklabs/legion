@@ -184,6 +184,6 @@ func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		keep := next == nil || next(conn, pgErr)
 		lifted, _ := conn.CustomData()[preparedUnderLiftKey].(bool)
-		return keep && !(lifted && pgErr.Code == "0A000")
+		return keep && (!lifted || pgErr.Code != "0A000")
 	}
 }

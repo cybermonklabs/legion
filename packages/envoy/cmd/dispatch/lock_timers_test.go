@@ -81,6 +81,11 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	}
 }
 
+// A test of one request watches that request's backend
+// (docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md), but the server runs in a process of
+// its own, so this test cannot learn which backend serves a create: it counts the backends of its
+// database whose query matches pattern instead. Background work that matches can only end the wait
+// early, and then the one-second bounds the test reads fail.
 func waitingOn(t *testing.T, pool *store.Pool, what, pattern string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {

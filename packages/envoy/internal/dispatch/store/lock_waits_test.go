@@ -31,8 +31,9 @@ const (
 // back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index
 // pass over a large document among them - holds its lock through its whole transaction, as a
 // search items batch, a BM25 counts fill batch, a priority_members recompute or fill batch, a
-// snippet publication and a link completion hold theirs. The role's default is
-// lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
+// snippet publication and a link completion hold
+// theirs. The role's default is lockWaitRoleDefault on the test's database; each row holds the
+// lock in one transaction, runs
 // the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
 // queued behind it. The wait answers nil, and its transaction reads the role's default again. A
 // shared wait waits behind an exclusive hold.
