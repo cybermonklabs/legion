@@ -77,7 +77,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 	const entry = 2
 	task := "Continue the member. Issue: " + member.Key + ". Phase: testing."
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
@@ -85,6 +85,9 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token})
@@ -179,7 +182,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		t.Helper()
 		seedEntryRun(t, pool, member.Key, claim.RoleTester, record.RunEntry{Entry: at, Task: task}, time.Time{})
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
@@ -187,6 +190,9 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token}); err != nil {
@@ -285,7 +291,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 			t.Fatalf("record the %s's claim: %v", role, err)
 		}
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
@@ -293,6 +299,9 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleImplementer, Claim: implementer}); err != nil {

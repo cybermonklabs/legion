@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -298,10 +299,7 @@ func (s *server) recordCommentIntentResolution(
 }
 
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
-	_, err := tx.Exec(ctx, `
-		select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, commentID, target, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
 }
 
 func (s *server) undoStoppedMentionResolution(

@@ -244,7 +244,6 @@ export function IssueHeader({
       keys: [],
       label: `Set priority P${level}`,
       run: () => priorityWrite.submit(level),
-      // The same condition as `PriorityEditor`'s `disabled` below.
       when: () => !(isClosed || updateIssue.isPending),
     })),
   ]);
@@ -291,8 +290,6 @@ export function IssueHeader({
     onSettled: () => {
       pinGuard.release();
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
-      // The sidebar lists the pinned issues from their own read, which follows the pin however
-      // its write settled: with an answer, landed with none (`null`), or refused.
       void queryClient.invalidateQueries({ exact: true, queryKey: ["issues", "pinned"] });
     },
     onMutate: async (pinned) => {

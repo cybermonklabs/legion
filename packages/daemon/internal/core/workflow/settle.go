@@ -21,7 +21,6 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
@@ -186,7 +185,7 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 }
 
 func stepStanding(t Task) (int64, bool) {
-	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
+	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false
 	}
 	if _, ok := stepAt(t, t.At); !ok {
@@ -199,33 +198,6 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects[:settled], func(e Effect) bool {
 		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place
 	})
-}
-
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-func lastReport(s State, t Task) Handoff {
-	return reportAt(s, t, stepCount(t))
 }
 
 func reportAt(s State, t Task, place int64) Handoff {

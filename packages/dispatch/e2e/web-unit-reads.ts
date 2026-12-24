@@ -42,7 +42,6 @@ export function workspaceName(specifier: string): string {
     .join("/");
 }
 
-/** Paths passed to the module's filesystem APIs. A computed suffix below a fixed root is a directory read. */
 export function fileReads(
   ts: typeof TypeScript,
   source: string,
@@ -296,7 +295,6 @@ export function fileReads(
     ) {
       unresolved(node);
     }
-    // A dynamically imported filesystem module leaves no bindings this pass can check.
     if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&

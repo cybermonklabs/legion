@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -168,6 +169,71 @@ func TestAPinnedCheckRequiresEveryApp(t *testing.T) {
 			name, failed := mergewindow.FirstUnsuccessfulCheck(pr, checks, apps)
 			if failed == tc.wantStrict || (failed && name != "lint") {
 				t.Errorf("strict check = %q, failed=%t, want ready=%t (lint decides)", name, failed, tc.wantStrict)
+			}
+		})
+	}
+}
+
+// R1 omits only the bot's own producer of merge-bot (spec, "Required checks and conflict"). The
+// bot posts merge-bot from its App (mergewindow.MergeBotApp) only right before it merges, so that
+// App's run holds no readiness, nor does merge-bot that the rules pin to no App, which the bot's
+// run satisfies, whatever either says. Merge-bot that the rules take from another App is a check
+// the bot does not post: that App's run decides it as any pinned check's run does, by the window's
+// rule over the rules' checks and over those the bot's mode judges (RequiredHeadChecks), and by
+// the strict rule.
+func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
+	t.Parallel()
+	const actions = 15368
+	bot := mergewindow.MergeBotApp
+	rules := []string{"ci-ok", checknames.MergeBotCheck}
+	mergeBot := func(app int64, conclusion string) mergewindow.CheckRun {
+		return mergewindow.CheckRun{Name: checknames.MergeBotCheck, App: app, Conclusion: conclusion, Failed: conclusion == "failure"}
+	}
+	for _, tc := range []struct {
+		name  string
+		pins  []int64
+		runs  []mergewindow.CheckRun
+		ready bool
+	}{
+		{"the bot's own merge-bot failed under rules that take it from the bot", []int64{bot}, []mergewindow.CheckRun{mergeBot(bot, "failure")}, true},
+		{"the bot's own merge-bot failed under rules that take it from any App", nil, []mergewindow.CheckRun{mergeBot(bot, "failure")}, true},
+		{"no merge-bot run under rules that take it from the bot", []int64{bot}, nil, true},
+		{"merge-bot from another App failed", []int64{actions}, []mergewindow.CheckRun{mergeBot(actions, "failure")}, false},
+		{"merge-bot from another App has no run", []int64{actions}, nil, false},
+		{"merge-bot from another App failed beside the bot's success", []int64{bot, actions},
+			[]mergewindow.CheckRun{mergeBot(bot, "success"), mergeBot(actions, "failure")}, false},
+		{"merge-bot from another App passed beside the bot's failure", []int64{bot, actions},
+			[]mergewindow.CheckRun{mergeBot(bot, "failure"), mergeBot(actions, "success")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pr := pull(1, issueAt("ACME", 1))
+			pr.Mergeable = mergewindow.MergeableYes
+			pr.SuccessfulChecks = []string{"ci-ok"}
+			pr.CheckRuns = tc.runs
+			if slices.ContainsFunc(tc.runs, func(run mergewindow.CheckRun) bool { return run.Failed }) {
+				pr.FailedChecks = []string{checknames.MergeBotCheck}
+			} else if len(tc.runs) != 0 {
+				pr.PassedChecks = append(pr.PassedChecks, checknames.MergeBotCheck)
+				pr.SuccessfulChecks = append(pr.SuccessfulChecks, checknames.MergeBotCheck)
+			}
+			apps := map[string][]int64{}
+			if tc.pins != nil {
+				apps[checknames.MergeBotCheck] = tc.pins
+			}
+			headChecks := mergewindow.RequiredHeadChecks(rules)
+			for _, rule := range []struct {
+				name   string
+				checks []string
+			}{{"the window's rule over the rules' checks", rules}, {"the window's rule over the checks the bot's mode judges", headChecks}} {
+				got := mergewindow.ReadyWithChecks(pr, rules, rule.checks, apps, mergewindow.ApprovalCheck{})
+				if got.Ready != tc.ready || (!tc.ready && got.Failed != checknames.MergeBotCheck) {
+					t.Errorf("%s reads #1 as %+v, want ready=%t (merge-bot decides)", rule.name, got, tc.ready)
+				}
+			}
+			name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps)
+			if failed == tc.ready || (failed && name != checknames.MergeBotCheck) {
+				t.Errorf("the strict rule answers %q, failed=%t, want ready=%t (merge-bot decides)", name, failed, tc.ready)
 			}
 		})
 	}

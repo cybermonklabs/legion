@@ -879,13 +879,13 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-test("the socket names the page's entry chunk in its address", async () => {
+test("the socket names the page's entry chunk in its address, and no capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
     const address = new URL(sockets.latest().url);
     expect(address.pathname).toBe("/ws/live");
-    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+    expect([...address.searchParams]).toEqual([["web_build", "/assets/index-current.js"]]);
   } finally {
     stop();
     script.remove();

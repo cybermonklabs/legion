@@ -512,7 +512,7 @@ From this directory:
 ```sh
 bun run test
 bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck
 bun run lint
 bun run build
 ```
@@ -807,6 +807,9 @@ stores a file. The answer names the kind Dispatch stored: `a document (kind doc;
 
 An upload over a document the owner already holds under that name replaces every word of it, so it names the token of the version it replaces.
 That token is the one `dispatch doc-read` prints as `Document token: sha256:…`, and it travels in `--precondition-json '{"document":"sha256:…"}'`, beside the `--force` that asks the command for the document's next version.
+The same read prints `Delete count: <n>` under the token; the upload sends it as `--delete-count <n>`, so Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
+`--precondition-json` holds no count: a `delete_count` inside it is refused before anything is sent.
+An upload that names no count reads the document's text just before it writes and sends that read's count.
 A token behind the live document is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token the document carries now, and to upload again naming that token.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; Dispatch will refuse it `400 PRECONDITION_REQUIRED` again once every deployed command sends one, so name the token.
 A first upload of a name replaces no version, so it names no token.

@@ -219,15 +219,6 @@ type oldReleaseAnswer struct {
 	Locations []string          `json:"locations"`
 }
 
-// TestOldClientBodiesAreAnsweredAsBefore replays each released client's bodies with no setting
-// set. Each request is granted at once to the requester the old form served: an issue pod and a
-// session pod of legion-daemon for the shared App, and its person's box for a person's own App.
-// Each release answers what that client checks before it runs its command: the github_app it asked
-// for, echoed, and the one name it asked for, holding the installations object of the one account
-// it named. The mint is narrowed to that account's one repository, outside the airlock, from a
-// profile the profiles file grants the requester at once; a read-only body is cut to contents and
-// metadata at read, whatever the profile holds, and a write body gets the profile's permissions.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).

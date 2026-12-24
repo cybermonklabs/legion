@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// TestAnUnreadableIssuerRingIsUnavailableNotInactive: a broker that cannot read its issuer key
-// ring from the primary checks no token at all, so both introspection routes refuse 503
-// DATABASE_UNAVAILABLE, the scalar route for its one token and the batch route for the whole call,
-// and neither answers a token not live, which the OAuth library answers for a token whose key
-// getter fails. Once the ring reads again, the same string is answered not live, 200. Control: an
-// introspection that reached the library with no ring answers 200 and active false.
 func TestAnUnreadableIssuerRingIsUnavailableNotInactive(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withProvider(t, nil))

@@ -31,13 +31,13 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	}
 	refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
 		By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
-	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
-		t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
+	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
+		t.Fatalf("the sign-off of %s with the open child %s = %+v, want SIGNOFF_CHILD_OPEN naming the child", run.parent.Key, run.root.Key, refused.Refusal)
 	}
 	if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
 		t.Fatalf("%s stands at %s after its refused sign-off, want accepting: the daemon does not record it in retro", run.parent.Key, standing)
 	}
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	t.Logf("the sign-off of %s was refused while %s waits on its request: %s", run.parent.Key, run.root.Key, refused.Refusal.Message)
 }
 
@@ -49,7 +49,7 @@ func retroWorld(t *testing.T, held *outboxHold, names []string) (*personHandover
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	r.dispatchRowsDone(run.root.Key)
 	r.refuseSignOff(run)
 	r.dispatchRowsDone(run.root.Key)
@@ -74,7 +74,7 @@ func (r *personHandoverRig) seedRanAfterStatusWrite(held *outboxHold, run pendin
 		return r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.waitEndedAfterTheSeed(run, shown)
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 }
 
 func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) {
@@ -115,7 +115,7 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
 		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
 	})

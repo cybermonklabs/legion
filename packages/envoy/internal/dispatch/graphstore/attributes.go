@@ -23,7 +23,7 @@ func (NoAttributes) HasSupertag(name string) bool {
 	case SupertagIssue, SupertagDocument, "document version", "block", "callout", SupertagAsk,
 		"requirement", "plan_task", "check", "result", "decision", "reading",
 		"criterion", KindComment, SupertagMessage, KindPerson,
-		KindSession, KindRole, KindPage, "delivery_attempt", "component", "plan_role":
+		KindSession, KindRole, KindPage, "delivery_attempt", "component", "conclusion", "plan_role":
 		return true
 	default:
 		return false

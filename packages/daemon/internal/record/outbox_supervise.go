@@ -19,6 +19,8 @@ type SuperviseRequest struct {
 	Role                 claim.Role     `json:"role"`
 	Claim                claim.Token    `json:"claim,omitempty"`
 	Task                 string         `json:"task,omitempty"`
+	MinPluginContract    int            `json:"minPluginContract,omitempty"`
+	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
 	WaitID               string         `json:"waitId,omitempty"`
 	PlanTask             string         `json:"planTask,omitempty"`
 	Branch               string         `json:"branch,omitempty"`

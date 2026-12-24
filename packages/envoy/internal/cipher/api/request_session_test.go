@@ -184,13 +184,6 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	}
 }
 
-// TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored: a launcher's enrolment
-// that states a name holding U+202E, a format character that writes nothing visible and can change
-// how a terminal or log viewer shows the text around it, is refused 400 SESSION_INVALID, as the
-// token exchange refuses such a name. A session whose enrollment holds such a name all the same,
-// written before enrolment refused it, asks twice for one secret with no session_id of its own:
-// the second ask is refused 409 REQUEST_PENDING as this session's, and both the answer's
-// session_id and its error show the name Go-quoted in ASCII, never the raw character.
 func TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored(t *testing.T) {
 	t.Parallel()
 	const name = "session\u202eb"
@@ -234,9 +227,6 @@ func TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored(t *test
 	}
 }
 
-// TestAPersonsPodSessionNameIsShownAsItIs: a person's pod's session name, pod/<UID>, which the
-// broker makes itself and every writer stores, is shown as it is in the 409 REQUEST_PENDING
-// answer and in GET /v1/requests/{id}, with no quotes: the escaping is for names no writer takes.
 func TestAPersonsPodSessionNameIsShownAsItIs(t *testing.T) {
 	t.Parallel()
 	const name = "pod/0f7d3c2a-5b1e-4c2d-9a8b-7e6f5d4c3b2a"

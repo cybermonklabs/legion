@@ -310,15 +310,14 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 }
 
-func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
+func TestAFailedClaimsHoldOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
-	apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
@@ -327,52 +326,12 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 		t.Fatalf("%s with a held stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
-	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.HoldEscalated)
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Summary != "task a, step 1" {
-		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task a, step 1, for %q", root.Key, last, "a keeps failing")
-	}
-	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertRuns(t, tasks, "b", stepPlace(1))
-
-	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner, "")
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertHeld(t, tasks, "b", stepPlace(1), "")
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held: no task runs", root.Key, issue.Phase, issue.Hold)
-	}
-
-	const lastRetry = "try both again"
-	mustRefuse(t, "a retry that names no task", apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
-		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-
-	mustTake(t, "the retry of a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "a"}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-	mustTake(t, "the retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "b"}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertRuns(t, tasks, "b", stepPlace(1))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Planning || issue.Hold != nil {
-		t.Fatalf("%s after the retry of each held task stands in %s (hold %+v), want planning with no hold", root.Key, issue.Phase, issue.Hold)
-	}
-	told := func(role claim.Role, task string) bool {
-		return slices.ContainsFunc(startsOfTask(t, pool, root.Key, role, task), func(start record.SuperviseRequest) bool {
-			return strings.Contains(start.Task, lastRetry)
-		})
-	}
-	if !told(claim.RoleImplementer, "a") || !told(claim.RolePlanner, "b") {
-		t.Fatalf("the starts of %s after the last retry tell a's implementer %t and b's planner %t of it, want both",
-			root.Key, told(claim.RoleImplementer, "a"), told(claim.RolePlanner, "b"))
 	}
 }
 
@@ -513,29 +472,4 @@ func TestAHookOnATaskOfSeveralPromptsThePlanRoleOfItsStep(t *testing.T) {
 		t.Fatalf("the hook prompted %v at the fail of a's checker, want %v: a's implementer and a's checker, in the hook's order, and no tester",
 			promptRoles(prompts), want)
 	}
-}
-
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesHold(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	twoRunning(t, pool, engine, root)
-	retextA(t, pool, engine, root, 2)
-	apply := applyFacts(t, pool, engine)
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertRuns(t, tasks, "b", stepPlace(1))
-
-	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try a again"}))
-
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
-	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
-	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
-	if at < 0 {
-		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
-	}
-	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
 }

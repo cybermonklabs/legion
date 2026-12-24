@@ -3,14 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,12 +68,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r := newLeftIssueRig(t, tc.left)
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			if tc.left.held {
-				r.retryHeld()
-			} else {
-				r.meet(tc.left.role())
-				r.resumedInItsSession(tc.left.role())
-			}
+			r.meet(tc.left.role())
+			r.resumedInItsSession(tc.left.role())
 			r.walkOn(nil)
 			r.wentOnFromItsStep()
 		})
@@ -120,17 +113,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 		r.t.Fatal(err)
 	}
 	return given
-}
-
-func (r *leftIssueRig) retryHeld() {
-	r.t.Helper()
-	architect := r.meet(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/retry", api.PhaseRetryRequest{GrantID: architect.grant(), Issue: r.key,
-		Decision: intake.RetryDecision, Reason: "the tester's launches failed before the release; try it again"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the owner's retry of %s, held at %s = %d %s, want 200", r.key, r.left.stands(), status, body)
-	}
 }
 
 func (r *leftIssueRig) wentOnFromItsStep() {

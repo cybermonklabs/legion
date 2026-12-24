@@ -57,10 +57,12 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if verdict.action != framePass {
 		return verdict, nil
 	}
+	original.Data = verdict.data(original.Data)
 	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	socket.endNoticeHolds()
+	verdict.projected = nil
 	return verdict, nil
 }
 

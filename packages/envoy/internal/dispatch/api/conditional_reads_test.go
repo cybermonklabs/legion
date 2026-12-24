@@ -23,8 +23,9 @@ import (
 )
 
 var routeCacheControls = map[string]string{
-	"GET /api/v2/projects/{key}/controller": "private, no-store",
-	"GET /api/v2/openapi":                   "max-age=300",
+	"GET /api/v2/projects/{key}/controller":   "private, no-store",
+	"GET /api/v2/openapi":                     "max-age=300",
+	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 }
 
 var routesWithTheirOwnValidator = map[string]bool{

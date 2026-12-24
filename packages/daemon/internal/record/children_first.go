@@ -55,33 +55,22 @@ func OpenChildHolds(p phase.Phase) bool {
 	return false
 }
 
-func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
+func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
-) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
+) (childrenFirst, started map[string]ChildWait, err error) {
 	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
 	parents := StartedParents(pass.issues, facts.Owed)
-	all := slices.Concat(candidates, parents, held)
+	all := slices.Concat(candidates, parents)
 	slices.Sort(all)
 	children, err := store.DispatchChildren(ctx, tx, slices.Compact(all))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return waitsOf(waits, candidates), waitsOf(waits, parents), waitsOf(waits, held), nil
-}
-
-func RetroHeldParents(issues []Issue) []string {
-	var keys []string
-	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
+	return waitsOf(waits, candidates), waitsOf(waits, parents), nil
 }
 
 func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {

@@ -55,7 +55,8 @@ body: |-
   the queued notices first, by the way back of `20261111090000_volume_trim_notices`, the last
   paragraph of its header.
 
-  A `worker-died` notice of the tree architect, and of a held phase, now names the pod end of the
+  A `worker-died` notice of the tree architect, and of the worker of the issue's current step,
+  now names the pod end of the
   process the notice is about — `Evicted: The node was low on resource: ephemeral-storage. ...`
   above all — where that process died of one, and, where the notice carries no failure record,
   the sentence the daemon wrote when it gave up on the claim, quoted and cut at 400 characters;

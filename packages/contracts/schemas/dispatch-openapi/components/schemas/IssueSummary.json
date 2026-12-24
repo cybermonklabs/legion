@@ -38,6 +38,9 @@
         }
       ]
     },
+    "claim_liveness": {
+      "$ref": "#/components/schemas/IssueClaimLiveness"
+    },
     "closed_at": {
       "format": "date-time",
       "type": [

@@ -57,6 +57,7 @@ go_test(
         "helpers_test.go",
         "lanestart_test.go",
         "lock_test.go",
+        "lock_waits_test.go",
         "main_test.go",
         "owed_test.go",
         "record_origin_test.go",

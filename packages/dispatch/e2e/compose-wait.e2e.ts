@@ -1,11 +1,4 @@
-/** A person takes as long as they like to write a comment on a document (dispatch://INFRA-727).
- *
- *  Each row opens the margin composer from a selection, leaves it open through a live document
- *  edit, reconnect, or server sweep, and then presses Send. The server owns the provisional
- *  mark's time to live (TTL); the harness shortens it through DISPATCH_TEST_UNRECORDED_MARK_TTL.
- *  A page clock does not drive the sweep.
- *
- *  @stack real anchors settled by the server, live document edits by a second writer */
+/** @stack real anchors settled by the server, live document edits by a second writer */
 
 import { createIssue, createProject, editArtifact, getArtifactText, listComments } from "./api";
 import {

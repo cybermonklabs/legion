@@ -98,6 +98,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
       const sent: string[][] = [];
       const answer = await registerWithRelay({
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: own,
         followed: () => [TOPIC],
@@ -195,6 +196,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       await nats.flush();
       const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
       await registerWithRelay({
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: own,
         followed: () => topics,

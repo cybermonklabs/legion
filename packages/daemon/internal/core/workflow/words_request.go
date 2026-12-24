@@ -167,17 +167,3 @@ func stepMovedWords(role, issue, now, asked string) string {
 func restartLingeringWords(tree, role, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
 }
-
-func retryHeldParentWords(s State, t Task) string {
-	hold, holds := retroHoldOf(s, t)
-	before, _ := heldBefore(t)
-	if holds {
-		holding, _, _ := retroHoldTexts(hold.code)
-		return fmt.Sprintf("%s waits before %s while %s. %s This retry changed nothing.", s.Issue, before, holding+": "+hold.names, heldParentRetroStarts)
-	}
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", s.Tree, before)
-	if s.Lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", s.Tree, before)
-	}
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s. This retry changed nothing.", s.Issue, before, waits)
-}

@@ -138,7 +138,8 @@ export async function dispatchSettings(
   let credential: RequestCredential;
   try {
     if (source.kind === "broker") credential = brokerCredential(env, options.session, source.read);
-    else if (source.kind === "files") credential = fileTokenCredential(source, url);
+    else if (source.kind === "files")
+      credential = fileTokenCredential(source, url, source.proofOrigin);
     else {
       credential = bearerCredential(
         source.kind === "variable"
@@ -149,11 +150,9 @@ export async function dispatchSettings(
   } catch (error) {
     return offWithError(messageFor(error));
   }
-  const publicUrl = nonEmpty(env.DISPATCH_PUBLIC_URL);
-  const publicParsed = publicUrl === undefined ? undefined : httpUrl(publicUrl);
-  if (publicUrl !== undefined && (publicParsed === undefined || publicParsed.port === "0")) {
-    return offWithError("DISPATCH_PUBLIC_URL must be an http or https URL");
-  }
+  const publicSetting = publicUrlSetting(env);
+  if (publicSetting !== undefined && "enabled" in publicSetting) return publicSetting;
+  const publicUrl = publicSetting?.written;
   const base = publicUrl === undefined ? url : withoutTrailingSlashes(publicUrl);
   const linkNotice = linkNoticeFor(
     base,
@@ -206,7 +205,7 @@ export function ownIdentityDispatch(env: DispatchEnvironment): DispatchConfigRes
 type TokenSource =
   | Exclude<BearerSource, { readonly kind: "none" }>
   | { readonly kind: "broker"; readonly read: ReadTrade | undefined }
-  | ({ readonly kind: "files" } & TokenFiles);
+  | ({ readonly kind: "files"; readonly proofOrigin?: string } & TokenFiles);
 
 interface DispatchTarget {
   readonly enabled: true;
@@ -239,6 +238,20 @@ export function settingsBesideTokenFiles(env: DispatchEnvironment): readonly str
     (name) => `${name} is set`
   );
 }
+
+function publicUrlSetting(
+  env: DispatchEnvironment
+): { readonly written: string; readonly parsed: URL } | SectionOff | undefined {
+  const written = nonEmpty(env.DISPATCH_PUBLIC_URL);
+  if (written === undefined) return undefined;
+  const parsed = httpUrl(written);
+  if (parsed === undefined || parsed.port === "0") {
+    return offWithError("DISPATCH_PUBLIC_URL must be an http or https URL");
+  }
+  return { written, parsed };
+}
+
+const SERVICE_NAME_SUFFIX = ".svc.cluster.local";
 
 function tokenFilesTarget(
   env: DispatchEnvironment,
@@ -282,14 +295,32 @@ function tokenFilesTarget(
   if (config.dispatch.enabled === false) {
     return offWithNotice(`${config.path} sets dispatch.enabled to false: Dispatch is off`);
   }
-  if (httpUrl(explicitUrl) === undefined) {
+  const parsed = httpUrl(explicitUrl);
+  if (parsed === undefined) {
     return offWithError("DISPATCH_URL must be an http or https URL");
+  }
+  const publicSetting = publicUrlSetting(env);
+  if (publicSetting !== undefined && "enabled" in publicSetting) return publicSetting;
+  const publicOrigin = publicSetting?.parsed.origin;
+  let proofOrigin: string | undefined;
+  if (publicOrigin !== undefined && parsed.origin !== publicOrigin) {
+    if (!parsed.hostname.endsWith(SERVICE_NAME_SUFFIX)) {
+      return offWithError(
+        `DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in ${SERVICE_NAME_SUFFIX}), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server`
+      );
+    }
+    proofOrigin = publicOrigin;
   }
   return {
     enabled: true,
     url: withoutTrailingSlashes(explicitUrl),
     urlSetting: "DISPATCH_URL",
-    source: { kind: "files", tokenFile, keyFile },
+    source: {
+      kind: "files",
+      tokenFile,
+      keyFile,
+      ...(proofOrigin === undefined ? {} : { proofOrigin }),
+    },
   };
 }
 

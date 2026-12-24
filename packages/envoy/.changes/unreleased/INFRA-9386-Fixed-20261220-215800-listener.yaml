@@ -82,7 +82,9 @@ body: |-
   A refused read is unknown even before the first synced listing.
   A listener that connects as a static NATS user does not read the bucket and reads no project as
   private, and a refused reader asks again a minute later.
-  Other failed reads keep the last list for 30 seconds.
+  Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket
+  missing or unsynced before the first synced listing: a failed read after such a reading leaves no
+  list at once.
   While it holds no list it may act on, a request that would act for a project its token does not name,
   public or private, a list holding a row that needs the list among them, gets `503
   private_projects_unknown` with `Retry-After: 1` saying the list has not been read yet or is too

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -83,9 +85,9 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := queuedBy(t, writer.write)
+			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
 			if len(queued) != 4 {
-				t.Fatalf("the writer queued %d statements, want the supertag check, the node write's two and the append", len(queued))
+				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
 			nodeWrite, appended := queued[:3], queued[3]
 			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
@@ -146,7 +148,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatalf("analyze the store's tables: %v", err)
 	}
 }

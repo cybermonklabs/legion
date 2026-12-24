@@ -1,7 +1,7 @@
-import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage"
+import { type InboundOutageKind, UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage"
 
 interface OutageLines {
-  readonly line: (why: string) => string
+  readonly line: (why: string, retrying?: string) => string
   readonly told: string
 }
 
@@ -23,6 +23,11 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     told: "that its GitHub messages are withheld",
   },
   refused: RECEIVES_NOTHING,
+  unreached: {
+    line: (why, retrying = UNREACHED_RETRY_TEXT) =>
+      `envoy-channel: this session receives nothing (${why}); ${retrying}\n`,
+    told: RECEIVES_NOTHING.told,
+  },
   no_relay: RECEIVES_NOTHING,
 }
 
@@ -46,5 +51,6 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
     told: "that the listener follows its GitHub topics again",
   },
   refused: RECEIVES_AGAIN,
+  unreached: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,
 }

@@ -1799,18 +1799,6 @@ func TestTheEnrollersSettingIsRead(t *testing.T) {
 	}
 }
 
-// TestRegistrarSettings pins BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE. Unset,
-// the broker loads with no entry and no audience, a registration route that admits nothing. Each
-// malformed entry of the list — one without exactly one "=", an account that is no ServiceAccount
-// subject (a google: one included), a namespace's default account on either side — and a pair
-// given twice are refused naming the setting and the entry, and the list is refused with no
-// cluster issuer. The audience is refused naming it and the other setting when it equals an
-// audience the broker's own BROKER_K8S_OIDC_AUDIENCE lists, the first or a later one, the token
-// exchange's or the NATS auth service's, each set beside it, and refused with no cluster issuer.
-// A registrar with two pod accounts, a pod account with two registrars and an account paired
-// with itself load as exactly those pairs beside an audience of its own, with no
-// BROKER_SERVICE_LOGINS at all: a registrar the logins do not list is not refused, since it can
-// register nothing and the boot names it instead.
 // If this test fails because it is brittle, delete it.
 func TestRegistrarSettings(t *testing.T) {
 	const (
@@ -2184,10 +2172,6 @@ func TestSessionAccountPairsRefuseABadEntry(t *testing.T) {
 	}
 }
 
-// TestPaneRegistrarsAreRead pins BROKER_PANE_REGISTRARS: unset, empty or white space only, it lists
-// no machine; its whitespace-separated accounts are read in the order given; and an account given
-// twice is listed once, since the list only says who may register. An entry of no form the broker
-// reads stops the start, naming the setting and the entry; the same list without it loads.
 func TestPaneRegistrarsAreRead(t *testing.T) {
 	for _, value := range []string{"", " \t\n "} {
 		e := validEnv()

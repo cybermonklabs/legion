@@ -72,7 +72,7 @@ func standingStep(s TaskScope) (standing, bool) {
 	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
+	return stepAt(s.walk, s.issue, standingIn(s.standsAt()))
 }
 
 func standingSteps(s TaskScope) []standing {

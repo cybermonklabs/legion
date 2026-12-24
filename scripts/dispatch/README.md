@@ -70,9 +70,10 @@ The first is each spec-approval ask on a root whose chain, read up to its first 
 project, reaches an issue whose spec held a person's approval of its latest version when the ask
 opened: a person was asked to approve a design that an approved issue of another project already
 held. The second is each design gate step that an ancestor of another project opened: each
-message whose first line is exactly `Design gate opened on an ancestor's approval.` and whose line
-`- The ancestor is KEY.` names an issue of another project than the one the message is on. That
-message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+comment or message whose first line is exactly `Design gate opened on an ancestor's approval.` and
+whose line `- The ancestor is KEY.` names an issue of another project than the one the post is on.
+That post is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+a comment, or a message from a daemon before comments,
 and its first spec reference is the root's own, so the census reads the ancestor from that line.
 
 ```bash
@@ -84,7 +85,7 @@ bun run census:cross-project-basis \
   --pair LEGION-12=ACME-6
 ```
 
-`--project` is required and repeats: the asks and the messages on the issues of each named
+`--project` is required and repeats: the asks, comments and messages on the issues of each named
 project are counted. The census reads them as Dispatch's events state them:
 
 - A spec-approval ask is the first `ask.opened` of an approval request whose document is the
@@ -108,7 +109,7 @@ event through that id, 1,000 events a page, and keeps each event whose `created_
 `--from` and before `--to`. It reads every page because ids and times are not in one order:
 Dispatch stamps an event with its transaction's start, and a transaction that started earlier can
 append later, so no event's time says where the window's other events lie. The cost is that a live
-census reads the whole event log once, whatever the window. The asks and the messages counted are
+census reads the whole event log once, whatever the window. The asks, comments and messages counted are
 the window's. The chains, the approvals they are read against and each ask's first opening are
 each issue's whole history (`GET /api/v1/issues/{key}/events`), read for each ask's issue and for
 each issue its chain reaches, eight issues at a time, so a parent set, an approval given or an ask
@@ -116,7 +117,7 @@ opened before the window is read as it stood. Dispatch is resolved as for the as
 
 `--events-file PATH` reads a saved log instead, one event to a line as the event log route serves
 it, such as the `dispatch-events.jsonl` an end-to-end run keeps. `--from` and `--to`, when given,
-only narrow the asks and the messages counted; the whole file is read for the chains, the
+only narrow the asks, comments and messages counted; the whole file is read for the chains, the
 approvals and each ask's first opening. A chain that reaches an issue the log holds no issue event
 of stops the run and names the issue, in both modes.
 
@@ -218,9 +219,13 @@ reaches both Dispatch's database and the transcript store.
 
 Use one window for both steps. That run chooses `TO`. Both times are UTC, in the form
 `2026-10-01T00:00:00Z`. Each psql run is one read-only transaction, so a mistake cannot write, and
-`-q` keeps psql's `SET` line out of the CSV. The subcommand's runs are each one read-only
-transaction too, on the database `DATABASE_URL` names, and its output is psql's byte for byte;
-example-org/deployment's runner uses the psql form.
+`-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. The subcommand's runs
+are each one read-only transaction too, on the database `DATABASE_URL` names, and its output is
+psql's byte for byte. A psql runner, example-org/deployment's runner included, must pass `-q`, as
+the commands below do: without it, each script's `set local statement_timeout = 0` writes a
+leading `SET` line into the output.
 
 ```bash
 FROM=2026-10-01T00:00:00Z

@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// TestABrokerRefusalPrintsOnOneLine: a refusal's code and words, from a broker at a clean address,
-// print as they came where they hold no control character, and Go-quoted where they hold one - a
-// line feed, a carriage return, an escape sequence - so the BrokerError reads as one line however
-// the broker's answer is written. That holds for a refusal do decodes and for one built from the
-// broker's OAuth answer (oauthBrokerError), which holds the code and words as they came. The code
-// the helper matches against is still the code as it came.
 func TestABrokerRefusalPrintsOnOneLine(t *testing.T) {
 	t.Parallel()
 	answer := func(code, words string) *Broker {

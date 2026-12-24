@@ -109,6 +109,7 @@
       "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
       "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
+      "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
       "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
       "$KV.envoy_session_consumers.>",
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",

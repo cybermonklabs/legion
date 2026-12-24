@@ -648,7 +648,9 @@ function issueListingLine(
     (row.open_asks === 0
       ? ""
       : ` · ${row.open_asks} open ${row.open_asks === 1 ? "ask" : "asks"}`) +
-    (claim === null ? "" : ` · claimed by ${claimText(claim, agents, { name: rowPart })}`) +
+    (claim === null
+      ? ""
+      : ` · claimed by ${claimText(claim, agents, { name: rowPart, read: row.claim_liveness ?? {} })}`) +
     (progress === "" ? "" : ` · ${progress}`) +
     listingRouteText(row)
   );

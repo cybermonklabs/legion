@@ -228,8 +228,10 @@ A normal session can read the stored results, but cannot write one.
 With a local Postgres server, run:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL=postgres://… bun packages/envoy-client/test/ci-results-stack.ts
+DISPATCH_TEST_DATABASE_URL=postgres://… LEGION_PROOF_DEADLINE_MS=<epoch ms> bun packages/envoy-client/test/ci-results-stack.ts
 ```
+
+`LEGION_PROOF_DEADLINE_MS` is the moment, in epoch milliseconds, by which each part of the stack must serve: each wait for a part to come up ends there, naming the part with the tail of its log, and the stack refuses to start without it.
 
 The stack runs two real brokers on one database and the real Dispatch, built from this checkout, with a stand-in for GitHub. It claims no fixed host port and changes no host setting. As two pods of one deployment, the brokers sit behind one `dev-proxy-stands front` for their API ports and another for their proxy ports, and each new connection goes to the next broker in turn. Dispatch's public URL is `https://dispatch.ci-results.test`, a name no resolver answers, and each broker's private destination (`BROKER_PROXY_PRIVATE_UPSTREAM`) is Dispatch's own loopback port, which `BROKER_AIRLOCK_TEST_DIAL_ALLOW` lets the proxy dial. So a job's write reaches Dispatch through the proxy alone, and a write around it opens no connection. The stack seeds project ACME and one commit with the probe spec, prints the variables of one job of a push run and complete `agent-secrets result-grant -- …` commands, the controls among them (another commit, another job, a write around the proxy and a forged token), and runs until Ctrl-C.
 
@@ -268,6 +270,10 @@ The candidate may remain unmerged.
   The helper creates a UUID-named database from `template1`.
   It does not start PostgreSQL.
   Never give it a production database or a session-store URL.
+
+- Set `LEGION_PROOF_DEADLINE_MS` to the step's start plus its `timeout-minutes`, less 30 s, in epoch milliseconds, as `proof_guard_from_env` of `scripts/e2e/lib/proof-wait.sh` takes it.
+  The wait for the candidate to answer ends there; GitHub cancels the step at its start plus its `timeout-minutes`, and the 30 s let the driver's failure, its database drop and its scratch removal finish before that.
+  Without it the candidate's start has 120 s from its server's spawn, and the driver prints one line on stderr that names that bound and the variable.
 
 - Set `TMPDIR` to an absolute scratch directory outside both source checkouts.
   Candidate binaries, logs, client state and Go build/module caches stay beneath a fresh directory there.
@@ -388,8 +394,9 @@ The JSON receipt records:
 - Selected stored identity columns and the two existing-client read counts.
 - The fixture marker `model_proof: false`, final stage and cleanup outcome.
 
-The driver prints only a short JSON outcome.
-It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs or unfiltered exceptions.
+The driver prints a short JSON outcome on stdout.
+On stderr it prints only these lines: the one line that names the 120 s bound when `LEGION_PROOF_DEADLINE_MS` is unset; one line when the candidate's start fails, before its teardown, which names the stage and, for a part that did not come up, the part and the reason (`actions-result-proof: candidate startup: Dispatch was not ready by the guard in force`); and one line when it fails before it can write a receipt.
+It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs, such as a part's log or `go build` output, or unfiltered exceptions.
 Upload only the requested receipt file, never scratch or an environment dump.
 A failure before the output path and both checkouts are validated writes no receipt.
 The helper stops Dispatch before dropping its database, stops the metadata adapter, and removes its exact scratch tree on success or failure.

@@ -27,6 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   MarginReadTogether,
+  OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
@@ -744,21 +745,41 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    const view = render(draw(false));
+    const realTimeout = window.setTimeout.bind(window);
+    let held = 0;
+    const timer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
+      held += 1;
+      return -held;
+    }) as typeof window.setTimeout);
+    const view = (() => {
+      try {
+        return render(draw(false));
+      } finally {
+        timer.mockRestore();
+      }
+    })();
+    expect(held).toBe(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
     const text = await screen.findByText("Earlier says #rollout.");
     const card = viewport.observed().find((element) => element.contains(text));
     if (card === undefined) throw new Error("the earlier reply is not watched");
-    await act(async () => {
+    act(() => {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
-    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    await waitFor(() =>
+      expect(batched.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
+        ["/api/v1/comments/margin", reply],
+      ])
+    );
   });
 }
 

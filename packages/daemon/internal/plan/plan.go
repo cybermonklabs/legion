@@ -410,14 +410,32 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	}
 	d := Deployment{Roles: BuiltinRoles()}
 	found := map[string]bool{}
+	take := func(steps []Step) {
+		line := Line(steps, true)
+		for at, from := range line {
+			for _, to := range line[:at] {
+				found[phase.Pair(from, to)] = true
+			}
+		}
+		for at, step := range steps {
+			runs := RunsAs(step.Role)
+			if !reportsFail[runs] || slices.ContainsFunc(steps[:at], func(before Step) bool { return d.Roles[before.Role].Type == TypeImplementation }) {
+				continue
+			}
+			found[phase.Pair(runs, runs)] = true
+		}
+	}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+		if len(steps) > 0 {
+			if len(Refusals(Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}, d)) == 0 {
+				take(steps)
+			}
+			needs := Plan{Roles: own, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}, {ID: DefaultTask, Needs: []string{"a"}, Steps: steps}}}
+			if len(Refusals(needs, d)) == 0 {
+				take(steps)
+				if slices.ContainsFunc(steps, func(step Step) bool { return readsPullRequest[step.Role] }) {
+					found[phase.Pair(phase.Implementing, phase.Implementing)] = true
 				}
 			}
 		}
@@ -435,3 +453,5 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose(nil)
 	return found
 })
+
+var reportsFail = map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: true, phase.Step: true}

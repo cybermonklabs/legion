@@ -257,7 +257,7 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 `ci-excluded` marks a test whose server no CI configuration starts, such as a corpus copy, a seeded measurement database or a server built without an extension: no route selects it (`left_out` in `targets.py`), so no CI run reports its skip as a pass, and it runs only by hand.
 Such a target also carries `manual`, so `//...` does not build it; `manual` alone does not leave CI's selection.
-Each package's base test skips the names it holds by `-test.skip`, so the moved tests run in that target alone (for example `loadtest_seed_db_test` and `api_corpus_measurement_test`).
+Each package's base test skips the names it holds by `-test.skip`, so the moved tests run in that target alone (for example `api_corpus_measurement_test`).
 
 ## The check-state targets
 

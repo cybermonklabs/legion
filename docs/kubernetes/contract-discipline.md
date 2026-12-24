@@ -24,8 +24,10 @@ So each `plugin-refresh` wake in the pacing holds a credit, and the lane never h
 A start that waits for the session store or for the pod's update round gives its credit back, because that wait can take hours.
 The retry of that start waits as a plain `launch` wake.
 The pass re-reads the machines' own waiting wakes at every orphan sweep and corrects the count, and the sweep posts the next credits' worth, so a fleet of N stale sessions drains in about N ÷ rate minutes.
-A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing. The refresh gate grants every request, and the pass admits every stale claim in one tick.
-Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work; `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
+A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing.
+The refresh gate grants every request, and the pass admits every stale claim in one tick.
+Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work;
+`claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
 Two relaunches stand outside the gate.
 The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.

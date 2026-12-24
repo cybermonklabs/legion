@@ -69,6 +69,12 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+
+Each create or update waits at most 10 seconds for the hub's answer.
+If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.
+The hub may have applied the write. Inspect the hub before you run `apply` again.
+The warning can also appear if the connection closes or the caller cancels just before the client sends the request.
+
 `apply` runs again after each pause of 1 second, a chosen length, while every failure of a run is one of three:
 a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader and while a member is down;
 a request answered `JetStream system temporarily unavailable` (error code 10008), as a hub answers while it elects a leader, which a member that comes back after more than one election timeout makes it do;

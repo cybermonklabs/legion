@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
@@ -304,7 +305,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
-					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
+					return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)

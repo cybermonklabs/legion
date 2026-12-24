@@ -64,8 +64,24 @@ func templateDigest() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm))
+	recorded, err := recordedTexts()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm + "\x00" + recorded))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func recordedTexts() (string, error) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return "", err
+	}
+	var lines strings.Builder
+	for _, m := range set {
+		fmt.Fprintf(&lines, "%d %s\n", m.Version, m.AppliedChecksum())
+	}
+	return lines.String(), nil
 }
 
 func loginKey(login string) string {

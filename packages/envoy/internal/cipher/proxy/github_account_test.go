@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gitHost is the host git's own paths are read on: github.com serves a repository's git
@@ -561,18 +561,19 @@ func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
 	}
 	body, write := io.Pipe()
 	streamed := make(chan bool, 1)
+	giveUp := testwait.Context(t)
 	go func() {
 		_, _ = write.Write([]byte(`{"query":"query { viewer { login } }"`))
 		select {
 		case <-dialed:
 			streamed <- true
-		case <-time.After(5 * time.Second):
+		case <-giveUp.Done():
 			streamed <- false
 		}
 		_, _ = write.Write([]byte(`}`))
 		_ = write.Close()
 	}()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+boundHost+"/graphql", body)
+	request, err := http.NewRequestWithContext(giveUp, http.MethodPost, "https://"+boundHost+"/graphql", body)
 	if err != nil {
 		t.Fatal(err)
 	}

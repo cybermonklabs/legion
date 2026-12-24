@@ -1,38 +1,4 @@
-/**
- * The document editor keeps every character of words that arrive in one piece: one text the
- * browser inserts, as an input method's commit, autocorrect or dictation does, or an input
- * method's composition whose text holds no line break. Where an input rule matches the whole text,
- * its delimiters go and its words stay under the mark, as the same keys typed one by one leave
- * them; where none does, the text stays as it came. A line break in one inserted text is a hard
- * break in a paragraph, a line feed in a code block's text, the end of a heading with the words
- * after it in a new paragraph, and a space in a table cell. No input rule runs on a text that
- * holds one. Where a line break does what Enter does, in a heading and at the end of a paragraph,
- * it makes the blocks Enter makes there, and each character the words leave carries the typist's
- * authorship mark, as each key typed leaves it. Keys typed one by one run the input rules at each
- * key, and a paste of the words as plain text is read as Markdown. The editor's
- * input rules read a text that arrives in one piece whole through the patch of `@milkdown/prose`
- * (packages/proof-editor/docs/upstream.md), and packages/proof-editor/src/whole-text-input.ts puts
- * in an inserted text that holds a line break.
- *
- * Most rows put their word shapes into as many copies of one place in one document, each copy
- * after a paragraph `Case <n>.`, and read the Markdown the server saves for each copy. The rows of a
- * selection across blocks put the words in, or compose `Zed`, over a selection of a document of two
- * paragraphs; the composing ones also read where the editor's selection stands before and after,
- * and who each character is by. The rows that compose over a selection and read each update also
- * open the spec in a second page, which only watches, and read who each character of both
- * editors' documents is by after each update. The rows of a line break that does what Enter does
- * also read who each character an editor draws is by, which the Markdown never holds
- * (authored-input-rules.e2e.ts), and most of them compare the document with the one the same keys
- * leave. The two-editor rows of typed keys type `Zed`, Enter or Shift+Enter, and `More` key by
- * key, then delete `Bra` in the other editor and undo once in the typing editor. They attach
- * what each step leaves rather than assert it. Both read the document's blocks, as the server
- * saves them and as each editor draws them.
- *
- * Firefox sends text with a line break through `keyboard.insertText` as one composition. These
- * rows cover compositions with no line break, so line-break inserts run only in Chromium and
- * WebKit. Firefox's inserted-text shape rows use the seven shapes with no line break.
- *
- * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
+/** @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
 
 import { fromMarkdown } from "mdast-util-from-markdown";

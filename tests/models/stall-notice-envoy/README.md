@@ -409,9 +409,9 @@ even when that count is zero, waits for the requested copy, and buffers unrelate
 Its Go controls force a stale zero count with real queued messages and withhold the requested
 copy while another pull request's copy arrives.
 It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
-`//packages/envoy/internal/mergestate:mergestate_test`, skips the model's four Go tests by name
-with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`), and the go-tests
-leg runs them through the models command with Bazel's declared tools.
+`//packages/envoy/internal/mergestate:mergestate_test`, skips the model's three Go tests by name
+with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`). The go-tests
+leg invokes the same Bazel-built test executable with each of the manifest's three selectors.
 At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
 five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
 Quint tests, the simulator and TLC with every planted fault, and `go-tests`

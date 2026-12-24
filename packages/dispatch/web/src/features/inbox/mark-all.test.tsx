@@ -215,14 +215,11 @@ test("Mark all read hands the focus on at its press", async () => {
     act(() => more.focus());
     await user.keyboard("{Enter}");
     const item = screen.getByRole("menuitem", { name: "Mark all read" });
-    // More's own opening press has ended by the item's press, a frame and a task later.
     await afterFrameAndTasks();
     act(() => item.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
-    // More goes with its last action, and this bar draws no control before it, so the focus goes
-    // to the main content's own stop (`ControlRow`), not to the page's body.
     expect(more).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("main"));
   } finally {

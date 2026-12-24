@@ -750,12 +750,13 @@ func TestMetricFiltersRefusals(t *testing.T) {
 		{
 			name: "a component that has no filters", usage: true,
 			args: with("--component", "--component", "host-listener"),
-			want: "envoy-infra render metric-filters: --component is nats-service or webhook-listener",
+			want: "envoy-infra render metric-filters: --component is nats-service, webhook-listener or dispatch",
 		},
 		{name: "no --metric-namespace", usage: true, args: with("--metric-namespace"), want: "envoy-infra render metric-filters: --metric-namespace is required"},
 		{name: "no --logical-name-prefix", usage: true, args: with("--logical-name-prefix"), want: "envoy-infra render metric-filters: --logical-name-prefix is required"},
 		{name: "no --json", usage: true, args: with("--json"), want: "envoy-infra render metric-filters: --json is required"},
 		{name: "an argument after the flags", usage: true, args: with("", "extra"), want: "envoy-infra render metric-filters: unexpected arguments after the flags"},
+		{name: "--broker for a component with no broker", usage: true, args: with("", "--broker"), want: "envoy-infra render metric-filters: --broker is a dispatch flag: a nats-service has no broker input"},
 	})
 }
 

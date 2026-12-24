@@ -384,6 +384,13 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
+		return fmt.Errorf("take the search items lock: %w", err)
+	}
+	return nil
+}
+
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
 // not being there to read: the row absent from search_items_fill, or the table absent from the
 // database. Every read of that row below answers it wrapped around Postgres's own error, as
@@ -584,8 +591,8 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var kind, id string
@@ -766,6 +773,13 @@ const bm25CountsFillLockQuery = `
 	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
 	   for share of s`
 
+func lockBM25CountsFillRows(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+	if err := ExecLockWait(ctx, tx, bm25CountsFillLockQuery, kinds, ids); err != nil {
+		return fmt.Errorf("hold the BM25 fill batch's rows: %w", err)
+	}
+	return nil
+}
+
 const bm25CountsFillWriteQuery = `
 	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
 	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
@@ -796,8 +810,8 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("lock search items for BM25 fill: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var kind, id string
@@ -848,8 +862,8 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 	}
 	var written int64
 	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, bm25CountsFillLockQuery, kinds, ids); err != nil {
-			return searchItemsFillBatchResult{}, fmt.Errorf("hold the BM25 fill batch's rows: %w", err)
+		if err := lockBM25CountsFillRows(ctx, tx, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, err
 		}
 		tag, err := tx.Exec(ctx, bm25CountsFillWriteQuery, kinds, ids)
 		if err != nil {

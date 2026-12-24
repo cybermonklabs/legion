@@ -70,17 +70,19 @@ go_test(
         "//.github/scripts:bun_test_record.py",
         "//.github/scripts:bun_test_reports.py",
         "//.github/scripts:check-private-names.sh",
+        "//bazel/go:test2json",
         "//tools:bazelci_testdata",
     ],  # keep
     embed = [":ci-test-results_lib"],
     env = {
         "BUN_TEST_REPORTS_SCRIPT": "$(rlocationpath //.github/scripts:bun_test_reports.py)",
         "CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)",
+        "CI_TEST_RESULTS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)",
     },  # keep
-    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/dispatchbody",
         "//packages/envoy/testexec",
+        "//packages/envoy/testwait",
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
         "//tools/bazelci/results",

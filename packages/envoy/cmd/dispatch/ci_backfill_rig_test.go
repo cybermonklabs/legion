@@ -284,7 +284,11 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	if err != nil {
 		t.Fatalf("make %s: %v", bus.Stream, err)
 	}
-	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, bus.StreamEpoch(info.Created))
+	epoch := bus.StreamEpoch(info.Created)
+	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, epoch)
+	r.exec(`insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 0, now(), now())`, bus.DispatchCIDurable, epoch)
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
 	r.env = map[string]string{

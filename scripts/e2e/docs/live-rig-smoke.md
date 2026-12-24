@@ -28,7 +28,7 @@ In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
 cd "$d/legion" && bun install --frozen-lockfile
 LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
-  LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key bash scripts/e2e/live-rig-smoke.sh
+  LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token bash scripts/e2e/live-rig-smoke.sh
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.

@@ -239,7 +239,13 @@ const renderings = (
   claim: {
     header: "Claimed by",
     accessorFn: (item) => item.claimedBy,
-    cell: ({ row }) => <ClaimChip claim={row.original.issue.claim} wraps={wrapTitles} />,
+    cell: ({ row }) => (
+      <ClaimChip
+        claim={row.original.issue.claim}
+        wraps={wrapTitles}
+        liveness={row.original.issue.claim_liveness ?? undefined}
+      />
+    ),
   },
   asks: {
     header: "Open asks",

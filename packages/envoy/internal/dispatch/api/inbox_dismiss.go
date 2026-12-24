@@ -55,6 +55,13 @@ const inboxDismissLockAgentRoots = `
 	order by id
 	for update`
 
+func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
+		return fmt.Errorf("lock the agent threads' roots: %w", err)
+	}
+	return nil
+}
+
 var inboxDismissCheckAgentRoots = inboxsql.MyAgentMarks + `
 	roots as (
 		select drawn.root as root_id, drawn.newest
@@ -99,6 +106,13 @@ const (
 	where login = $1 and message_id = any($2::uuid[])
 	returning message_id::text, false`
 )
+
+func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
+		return fmt.Errorf("lock the caller's agent threads: %w", err)
+	}
+	return nil
+}
 
 type inboxDismissRows struct {
 	threads      []string
@@ -222,8 +236,8 @@ func (s *server) dismissInboxThreadsIn(
 		return 0, 0, nil, err
 	}
 	if !plan.restore && len(read.agentRoots) > 0 {
-		if _, err := tx.Exec(ctx, inboxDismissLockAgentRoots, read.agentRoots); err != nil {
-			return 0, 0, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
+			return 0, 0, nil, err
 		}
 		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read); err != nil {
 			return 0, 0, nil, err
@@ -347,8 +361,8 @@ func (read *inboxReadThreads) keepAgentRoots(keep map[string]struct{}) {
 func (s *server) dismissInboxAgentThreads(
 	ctx context.Context, tx pgx.Tx, login string, plan inboxDismissPlan, read inboxReadThreads,
 ) ([]string, int, int, error) {
-	if _, err := tx.Exec(ctx, inboxDismissLockAgentThreads, login, read.agentRoots); err != nil {
-		return nil, 0, 0, fmt.Errorf("lock the caller's agent threads: %w", err)
+	if err := lockInboxAgentThreads(ctx, tx, login, read.agentRoots); err != nil {
+		return nil, 0, 0, err
 	}
 	args := inboxMarkArgs(login, plan.writeMark(), read.agentRoots)
 	rows, err := tx.Query(ctx, plan.markAgentThreads, args...)

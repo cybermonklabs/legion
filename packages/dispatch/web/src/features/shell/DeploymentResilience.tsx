@@ -20,6 +20,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
@@ -94,9 +95,16 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 }
 
 function markPageStaying(): void {
+  if (leavingPage) {
+    chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
+  }
   leavingPage = false;
   lastDownloadUrl = undefined;
-  chunkReloadAskedAt = undefined;
+  if (chunkReloadOwed) {
+    chunkReloadOwed = false;
+    reloadForChunkFailure();
+  }
 }
 
 function markPageStayingWhenVisible(): void {
@@ -136,13 +144,35 @@ export function spendChunkReload(now: number): boolean {
 
 let chunkReloadAskedAt: number | undefined;
 
+let chunkReloadOwed = false;
+
+let chunkReloadTaken = false;
+
 function spendAskedChunkReload(): void {
   const askedAt = chunkReloadAskedAt;
-  if (askedAt === undefined) {
+  if (askedAt === undefined || !chunkReloadTaken) {
     return;
   }
   chunkReloadAskedAt = undefined;
+  chunkReloadTaken = false;
   spendChunkReload(askedAt);
+}
+
+/**
+ */
+function chunkReloadRecordable(now: number): boolean {
+  try {
+    const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
+    window.sessionStorage.setItem(
+      CHUNK_RELOADS_STORAGE_KEY,
+      JSON.stringify([...recentChunkReloads(now), now])
+    );
+    if (before === null) window.sessionStorage.removeItem(CHUNK_RELOADS_STORAGE_KEY);
+    else window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, before);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function reloadForChunkFailure(): void {
@@ -155,11 +185,27 @@ function reloadForChunkFailure(): void {
   if (chunkReloadAskedAt !== undefined) {
     return;
   }
-  if (recentChunkReloads(Date.now()).length >= CHUNK_RELOAD_BUDGET) {
+  const now = Date.now();
+  if (recentChunkReloads(now).length >= CHUNK_RELOAD_BUDGET || !chunkReloadRecordable(now)) {
     return;
   }
-  chunkReloadAskedAt = Date.now();
-  window.location.reload();
+  chunkReloadAskedAt = now;
+  void reloadAfterSave(() => {
+    if (leavingPage) {
+      chunkReloadAskedAt = undefined;
+      chunkReloadOwed = true;
+      return false;
+    }
+    chunkReloadAskedAt ??= now;
+    chunkReloadTaken = true;
+    return true;
+  });
+}
+
+declare global {
+  interface Window {
+    __dispatchChunkFailed?: () => void;
+  }
 }
 
 export function installChunkFailureRecovery(): () => void {
@@ -172,6 +218,7 @@ export function installChunkFailureRecovery(): () => void {
   window.addEventListener("keydown", markPageStaying, { capture: true });
   document.addEventListener("visibilitychange", markPageStayingWhenVisible);
   window.addEventListener("vite:preloadError", reloadForChunkFailure);
+  window.__dispatchChunkFailed = reloadForChunkFailure;
 
   return () => {
     window.removeEventListener("beforeunload", markPageLeaving);
@@ -182,6 +229,12 @@ export function installChunkFailureRecovery(): () => void {
     window.removeEventListener("keydown", markPageStaying, { capture: true });
     document.removeEventListener("visibilitychange", markPageStayingWhenVisible);
     window.removeEventListener("vite:preloadError", reloadForChunkFailure);
+    if (window.__dispatchChunkFailed === reloadForChunkFailure) {
+      delete window.__dispatchChunkFailed;
+    }
+    chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
+    chunkReloadOwed = false;
     markPageStaying();
   };
 }
@@ -235,8 +288,11 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
+/**
+ */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const reload = usePersonReload();
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   const bannerRef = useRef<HTMLElement>(null);
@@ -253,7 +309,7 @@ export function DeploymentResilience(): ReactNode {
           !holdsUnkeptInput() &&
           spendChunkReload(Date.now())
         ) {
-          window.location.reload();
+          void reloadAfterSave();
           return;
         }
         if (retired || !dismissed.current) setUpdateAvailable(true);
@@ -293,12 +349,14 @@ export function DeploymentResilience(): ReactNode {
       role="status"
     >
       <p className={`text-sm ${textSecondaryOnSurface}`}>
-        A new version is available - Reload to receive all updates
+        {reload.held
+          ? UNSAVED_HOLD_WORDS
+          : "A new version is available - Reload to receive all updates"}
       </p>
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={() => window.location.reload()}
+          onClick={reload.press}
           type="button"
         >
           Reload

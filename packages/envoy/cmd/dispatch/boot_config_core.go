@@ -62,6 +62,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
+	boot.ConnectionBudget = collectConnectionBudget(env, problems)
 	if boot.GitHubAPIBase != "" {
 		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}

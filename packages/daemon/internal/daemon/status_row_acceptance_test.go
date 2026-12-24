@@ -52,12 +52,12 @@ type lateLanding struct {
 	landed string
 }
 
-func (d *lateLanding) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+func (d *lateLanding) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
 	if d.landed != "" {
 		d.issue.Status, d.issue.LastSeq = d.landed, d.issue.LastSeq+1
 	}
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
+	return d.outboxDispatch.PostComment(ctx, key, body, idempotencyKey)
 }
 
 func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {

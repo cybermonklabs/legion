@@ -240,9 +240,8 @@ var stepRolePhasesSQL = builtSQL(func() string {
 }())
 
 func standsAtStepSQL(issue string) string {
-	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
-		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
-		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
+	return (`coalesce((select w.at = '` + string(phase.Step) + `'
+		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state,
 			a.at, coalesce(`) +
 		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
 			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
@@ -533,15 +532,25 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
-func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+// and whose task, task where it names one, is not held or stopped. A run at a join stands at the
+// lead step's phase while its own report remains untaken; another run's phase is the phase of its
+// stored role (Run.Phase). A run with no plan rows has no task row to hold. It is the shared check
+// of whether a delivery or a start queued for at, on generation, for task, is still the work of its
+// claim: the supervisor drops a delivery, and refuses a start's launch, that it answers false for
+// (supervise.Deps.StepStands, the daemon's workflowRuntime.stepStands), and the outbox finishes a
+// start row it answers false for without acting. The phase and the task are read on the one run,
+// as admission reads a queued start (queuedStartStandsSQL), so a claim's run of one task never
+// stands for another task's work; an empty task keeps the check claim-scoped. It reads the runs and
+// the task rows, never the copy of the issue's phase.
+func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool
-	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at), task).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
 	return stands, nil
 }
 
-var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
+var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ` and ($5::text = '' or r.task = $5::text)`))
 
 func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool

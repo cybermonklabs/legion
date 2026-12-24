@@ -15,6 +15,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The live transport (`./transport`): the Yjs document, the Hocuspocus connection and the unsent edits, a chunk that loads with the first document that connects.
 
+- The editing session (`./editing-session`), with no library: it holds a document's connection, the editor view over it and the input no store holds, so a host imports it with its first screen.
+
+- The unload fallback (`./unload-fallback`), with no library: what a page keeps in `localStorage` as it is left, and the move of it into the store at the next load, which a host registers and runs with its first screen.
+
 - The store of unsent edits alone (`./pending-store`), with no Yjs, which the web app's Inbox line reads.
 
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
@@ -51,8 +55,31 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
   A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
-  It reads the rows again where it cannot follow a change: its drop or park, a write it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
+  It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
+  It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
+  a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
+  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  A host that can wait, as after a socket close, tears down once the session's save settles.
+  A host that cannot, as on an unmount, only starts the save:
+  its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
+  The transport's `saved` answers what the store holds:
+  an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
+  A host shows it as not saved, with its text to copy, never as saved.
+  A reload the page starts on its own (a failed chunk; a build Dispatch retired, only while the page is hidden and holds nothing a reload would lose) waits for every open session's save (`saveEverySessionBeforeUnload`), and a Reload a person presses does not go ahead while the page shows unsaved input of any document (`anyUnsavedInput`), since the reload would end the only place that input shows; a press after the input is saved, or after the reader discards it, does go ahead.
+  A link a person follows leaves the page as any navigation does, a hash-only link inside a dialog that reloads the page included (`new-page-parameter.tsx`), and the `pagehide` copy below keeps its input.
+  A page being left (`pagehide`) cannot wait:
+  each session's view takes its unread input and its write starts, and each edit no store is known to hold, a refused one included, is kept in `localStorage` under a key of its own (`src/unload-fallback.ts`), since nothing promises that a browser commits an IndexedDB write started then.
+  Where `localStorage` refuses an edit's write (a full quota), the page logs it and keeps no later edit of that connection's run of that document, each of which builds on the refused one; every other run is still kept.
+  A connection a session closed counts too until an answer for it holds no unsaved input, so input a socket close or the switch to the deleted page left as not saved is kept as well.
+  The next load moves those edits into the store once (`keptInputMoved`), before any reader of saved rows reads and before a document opens, and removes only the keys it read and recorded.
+  Two tabs that load at once move the same edits under the same client:
+  a record that meets a row under its key counts as recorded where a row of the document holds the edit, and is made again on a store opened afresh where none does, so neither tab shows an edit the other stored as not saved.
+  A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
+  the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
+  An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
 ## Build and deploy
 

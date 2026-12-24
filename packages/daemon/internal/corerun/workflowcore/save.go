@@ -192,16 +192,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
-			case task.State == workflow.TaskHeldForChildren:
-				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
-					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
-				}
-				waitEnded = true
-			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At, task.State)
-				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -225,9 +215,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 					return "", false, err
 				}
 			}
-		}
-		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return "", false, err
 		}
 		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
@@ -286,40 +273,6 @@ func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task 
 		since = &at
 	}
 	return c.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.ID, record.StepWait(task.Wait), since)
-}
-
-func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
-	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
-	movedBack := task.RetroHeldMovedBack && !before.RetroHeldMovedBack
-	var told []string
-	for _, code := range task.RetroHeldTold {
-		if !slices.Contains(before.RetroHeldTold, code) {
-			told = append(told, code)
-		}
-	}
-	if !entered && !movedBack && len(told) == 0 {
-		return nil
-	}
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return err
-	}
-	if entered {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
-			return err
-		}
-	}
-	if movedBack {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-moved-back", run); err != nil {
-			return err
-		}
-	}
-	for _, code := range told {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-told", run+":"+code); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, was, next []workflow.Attestation) error {

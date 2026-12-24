@@ -81,6 +81,7 @@ go_test(
         "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
+        "lock_waits_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "pass_retry_test.go",

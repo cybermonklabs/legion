@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -41,6 +43,10 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"limit": {"5"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}}),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
@@ -277,6 +283,19 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := "tour-" + uuid.NewString()
+				body, stop := tour.served.receiving.start(model.CanonicalLogin("alice"), key,
+					io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+				testcleanup.Add(t, stop)
+				if _, err := io.CopyN(io.Discard, body, 3); err != nil {
+					t.Fatal(err)
+				}
+				return tourRequest{Path: map[string]string{"key": key}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,

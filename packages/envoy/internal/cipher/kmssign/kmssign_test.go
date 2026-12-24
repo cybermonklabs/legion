@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1"
@@ -125,7 +126,6 @@ func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 	_, release := kmssign.FakeClientForTest(client, true)
 	defer release()
 	errs := make(chan error, 2)
-	started := time.Now()
 	for range 2 {
 		go func() {
 			_, err := client.Signer(version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
@@ -133,13 +133,9 @@ func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 		}()
 	}
 	for range 2 {
-		select {
-		case err := <-errs:
-			if !errors.Is(err, kmssign.ErrSign) || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("SignRS256 waiting on its client = %v; want ErrSign at the timeout's deadline", err)
-			}
-		case <-time.After(20 * time.Second):
-			t.Fatalf("SignRS256 waiting on its client had not answered %s after it started; want it bounded by the client's timeout", time.Since(started))
+		err := testwait.Receive(t, "SignRS256 waiting on its client to answer, bounded by the client's timeout", errs)
+		if !errors.Is(err, kmssign.ErrSign) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("SignRS256 waiting on its client = %v; want ErrSign at the timeout's deadline", err)
 		}
 	}
 }

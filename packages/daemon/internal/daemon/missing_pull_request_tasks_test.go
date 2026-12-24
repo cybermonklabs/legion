@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -267,7 +268,7 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
+				if err := recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")

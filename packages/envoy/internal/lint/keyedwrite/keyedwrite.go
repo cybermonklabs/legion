@@ -138,7 +138,7 @@ var Allowed = []Exception{
 // (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
-	"artifact_versions_document_search", "artifact_versions_issues_search",
+	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
 	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",

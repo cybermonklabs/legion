@@ -135,6 +135,15 @@ def release_targets():
         ],
     )
 
+    # Job test-arm64: the hub publisher extracts the build's archive without changing image bytes.
+    tool_harness_test(
+        name = "release_nats_hub_archive_test",
+        size = "small",
+        src = "release_nats_hub_archive_test.py",
+        data = ["//:.github/workflows/release-envoy-infra.yaml"],
+        tools = ["jq", "pyyaml", "tar"],
+    )
+
     go_test(
         name = "release_concurrency_test",
         srcs = [

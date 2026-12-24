@@ -101,7 +101,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := resetConsumers(ctx, pool); err != nil {
 		return nil, err
 	}
-	if _, err := pool.Exec(ctx, `analyze`); err != nil {
+	if err := analyzeLoaded(ctx, pool); err != nil {
 		return nil, fmt.Errorf("analyze the loaded tables: %w", err)
 	}
 	step("analyze")
@@ -114,6 +114,23 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 			counts["issue_facts"], counts["issue_facts_computed"])
 	}
 	return counts, nil
+}
+
+func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
+	connection, err := pool.Dedicated(ctx, "legionbench-analyze")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
+	_, err = connection.Exec(ctx, `analyze`)
+	return err
 }
 
 func checkEmpty(ctx context.Context, pool *store.Pool) error {

@@ -46,7 +46,6 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
       expect(list, `the tab list's box at ${width} px`).not.toBeNull();
       const listLeft = list?.x ?? 0;
       const listRight = listLeft + (list?.width ?? 0);
-      // `openIssue` waited for the count of eleven, so one read lists every tab.
       for (const tab of await tabs.all()) {
         const box = await tab.boundingBox();
         const name = await tab.textContent();
@@ -61,7 +60,6 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
         expect(left, `${name} at ${width} px starts inside the viewport`).toBeGreaterThanOrEqual(0);
         expect(right, `${name} at ${width} px ends inside the viewport`).toBeLessThanOrEqual(width);
       }
-      // The same eleven tabs as above: a press changes the selected tab, never the list.
       for (const tab of await tabs.all()) {
         await tab.click();
         await expect(tab).toHaveAttribute("aria-selected", "true");

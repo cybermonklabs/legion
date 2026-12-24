@@ -3,10 +3,8 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -143,7 +141,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -480,7 +478,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 func (run *statusChangeRun) namedIssue() (model.Issue, error) {
@@ -687,39 +685,4 @@ func claimedSessionName(id string) string {
 		return "a session"
 	}
 	return "`" + quoted + "`"
-}
-
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
-	if changed == nil {
-		changed = []statusChangeEntry{}
-	}
-	var conflict *parentStatusConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
-		return
-	}
-	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
-	s.writeAuthenticationError(refused, r, err)
-	var body errorBody
-	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
-		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
-		return
-	}
-	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
-}
-
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
-	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

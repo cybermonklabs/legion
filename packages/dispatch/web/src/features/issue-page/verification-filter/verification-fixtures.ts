@@ -31,7 +31,6 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-/** One check of the Verification document as the results read answers it. */
 export function check(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
   const blockId = partial.block_id;
   return {

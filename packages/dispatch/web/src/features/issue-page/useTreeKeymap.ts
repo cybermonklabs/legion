@@ -220,11 +220,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const row = rows[on];
         if (row === undefined) return;
         tree.onReport("");
-        // A row with nothing under it gives the key nowhere to go at every width, the row the
-        // tree is zoomed to as much as any other, and the key says so at the row. Where the tree
-        // is read one node at a time the key zooms into any other row, and steps into the zoom's
-        // own row, drawn open over what it holds, as into any open row: zooming into that row
-        // again moved nothing and said nothing.
         if (row.expanded === undefined) {
           tree.onReport(KEY_REPORTS.nothing_under);
           return;

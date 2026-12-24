@@ -109,9 +109,6 @@ function indentEnd(text: string, at: number, end: number, column: number, scan: 
   scan.column = reached;
 }
 
-/** Reads into `scan` where the spaces and tabs starting at `at` reach column `want`, and the
- *  column there: the indentation a container takes off a line, the rest of it being the line's
- *  own. A tab is never split, so one straddling `want` lands past it. */
 function indentTo(
   text: string,
   at: number,
@@ -137,9 +134,6 @@ function indentTo(
   scan.column = reached;
 }
 
-/** Reads into `scan` where the content of the block quote whose `>` stands at `marker`, in
- *  column `column`, begins and the column there: past the marker and past the one space or tab
- *  that may follow it, which the quote takes as its own. */
 function quoteContent(text: string, marker: number, end: number, column: number, scan: Scan): void {
   const past = marker + 1;
   const reached = column + 1;

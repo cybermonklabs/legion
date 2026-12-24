@@ -47,7 +47,7 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 	t.Helper()
 	config := *rig.deps.delivery
 	config.machineID = "test-machine"
-	relays, err := startSessionRelays(rig.deps.consumers, config)
+	relays, err := startSessionRelays(rig.deps.consumers, config, nil)
 	if err != nil {
 		t.Fatalf("start the listener's session relays: %v", err)
 	}

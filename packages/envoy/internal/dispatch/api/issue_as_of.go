@@ -87,6 +87,9 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 			issues[index].Progress.Tasks = counted
 		}
 		leaveOutRouteReach(ctx, issues[index].Route, at)
+		if issueClaimSession(issues[index].Claim) != "" {
+			leaveOut(ctx, at+"/claim_liveness")
+		}
 		if issues[index].Components.Mode == "explicit" {
 			leaveOut(ctx, at+"/components/ids", at+"/components/unknown")
 		}

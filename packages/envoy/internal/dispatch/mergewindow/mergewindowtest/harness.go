@@ -1115,15 +1115,23 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.windowReconcile().Pass(h.t.Context())
+	return h.reconcile().Repair(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := h.windowReconcile().Pass(h.t.Context()); err != nil {
+	if err := h.TryReconcile(); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
+}
+
+func (h *Harness) reconcile() *delivery.WindowReconcile {
+	h.t.Helper()
+	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
+		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
+	}
+	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
 }
 
 func (h *Harness) refresh() {

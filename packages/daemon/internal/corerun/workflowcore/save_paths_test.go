@@ -18,7 +18,7 @@ import (
 
 func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting' where issue = $1`, issueKey)
 		return err
@@ -46,7 +46,7 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Testing, nil)
+			r := newRig(t, phase.Testing)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
 				if err := records.DeletePlan(ctx, tx, issueKey, 7); err != nil {
@@ -118,7 +118,7 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 
 func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, Summary: "planned",
 		HandoffVersion: 1, Verdict: workflow.VerdictPass})
@@ -138,7 +138,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	t.Parallel()
 	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
 		t.Helper()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
@@ -183,37 +183,6 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	})
 }
 
-func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		waited bool
-	}{
-		{"out of the wait for its attestation", true},
-		{"control: with no wait before it", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
-			if tc.waited {
-				r.carry("attestation", func(s *workflow.State) { s.Tasks[0].Wait = workflow.WaitAttestation })
-				if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'attestation'`, issueKey); n != 1 {
-					t.Fatalf("tasks running and waiting for their attestation = %d, want 1: this case proves nothing", n)
-				}
-			}
-			r.carry("hold", func(s *workflow.State) {
-				s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait = 6, workflow.TaskHeldForChildren, ""
-			})
-			if task := r.load(workflow.Event{}).Tasks[0]; task.At != 6 || task.State != workflow.TaskHeldForChildren || task.Wait != "" {
-				t.Errorf("the task loads back as %+v, want held for its children at its retro, place 6, its step waiting for nothing", task)
-			}
-			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'held' and hold_reason = 'children' and step_wait = ''`, issueKey); n != 1 {
-				t.Errorf("tasks held for their children with no wait = %d, want 1", n)
-			}
-		})
-	}
-}
-
 func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -226,7 +195,7 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
+			r := newRig(t, phase.Reviewing)
 			var logged bytes.Buffer
 			r.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",

@@ -1,8 +1,33 @@
 import type { TextAsk } from "@legion/contracts";
 import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legion/contracts";
+import { DispatchServiceError } from "../dispatch-http";
 import { oneLineJson } from "./one-line-json";
 
-export type LiveText = { readonly markdown: string; readonly asks?: readonly TextAsk[] | null };
+export type LiveText = {
+  readonly markdown: string;
+  readonly asks?: readonly TextAsk[] | null;
+  readonly delete_count?: number;
+};
+
+export async function deleteCountOf(read: Promise<LiveText>): Promise<number | undefined> {
+  try {
+    const { delete_count: count } = await read;
+    return typeof count === "number" ? count : undefined;
+  } catch (error) {
+    if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+    return error.code === "DOC_SCHEMA" ? error.deleteCount : undefined;
+  }
+}
+
+export function documentTrailer(
+  token: string | undefined,
+  deleteCount: number | undefined
+): string[] {
+  return [
+    ...(token === undefined ? [] : [`Document token: ${token}`]),
+    ...(deleteCount === undefined ? [] : [`Delete count: ${deleteCount}`]),
+  ];
+}
 
 export function liveTextAsks(text: LiveText): readonly TextAsk[] {
   if (text.asks !== undefined && text.asks !== null) return text.asks;

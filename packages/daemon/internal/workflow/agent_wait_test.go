@@ -458,7 +458,7 @@ func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 
-	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.placedAt() != phase.Implementing {
+	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.standsAt() != phase.Implementing {
 		t.Fatalf("the boot's owners of %s = %+v, want k's stored run claim once, at implementing", root.Key, owners)
 	}
 }

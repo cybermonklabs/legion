@@ -4,9 +4,21 @@ import {
   canonicalTopic,
   LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
+  SESSION_HEARTBEAT_MS,
   uncapturedTopicWarning,
 } from "@legion/contracts"
-import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import {
+  OUTAGE_MS,
+  outageRunEnd,
+  restoredAfter,
+  retryGaps,
+  type Sent,
+  sentAfterRestored,
+  Timeline,
+  unresolvedName,
+  WITHIN_MS,
+} from "@legion/envoy-client/test/registration-outage"
+import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelSession,
@@ -501,6 +513,427 @@ test("a registration that times out is retried once inside forty seconds, and a 
   } finally {
     await session.shutdown()
   }
+})
+
+function unresolvedListener(): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch: (async () => {
+      throw unresolvedName()
+    }) as unknown as typeof fetch,
+    retry: false,
+  })
+}
+
+interface OutageSession {
+  readonly nats: FakeNats
+  readonly handoff: string
+}
+
+async function registrationsThroughOutage(
+  tickAtMs: number,
+  events: readonly {
+    readonly atMs: number
+    readonly run: (session: OutageSession) => unknown
+  }[] = [],
+): Promise<{ readonly sent: readonly Sent[]; readonly stderr: readonly string[] }> {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const claudePid = 994
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const timeline = new Timeline(tickAtMs - SESSION_HEARTBEAT_MS)
+  const sent: Sent[] = []
+  const unresolved = unresolvedListener()
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      const accepted = timeline.now < 0 || timeline.now >= OUTAGE_MS
+      sent.push({ atMs: timeline.now, sessionID: input.sessionID, accepted })
+      return accepted ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  const handoff = sessionHandoffFile(stateDirectory, claudePid)
+  timeline.every(SESSION_HEARTBEAT_MS, () => writeSessionHandoff(handoff, identity.id), tickAtMs)
+  for (const event of events) timeline.at(event.atMs, () => event.run({ nats, handoff }))
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      connection: nats,
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => timeline.after(delayMs, run),
+    }),
+  )
+  try {
+    await waitFor(
+      async () => sent.length >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    let before = sent.length
+    await timeline.run(
+      () => outageRunEnd(restoredAfter(sent)),
+      async () => {
+        await waitFor(async () => sent.length > before, `a registration at ${timeline.now} ms`)
+        await settled()
+        await settled()
+        before = sent.length
+      },
+    )
+    return { sent: sent.filter((each) => each.atMs >= 0), stderr }
+  } finally {
+    draws.mockRestore()
+    await session.shutdown()
+    written.mockRestore()
+  }
+}
+
+test.each([0, 14_000, 33_000])(
+  "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again, and then by the heartbeat alone",
+  async (tickAtMs) => {
+    const { sent } = await registrationsThroughOutage(tickAtMs)
+    expect(sent[0]).toEqual({ atMs: tickAtMs, sessionID: "ses_claude", accepted: false })
+    expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+    expect(sentAfterRestored(sent)).toEqual([tickAtMs + SESSION_HEARTBEAT_MS])
+  },
+)
+
+test("a session told that a registration reached no listener is told it registers again within 15 s, as the heartbeat says, and never that it waits for every heartbeat", async () => {
+  const { stderr } = await registrationsThroughOutage(0)
+  expect(stderr.filter((line) => line.includes("this session receives nothing"))).toEqual([
+    "envoy-channel: this session receives nothing (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
+  ])
+  expect(stderr.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+    "envoy-channel: registry heartbeat failed (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
+  ])
+  expect(stderr.filter((line) => line.includes("every heartbeat"))).toEqual([])
+})
+
+test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
+  const { sent } = await registrationsThroughOutage(SESSION_HEARTBEAT_MS)
+  expect(sent[0]).toEqual({ atMs: 0, sessionID: "ses_claude", accepted: false })
+  expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS])
+})
+
+test("a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat", async () => {
+  const { sent } = await registrationsThroughOutage(-1_000, [
+    { atMs: 34_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_claude", accepted: false })
+  expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([89_000])
+})
+
+test("a /clear whose registration of the new id reached no listener is retried within 15 s, not left to the next heartbeat", async () => {
+  const { sent } = await registrationsThroughOutage(-1_000, [
+    { atMs: 34_000, run: ({ handoff }) => writeSessionHandoff(handoff, "ses_cleared") },
+  ])
+  expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_cleared", accepted: false })
+  expect(restoredAfter(sent, "ses_cleared")).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([89_000])
+})
+
+test("registrations that reach no listener share one retry, whichever path sent them", async () => {
+  const { sent } = await registrationsThroughOutage(0, [
+    { atMs: 2_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent.filter((each) => each.atMs === 2_000)).toEqual([
+    { atMs: 2_000, sessionID: "ses_claude", accepted: false },
+  ])
+  const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY
+  expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  const gaps = retryGaps(
+    sent.filter((each) => each.atMs !== 2_000 && each.atMs <= restored).map(({ atMs }) => atMs),
+  )
+  expect(gaps.every((gap, index) => gap > 0 && gap >= (gaps[index - 1] ?? 0))).toBe(true)
+  expect(Math.max(...gaps)).toBeLessThanOrEqual(WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS])
+})
+
+test("a registration a reconnect has accepted drops the retry the session owed, and the heartbeat alone follows", async () => {
+  const { sent } = await registrationsThroughOutage(30_000, [
+    { atMs: 36_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(restoredAfter(sent)).toBe(36_000)
+  expect(sentAfterRestored(sent)).toEqual([120_000])
+})
+
+test("a /clear whose DELETE of the old id reaches no listener ends that visit and drops its short retry; the failed heartbeat owes the extra tick instead", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const claudePid = 996
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  let deletes = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations += 1
+      return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+    unregisterSession: async (input) => {
+      deletes += 1
+      if (!resolving) await unresolved.unregisterSession(input)
+    },
+  })
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => registrations >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(async () => scheduled.length === 1, "the retry the reconnect's registration owes")
+
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_cleared")
+    await waitFor(
+      async () => stderr.some((line) => line.includes("registry heartbeat failed")),
+      "the handoff's heartbeat to fail at its DELETE",
+    )
+    expect(deletes).toBe(1)
+    expect(scheduled[0]?.dropped).toBe(true)
+    expect(scheduled.filter((each) => !each.dropped).map(({ delayMs }) => delayMs)).toEqual([
+      20_000,
+    ])
+    const before = registrations
+    scheduled[0]?.run()
+    await settled()
+    expect(registrations).toBe(before)
+    expect(deletes).toBe(1)
+  } finally {
+    draws.mockRestore()
+    await session.shutdown()
+    written.mockRestore()
+  }
+})
+
+test("a short retry queued inside the registry chain while a /clear flush waits sends nothing after the flush fails and owes the extra tick", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const pid = 997
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  let deletes = 0
+  let holding = false
+  const entered = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  const flush = nats.flush.bind(nats)
+  nats.flush = () => {
+    if (!holding) return flush()
+    entered.resolve()
+    return flushed.promise
+  }
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      connection: nats,
+      handoffPid: pid,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registrations += 1
+          return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+        },
+        unregisterSession: async () => {
+          deletes += 1
+        },
+      }),
+    }),
+  )
+  try {
+    await waitFor(async () => registrations >= 2, "the startup tick")
+    await settled()
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(async () => scheduled.length === 1, "the reconnect's short retry")
+    holding = true
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_cleared")
+    await entered.promise
+    const before = registrations
+    scheduled[0]?.run()
+    await settled()
+    flushed.reject(new Error("flushing NATS failed"))
+    await waitFor(
+      async () => stderr.some((line) => line.includes("registry heartbeat failed")),
+      "the flush's failed heartbeat",
+    )
+    await settled()
+    expect(registrations).toBe(before)
+    expect(deletes).toBe(0)
+    expect(identity.id).toBe("ses_claude")
+    expect(scheduled.filter((each) => !each.dropped).map(({ delayMs }) => delayMs)).toEqual([
+      500, 20_000,
+    ])
+    holding = false
+    resolving = true
+    scheduled.at(-1)?.run()
+    await waitFor(
+      async () => identity.id === "ses_cleared" && registrations > before,
+      "the extra tick's handoff and registration",
+    )
+    expect(deletes).toBe(1)
+  } finally {
+    holding = false
+    flushed.resolve()
+    await session.shutdown()
+    draws.mockRestore()
+    written.mockRestore()
+  }
+})
+
+test("an unreached reconnect inside the extra tick's window tells the session the extra tick, not a registration within 15 s", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const pid = 998
+  const unresolved = unresolvedListener()
+  let failRead = false
+  let resolving = true
+  let registrations = 0
+  const scheduled: { readonly delayMs: number; readonly run: () => void }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      handoffPid: pid,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      scheduleRetry: (run, delayMs) => {
+        scheduled.push({ delayMs, run })
+        return () => undefined
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registrations += 1
+          return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+        },
+        getInterest: async () => {
+          if (failRead) {
+            throw new EnvoyApiError({
+              method: "GET",
+              url: "http://listener/v1/interests/ses_claude",
+              status: 503,
+              responseBody: JSON.stringify({ error: "listener overloaded" }),
+            })
+          }
+          return noInterest()
+        },
+      }),
+    }),
+  )
+  try {
+    await waitFor(async () => registrations >= 2, "the startup tick")
+    await settled()
+    failRead = true
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_claude")
+    await waitFor(async () => scheduled.length === 1, "the extra tick owed at the interests read")
+    expect(scheduled[0]?.delayMs).toBe(20_000)
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(
+      async () => stderr.some((line) => line.includes("this session receives nothing")),
+      "the unreached outage",
+    )
+    const line = stderr.find((each) => each.includes("this session receives nothing"))
+    expect(line).toContain("; retrying once in 20 s, then every heartbeat")
+    expect(line).not.toContain("within 15 s")
+    expect(scheduled).toHaveLength(1)
+  } finally {
+    await session.shutdown()
+    draws.mockRestore()
+    written.mockRestore()
+  }
+})
+
+test("a short retry owed when the session stops is dropped, and registers nothing", async () => {
+  const stateDirectory = scratchState()
+  const claudePid = 995
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations += 1
+      return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => registrations >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    resolving = false
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_claude")
+    await waitFor(async () => scheduled.length === 1, "the retry the failed tick owes")
+    expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(1_000)
+  } finally {
+    await session.shutdown()
+  }
+  expect(scheduled[0]?.dropped).toBe(true)
+  const before = registrations
+  scheduled[0]?.run()
+  await settled()
+  expect(registrations).toBe(before)
 })
 
 test("a registry read that fails at startup does not let the heartbeat delete the registered interests", async () => {

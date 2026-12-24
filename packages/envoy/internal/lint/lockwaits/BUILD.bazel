@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "lockwaits",
+    srcs = [
+        "lockwaits.go",
+        "sql.go",
+        "statements.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/lockwaits",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "//packages/envoy/internal/pgmigrate",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "lockwaits_test",
+    size = "small",
+    srcs = ["lockwaits_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":lockwaits"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

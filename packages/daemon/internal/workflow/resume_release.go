@@ -247,7 +247,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return err
 		}
-		request := startRequest(scope, stepRole, named, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true})
+		request := startRequest(scope, stepRole, named, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true}, e.cfg.TaskPluginFloor)
 		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 			return err
 		}

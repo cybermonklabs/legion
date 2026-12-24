@@ -475,7 +475,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	const topic = "notifications.team.stored-copy"
 	harness.registerFanoutTarget(t, "ses_subscriber", topic, nil)
 	consumer := "listener-forward-copy-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}

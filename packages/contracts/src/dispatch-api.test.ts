@@ -11,6 +11,8 @@ import {
   AskEventPayloadSchema,
   answerNotKept,
   CHECK_STATES_UNSETTLED,
+  CheckResultEventPayloadSchema,
+  CheckResultRetractedEventPayloadSchema,
   type Comment,
   CommentEventPayloadSchema,
   CommentSchema,
@@ -19,6 +21,7 @@ import {
   type CreateMessageInput,
   DISPATCH_SERVER_STARTED_SUBJECT,
   type DispatchEvent,
+  DispatchEventSchema,
   DispatchServerStartedPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   everyBuildReadsSearch,
@@ -56,8 +59,57 @@ import {
   signInScopes,
   sleep,
   WrittenArtifactReviewEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
+
+test("result events keep the check when the recording issue is omitted", () => {
+  const common = {
+    result_id: "result-1",
+    check_issue: "EXAMPLE-1",
+    check_block_id: "check-1",
+    commit_sha: "a".repeat(40),
+  };
+  const recorded = {
+    ...common,
+    check_artifact_id: "document-1",
+    check_version: 1,
+    when: "before_merge",
+    verdict: "pass",
+    role: "tester",
+  } as const;
+  const retracted = { ...common, reason: "Ran the wrong check." };
+  expect(CheckResultEventPayloadSchema.parse({ ...recorded, issue: "EXAMPLE-2" })).toEqual({
+    ...recorded,
+    issue: "EXAMPLE-2",
+  });
+  expect(
+    CheckResultRetractedEventPayloadSchema.parse({ ...retracted, issue: "EXAMPLE-2" })
+  ).toEqual({
+    ...retracted,
+    issue: "EXAMPLE-2",
+  });
+  expect(CheckResultEventPayloadSchema.safeParse(recorded)).toMatchObject({
+    success: true,
+    data: recorded,
+  });
+  expect(CheckResultRetractedEventPayloadSchema.safeParse(retracted)).toMatchObject({
+    success: true,
+    data: retracted,
+  });
+});
+
+test("a child event with no readable parent still has a valid event header", () => {
+  const event = {
+    issue_key: null,
+    artifact_id: null,
+    project: "",
+    type: "child.status",
+    actor: { kind: "user", id: "reader" },
+    payload: { child_key: "EXAMPLE-2", from: "triage", to: "in_progress" },
+  };
+  expect(DispatchEventSchema.parse(event)).toEqual(event);
+});
 
 test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
   const payload = {
@@ -678,6 +730,15 @@ test("a reply names the block it answers, and an event recorded before reads no 
   expect(ReplyBlockSchema.safeParse({ block_id: "b2", node: "comment/c#b2" }).success).toBe(false);
 
   expect(CommentEventPayloadSchema.parse(comment).reply_block).toEqual(block);
+  const source = { ...comment, artifact_name: "", reply_block_projects: ["DSP"] };
+  expect(WrittenCommentEventPayloadSchema.parse(source).reply_block_projects).toEqual(["DSP"]);
+  expect(
+    WrittenCommentEventPayloadSchema.parse({
+      ...source,
+      reply_block_projects: [],
+    }).reply_block_projects
+  ).toEqual([]);
+  expect(CommentEventPayloadSchema.parse(source).reply_block_projects).toEqual(["DSP"]);
   expect(MessageEventPayloadSchema.parse(reply).reply_block).toEqual(directBlock);
   expect(MessageEventPayloadSchema.parse({ ...reply, reply_block: null }).reply_block).toBeNull();
 

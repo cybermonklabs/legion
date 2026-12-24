@@ -61,8 +61,9 @@ type parsedStatement struct {
 
 // Analyze parses sql with PostgreSQL's parser and walks each statement's tree, with the routine
 // bodies, DO blocks, constant EXECUTE strings, EXECUTE statements of format() over integers
-// (formatOfIntegers) and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set
-// draw no event id; every other finding is an offence for its caller to report.
+// (formatOfIntegers) or over string literals and the session's own names (formatOfSessionNames)
+// and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set draw no event id;
+// every other finding is an offence for its caller to report.
 func Analyze(sql string) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
@@ -373,10 +374,10 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 	w.readSettingAndSQLTextNames(name, false, "a "+w.statementKind)
 }
 
-// formatRoutine is the name readFormatRoutine refuses a migration's routine: formatOfIntegers reads
-// a bare format() call as pg_catalog's, and PostgreSQL runs in its place a routine of that name
-// whose arguments match better, such as a format(text, integer) for an integer argument, on any
-// search path.
+// formatRoutine is the name readFormatRoutine refuses a migration's routine: formatCall reads a bare
+// format() call as pg_catalog's, and PostgreSQL runs in its place a routine of that name whose
+// arguments match better, such as a format(text, integer) for an integer argument or a
+// format(text, name) for a session name, on any search path.
 const formatRoutine = "format"
 
 // readFormatRoutine refuses name, case ignored, as the name of a routine a statement creates or
@@ -1262,9 +1263,10 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 
 // readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs;
 // execute marks a plain EXECUTE, which requires its query field and is the one statement whose
-// query the guard also reads as an integer format() call (formatOfIntegers). A RETURN QUERY or an
-// OPEN of a static query carries no dynquery: its query is an ordinary expression, which the walk
-// of the statement's other fields reads, so an optional field that is absent is no dynamic SQL.
+// query the guard also reads as a format() call (formatOfIntegers, formatOfSessionNames). A RETURN
+// QUERY or an OPEN of a static query carries no dynquery: its query is an ordinary expression, which
+// the walk of the statement's other fields reads, so an optional field that is absent is no dynamic
+// SQL.
 func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
@@ -1288,10 +1290,10 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 }
 
 // readDynamicExpression reads the expression a dynamic statement runs as SQL text: the statement a
-// string constant holds, or, for a plain EXECUTE (execute), the one an integer format() call runs
-// (formatOfIntegers). PostgreSQL evaluates the expression as a whole SELECT, so either is read only
-// where that SELECT holds nothing but its one target (selectedValue); anything else is SQL the
-// guard cannot read.
+// string constant holds, or, for a plain EXECUTE (execute), the one a format() call of integers
+// (formatOfIntegers) or of string literals and the session's names (formatOfSessionNames) runs.
+// PostgreSQL evaluates the expression as a whole SELECT, so each is read only where that SELECT
+// holds nothing but its one target (selectedValue); anything else is SQL the guard cannot read.
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
@@ -1310,6 +1312,12 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 	statement, readable := plainStringConstant(value)
 	if ok && !readable && execute {
 		statement, readable = w.formatOfIntegers(value)
+		if !readable {
+			statement, readable, err = formatOfSessionNames(value)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if !ok || !readable {
 		w.add(DynamicSQL, "execute")
@@ -1472,39 +1480,163 @@ var integerTypes = map[string]bool{"smallint": true, "integer": true, "bigint": 
 // specifiers that is not the count of arguments, or a variable any declaration of which is not an
 // integer.
 func (w *sqlWalker) formatOfIntegers(value json.RawMessage) (string, bool) {
-	call, ok := namedNode(value, "FuncCall")
+	template, args, ok := formatCall(value)
 	if !ok {
 		return "", false
 	}
-	fields, ok := objectFields(call)
-	if !ok || !(functionIs(fields["funcname"], "format") || functionIs(fields["funcname"], "pg_catalog", "format")) {
-		return "", false
-	}
-	for field := range fields {
-		switch field {
-		case "funcname", "args", "funcformat", "location":
-		default:
-			return "", false
-		}
-	}
-	args, ok := rawList(fields["args"])
-	if !ok || len(args) < 2 {
-		return "", false
-	}
-	template, ok := plainStringConstant(args[0])
-	if !ok {
-		return "", false
-	}
-	for _, arg := range args[1:] {
+	for _, arg := range args {
 		if !w.integerArgument(arg) {
 			return "", false
 		}
 	}
 	statement, specifiers, ok := formatWithZeros(template)
-	if !ok || specifiers != len(args)-1 {
+	if !ok || specifiers != len(args) {
 		return "", false
 	}
 	return statement, true
+}
+
+func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
+	call, ok := namedNode(value, "FuncCall")
+	if !ok {
+		return "", nil, false
+	}
+	fields, ok := objectFields(call)
+	if !ok || !(functionIs(fields["funcname"], "format") || functionIs(fields["funcname"], "pg_catalog", "format")) {
+		return "", nil, false
+	}
+	for field := range fields {
+		switch field {
+		case "funcname", "args", "funcformat", "location":
+		default:
+			return "", nil, false
+		}
+	}
+	args, ok := rawList(fields["args"])
+	if !ok || len(args) < 2 {
+		return "", nil, false
+	}
+	template, ok := plainStringConstant(args[0])
+	if !ok {
+		return "", nil, false
+	}
+	return template, args[1:], true
+}
+
+const sessionNamePlaceholder = "eventidtest_session_name"
+
+func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
+	template, args, ok := formatCall(value)
+	if !ok {
+		return "", false, nil
+	}
+	statement, specifiers, ok := formatTemplate(template, func(index int, specifier byte) (string, bool) {
+		if index >= len(args) {
+			return "", false
+		}
+		if literal, isLiteral := plainStringConstant(args[index]); isLiteral {
+			if specifier != 'L' || strings.Contains(literal, `\`) {
+				return "", false
+			}
+			return "'" + strings.ReplaceAll(literal, "'", "''") + "'", true
+		}
+		if specifier != 'I' || !sessionName(args[index]) {
+			return "", false
+		}
+		return `"` + sessionNamePlaceholder + `"`, true
+	})
+	if !ok || specifiers != len(args) {
+		return "", false, nil
+	}
+	owners, err := sessionNamesOnlyOwnSettings(statement)
+	if err != nil || !owners {
+		return "", false, err
+	}
+	return statement, true, nil
+}
+
+func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
+	tree, err := parseSQLJSON(statement)
+	if err != nil {
+		if isFatalParserError(err) {
+			return false, err
+		}
+		return false, nil
+	}
+	owners := 0
+	var walk func(raw json.RawMessage)
+	walk = func(raw json.RawMessage) {
+		if list, ok := rawList(raw); ok {
+			for _, value := range list {
+				walk(value)
+			}
+			return
+		}
+		fields, ok := objectFields(raw)
+		if !ok {
+			return
+		}
+		for kind, body := range fields {
+			node, _ := objectFields(body)
+			switch kind {
+			case "AlterRoleSetStmt":
+				role, _ := objectFields(node["role"])
+				if rawString(role["rolename"]) == sessionNamePlaceholder {
+					owners++
+				}
+				if rawString(node["database"]) == sessionNamePlaceholder {
+					owners++
+				}
+			case "AlterDatabaseSetStmt":
+				if rawString(node["dbname"]) == sessionNamePlaceholder {
+					owners++
+				}
+			}
+			walk(body)
+		}
+	}
+	walk(json.RawMessage(tree))
+	return owners == strings.Count(tree, sessionNamePlaceholder), nil
+}
+
+var sessionNameValues = map[string]bool{
+	"SVFOP_CURRENT_USER":    true,
+	"SVFOP_SESSION_USER":    true,
+	"SVFOP_CURRENT_ROLE":    true,
+	"SVFOP_CURRENT_CATALOG": true,
+}
+
+func sessionName(raw json.RawMessage) bool {
+	if value, ok := namedNode(raw, "SQLValueFunction"); ok {
+		fields, ok := objectFields(value)
+		if !ok {
+			return false
+		}
+		for field := range fields {
+			switch field {
+			case "op", "type", "typmod", "location":
+			default:
+				return false
+			}
+		}
+		return sessionNameValues[rawString(fields["op"])]
+	}
+	call, ok := namedNode(raw, "FuncCall")
+	if !ok {
+		return false
+	}
+	fields, ok := objectFields(call)
+	if !ok {
+		return false
+	}
+	for field := range fields {
+		switch field {
+		case "funcname", "funcformat", "location":
+		default:
+			return false
+		}
+	}
+	return functionIs(fields["funcname"], "current_database") || functionIs(fields["funcname"], "pg_catalog", "current_database")
 }
 
 // integerArgument reports an integer literal, or a bare name of a variable every declaration of
@@ -1541,6 +1673,18 @@ func (w *sqlWalker) integerArgument(raw json.RawMessage) bool {
 // names no function and no string the zeros' statement does not. A template with a specifier
 // anywhere else, any other '%', a '$', a backslash or a comment answers false.
 func formatWithZeros(template string) (string, int, bool) {
+	return formatTemplate(template, func(_ int, specifier byte) (string, bool) {
+		switch specifier {
+		case 's':
+			return "0", true
+		case 'L':
+			return "'0'", true
+		}
+		return "", false
+	})
+}
+
+func formatTemplate(template string, write func(index int, specifier byte) (string, bool)) (string, int, bool) {
 	if strings.ContainsAny(template, `$\`) || strings.Contains(template, "--") || strings.Contains(template, "/*") {
 		return "", 0, false
 	}
@@ -1562,14 +1706,11 @@ func formatWithZeros(template string) (string, int, bool) {
 			if index+1 == len(template) || !formatSpecifierStandsAlone(template, index) {
 				return "", 0, false
 			}
-			switch template[index+1] {
-			case 's':
-				statement.WriteString("0")
-			case 'L':
-				statement.WriteString("'0'")
-			default:
+			text, ok := write(specifiers, template[index+1])
+			if !ok {
 				return "", 0, false
 			}
+			statement.WriteString(text)
 			specifiers++
 			index++
 			continue

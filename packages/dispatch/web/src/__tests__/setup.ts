@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
@@ -121,6 +122,7 @@ afterEach(resetWriteStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetPageGoing);
+afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));
 afterEach(resetTimestampTick);

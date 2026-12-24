@@ -24,7 +24,7 @@ func TestSaveRowsKeepsThePlaceZeroReportOffTheRowOfNoStep(t *testing.T) {
 	t.Parallel()
 	t.Run("a place-0 row leaves the role's row of no step alone", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Merging, nil)
+		r := newRig(t, phase.Merging)
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleMerger,
 				Claim: "legion-legion-legion-208-merger", HandoffCommit: "nostep-commit", Summary: "earlier",
@@ -46,7 +46,7 @@ func TestSaveRowsKeepsThePlaceZeroReportOffTheRowOfNoStep(t *testing.T) {
 	})
 	t.Run("a step-place row still writes onto the row of no step", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
 				Claim: "legion-legion-legion-208-reviewer"})

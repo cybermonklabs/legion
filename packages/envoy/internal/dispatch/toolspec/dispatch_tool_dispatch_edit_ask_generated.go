@@ -19,6 +19,7 @@ var tool_dispatch_edit_ask = dispatchToolEntry{
 			}}},
 			{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
 			{Name: "urgency", Kind: ToolFieldEnum, Description: "Replacement decision urgency.", Values: []string{"low", "med", "high", "blocking"}},
+			{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
 		},
 		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"question\":\"The release 4.2 migration review is scheduled for Monday. When should it ship?\",\"options\":[{\"label\":\"Hold to Monday\",\"description\":\"Release three days late, after a migration review.\"},{\"label\":\"Ship Friday\",\"description\":\"Release on time, with an unreviewed migration.\"}]}"),
 	},

@@ -63,53 +63,6 @@ daemon_go_tools_tar() {
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
-daemon_go_database_metadata() {
-  python3 -c 'import ast, json, re, sys
-
-def uses_bun_service(tree):
-    for kw in ast.walk(tree):
-        if not (isinstance(kw, ast.keyword) and kw.arg == "services" and isinstance(kw.value, ast.List)):
-            continue
-        items = kw.value.elts
-        if all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
-            if any(item.value == "postgres_bun" for item in items):
-                return True
-    return False
-
-tree = ast.parse(sys.stdin.read())
-markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
-unread = {id(node) for node in ast.walk(tree)
-          if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
-pg_stat = []
-for part in tree.body:
-    call = part.value if isinstance(part, ast.Expr) else None
-    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
-        continue
-    found = unread.intersection(id(node) for node in ast.walk(call))
-    if not found:
-        continue
-    unread.difference_update(found)
-    kwargs = {kw.arg: kw.value for kw in call.keywords}
-    args = kwargs.get("args")
-    items = args.elts if isinstance(args, ast.List) else []
-    tests = []
-    for flag, value in zip(items, items[1:]):
-        if not (isinstance(flag, ast.Constant) and flag.value == "-test.run"):
-            continue
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "anchored" and len(value.args) == 1:
-            try:
-                tests = ast.literal_eval(value.args[0])
-            except (SyntaxError, ValueError):
-                pass
-        break
-    if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
-        name = kwargs.get("name")
-        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
-    pg_stat.extend(tests)
-if unread:
-    sys.exit("pg_stat routing outside a supported go_test_part")
-print(json.dumps({"pg_stat": pg_stat, "postgres_bun": uses_bun_service(tree)}))'
-}
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 mkdir -p "${TMPDIR:-$HOME/.cache}"
 work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
@@ -147,41 +100,12 @@ for step in "${steps[@]}"; do
     for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
   fi
   for name in "${package_list[@]}"; do
-    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern; name the packages"
   done
-  databases=$(for name in "${package_list[@]}"; do
-    build=$dir/${name#./}
-    build=${build%/}
-    [ "$name" != . ] || build=$dir
-    {
-      if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
-        GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
-      fi
-    } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
-  done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
-    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
-    def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
-    $databases[0] as $first |
-    $first.pg_stat as $pg_stat |
-    ($step + (if $first.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
-    $list[0] + (if $tests == ["*"] then
-      [$primary + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
-    elif ($databases | map(del(.package)) | unique | length) == 1 then
-      (requested($pg_stat; false)) as $service |
-      (requested($pg_stat; true)) as $stat |
-      [if ($service | length) > 0 then $primary + {tests:$service} else empty end,
-        if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
-    else
-      [$step + {tests:$tests, runs:[
-        (false, true) as $on_stat | $databases[] |
-        {packages:[.package], tests:requested(.pg_stat; $on_stat),
-         database:(if $on_stat then "pg_stat" elif .postgres_bun then "postgres_bun" else "postgres" end)}
-        | select(.tests | length > 0)
-      ]}]
-    end)')
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '
+    {dir:$dir, packages:($pkgs|split(","))} as $step |
+    $list[0] + [if . == "*" then $step + {whole_package:true, tests:[]} else $step + {tests:split(",")} end]')
 done
-job_steps=$(jq length <<<"$step_json")
 settings_file=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings_file" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
 settings=$(jq -cse 'select(length == 1) | .[0] | objects' "$settings_file") ||
@@ -239,6 +163,42 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+query_root=$root
+if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
+   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+  query_root=$work/query
+  mkdir "$query_root"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
+fi
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
+bazel=bazel
+if ! command -v "$bazel" >/dev/null; then
+  bazel=bazelisk
+  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
+fi
+query_flags=()
+if [ "$query_root" != "$root" ]; then
+  query_flags=(--batch "--output_base=$work/bazel")
+fi
+printf '%s\n' "$step_json" > "$work/requested.json"
+python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
+  "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
+  refuse 'cannot resolve the requested Go packages'
+(
+  cd "$query_root"
+  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+    --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
+    --noproto:flatten_selects --proto:output_rule_attrs=env,args,services > "$work/rules.jsonl"
+) || {
+  jq -r '.[] | .packages | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
+  refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
+}
+route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$query_root" "$work/resolved.json" "$work/rules.jsonl" "$pg_command" "$race") ||
+  refuse 'cannot route the requested tests to their PostgreSQL servers'
+step_json=$(jq -c .steps <<<"$route")
+job_steps=$(jq length <<<"$step_json")
+pg_settings=$(jq -c .postgres_settings <<<"$route")
+pg_stat_settings=$(jq -c .postgres_pg_stat_settings <<<"$route")
 bucket=$(jq -r .bucket <<<"$settings")
 project=$(jq -r .project <<<"$settings")
 label_domain=$(jq -r .labelDomain <<<"$settings")
@@ -460,19 +420,6 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
-pg_settings=$(jq -Rce 'split(" ") as $w
-  | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))
-    then [range(2; $w | length; 2) | $w[.]] else error("not postgres -c <setting>...") end' <<<"$pg_command") ||
-  refuse "postgres-service-settings.sh --command printed $pg_command, not postgres -c <setting>..."
-pg_stat_settings=$(python3 -c 'import json, re, sys
-target = re.search(r"postgres_server\(\s*name\s*=\s*\"server_pg_stat\",\s*args\s*=\s*\[(.*?)\]", open(sys.argv[1]).read(), re.S)
-words = re.findall(r"\"([^\"]*)\"", target.group(1)) if target else []
-if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
-    sys.exit("server_pg_stat in %s names no -c <setting> arguments" % sys.argv[1])
-settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
-print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
-  refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
 jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)

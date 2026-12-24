@@ -49,17 +49,12 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 		return false
 	}
 	for _, task := range s.Tasks {
-		place := task.At
-		step, ok := stepAt(task, place)
-		if ok && task.State == TaskHeldForChildren && step.Phase == Merging && !task.OwnersRetro {
-			place = lastImplementation(task)
-			step, ok = stepAt(task, place)
-		}
-		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
+		step, ok := stepAt(task, task.At)
+		if !ok || task.ID == except || task.State != TaskRunning || task.Wait != "" || task.AgentHeldByChildren || step.Owner ||
+			step.Phase == Merging {
 			continue
 		}
-		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
+		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, task.At))) {
 			return true
 		}
 	}
@@ -86,25 +81,6 @@ func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 	st.s.RunningAgents = put(st.s.RunningAgents, AgentOccupant{Task: t.ID, Place: t.At, Agent: a.planned, ClaimAgent: a.claim},
 		func(a, b AgentOccupant) int { return cmp.Compare(a.Task, b.Task) })
 }
-
-func (st *stepping) rememberHeldRetroAgent(task string) {
-	if !st.s.RunningAgentsKnown {
-		return
-	}
-	i, ok := taskIndex(st.s.Tasks, task)
-	if !ok {
-		return
-	}
-	t := st.s.Tasks[i]
-	if t.State != TaskHeldForChildren || t.OwnersRetro {
-		return
-	}
-	place := lastImplementation(t)
-	if step, ok := stepAt(t, place); ok {
-		st.rememberRunningAgent(t, step, claimOf(st.s, t, place))
-	}
-}
-
 func agentWaitSubject(issue string, w AgentWaiter) string {
 	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
 }
@@ -151,7 +127,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if t.Wait != WaitAgent || t.At != w.Place {
 		return core.EntrySuperseded
 	}
-	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {
+	if t.State != TaskRunning && t.State != TaskAwaitingChildren {
 		return core.EntrySuperseded
 	}
 	step, ok := stepAt(t, w.Place)
@@ -237,11 +213,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.removeAgentWait(i)
 		t.Wait = ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
-			st.rememberHeldRetroAgent(t.ID)
-			continue
-		}
-		t = st.s.Tasks[ti]
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh)
 	}
 	return st.s, st.effects

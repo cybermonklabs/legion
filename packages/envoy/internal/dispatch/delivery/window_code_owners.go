@@ -47,26 +47,28 @@ type WindowCodeOwners struct {
 	Path, Content, Unread string
 }
 
-func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
-	if !rules.reviews.CodeOwners || r.approvalCheck.CheckMode(rules.required) {
-		return nil
+func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, readFile bool, cost *windowPassCost) (fileRead bool, err error) {
+	if !rules.reviews.CodeOwners || r.approvalCheck.CheckMode(rules.required) || !readFile {
+		return readFile, nil
 	}
 	owners, err := r.readCodeOwnersFile(ctx, repo, base, cost)
 	if windowReadEnds(ctx, err) {
-		return err
+		return false, err
 	}
 	if err != nil {
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	_, err = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread)
-	return err
+		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
+		return false, err
+	}
+	return owners.Unread == "", nil
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
@@ -274,8 +276,8 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
 			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
-			and not exists (select from merge_window_current_file_lists f
-				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref)
+			and not exists (select from `+windowCurrentFiles+`
+				where c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha and c.base_ref = h.base_ref and `+windowFilesCounted+`)
 		order by exists (select from (`+windowCatchUpFileLists+`) b
 			where b.number = h.number and b.head_sha = h.head_sha and b.base_ref = h.base_ref), h.number`, repo.full, numbers)
 	if err != nil {
@@ -413,8 +415,8 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	var catchUp, current bool
 	if err := r.pool.QueryRow(ctx, `
 		select clock_timestamp(),
-			exists (select from merge_window_current_file_lists
-				where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4),
+			exists (select from `+windowCurrentFiles+`
+				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.base_ref = $4 and `+windowFilesCounted+`),
 			exists (select from (`+windowCatchUpFileLists+`) b
 				where b.number = $2 and b.head_sha = $3 and b.base_ref = $4)`,
 		repo.full, head.Number, head.HeadSHA, head.BaseRef).Scan(&started, &current, &catchUp); err != nil {
@@ -476,13 +478,22 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		}
 	}
 	_, err = r.pool.Exec(ctx, `
-		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
-		values ($1, $2, $3, $4, $5, $6, $7)
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions, deletions)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
-			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at`,
-		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started)
+			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at,
+			changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions`,
+		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions)
 	return err == nil, unread != "", err
 }
+
+const (
+	windowCurrentFiles = `merge_window_current_file_lists c
+		join pull_request_window_files f on f.repo = c.repo and f.number = c.number
+		left join pull_request_window_facts w on w.repo = c.repo and w.number = c.number`
+	windowFilesCounted = `(w.changed_files is null or (f.changed_files is not distinct from w.changed_files
+		and f.additions is not distinct from w.additions and f.deletions is not distinct from w.deletions))`
+)
 
 func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead, repo string) error {
 	var owners WindowCodeOwners
@@ -498,10 +509,10 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 		byNumber[p.Head.Number] = i
 	}
 	rows, err := q.Query(ctx, `
-		select f.number, f.head_sha, f.base_ref, f.files, f.unread from merge_window_current_file_lists f
-		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-			and h.head_sha = f.head_sha and h.base_ref = f.base_ref
-		where f.repo = $1`, repo)
+		select c.number, c.head_sha, c.base_ref, c.files, c.unread from `+windowCurrentFiles+`
+		join pull_request_heads h on lower(h.repo) = lower(c.repo) and h.number = c.number and h.state = 'open'
+			and h.head_sha = c.head_sha and h.base_ref = c.base_ref
+		where c.repo = $1 and `+windowFilesCounted, repo)
 	if err != nil {
 		return err
 	}

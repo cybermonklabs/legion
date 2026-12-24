@@ -17,6 +17,7 @@ import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
+import { knownSessionQuery } from "../refs/known-sessions";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -125,20 +126,31 @@ test("a claimed issue names its holder and releases the claim from Details", asy
   }
 });
 
-test("a holder the registry no longer lists reads as not running", async () => {
+test("a holder omitted from the agent list has unknown liveness and is not marked free", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
   );
   const view = claimRow({ ...base, claim });
   try {
-    expect(await screen.findByText("not running")).toBeDefined();
-    expect(screen.queryByTitle(/no longer running/)).toBeNull();
-    const chip = screen.getByTestId("issue-claim");
-    expect(
-      chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
-    ).toBe("not-running");
-    expect(within(chip).getByRole("img", { name: "Not running" })).toBeDefined();
+    act(() => {
+      view.client.setQueryData(knownSessionQuery(claim.actor.id).queryKey, {
+        known: true,
+        title: "Stored metadata title",
+      });
+    });
+    const chip = await screen.findByTestId("issue-claim");
+    await waitFor(() => {
+      expect(chip).toHaveTextContent("running state unknown");
+      expect(chip.querySelector('[data-agent-name="session-one"]')).toHaveAttribute(
+        "data-agent-state",
+        "unknown"
+      );
+    });
+    expect(chip).toHaveTextContent("Implementer");
+    expect(chip).not.toHaveTextContent("Stored metadata title");
+    expect(chip).not.toHaveTextContent(/not running|takeable|free for/);
+    expect(within(chip).queryByRole("img", { name: "Not running" })).toBeNull();
   } finally {
     view.unmount();
     agents.mockRestore();

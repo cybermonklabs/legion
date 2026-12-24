@@ -70,7 +70,7 @@ var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
+	"page", "interaction", "delivery_attempt", "component", "conclusion", "supertag", "attribute",
 }
 
 // If this test fails because it is brittle, delete it.

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -187,7 +188,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		t.Fatal("the reported tester's start was dropped after its plan role changed, although its run still names testing")
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 2, planwords.DefaultTask), "")
+		return recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 2, planwords.DefaultTask), "")
 	}); err != nil {
 		t.Fatalf("hold the joined task: %v", err)
 	}

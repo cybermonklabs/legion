@@ -176,19 +176,6 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 	}
 }
 
-// TestGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only to name
-// whom its token acts as, so a `gcloud config list` that fails, or that does not answer within
-// its options' GcloudSettingsDeadline, here 1s, never stops the sign-in: every call runs under the
-// login's token, and Identity names the login with the principal unknown. The read's bound runs on
-// a fake clock (gcp.Options.Clock): a read that fails lets the sign-in return with the clock
-// unmoved, and a read that hangs ends at the one bound the code arms for it, which the row moves
-// the clock to only once the stub's `gcloud config list` runs, the bound is armed and the sign-in
-// has not returned. In `hang` mode the row, which runs gcloud through a runner that keeps how each
-// run ended, requires that the bound killed `config list` and that the run did not end by itself.
-// The `hang` stub's `exec sleep 30` ends by itself when the read's bound does not reach the gcloud
-// run, so an armed deadline alone cannot tell that read from a correct one.
-// Nothing is left armed once the sign-in has returned.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv). settingsDeadline is the bound of the settings read, written here and never read from the code under test, so a changed bound fails the row.
@@ -330,11 +317,6 @@ func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *
 	requireRunUnder(t, fake, gcloud, "ada@example.com")
 }
 
-// TestAReadUnderTheGcloudLoginMakesNoUserinfoCall: a sign-in and a list make no userinfo call, so a
-// read succeeds under a token that lacks the scope that call needs; on a machine whose gcloud holds
-// a login beside the machine's own identity, it runs under that login, the active gcloud account,
-// which comes before the metadata server.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
 	fake := gcptest.NewFakeSecretManager()

@@ -84,16 +84,6 @@ type PhaseBackwardRequest struct {
 
 type PhaseBackwardResponse struct{}
 
-type PhaseRetryRequest struct {
-	GrantID  string                         `json:"grantId"`
-	Issue    string                         `json:"issue"`
-	Decision intake.RetryOrEscalateDecision `json:"decision"`
-	Reason   string                         `json:"reason,omitempty"`
-	Task     string                         `json:"task,omitempty"`
-}
-
-type PhaseRetryResponse struct{}
-
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -1251,9 +1241,9 @@ func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (
 		return "", ""
 	}
 	if dispatchbody.IsDecisionBlock(over) {
-		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
+		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a comment, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
 	}
-	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
+	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a comment Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
 }
 
 func longestPhase() phase.Phase {
@@ -1292,29 +1282,8 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
-	var req PhaseRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"decision", string(req.Decision)},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if req.Decision != intake.RetryDecision && req.Decision != intake.EscalateDecision {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
-		return
-	}
-	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed; to retry a failed worker, use legion claims retry for that worker.")
 }
 
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
@@ -1358,11 +1327,11 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
-				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
+				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
-			fmt.Sprintf("the reason makes a message Dispatch refuses: %s; shorten it", over))
+			fmt.Sprintf("the reason makes a comment Dispatch refuses: %s; shorten it", over))
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
@@ -1482,7 +1451,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		return
 	case errors.Is(err, errFenceUnposted):
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("another status write holds the reading of %s that the %s write of its %s is due at, and the daemon could not post the message that fences that write, so nothing was written or recorded: %v; retry %s",
+			fmt.Sprintf("another status write holds the reading of %s that the %s write of its %s is due at, and the daemon could not post the comment that fences that write, so nothing was written or recorded: %v; retry %s",
 				a.issue, a.status, a.act, err, a.act))
 		return
 	case errors.Is(err, errRereadAfterHeld):

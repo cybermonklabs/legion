@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +165,12 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	first := rig.send(t, "a", nil, "alice", "located")
+	// The connection age limit (maxConnAgeHandler) on a connection past its age.
+	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		rig.handler.ServeHTTP(w, r)
+	})
+	first := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located")
 	again := rig.send(t, "a", nil, "alice", "located")
 	for name, response := range map[string]*httptest.ResponseRecorder{"first": first, "the replay": again} {
 		if response.Header().Get("Location") != "/test/a/writes/1" || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
@@ -172,6 +179,96 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	}
 	if !replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != "located" {
 		t.Fatalf("the replay: headers %v, want it replayed under its key", again.Header())
+	}
+	if sent := first.Result().Header.Get("Connection"); sent != "close" {
+		t.Fatalf("first: Connection %q, want the close its connection's age set", sent)
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = 'located'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if values, kept := stored["Connection"]; kept || stored.Get("Location") != "/test/a/writes/1" {
+		t.Errorf("the stored headers = %v, want the Location and no Connection (kept %q)", stored, values)
+	}
+	if values, sent := again.Result().Header["Connection"]; sent {
+		t.Errorf("the replay sent Connection %q, the first answer's connection's", values)
+	}
+	if repeat := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located"); !replayed(repeat) || repeat.Result().Header.Get("Connection") != "close" {
+		t.Errorf("a replay on a connection past its age: headers %v, want it replayed with its own Connection: close", repeat.Result().Header)
+	}
+
+	t.Run("a row that holds the connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update request_keys set headers = headers || $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"Connection": {"close, X-Hop"}, "X-Hop": {"1"}, "Keep-Alive": {"timeout=5"},
+			"Proxy-Authenticate": {"stand-in"}, "Proxy-Authorization": {"stand-in"}, "Proxy-Connection": {"keep-alive"},
+			"Te": {"trailers"}, "Trailer": {"X-Trail"}, "Transfer-Encoding": {"chunked"}, "Upgrade": {"websocket"},
+		}); err != nil {
+			t.Fatalf("store the connection headers in the row: %v", err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v, as before the row held them", got, want)
+		}
+	})
+
+	t.Run("a row with mixed-case connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set headers = $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"connection": {"close, X-Foo"}, "CoNnEcTiOn": {"x-bar"},
+			"x-FOO": {"1"}, "X-bAR": {"2"}, "keep-alive": {"timeout=5"}, "TE": {"trailers"},
+			"Content-Type": {"application/json"}, "location": {"/test/a/writes/1"},
+			"Idempotency-Key": {"located"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v; field names are case-insensitive", got, want)
+		}
+	})
+}
+
+func TestAKeyedWriteOmitsMixedCaseConnectionFieldsFromStorage(t *testing.T) {
+	t.Parallel()
+	metadata := []string{"original", "unused capacity"}
+	wire := http.Header{
+		"Connection": {"x-first"}, "coNNection": {"close, X-Second"},
+		"x-fIRst": {"one"}, "X-SECOND": {"two"}, "TE": {"trailers"},
+		"X-Meta": metadata[:1], "x-mEta": {"alias"},
+	}
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		maps.Copy(w.Header(), wire)
+		answerRun(run, w, r)
+	})
+	const key = "mixed-live"
+	first := rig.send(t, "a", nil, "alice", key)
+	for name, values := range wire {
+		if got := first.Result().Header[name]; !slices.Equal(got, values) {
+			t.Errorf("the first answer's %q = %q, want %q", name, got, values)
+		}
+	}
+	if metadata[1] != "unused capacity" {
+		t.Fatal("filtering the stored copy wrote into the first answer's header values")
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for name := range stored {
+		switch http.CanonicalHeaderKey(name) {
+		case "Connection", "Te", "X-First", "X-Second":
+			t.Errorf("the stored answer kept connection field %q", name)
+		}
+	}
+	if want := []string{"original", "alias"}; !slices.Equal(stored.Values("X-Meta"), want) {
+		t.Errorf("the stored metadata = %q, want %q", stored.Values("X-Meta"), want)
 	}
 }
 

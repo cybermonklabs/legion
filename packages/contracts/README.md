@@ -59,7 +59,7 @@ Change the source and regenerate; never edit these by hand.
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
-  `//packages/contracts:typecheck` takes that overlay and runs only `tsc`.
+  `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
   The local `bun run typecheck` script still regenerates the API first.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 

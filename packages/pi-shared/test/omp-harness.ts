@@ -11,7 +11,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
@@ -289,16 +289,27 @@ const StreamDeleted = z.object({
 
 const STREAM_NOT_FOUND = 10059;
 
+async function serverAnswer(
+  connection: RelayConnection,
+  subject: string,
+  payload: Uint8Array
+): Promise<{ readonly data: Uint8Array }> {
+  return await settled(
+    `the NATS server's answer to ${subject}`,
+    connection.request(subject, payload, { timeout: LONGEST_TIMER_MS })
+  );
+}
+
 async function relayCapturingStreams(connection: RelayConnection): Promise<string[]> {
   const subject = deliverSubject("*");
   const names: string[] = [];
   for (;;) {
     let reply: { readonly data: Uint8Array };
     try {
-      reply = await connection.request(
+      reply = await serverAnswer(
+        connection,
         "$JS.API.STREAM.NAMES",
-        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length })),
-        { timeout: 5_000 }
+        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
       if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
@@ -321,9 +332,7 @@ export async function deleteRelayCapturingStreams(
 ): Promise<readonly string[]> {
   const found = await relayCapturingStreams(connection);
   for (const name of found) {
-    const reply = await connection.request(`$JS.API.STREAM.DELETE.${name}`, new Uint8Array(), {
-      timeout: 5_000,
-    });
+    const reply = await serverAnswer(connection, `$JS.API.STREAM.DELETE.${name}`, new Uint8Array());
     const deleted = StreamDeleted.parse(JSON.parse(new TextDecoder().decode(reply.data)));
     if (deleted.success === true || deleted.error?.err_code === STREAM_NOT_FOUND) continue;
     throw new Error(

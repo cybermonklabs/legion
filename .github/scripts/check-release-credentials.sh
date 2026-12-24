@@ -37,12 +37,12 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Main pushes, relevant CI completions and main dispatches share one production queue. The
-#    packages workflow calls both other publishers with the successful intake's pin,
-#    only their existing scopes, and exactly the release Environment secrets their jobs read,
-#    each passed by its own name (an Environment secret a call does not pass is an empty string
-#    in the called job). The separate intake can read main and CI, never an
-#    Environment, secret, triggering checkout, cache or artifact.
+# 4. Main pushes and main dispatches share one production queue. The packages workflow calls
+#    both other publishers with the successful intake's pin, only their existing scopes, and
+#    exactly the release Environment secrets their jobs read, each passed by its own name (an
+#    Environment secret a call does not pass is an empty string in the called job). The intake
+#    checks the exact main ref before reading release receipts. It needs no Environment, secret,
+#    checkout, cache or artifact.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -985,21 +985,11 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 
 
 def check_production() -> None:
-    read_only = {"actions": "read", "checks": "read", "contents": "read"}
+    read_only = {"actions": "read", "contents": "read"}
     pin = "${{ needs.tree_tested.outputs.release_sha }}"
     required_terms = {"needs.tree_tested.result == 'success'", "needs.tree_tested.outputs.release_sha != ''"}
-    cue = (
-        "github.event_name != 'workflow_run' || "
-        "(github.event.workflow_run.path == '.github/workflows/ci.yaml' && "
-        "github.event.workflow_run.head_repository.full_name == github.repository && "
-        "github.event.workflow_run.conclusion == 'success' && "
-        "((github.event.workflow_run.event == 'push' && "
-        "startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) || "
-        "(github.event.workflow_run.event == 'merge_group' && "
-        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))"
-    )
     for path, events in {
-        RELEASE: {"push", "workflow_run", "workflow_dispatch"},
+        RELEASE: {"push", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_dispatch"},
         INFRA: {"workflow_call"},
         TREE: {"workflow_call"},
@@ -1008,7 +998,8 @@ def check_production() -> None:
             continue
         doc, _ = loaded[path]
         if set(triggers_of(doc)) != events:
-            problem(path, 1, f"producer may only declare these triggers: {', '.join(sorted(events))}")
+            problem(path, doc.lines.get("on", 1),
+                    f"producer may only declare these triggers: {', '.join(sorted(events))}")
         if path != RELEASE and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a nested publisher or intake must not take another workflow slot")
 
@@ -1017,15 +1008,9 @@ def check_production() -> None:
 
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
-        on = doc.get("on", doc.get(True))
-        if not isinstance(on, Mapping) or on.get("workflow_run") != {
-            "workflows": ["CI"], "types": ["completed"],
-            "branches": ["automation/merge-bot/**", "gh-readonly-queue/main/**"],
-        }:
-            problem(RELEASE, 1, "release completion trigger must listen only for staging and native merge queue CI")
         concurrency = doc.get("concurrency") or {}
         group = (
-            "${{ github.ref == 'refs/heads/main' && (" + cue + ") && "
+            "${{ github.ref == 'refs/heads/main' && "
             "'release-production' || format('release-ignored-{0}', github.run_id) }}"
         )
         if (not isinstance(concurrency, Mapping) or " ".join(str(concurrency.get("group", "")).split()) != group
@@ -1034,9 +1019,9 @@ def check_production() -> None:
                     "production concurrency must use release-production with cancel-in-progress: false and the default pending slot")
         if found := required_job(RELEASE, "tree_tested", "must do read-only release intake"):
             job, line = found
-            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only or "secrets" in job
-                    or " ".join(str((job.get("with") or {}).get("relevant", "")).split()) != "${{ " + cue + " }}"):
-                problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
+            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only
+                    or any(key in job for key in ("secrets", "with", "needs"))):
+                problem(RELEASE, line, "tree_tested must call the read-only release intake without inputs, secrets, or dependencies")
         for name, file, cap, keys in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
              ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
@@ -1075,14 +1060,19 @@ def check_production() -> None:
                 or job.get("cache-mode") != "none" or "environment" in job
                 or any(re.search(r"(?<![\w./-])secrets\b", text, re.I) for _, _, text in texts_of(doc))):
             problem(TREE, line, "production intake must be read-only without an Environment, secrets, or cache access")
-        steps = job.get("steps") or []
-        actions = [step for step in steps if isinstance(step, Mapping) and "uses" in step]
-        if (len(actions) != 1 or not is_checkout(actions[0]) or actions[0].get("with") != {
-                "ref": "${{ github.sha }}", "sparse-checkout": ".github", "persist-credentials": False}):
-            problem(TREE, line, "production intake checkout must pin the receiving run source and use no cache or artifacts")
-        if (not steps or not isinstance(steps[0], Mapping) or steps[0].get("run") != """[ "$GITHUB_REF" = refs/heads/main ]"""
+        steps = job.get("steps")
+        if (not isinstance(steps, list) or not steps or not isinstance(steps[0], Mapping)
+                or steps[0].get("run") != """[ "$GITHUB_REF" = refs/heads/main ]"""
+                or shell_of(steps[0], job, doc)[0] not in SHELLS
                 or "if" in steps[0] or "continue-on-error" in steps[0]):
-            problem(TREE, line, "production intake must check the exact main ref before checkout")
+            problem(TREE, line, "production intake must check the exact main ref before any API command")
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, Mapping) and "uses" in step:
+                    problem(TREE, step.lines["uses"],
+                            "production intake must not use actions, including checkout, cache, or artifacts")
+            if any(isinstance(step, Mapping) and "if" in step for step in steps[1:]):
+                problem(TREE, line, "production intake steps must depend on a successful ref check")
 
 
 check_production()

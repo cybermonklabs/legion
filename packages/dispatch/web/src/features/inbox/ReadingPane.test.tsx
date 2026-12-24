@@ -459,7 +459,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const tree = (selected: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        {/* The head reads the Inbox's Snooze and Assign to me writes for the ask. */}
+        {}
         <SnoozeWrites>
           <AskAssignWritesProvider>
             <main>

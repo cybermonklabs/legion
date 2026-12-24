@@ -25,7 +25,6 @@ const otherProjectChild = "A child of another project is not yours to release or
 
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
@@ -36,19 +35,10 @@ type acceptanceHold struct {
 
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
-	restingHolding   = "these roots that rest on its approval are still in the workflow"
 	openChildHolding = "these Dispatch children of it are open"
 )
 
-func (h acceptanceHold) holding() string {
-	return acceptanceHolds[h.code].holding + ": " + h.names
-}
-
-const (
-	restingAfter      = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
-	restingTreeMover  = "Each is a tree of its own: its own architect, or a person, moves it."
-	ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
-)
+const ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
 
 type architectAct string
 
@@ -58,10 +48,7 @@ const (
 )
 
 type holdTexts struct {
-	holding    string
-	close      string
-	retro      string
-	childRules bool
+	close string
 }
 
 func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
@@ -86,13 +73,6 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
-	}
-	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
-	if err != nil {
-		return acceptanceHold{}, err
-	}
-	if len(resting) > 0 {
-		return acceptanceHold{code: signOffRestingRoot, names: restingNames(resting)}, nil
 	}
 	children, err := e.childrenOpen(ctx, tx, issue, members)
 	if err != nil || len(children) == 0 {
@@ -185,13 +165,6 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, false, err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, false, err
-	}
-	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
-		return refusal, false, nil
-	}
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
 		return refusal, false, err
@@ -207,21 +180,4 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
-}
-
-func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
-	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
-	if err != nil {
-		return err
-	}
-	issue, w := s.issue, s.walk
-	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
-		"task", w.Task, "hold", held.code, "holding", held.names)
-	for _, told := range endNotices(noticeFor(trigger, issue, from, to, handoff, reason, ended), w, from, reports) {
-		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
-			return err
-		}
-	}
-	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
 }

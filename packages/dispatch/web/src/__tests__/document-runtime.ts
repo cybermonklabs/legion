@@ -15,6 +15,7 @@ import type {
   DocumentConnection,
   PendingState,
   RefusalOutcome,
+  SaveOutcome,
 } from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
@@ -52,6 +53,7 @@ export interface FakeEditor {
   references: EditorReferences | null | undefined;
   revealed: boolean;
   referencePicker: EditorReferencePicker | null | undefined;
+  saves: boolean[];
   insertions: ReferenceInsertion[];
   selectionEmpty: boolean;
   selectedBlock: string | null;
@@ -60,7 +62,9 @@ export interface FakeEditor {
 
 interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
+  outcome: SaveOutcome;
   readmitted: number;
+  savedAsked: number;
 }
 
 export interface FakeDocumentRuntime {
@@ -69,6 +73,7 @@ export interface FakeDocumentRuntime {
   connections: FakeConnection[];
   editors: FakeEditor[];
   holdBuilds(): () => void;
+  holdSaves(): () => void;
   pending(state: PendingState): void;
   refuse(): void;
   refuseUpdate(outcome: Promise<RefusalOutcome>): void;
@@ -96,6 +101,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
   let held: Promise<void> | undefined;
+  let heldSaves: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
     if (seed.text !== undefined) {
@@ -110,10 +116,18 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.destroyed = true;
       },
       doc,
+      onUnsavedChanged: () => () => {},
       readmit() {
         connection.readmitted += 1;
       },
+      outcome: { unsaved: [] },
       readmitted: 0,
+      async saved() {
+        connection.savedAsked += 1;
+        return connection.outcome;
+      },
+      savedAsked: 0,
+      unsavedRows: () => [],
     };
     callbacks.push(nextCallbacks);
     connections.push(connection);
@@ -148,6 +162,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       resolvePictureResult: false,
       root,
       revealed: false,
+      saves: [],
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
@@ -279,6 +294,11 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       destroy: async () => {
         await handle.destroy();
       },
+      saveInputBeforeTeardown: async (saved) => {
+        editor.saves.push(root.isConnected);
+        if (heldSaves !== undefined) await heldSaves;
+        await saved();
+      },
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };
@@ -301,6 +321,14 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       held = hold.promise;
       return () => {
         if (held === hold.promise) held = undefined;
+        hold.resolve();
+      };
+    },
+    holdSaves() {
+      const hold = Promise.withResolvers<void>();
+      heldSaves = hold.promise;
+      return () => {
+        if (heldSaves === hold.promise) heldSaves = undefined;
         hold.resolve();
       };
     },

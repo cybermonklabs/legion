@@ -7,16 +7,24 @@ import {
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
 import type { RefusalOutcome } from "@legion/proof-editor/transport";
+import {
+  forgetKeptInputMove,
+  UNLOAD_FALLBACK_PREFIX,
+  type UnloadRow,
+  writeUnloadFallback,
+} from "@legion/proof-editor/unload-fallback";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -104,6 +112,193 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
+});
+
+function keptUnloadKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(UNLOAD_FALLBACK_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+function keptAsThePageWent(
+  artifactId: string,
+  text: string,
+  { clientId = 41, login = "alice" }: { clientId?: number; login?: string } = {}
+): UnloadRow[] {
+  const browser = new Y.Doc();
+  browser.clientID = clientId;
+  Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
+  const rows: UnloadRow[] = [];
+  browser.on("update", (update: Uint8Array) =>
+    rows.push({
+      artifactId,
+      at: 1_800_000_000_000,
+      clientId,
+      deletes: 0,
+      document: undefined,
+      login,
+      update,
+    })
+  );
+  typeInto(browser, text);
+  writeUnloadFallback(rows, window.localStorage, "a-tab-that-went");
+  forgetKeptInputMove();
+  return rows;
+}
+
+function renderDeletedPage(document: typeof artifact) {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DeletedDocument
+          artifact={{
+            ...document,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "bob", kind: "user" },
+          }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
+  const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
+  const kept = keptAsThePageWent(document.id, " typed as the page went");
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const connect = await fake.runtime.loadTransport();
+  const keptAtOpen: string[][] = [];
+  fake.runtime.loadTransport = async () => (artifactId, callbacks) => {
+    keptAtOpen.push(keptUnloadKeys());
+    return connect(artifactId, callbacks);
+  };
+  try {
+    const { connections, view } = renderProofDocument({ document, fake });
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    expect(keptAtOpen).toEqual([[]]);
+    expect((await readKeptRows(document.id, "alice")).map((row) => [...row.update])).toEqual(
+      kept.map((row) => [...row.update])
+    );
+    view.unmount();
+  } finally {
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("a reload onto a deleted document's page shows the input the page kept as it went", async () => {
+  const document = { ...artifact, id: "artifact-kept-then-deleted" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    await waitFor(() =>
+      expect(
+        within(page).queryAllByTestId("kept-edit"),
+        "the reloaded deleted page shows the input kept as the page went"
+      ).toHaveLength(1)
+    );
+    expect(keptUnloadKeys()).toEqual([]);
+    view.unmount();
+  } finally {
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("input a going page kept that the store refuses at the next load shows as not saved, and stays kept", async () => {
+  const document = { ...artifact, id: "artifact-kept-and-refused" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as the page went")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(keptUnloadKeys(), "the input stays kept for a later load").toHaveLength(1);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("input another login's page kept that the store refuses is not shown to the login signed in", async () => {
+  const document = { ...artifact, id: "artifact-kept-by-two-logins" };
+  keptAsThePageWent(document.id, " typed by alice");
+  keptAsThePageWent(document.id, " typed by bob", { clientId: 42, login: "bob" });
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed by alice")).not.toBeNull();
+    expect(within(page).queryByText("typed by bob"), "bob's input on alice's page").toBeNull();
+    expect(keptUnloadKeys(), "both logins' input stays kept for a later load").toHaveLength(2);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("a document's page keeps the input no store holds in localStorage as it goes", async () => {
+  const document = { ...artifact, id: "artifact-kept-on-pagehide" };
+  const { connections, editors, sync, view } = renderProofDocument({ document });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.unsavedRows = () => [
+      {
+        artifactId: document.id,
+        at: 1_800_000_000_000,
+        clientId: 61,
+        deletes: 0,
+        document: undefined,
+        login: "alice",
+        update: Uint8Array.of(1, 2, 3),
+      },
+    ];
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(
+      keptUnloadKeys().filter((key) => key.includes(`:${document.id}:`)),
+      "the page kept the input as it went"
+    ).toHaveLength(1);
+    view.unmount();
+  } finally {
+    window.dispatchEvent(new Event("pageshow"));
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+  }
 });
 
 test("ProofDocument repairs a document outside the schema by an upload under its own name", async () => {
@@ -302,7 +497,7 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
   }
 });
 
-test("a document's deleted page drops its live state, keeps every saved edit of it, and offers no restore", async () => {
+test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers no restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
     [1, 0],
@@ -317,8 +512,12 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   try {
-    const { connections, view } = renderProofDocument({ document, queryClient });
-    await waitFor(() => expect(connections).toHaveLength(1));
+    const { connections, editors, sync, view } = renderProofDocument({ document, queryClient });
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.outcome = { unsaved: [{ from: 1, text: "typed as it was deleted", to: 1 }] };
     getArtifactText.mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
@@ -341,7 +540,11 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
     );
 
     const page = await screen.findByTestId("deleted-document");
-    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.saves).toEqual([true, false]);
+    await waitFor(() => expect(live.savedAsked).toBe(2));
+    expect(live.destroyed).toBe(true);
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as it was deleted")).not.toBeNull();
     expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
     await waitFor(() => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(4));
@@ -603,6 +806,10 @@ test("ProofDocument reads the document again when its socket is closed as opened
   try {
     const { callbacks, connections, editors, sync, view } = renderProofDocument();
     await sync();
+    await act(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+    });
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(callbacks[0]?.deleteCount).toBe(0);
     expect(await storedRowCount(artifact.id)).toBe(2);
@@ -686,6 +893,135 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
     expect(refuseHoldingTimers(refuse).delays).toEqual([1_000]);
   } finally {
     view.unmount();
+  }
+});
+
+test.each([
+  ["outside the Proof schema", (fake: FakeDocumentRuntime) => fake.refuse()],
+  [
+    "as opened before a delete",
+    (fake: FakeDocumentRuntime) => fake.callbacks.at(-1)?.onDeletedSinceOpened(),
+  ],
+] as const)(
+  "ProofDocument saves the editor's unread input before it tears down a socket closed %s",
+  async (_how, close) => {
+    const rendered = renderProofDocument();
+    const { connections, editors, holdSaves, sync, view } = rendered;
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const release = holdSaves();
+
+      act(() => close(rendered));
+      await act(async () => {});
+
+      expect(editors[0]?.saves).toEqual([true]);
+      expect(connections[0]?.destroyed, "the connection waits for the save").toBe(false);
+      expect(editors[0]?.destroyed, "the editor waits for the save").toBe(false);
+      act(() => release());
+      await waitFor(() => expect(connections[0]?.destroyed).toBe(true));
+      expect(connections[0]?.savedAsked).toBe(2);
+      expect(editors[0]?.saves).toEqual([true, true]);
+      expect(editors[0]?.destroyed).toBe(true);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("ProofDocument tears down and reconnects after a refused socket whose save fails", async () => {
+  const logged = quietConsoleError();
+  const { connections, editors, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const failure = new Error("the store refused the write");
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.saved = () => Promise.reject(failure);
+
+    act(() => refuse());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(first.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(logged).toHaveBeenCalledWith(
+      "Could not save the editor's unread input before its teardown",
+      failure
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument shows input the store refused as not saved, with Copy text, beside the fresh copy it opens after a 4410", async () => {
+  const user = userEvent.setup();
+  const copied: string[] = [];
+  const writeText = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text);
+  });
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-save" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, text: "typed as it closed", to: 1 }] };
+    expect(screen.queryByRole("region", { name: "Edits not saved" })).toBeNull();
+
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+    await waitFor(() => expect(editors).toHaveLength(2));
+    const notice = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(notice).getByText("typed as it closed")).not.toBeNull();
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+    await waitFor(() => expect(copied).toEqual(["typed as it closed"]));
+    await within(notice).findByText("Copied");
+  } finally {
+    view.unmount();
+    writeText.mockRestore();
+  }
+});
+
+test("Copy text that the browser refuses says so and prints the text, and the rows stay", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-copy" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, text: "typed and never copied", to: 1 }] };
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+
+    const notice = await screen.findByRole("region", { name: "Edits not saved" });
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+
+    await waitFor(() =>
+      expect(within(notice).getByRole("status")).toHaveTextContent("could not be copied")
+    );
+    expect(
+      within(notice).getAllByText("typed and never copied").length,
+      "the text stays, to select by hand"
+    ).toBeGreaterThan(0);
+    expect(within(notice).getByRole("button", { name: "Copy text" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restoreCopy();
   }
 });
 

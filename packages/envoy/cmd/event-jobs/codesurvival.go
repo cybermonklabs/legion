@@ -387,18 +387,22 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	if err != nil {
 		return fmt.Errorf("read GitHub's stored answers for commits: %w", err)
 	}
+	messages, err := j.store.mergedPulls(ctx, repo.names)
+	if err != nil {
+		return fmt.Errorf("read the stored pull requests' messages: %w", err)
+	}
 	index := make(map[string]int, len(chain))
 	for i, commit := range chain {
 		index[commit.SHA] = i
 	}
 	changed := historyChanged(chain, index, kept, repo.start, stored)
-	candidates, needed := commitsToRead(chain, index, stored, answers, repo.start, now, changed)
+	candidates, needed := commitsToRead(chain, index, stored, answers, messages, repo.start, now, changed)
 	newest, err := j.store.newestStamp(ctx, repo.name)
 	if err != nil {
 		return fmt.Errorf("read the newest stamp of the repository's rows: %w", err)
 	}
 	countedAt := runStamp(now, newest).Format(millisLayout)
-	facts, asked, err := j.pullFacts(ctx, repo, chain, needed, stored, answers, countedAt)
+	facts, asked, err := j.pullFacts(ctx, repo, chain, needed, stored, answers, messages, countedAt)
 	if err != nil {
 		return err
 	}
@@ -492,26 +496,40 @@ func (j *codeSurvivalJob) rows(ctx context.Context, m measurement) (lines, remov
 	return linesBody.Bytes(), removalsBody.Bytes(), gone, nil
 }
 
-func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []storedPull, answers []commitPullRow, start, now time.Time, changed bool) (candidates, needed []int) {
+func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []storedPull, answers []commitPullRow, messages []pullMessage,
+	start, now time.Time, changed bool) (candidates, needed []int) {
 	settled := make(map[string]bool, len(stored)+len(answers))
 	if !changed {
 		for _, row := range stored {
 			settled[row.MergeCommit] = true
 		}
 	}
+	merged := make(map[string]bool, len(messages))
+	for _, message := range messages {
+		merged[message.MergeCommit] = true
+	}
+	recovered := map[string]bool{}
 	for _, answer := range answers {
-		if answer.PullRequest == 0 {
+		switch {
+		case answer.PullRequest != 0:
+		case merged[answer.Commit]:
+			recovered[answer.Commit] = true
+		default:
 			settled[answer.Commit] = true
 		}
 	}
+	var removers []int
 	for i, commit := range chain {
 		if commit.CommittedAt.After(start) && !now.Before(codesurvival.Mark(commit.CommittedAt).Add(dueWait)) && !settled[commit.SHA] {
 			candidates = append(candidates, i)
+			if recovered[commit.SHA] {
+				removers = append(removers, i)
+			}
 		}
 	}
-	if changed {
+	if changed || len(removers) > 0 {
 		for _, row := range stored {
-			if i, onChain := index[row.MergeCommit]; onChain {
+			if i, onChain := index[row.MergeCommit]; onChain && (changed || withinMark(chain, i, removers)) {
 				candidates = append(candidates, i)
 			}
 		}
@@ -528,6 +546,11 @@ func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []s
 		}
 	}
 	return candidates, needed
+}
+
+func withinMark(chain []codesurvival.Commit, cohort int, removers []int) bool {
+	mark := codesurvival.Mark(chain[cohort].CommittedAt)
+	return slices.ContainsFunc(removers, func(i int) bool { return i > cohort && !chain[i].CommittedAt.After(mark) })
 }
 
 func latestMark(chain []codesurvival.Commit, indexes []int) time.Time {
@@ -599,14 +622,10 @@ func historyChanged(chain []codesurvival.Commit, index map[string]int, kept kept
 }
 
 func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int, stored []storedPull,
-	answers []commitPullRow, readAt string) (map[string]*pull, int, error) {
+	answers []commitPullRow, messages []pullMessage, readAt string) (map[string]*pull, int, error) {
 	facts := map[string]*pull{}
 	if len(needed) == 0 {
 		return facts, 0, nil
-	}
-	messages, err := j.store.mergedPulls(ctx, repo.names)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read the stored pull requests' messages: %w", err)
 	}
 	need := make(map[string]bool, len(needed))
 	for _, i := range needed {

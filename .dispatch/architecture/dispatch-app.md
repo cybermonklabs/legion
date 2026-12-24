@@ -6,6 +6,7 @@ paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-migrate
   - packages/envoy/cmd/dispatch-seed
+  - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check
   - packages/envoy/going/eval
   - packages/envoy/internal/dispatch/app

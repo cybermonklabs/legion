@@ -164,7 +164,8 @@ export async function seedWorkspace({
   const decisionBlockId = await awaitDecisionBlock(
     workflow.key,
     async () => (await getIssue(workflow.key)).open_asks ?? [],
-    boundMs
+    boundMs,
+    signal
   );
   await Promise.all([
     patchIssue(workflow.key, { labels: ["dispatch"], priority: 1, status: "in_progress" }),

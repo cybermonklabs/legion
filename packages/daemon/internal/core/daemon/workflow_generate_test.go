@@ -314,10 +314,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		if cur.Given && r.IntN(4) != 0 {
 			owe(cur)
 		}
-		switch r.IntN(10) {
-		case 0:
-			t.State = workflow.TaskHeld
-		case 1:
+		if r.IntN(10) == 1 {
 			t.State = workflow.TaskPassed
 		}
 		if line[t.At-1].Phase == workflow.Reviewing {

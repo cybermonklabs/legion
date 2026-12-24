@@ -111,7 +111,11 @@ const replacesMarker = "replaces:"
 var replacesForm = regexp.MustCompile(`^-- replaces: ([^\s/]+\.up\.sql) sha256:([0-9a-f]{64})$`)
 
 func isReplacesComment(text string) bool {
-	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), replacesMarker)
+	return isMarkerComment(text, replacesMarker)
+}
+
+func isMarkerComment(text, marker string) bool {
+	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), marker)
 }
 
 func replacesLineFor(id Identity, version int) (string, bool) {
@@ -137,7 +141,7 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 			return nil
 		}
 		replacesCommentStarts[token.start] = true
-		line := func() int { return 1 + strings.Count(sql[:token.start], "\n") }
+		line := func() int { return lineOf(sql, token.start) }
 		match := replacesForm.FindStringSubmatch(text)
 		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
 			problems = append(problems, fmt.Errorf(

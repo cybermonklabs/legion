@@ -276,20 +276,80 @@ export async function awaitReady(
   }
 }
 
+export type NotReadyReason =
+  | { readonly kind: "guard" }
+  | { readonly kind: "exited"; readonly status: number | string }
+  | { readonly kind: "stopped" };
+
+export function notReadyWords(reason: NotReadyReason): string {
+  switch (reason.kind) {
+    case "guard":
+      return "was not ready by the guard in force";
+    case "exited":
+      return `exited (${reason.status})`;
+    case "stopped":
+      return "was not ready: its wait was stopped";
+  }
+}
+
+export class PartNotReady extends Error {
+  override readonly name = "PartNotReady";
+
+  constructor(
+    readonly part: string,
+    readonly reason: NotReadyReason,
+    readonly logTail: string,
+    options?: ErrorOptions
+  ) {
+    const words = `${part} ${notReadyWords(reason)}`;
+    super(reason.kind === "stopped" ? words : `${words}: ${logTail}`, options);
+  }
+}
+
 function serving(
   what: string,
   child: Subprocess,
   log: string,
   stopped: AbortSignal | undefined,
-  ready: (signal: AbortSignal) => Promise<boolean>
+  ready: (signal: AbortSignal) => Promise<boolean>,
+  tailLines = TAIL_LINES
 ): () => Promise<boolean> {
   const checks = stopped ?? new AbortController().signal;
   return async () => {
-    const ended = exitOf(what, child, log, TAIL_LINES);
-    if (ended !== undefined) throw new Error(ended);
-    if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
+    const status = child.exitCode ?? child.signalCode;
+    if (status !== null) {
+      throw new PartNotReady(what, { kind: "exited", status }, tail(log, tailLines));
+    }
+    if (checks.aborted) throw new PartNotReady(what, { kind: "stopped" }, "");
     return await ready(checks).catch(() => false);
   };
+}
+
+export async function untilServing(
+  what: string,
+  child: Subprocess,
+  log: string,
+  stopped: AbortSignal | undefined,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): Promise<void> {
+  const tailLines = 20;
+  try {
+    await until(`${what} to come up`, serving(what, child, log, stopped, ready, tailLines));
+  } catch (error) {
+    if (error instanceof PartNotReady) throw error;
+    throw new PartNotReady(what, { kind: "guard" }, tail(log, tailLines), { cause: error });
+  }
+}
+
+export type StartFailureReporter = (stack: string, failure: unknown) => void;
+
+export function reportStartFailure(
+  stack: string,
+  failure: unknown,
+  report?: StartFailureReporter
+): void {
+  if (report === undefined) console.error(`the ${stack} did not start:`, failure);
+  else report(stack, failure);
 }
 
 const StatusSchema = z.object({ status: z.string() });

@@ -47,6 +47,10 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	blocks := offsetBlocks(rendered.offsets)
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
@@ -70,8 +74,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
-	return changes, decisions.Stated(), err
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
@@ -105,7 +112,68 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	return blocks
 }
 
+var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
+
+const wholeVersionStatementTimeout = versionInsertStatementTimeout
+
+func withWholeVersionBound(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wholeVersionBound{}, true)
+}
+
+func underWholeVersionBound(ctx context.Context) bool {
+	bounded, _ := ctx.Value(wholeVersionBound{}).(bool)
+	return bounded
+}
+
+type wholeVersionBound struct{}
+
+const (
+	wholeVersionReadsBefore = "dispatch.whole_version_reads_before"
+	wholeVersionWriteBefore = "dispatch.whole_version_write_before"
+)
+
+func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, err error) {
+	if underWholeVersionBound(ctx) {
+		return func() error { return nil }, nil
+	}
+	keep := func(setting string) string {
+		return `select set_config('` + setting + `', current_setting('statement_timeout'), true)`
+	}
+	giveBack := func(setting string) string {
+		return `select set_config('statement_timeout', current_setting('` + setting + `'), true)`
+	}
+	reads := &pgx.Batch{}
+	reads.Queue(keep(wholeVersionReadsBefore))
+	reads.Queue(store.StatementTimeoutConfig(wholeVersionStatementTimeout))
+	if err := tx.SendBatch(ctx, reads).Close(); err != nil {
+		return nil, fmt.Errorf("bound the reads of a whole version's index: %w", err)
+	}
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("bound a whole version's index", keep(wholeVersionWriteBefore))
+		b.Queue("bound a whole version's index", store.StatementTimeoutConfig(wholeVersionStatementTimeout))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			b.Queue("give back the bound before a whole version's index", giveBack(wholeVersionWriteBefore))
+			return nil
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, giveBack(wholeVersionReadsBefore)); err != nil {
+			return fmt.Errorf("give back the bound in force before a whole version's index: %w", err)
+		}
+		return nil
+	}, nil
+}
+
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -129,8 +197,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
-	return changes, stated, err
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, stated, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
 func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) *pmdoc.Node {
@@ -159,54 +230,71 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 }
 
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	writer, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
-}
-
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
-	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, err
+	}
+	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
+}
+
+func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed WriteStep) error {
+	if err := end(); err != nil {
+		return err
+	}
+	if clearOwed == nil {
+		return nil
+	}
+	return write(ctx, tx, clearOwed)
+}
+
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed WriteStep, err error) {
+	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
 	}
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
-	var writeExcerpts func(b *store.WriteBatch)
 	if excerpts != nil {
 		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
-			return model.ReferenceChanges{}, err
+			return model.ReferenceChanges{}, nil, err
 		}
 		counted = append(counted, recorded...)
-		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	} else {
 		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
 		if err != nil {
-			return model.ReferenceChanges{}, err
+			return model.ReferenceChanges{}, nil, err
 		}
-		writeExcerpts = func(b *store.WriteBatch) {
-			refs.OweExcerpts(b, artifactID, version)
-			if byRow {
+		if byRow {
+			clearOwed = func(b *store.WriteBatch) error {
 				refs.ClearExcerpts(b, artifactID)
+				return nil
 			}
 		}
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	changes, err = refs.CountedChanges(ctx, tx, counted)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
-	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
+	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
 		if excerpts != nil {
 			replacement.QueueWithExcerpts(b, version, excerpts)
+			refs.QueueRecordExcerpts(b, artifactID, version, excerpts)
 		} else {
 			replacement.Queue(b)
+			refs.OweExcerpts(b, artifactID, version)
 		}
-		writeExcerpts(b)
 		return nil
 	})
 }
