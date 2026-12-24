@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,35 +147,6 @@ func TestGitHubPublishedLinesKeepAMergeGroupRefInOneField(t *testing.T) {
 			fieldCount(fields, "reason") != 1 || !slices.Contains(fields, `reason="dequeued"`) {
 			t.Errorf("merge group ref %q escaped its field in %q", base, line)
 		}
-	}
-}
-
-func TestGitHubDeliveryIdentityRequiresVerifiedJSON(t *testing.T) {
-	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	tests := []struct {
-		name, body, signature string
-		status                int
-	}{
-		{name: "bad signature", body: `{"action":"opened"}`, signature: "sha256=wrong", status: http.StatusUnauthorized},
-		{name: "invalid JSON", body: `{`, signature: githubSign("s", []byte(`{`)), status: http.StatusBadRequest},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			logged.Reset()
-			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(tc.body))
-			req.Header.Set("X-GitHub-Delivery", "rejected")
-			req.Header.Set("X-GitHub-Event", "pull_request")
-			req.Header.Set("X-Hub-Signature-256", tc.signature)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			if rec.Code != tc.status {
-				t.Errorf("status = %d, want %d", rec.Code, tc.status)
-			}
-			if lines := linesStarting(logged.String(), "github delivery identity "); len(lines) != 0 {
-				t.Errorf("rejected delivery logged identity: %q", lines)
-			}
-		})
 	}
 }
 

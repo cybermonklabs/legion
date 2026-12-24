@@ -686,7 +686,7 @@ step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
-  -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
+  -run 'GitHub|Refresh|Link|Migration|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/

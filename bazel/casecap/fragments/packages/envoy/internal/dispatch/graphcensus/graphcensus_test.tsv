@@ -24,7 +24,6 @@
 ["TestDelegatedCommentOwnerCensusAndSizing"]	300
 ["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
 ["TestEveryBackfillBatchTakesTheStoreLockOrder"]	300
-["TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds"]	300
 ["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
 ["TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue"]	300
 ["TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage"]	300

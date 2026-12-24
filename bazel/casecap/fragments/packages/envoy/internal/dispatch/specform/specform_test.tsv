@@ -31,7 +31,6 @@
 ["TestATermNameHoldsOnlyTheLettersAToZDigitsSpacesAndHyphens"]	300
 ["TestATermNameWithNoLetterAndNoDigitIsRefused"]	300
 ["TestATermsHeadingInAnotherFormIsAFinding"]	300
-["TestATermsHeadingInAnotherFormIsNotDroppedInSilence"]	300
 ["TestATermsHeadingInCodeFontIsReadAsThePageShowsIt"]	300
 ["TestATextIsNamedByTheIDOfTheStoredBlock"]	300
 ["TestAnAddressIsReadAgainstThePageOfItsDocumentToo"]	300
@@ -89,4 +88,3 @@
 ["TestTheSentenceRuleCountsTwentySentencesAsAReaderDoes"]	300
 ["TestTheStatedLimitsOfTheForm"]	300
 ["TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn"]	300
-["TestTheWorkVerdictFailsAWalkForEachPairACountOfNoneAndACounterThatWraps"]	300
