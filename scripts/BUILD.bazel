@@ -30,6 +30,22 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "check_biome_design_test",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.test.sh",
+    ],
+    data = [
+        "check-biome-design.sh",
+        "check-biome-design.test.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    directory = "",
+    tools = ["node"],
+)
+
 # keep
 tool_harness_test(
     name = "stage1_skeleton_test",
