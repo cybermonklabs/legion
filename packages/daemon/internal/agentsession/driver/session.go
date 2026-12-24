@@ -80,6 +80,9 @@ type session struct {
 	// fixedWarned is set once the driver has warned that the window's fixed part alone passes the
 	// recovery band.
 	fixedWarned bool
+	// shrinkWarned is set once the driver has warned that no method of the order finds anything to
+	// compact.
+	shrinkWarned bool
 	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
 	// the next such read starts after it.
 	scanned int64

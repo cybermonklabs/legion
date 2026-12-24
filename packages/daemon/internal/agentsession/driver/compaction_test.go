@@ -200,6 +200,49 @@ func TestAFixedPartAboveTheCompactionSizeMakesNoCompaction(t *testing.T) {
 	}
 }
 
+// A request past the compaction size that no method can make smaller makes no compaction, and the
+// turn goes on while the request fits the model's window, as Oh My Pi's threshold check skips the
+// compaction when prepareCompaction finds nothing to summarize and the shake nothing to drop. With
+// the binary's settings on a 20,000-token window compacting at 17,000, soft keeps the newest 6,800
+// tokens word for word (half the recovery band, which the 16,384-token reserve floor fills), and the
+// two prompts of about 3,200 tokens each fit that tail; the shake protects them all; the system
+// prompt of about 11,100 tokens stays under the recovery band. A compaction there would write
+// compaction_failed and end turn 2 context_overflow, although its request fits the window.
+func TestARequestNoMethodCanShrinkMakesNoCompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	prompt := "You code. " + strings.Repeat("Follow the house rules. ", 1850)
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\n" + prompt + "\n")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("ok"), nil }
+	r.start("driver", func(c *Config) {
+		withContextWindow(20000, "m1")(c)
+		c.CompactAt = 17000
+		c.ShakeProtectTokens, c.ShakeMinSavings, c.KeepRecentTokens = DefaultShakeProtectTokens, DefaultShakeMinSavings, DefaultKeepRecentTokens
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	for turn, text := range []string{strings.Repeat("abcd", 3200), strings.Repeat("efgh", 3200)} {
+		r.send(sid, fmt.Sprintf("d%d", turn+1), text)
+		if b := decode[event.TurnEnded](t, r.await(sid, fmt.Sprintf("turn %d to end", turn+1), turnEnded(turn+1))); b.Code != event.CodeDone {
+			t.Fatalf("turn %d ended %s; want done", turn+1, b.Code)
+		}
+	}
+	var compactions []string
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCompactionFailed:
+			compactions = append(compactions, "compaction_failed: "+decode[event.CompactionFailed](t, ev).Reason)
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen:
+			compactions = append(compactions, "checkpoint "+string(decode[event.Checkpoint](t, ev).Method))
+		}
+	}
+	if len(compactions) != 0 {
+		t.Fatalf("the turns wrote %q; want no compaction while no method can make the request smaller", compactions)
+	}
+	if got := r.model.seen(); len(got) != 2 {
+		t.Fatalf("the model was called %d times; want one call for each turn", len(got))
+	}
+}
+
 // A client's compact request read during a model call whose reply the context window cuts is
 // carried out before the step is called again: the retry goes out compacted, after the summary,
 // not as the same request that was cut.

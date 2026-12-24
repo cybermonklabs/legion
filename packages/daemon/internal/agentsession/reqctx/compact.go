@@ -304,6 +304,10 @@ type SoftOptions struct {
 	Tokens func(event.Item) int
 }
 
+// ErrNothingToSummarize is Soft's answer when the whole covered conversation fits the kept tail:
+// Oh My Pi's prepareCompaction makes no compaction when nothing is left to summarize.
+var ErrNothingToSummarize = errors.New("nothing to summarize: the covered conversation fits the kept tail")
+
 // Soft is the window items a soft compaction at coversTo opens the next window with: a summary
 // that sum writes of the covered conversation, updating the previous summary, then the latest
 // notes revision, then the newest covered conversation that fits opts.KeepRecentTokens, word for
@@ -311,29 +315,65 @@ type SoftOptions struct {
 // too large for one summary request is summarized in requests that each fit opts.MaxInputTokens,
 // each updating the summary the one before wrote, as Oh My Pi folds an oversized summary input.
 func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum Summarizer) ([]event.Item, error) {
-	part := covered(w, coversTo)
-	items, err := Items(part, Target{})
+	p, err := planSoft(w, coversTo, opts)
 	if err != nil {
 		return nil, err
 	}
-	var previous, notes string
-	var conversation []event.Item
+	if p.cut == 0 {
+		return nil, ErrNothingToSummarize
+	}
+	summary, err := summarize(ctx, p.previous, p.conversation[:p.cut], opts.MaxInputTokens, sum)
+	if err != nil {
+		return nil, fmt.Errorf("soft compaction: %w", err)
+	}
+	out := make([]event.Item, 0, 2+len(p.conversation)-p.cut)
+	if summary != "" {
+		out = append(out, SummaryItem(summary))
+	}
+	if p.notes != "" {
+		out = append(out, NotesItem(p.notes))
+	}
+	return append(out, p.conversation[p.cut:]...), nil
+}
+
+// SoftSummarizes says whether Soft at coversTo with opts has covered conversation to summarize,
+// with no summary call: false where Soft answers ErrNothingToSummarize.
+func SoftSummarizes(w Window, coversTo int64, opts SoftOptions) (bool, error) {
+	p, err := planSoft(w, coversTo, opts)
+	return p.cut > 0, err
+}
+
+// softPlan is what a soft compaction works from: the previous summary, the notes it carries, the
+// covered conversation, and cut, where in that conversation the kept tail starts.
+type softPlan struct {
+	previous, notes string
+	conversation    []event.Item
+	cut             int
+}
+
+func planSoft(w Window, coversTo int64, opts SoftOptions) (softPlan, error) {
+	var p softPlan
+	part := covered(w, coversTo)
+	items, err := Items(part, Target{})
+	if err != nil {
+		return p, err
+	}
 	for _, item := range items {
 		switch item.ID {
 		case summaryID:
-			previous = unlabel(text(item.Content), summaryHeader, legacySummaryLead)
+			p.previous = unlabel(text(item.Content), summaryHeader, legacySummaryLead)
 		case notesID:
-			notes = unlabel(text(item.Content), notesHeader, legacyNotesLead)
+			p.notes = unlabel(text(item.Content), notesHeader, legacyNotesLead)
 		default:
-			conversation = append(conversation, item)
+			p.conversation = append(p.conversation, item)
 		}
 	}
 	revision, revised, err := notesRevision(part)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	if revised {
-		notes = revision
+		p.notes = revision
 	}
 	tokens := opts.Tokens
 	if tokens == nil {
@@ -341,25 +381,10 @@ func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum S
 	}
 	after, err := tokensAfter(w, coversTo, tokens)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	cut := tailStart(conversation, after, opts.KeepRecentTokens, tokens)
-	if cut == 0 {
-		// Oh My Pi's prepareCompaction makes no compaction when nothing is left to summarize.
-		return nil, errors.New("nothing to summarize: the covered conversation fits the kept tail")
-	}
-	summary, err := summarize(ctx, previous, conversation[:cut], opts.MaxInputTokens, sum)
-	if err != nil {
-		return nil, fmt.Errorf("soft compaction: %w", err)
-	}
-	out := make([]event.Item, 0, 2+len(conversation)-cut)
-	if summary != "" {
-		out = append(out, SummaryItem(summary))
-	}
-	if notes != "" {
-		out = append(out, NotesItem(notes))
-	}
-	return append(out, conversation[cut:]...), nil
+	p.cut = tailStart(p.conversation, after, opts.KeepRecentTokens, tokens)
+	return p, nil
 }
 
 // tailStart is where the tail a soft compaction keeps word for word starts in items, as Oh My Pi's

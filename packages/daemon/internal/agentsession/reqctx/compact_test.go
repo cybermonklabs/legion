@@ -250,7 +250,8 @@ func TestASummaryRequestTooLongForTheModelIsSplit(t *testing.T) {
 
 // A soft compaction whose covered conversation fits its KeepRecentTokens has nothing to summarize
 // and fails, so the next method runs, as Oh My Pi's prepareCompaction makes no compaction when
-// nothing is left to summarize: it writes no checkpoint that only copies the window.
+// nothing is left to summarize: it writes no checkpoint that only copies the window. SoftSummarizes
+// answers the same with no call, so the driver can skip a compaction no method can carry out.
 func TestASoftCompactionWithNothingToSummarizeFails(t *testing.T) {
 	t.Parallel()
 	s := &script{t: t}
@@ -258,9 +259,21 @@ func TestASoftCompactionWithNothingToSummarizeFails(t *testing.T) {
 	s.reply(model, "Read.")
 	called := false
 	summarise := func(context.Context, modelcall.Request) (string, error) { called = true; return "summary", nil }
-	_, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{KeepRecentTokens: 20000}, summarise)
-	if err == nil || !strings.Contains(err.Error(), "nothing to summarize") || called {
+	w, coversTo := Window{Events: s.events}, int64(len(s.events))
+	_, err := Soft(context.Background(), w, coversTo, SoftOptions{KeepRecentTokens: 20000}, summarise)
+	if !errors.Is(err, ErrNothingToSummarize) || called {
 		t.Fatalf("a soft compaction of a conversation that fits the kept tail answered %v, summary called %v; want nothing to summarize, no call", err, called)
+	}
+	for _, c := range []struct {
+		keep int
+		want bool
+	}{{20000, false}, {1, true}, {0, true}} {
+		if got, err := SoftSummarizes(w, coversTo, SoftOptions{KeepRecentTokens: c.keep}); got != c.want || err != nil {
+			t.Errorf("SoftSummarizes keeping %d tokens = %t, %v; want %t", c.keep, got, err, c.want)
+		}
+	}
+	if called {
+		t.Error("SoftSummarizes called the summarizer")
 	}
 }
 

@@ -281,10 +281,14 @@ func (s *session) client() modelcall.Client {
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
-// size, and carries out the compaction it asks for before the request is built. When the model's
-// window is known and the window's fixed part (system prompt, rules, skills and tool schemas) alone
-// passes the recovery band, 80% of the compaction size, no compaction can make room, so it makes
-// none and warns once, as Oh My Pi's #thresholdFixedContextDeadEnd does; the request goes ahead.
+// size, and carries out the compaction it asks for before the request is built. Two dead ends make
+// no compaction and warn once each, and the request goes ahead, as Oh My Pi's threshold check skips
+// a compaction that cannot make room: when the model's window is known and the window's fixed part
+// (system prompt, rules, skills and tool schemas) alone passes the recovery band, 80% of the
+// compaction size (#thresholdFixedContextDeadEnd); and when no method of the order would make the
+// request smaller (compactionCanShrink), as prepareCompaction finds nothing to summarize and the
+// shake nothing to drop. A request too large for the model's window still compacts, through the
+// window's own trigger (modelFinished).
 func (s *session) compactIfFull() error {
 	at := s.compactAt()
 	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
@@ -298,6 +302,14 @@ func (s *session) compactIfFull() error {
 		}
 		return nil
 	}
+	if !s.compactionCanShrink() {
+		if !s.shrinkWarned {
+			s.shrinkWarned = true
+			s.d.cfg.Logger.Warn("driver: compaction cannot make room: no method of the order finds anything to compact",
+				"session", s.id, "compact_at", at)
+		}
+		return nil
+	}
 	effects := s.apply(core.ContextFull{})
 	for _, eff := range effects {
 		if err := s.do(eff); err != nil {
@@ -305,6 +317,52 @@ func (s *session) compactIfFull() error {
 		}
 	}
 	return nil
+}
+
+// compactionCanShrink says whether a method of the session's order would make the request smaller
+// at the boundary a ContextFull asks for now, with no model call: a shake that frees at least its
+// minimum, or a soft compaction with covered conversation to summarize. Where Step would not ask
+// for a compaction, Step's own answer stands; a soft compaction that cannot read the window says
+// yes, so the compaction reports the fault; a method this release does not run cannot.
+func (s *session) compactionCanShrink() bool {
+	_, effects := core.Step(s.state, core.ContextFull{})
+	e, ok := core.Compact{}, false
+	if len(effects) == 1 {
+		e, ok = effects[0].(core.Compact)
+	}
+	if !ok {
+		return true
+	}
+	at := s.compactionSize()
+	sizing := s.imageEstimate()
+	head := s.newWindowHead()
+	base, before := s.compactionSizes(&head, e.CoversTo, sizing)
+	shake := s.shakeOptions(sizing)
+	for _, method := range s.def.CompactionOrder(event.Method(e.Method)) {
+		switch method {
+		case event.MethodShake:
+			items, err := reqctx.Shake(s.window, e.CoversTo, shake)
+			if err == nil && before-(base+sizing.itemTokens(items)) >= s.methodMinimum(method) {
+				return true
+			}
+		case event.MethodSoft:
+			opts := reqctx.SoftOptions{KeepRecentTokens: s.keepTokens(at), Tokens: shake.Tokens}
+			if summarizes, err := reqctx.SoftSummarizes(s.window, e.CoversTo, opts); summarizes || err != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compactionSize is the size a compaction works to: compactAt, or the largest route's window where
+// that is smaller or compactAt is unset.
+func (s *session) compactionSize() int {
+	at := s.compactAt()
+	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
+		at = window
+	}
+	return at
 }
 
 // fixedTokens is the size of the head the window's requests carry.
@@ -416,10 +474,7 @@ func (s *session) compact(e core.Compact) error {
 func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
 	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
 		attempts: []event.Attempt{}}
-	at := s.compactAt()
-	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
-		at = window
-	}
+	at := s.compactionSize()
 	sizing := s.imageEstimate()
 	base, before := s.compactionSizes(&c.head, e.CoversTo, sizing)
 	run := s.methods(at, sizing, options.summaryRoutes)
@@ -574,24 +629,13 @@ func (s *session) largestRouteWindow() int {
 // the compaction size, which bounds the tail a soft compaction keeps word for word; summaryRoutes
 // are the routes a summary may call, nil for the session's (compactionOptions).
 func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcall.Route) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
-	window, protect, savings := s.window, s.d.cfg.ShakeProtectTokens, s.d.cfg.ShakeMinSavings
+	window, shake, keep := s.window, s.shakeOptions(sizing), s.keepTokens(at)
 	largest, output := s.largestRouteWindow(), s.d.cfg.OutputTokens
-	active := 0
-	if len(s.routes) > 0 {
-		active = s.routes[0].Entry.ContextWindow
-	}
-	keep := keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active, s.meteredRatio())
-	tokens := func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }
 	summarize := s.summarizer(summaryRoutes)
-	var skills []string
-	for _, skill := range s.reqHead.Skills {
-		skills = append(skills, skill.Path)
-	}
 	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 		switch method {
 		case event.MethodShake:
-			items, err := reqctx.Shake(window, coversTo, reqctx.ShakeOptions{ProtectTokens: protect, MinSavings: savings,
-				Protected: []string{tools.History}, ProtectedPaths: skills, Tokens: tokens})
+			items, err := reqctx.Shake(window, coversTo, shake)
 			return items, event.Usage{}, err
 		case event.MethodSoft:
 			var spent event.Usage
@@ -603,7 +647,7 @@ func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcal
 					return nil, spent, errors.New("no model window can fit a soft compaction request")
 				}
 			}
-			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), KeepRecentTokens: keep, Tokens: tokens}
+			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), KeepRecentTokens: keep, Tokens: shake.Tokens}
 			items, err := reqctx.Soft(ctx, window, coversTo, opts, func(ctx context.Context, req modelcall.Request) (string, error) {
 				req.OutputTokens = output
 				req.MaxOutputTokens = output
@@ -615,6 +659,28 @@ func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcal
 		}
 		return nil, event.Usage{}, fmt.Errorf("this release does not run the compaction method %q", method)
 	}
+}
+
+// shakeOptions is what the session's shake runs with, items sized as sizing sizes them: Oh My
+// Pi's automatic shake, which keeps the history tool's outputs and the reads of the skills' files.
+func (s *session) shakeOptions(sizing imageEstimate) reqctx.ShakeOptions {
+	var skills []string
+	for _, skill := range s.reqHead.Skills {
+		skills = append(skills, skill.Path)
+	}
+	return reqctx.ShakeOptions{ProtectTokens: s.d.cfg.ShakeProtectTokens, MinSavings: s.d.cfg.ShakeMinSavings,
+		Protected: []string{tools.History}, ProtectedPaths: skills,
+		Tokens: func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }}
+}
+
+// keepTokens is how much of the window's newest part a soft compaction at compaction size at keeps
+// word for word, on the window of the model the first route calls (keepRecentTokens).
+func (s *session) keepTokens(at int) int {
+	active := 0
+	if len(s.routes) > 0 {
+		active = s.routes[0].Entry.ContextWindow
+	}
+	return keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active, s.meteredRatio())
 }
 
 // summarizer answers what asks the session's models for a soft compaction's summary, and answers
