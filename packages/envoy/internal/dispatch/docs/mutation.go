@@ -25,6 +25,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1649,7 +1650,7 @@ type renderedBlock struct {
 	From          int
 	To            int
 	Token         string
-	Attributes    []model.BlockAttributeValue
+	Attributes    []blockwire.BlockAttributeValue
 	Table         *model.BlockTable
 	DescendantIDs []string
 }

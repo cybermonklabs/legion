@@ -89,7 +89,8 @@ func newAnswerRun(t *testing.T, commits int) *answerRun {
 func (a *answerRun) read(ctx context.Context) (int, error) {
 	answers, _ := a.store.commitPulls(ctx, survivalRepo)
 	repo := codeRepository{name: survivalRepo, names: []string{survivalRepo}, start: survivalT0}
-	_, asked, err := a.job.pullFacts(ctx, repo, a.chain, a.needed, nil, answers, at(20).Format(millisLayout))
+	messages, _ := a.store.mergedPulls(ctx, repo.names)
+	_, asked, err := a.job.pullFacts(ctx, repo, a.chain, a.needed, nil, answers, messages, at(20).Format(millisLayout))
 	return asked, err
 }
 

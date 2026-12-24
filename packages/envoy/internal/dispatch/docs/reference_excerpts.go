@@ -437,7 +437,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 // the whole markdown back, so the index of a version costs its own blocks and not the document.
 //
 // A block's attributes reach it written, as the markdown carries them
-// (model.BlockAttributeValue), so a `block[]` value is read back through the one reader of that
+// (blockwire.BlockAttributeValue), so a `block[]` value is read back through the one reader of that
 // spelling (pmdoc.ParseBlockPointerValue) and every other value stands as it is written: only a
 // pointer attribute's value is read, and a pointer value no reader can read lists no pointer, as
 // a value that is no canonical reference lists none.

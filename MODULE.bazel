@@ -85,8 +85,6 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
