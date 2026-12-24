@@ -137,6 +137,42 @@ func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
 	}
 }
 
+func TestFlowReenteredDeferredMemberStartsItsFirstPhase(t *testing.T) {
+	t.Parallel()
+	db, a, higher, _ := flowReadmittedTree(t, rmImplementing, true)
+	registerApprovedSpec(t, db, a, "root-gate")
+	before := issue(t, db, rmImplementing)
+	if !before.FlowRestartOwed {
+		t.Fatalf("deferred member %s before its todo: got no restart obligation, want one", rmImplementing)
+	}
+	apply(t, db, a, "member-todo", intake.DispatchIssue{Key: rmImplementing, ResolvedRepo: flowRepoA, Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: rmImplementing, Parent: rmRoot, Rank: "1"}, a.engine)
+	if got := issue(t, db, rmImplementing); got.Generation <= before.Generation || got.Phase != phase.Admitted {
+		t.Fatalf("member set back to todo: got generation %d in %s, want newer than %d in admitted", got.Generation, got.Phase, before.Generation)
+	}
+	if entry, stands := lineEntryOf(t, db, rmImplementing); !stands || entry.Kind != record.LineFirstPhase {
+		t.Errorf("re-entered member at the flow limit: got line entry %q (listed %t), want %q", entry.Kind, stands, record.LineFirstPhase)
+	} else {
+		inTx(t, db, func(tx pgx.Tx) {
+			gate, err := a.gateFor(t.Context(), tx, signals.PassEvent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.capHold(entry, record.SlotHolders{}, record.LineFacts{}, gate); got != record.PassedFlow {
+				t.Errorf("re-entered member's first phase at the flow limit: got hold %q, want %q", got, record.PassedFlow)
+			}
+		})
+	}
+	if got := openMemberFlowRun(t, db, rmImplementing); got != 0 || holdsSlot(t, db, rmImplementing) {
+		t.Fatalf("re-entered member at the flow limit: got run %d and slot %t, want neither", got, holdsSlot(t, db, rmImplementing))
+	}
+	apply(t, db, a, "higher-leaves", intake.DispatchIssue{Key: higher, ResolvedRepo: flowRepoA, Seq: 2, Type: "issue.updated", Status: "backlog", Title: higher, Rank: "0"}, a.engine)
+	if got, run := issue(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); run == 0 || got.Phase == phase.Admitted {
+		t.Fatalf("re-entered member after a place opens: got run %d in %s with slot %t, want a new run and its first phase started",
+			run, got.Phase, holdsSlot(t, db, rmImplementing))
+	}
+}
+
 func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.Pool, *Admission, string, int64) {
 	t.Helper()
 	const higher = "LEGION-752"
