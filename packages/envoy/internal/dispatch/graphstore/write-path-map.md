@@ -606,7 +606,8 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `graphstore/pointer_check.go:131-155,257-326` — queues SELECT/row-lock reads and decides rule refusals; the surrounding registered writer does the mutation.
 - `graphstore/read.go:308-372` — adds SELECT-only descendant traversal for WriteState; no SQL mutation.
 - `graphstore/supertag_check.go:45-69` — SELECT of missing type names and refusal callback only; its caller performs the node write.
-- `model/model.go:102` — Struct/field/enum/comment definitions only (`Actor.Proven` doc, `RequirementCoverage.State`, `ReferenceMember.Kind`/`Address`, `GraphNode` `Kind` enum/`State`/`Visibility`/`Frames`, `GraphFrame`, `GraphEdgeKinds`).
+- `model/model.go` — Struct, field, and enum definitions (`Actor.Proven` documentation, `RequirementCoverage.State`, `ReferenceMember.Kind` and `Address`, `GraphNode.Kind`, `State`, `Visibility`, and `Frames`, and `GraphFrame`).
+- `blockwire/blockwire.go` — The `GraphEdgeKinds` list the document schema and reference endpoint share.
 - `pmdoc/schemanodes/schemanodes.go:56`: read-only block-schema loader (`Read`); updates `state != 'live'` to `state == 'gone'` (`:156,214`) and extracts `heldAttributes`/`orderedAttributes` (`:211,253`); no write.
 - `pmdoc/schemanodes/store_types.go:39-74`: read-only `StoreTypesIn` (`:39-74`) and `queueAttributeTies` (`:79-100`) reading non-block-type `supertag`/`attribute` nodes and `attribute_of` tuples in a `pgx.Batch`; adds no schema node types itself and performs no write (those rows are written by `20261123174710_lens_catalogue.up.sql`, `W122`).
 - `refs/ask_blocks.go:44` — Pure read SQL (`asksCitingTheDocument`); swaps `VisibleKind` for `gatedKind`.

@@ -266,20 +266,27 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b", StepPlace: 1})
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "reviewer"),
+	token := agentClaim(t, root.Key, "reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: token, StepTask: "b", StepPlace: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, token,
 		record.RunEntry{Entry: 1}, stepClock, true)
 	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-	assertRuns(t, tasks, "a", stepPlace(1))
-
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1))
-	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "45") {
-		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of b's reviewer, naming b's own pull request #45", root.Key, retries)
+	beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+	if beforeA.state != record.TaskRunning || beforeB.state != record.TaskRunning || beforeB.entry != 1 {
+		t.Fatalf("premise: a = %+v and b = %+v, want both running with b on entry 1", beforeA, beforeB)
 	}
+	mustTake(t, "the operator's retry of b's reviewer", apply("retry-b",
+		intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: token}))
+
+	if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+		t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
+	}
+	retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing)
+	if len(retries) != 1 || retries[0].Entry != 1 || !retriedBy(t, retries, root.Key, "reviewer", "45") ||
+		strings.Contains(retries[0].Task, "sjawhar/legion#42") {
+		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want b's entry 1 re-sent, naming its pull request #45 and not #42", root.Key, retries)
+	}
+	assertStartOf(t, retries[0], "b")
 }
