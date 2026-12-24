@@ -8,11 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// ConsumerCreate is one consumer create a server took, as its request names it: the subject it was
-// sent on (`$JS.API.CONSUMER.CREATE.<stream>.<name>`, with `.<filter>` when the consumer has one
-// filter subject), how the consumer starts delivering ("last_per_subject" for a new KV watch,
-// "by_start_sequence" at OptStartSeq for nats.go's ordered consumer made again), and its filter
-// subjects.
 type ConsumerCreate struct {
 	Subject        string
 	DeliverPolicy  string
@@ -21,18 +16,12 @@ type ConsumerCreate struct {
 	FilterSubjects []string
 }
 
-// ConsumerCreates is every consumer create of one stream that the account of a connection sends,
-// from the moment FollowConsumerCreates subscribed.
 type ConsumerCreates struct {
 	conn   *natsgo.Conn
 	stream string
 	sub    *natsgo.Subscription
 }
 
-// FollowConsumerCreates subscribes, on conn, to every consumer create of stream that conn's account
-// sends: each is a request to the server's JetStream API, which a subscriber of the API's subject is
-// sent a copy of. It returns once the server has the subscription, so a create sent after it is not
-// missed, and a stall of the test leaves the creates queued on the connection.
 func FollowConsumerCreates(t testing.TB, conn *natsgo.Conn, stream string) *ConsumerCreates {
 	t.Helper()
 	sub, err := conn.SubscribeSync("$JS.API.CONSUMER.CREATE." + stream + ".>")
@@ -46,10 +35,6 @@ func FollowConsumerCreates(t testing.TB, conn *natsgo.Conn, stream string) *Cons
 	return &ConsumerCreates{conn: conn, stream: stream, sub: sub}
 }
 
-// Take answers every create the server sent before a round trip made now that no Take answered
-// before, in the order the server sent them. nats.go's flush takes only a context that carries a
-// deadline: Context gives it the test's, and under -timeout 0, where there is none, the farthest
-// deadline, which bounds nothing a test reaches.
 func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 	t.Helper()
 	if err := c.conn.FlushWithContext(Context(t)); err != nil {
@@ -61,7 +46,6 @@ func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 	}
 	creates := make([]ConsumerCreate, 0, pending)
 	for range pending {
-		// The flush brought each of them, so none waits.
 		msg, err := c.sub.NextMsg(time.Second)
 		if err != nil {
 			t.Fatalf("read a consumer create on %s that the flush brought: %v", c.stream, err)

@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A PATCH that closes an issue and moves it between two neighbours of one rank, while a live
-// process of an earlier release serves, answers 409 RANK_CONTENDED and changes nothing, also where
-// the issue's document owes a settlement: the close's settlement commits in a transaction of its
-// own, so the move's refusal is decided before it. alice's browser rewords the spec's first
-// paragraph and the room stores the update; the refused PATCH leaves that update unsaved, the
-// settlement still owed and the issue open.
 func TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})

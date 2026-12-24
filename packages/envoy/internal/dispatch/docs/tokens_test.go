@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// separateTokens is the oracle the one-pass tokens are held to: each block's token encoded on its
-// own (nodeToken), in pre-order, the last node carrying an id holding it, and the first block that
-// cannot be encoded its error.
 func separateTokens(t *testing.T, tree *pmdoc.Node) (map[string]string, error) {
 	t.Helper()
 	tokens := make(map[string]string)
@@ -33,8 +30,6 @@ func separateTokens(t *testing.T, tree *pmdoc.Node) (map[string]string, error) {
 	return tokens, nil
 }
 
-// parseTokenTree parses markdown into the tree a test plants its block ids in. The ids
-// the parse mints are removed, so every id in the tree is one the test chose.
 func parseTokenTree(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -45,13 +40,10 @@ func parseTokenTree(t *testing.T, markdown string) *pmdoc.Node {
 	return tree
 }
 
-// setBlockID gives node the block id id.
 func setBlockID(node *pmdoc.Node, id string) {
 	node.Attrs.BlockID = pmdoc.Some(id)
 }
 
-// validTokenTree is tree validated as the read cache validates it, for the reads that take a
-// validated tree.
 func validTokenTree(t *testing.T, tree *pmdoc.Node) pmdoc.ValidDocument {
 	t.Helper()
 	valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")

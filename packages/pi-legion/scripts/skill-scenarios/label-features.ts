@@ -1,12 +1,4 @@
 #!/usr/bin/env bun
-/** Reads a built label through its own entry; only the declaration questions use go/ast.
- * Where the plan-check takes a task's owner, it also asks the label's launch for a sub-owner's
- * launch (subOwnerLaunch). Where the plan-check refuses an implementation task that no step attests
- * (UNATTESTED_PLAN), or the label launches a sub-owner, it also reads the step roles the label's
- * daemon declares (label-features.go -step-roles). Where the plan-check refuses that task, it asks
- * which of those roles attest an implementation task as the step after it (attestPlan).
- * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
- * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
@@ -42,8 +35,6 @@ const task = (id: string, attributes: Record<string, string> = {}) => ({
   attributes: { steps: "implementer reviewer", ...attributes },
   text: "Build the feature probe's widget.",
 });
-/** A supported one-task plan whose one task, rig-a, names ROLE as its sub-owner (`owner`) and so no
- * steps: the plan the sub-owner probes give the plan-check and the label's launch. */
 export function subOwnerPlan(role: string): PlanRequest {
   return PlanRequest.parse({
     artifactId: ARTIFACT,
@@ -52,7 +43,6 @@ export function subOwnerPlan(role: string): PlanRequest {
     blocks: [{ ...task("rig-a"), attributes: { owner: role } }],
   });
 }
-/** Each request differs from a supported one-task plan only in the feature being asked about. */
 export const FEATURE_PLANS = {
   stepAgents: PlanRequest.parse({
     artifactId: ARTIFACT,
@@ -86,26 +76,13 @@ export const FEATURE_PLANS = {
   }),
   subOwners: subOwnerPlan("architect"),
 };
-/** The attestation capability probe: a supported one-task plan whose steps are `implementer`
- * alone, so that no step after the implementer's attests its implementation. Attestation is the
- * rule that Legion refuses such a task, so only a refusal of this plan that names attestation
- * shows it: a prompt's sentence that names attestation is no rule. */
 export const UNATTESTED_PLAN = PlanRequest.parse({
   artifactId: ARTIFACT,
   version: 2,
   latestVersion: 2,
   blocks: [task("rig-a", { steps: "implementer" })],
 });
-/** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
- * release carries out for that role (packages/daemon's plan/validate_steps.go stepReasons refuses
- * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
- * project's default steps use. Every other role is probed by its bare name. */
 const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
-/** Where the head's plan-check refuses UNATTESTED_PLAN: for ROLE, a step role the head declares
- * (not the implementer), a supported one-task plan whose steps are `implementer <role>`, with
- * ROLE's key where ROLE_KEYS gives one, which differs from the others only in the step after the
- * implementer's. The head's plan-check takes it where that step attests the implementation step,
- * and refuses it, naming attestation, where it does not. */
 export function attestPlan(role: string): PlanRequest {
   const key = ROLE_KEYS[role];
   return PlanRequest.parse({
@@ -117,16 +94,12 @@ export function attestPlan(role: string): PlanRequest {
     ],
   });
 }
-/** The step roles the head's daemon declares, as label-features.go -step-roles reads them from its
- * plan package's builtinRoles: where, and each role's name in their order. */
 const StepRoles = z.strictObject({
   file: z.string(),
   line: positive,
   names: z.array(stepRole).min(1),
 });
 
-/** Supported's capability-specific absence reasons for the probes other than joinedSteps.
- * The joined grammar uses a paired plan-check probe, not a reason-specific gate. */
 const CAPABILITY_REFUSALS = {
   stepAgents: /^step 2 of task rig-a names the key rig-agent\./,
   manyTasks:
@@ -134,18 +107,11 @@ const CAPABILITY_REFUSALS = {
   needs: /^task rig-b needs rig-a\./,
   subOwners: /^task rig-a names owner\./,
 };
-/** Names attestation, in a plan-check's reason or a prompt's sentence, in any of its words,
- * unattested included. */
 const NAMES_ATTESTATION = /\b(?:un)?attest/i;
-/** Supported's own limits on two tasks that no task needs (manySinks) and on two that merge
- * (manyMerges). The two-task probe has no needs, so a head that takes several chained tasks still
- * refuses it with these alone: they limit independent tasks, never the count of tasks. */
 const INDEPENDENT_TASK_LIMITS = [
   /^the plan has 2 tasks that no task needs \(rig-a, rig-b\), and this release allows only one such task\./,
   /^the plan has 2 tasks that merge \(rig-a, rig-b\), and this release merges one task of an issue\./,
 ];
-/** Runs the label's register_plan entry and keeps its complete request and answer.
- * Execution and unreadable answers are rig errors, never refused plans. */
 export function checkLabelPlan(
   label: string,
   request: PlanRequest,
@@ -164,11 +130,13 @@ export function checkLabelPlan(
     });
     if (result.exitCode !== 0) {
       const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
-      const roles = printed.split("\n").find((line) => line.includes('unknown field "roles"'));
+      const rolesDir = printed
+        .split("\n")
+        .find((line) => line.includes('unknown field "rolesDir"'));
       throw new Error(
-        roles === undefined
+        rolesDir === undefined
           ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
-          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+          : `label-texts.sh plan-check refuses the request field rolesDir: ${rolesDir.trim()}`
       );
     }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
@@ -184,29 +152,24 @@ function command(label: string, argv: string[], env: Environment) {
   return result.stdout.toString().trimEnd();
 }
 
-/** The program readLabelFeatures runs in each label. */
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-/** The command that runs label-features.go: the build Bazel makes of it where the run names one
- * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
- * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
- * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
- * label's feature record that owner-cases-run.ts reads. */
 export function labelFeaturesCommand(): string[] {
   const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
   return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
 }
 
-/** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
- * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
- * under: it checks each git step and the hash, so a failed one fails the key and no record is
- * written or reused under another tree's key. A label whose own label-texts.sh has no `key` verb
- * still gets the key. */
+function runLabelFeatures(label: string, args: string[], env: Environment): string {
+  const argv = [...labelFeaturesCommand(), ...args];
+  return argv[0] === "go"
+    ? goOutputSync(argv.slice(1), { cwd: label, env })
+    : command(label, argv, env);
+}
+
 export function labelTree(label: string, env: Environment = process.env): string {
   return command(label, ["bash", path.join(import.meta.dir, "label-texts.sh"), "key", label], env);
 }
 
-/** Reads once; the caller keeps the result by commit and tree digest. Errors are never absence. */
 export function readLabelFeatures(label: string, env: Environment = process.env): LabelFeatures {
   const tree = labelTree(label, env);
   const scratch = mkdtempSync(path.join(os.tmpdir(), "label-features-"));
@@ -229,9 +192,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         answer,
       };
     };
-    /** The head's plan-check of REQUEST: whether it takes it, the reasons of its refusal (none
-     * where it answers anything but a 409 PLAN_REFUSED), and the evidence, the request and the
-     * answer. */
     const planCheck = (request: PlanRequest) => {
       const { answer } = checkLabelPlan(label, request, env);
       const refusal = PlanRefusalAnswer.safeParse(
@@ -248,7 +208,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       if (taken) return { present: true, evidence };
       if (reasons.some((reason) => CAPABILITY_REFUSALS[feature].test(reason)))
         return { present: false, evidence };
-      // Supported names every reason that applies, so an explicit task-count refusal ends above.
       if (
         feature === "manyTasks" &&
         reasons.length > 0 &&
@@ -260,8 +219,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         };
       throw new Error(`the label did not answer the ${feature} capability probe: ${evidence}`);
     };
-    /** The paired grammar probe: a taken joined plan proves presence. A 409 PLAN_REFUSED for it,
-     * beside a taken unjoined baseline, proves absence whatever reason the label gives. */
     const joinedSteps = () => {
       const joined = checkLabelPlan(label, FEATURE_PLANS.joinedSteps, env);
       const baseline = checkLabelPlan(label, FEATURE_PLANS.unjoinedSteps, env);
@@ -278,10 +235,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         throw new Error(`the label did not answer the joinedSteps capability probe: ${evidence}`);
       return { present: joined.answer.status === 200, evidence };
     };
-    /** Whether the head's plan-check takes REQUEST, an attestation probe that a rig error names as
-     * PROBE: a 200 takes it, a refusal one of whose reasons names attestation refuses it, and any
-     * other answer is a rig error. A refused UNATTESTED_PLAN says the head holds attestation, and
-     * a taken attestPlan(role) says that role's step attests the implementer's. */
     const attestationProbe = (request: PlanRequest, probe: string) => {
       const { taken, reasons, evidence } = planCheck(request);
       if (!taken && !reasons.some((reason) => NAMES_ATTESTATION.test(reason)))
@@ -293,7 +246,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(JSON.parse(command(label, [...labelFeaturesCommand(), label], env)));
+      .parse(JSON.parse(runLabelFeatures(label, [label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -334,10 +287,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       const answer = LaunchAnswer.parse(JSON.parse(readFileSync(got.answer, "utf8")));
       return readFileSync(answer.systemPromptFile, "utf8");
     };
-    /** The label's launch of the sub-owner of task rig-a, whose block names ROLE as its owner
-     * (subOwnerPlan): the prompt it composed, where it composes one; where it refuses a field of
-     * the sub-owner's request as unknown, as a label whose launch takes no sub-owner's claim does,
-     * no prompt and that refusal's line; any other answer is an error, never absence. */
     const subOwnerLaunch = (role: string) => {
       const asked = `launch of the sub-owner of task rig-a, owner ${role}`;
       const got = entry(
@@ -359,7 +308,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       if (refusal === undefined) throw new Error(`the ${asked} exited ${got.status}: ${got.log}`);
       return { prompt: undefined, evidence: `${asked} -> exit ${got.status}: ${refusal.trim()}` };
     };
-    /** Each sentence of TEXTS that names attestation, once. */
     const attestationSentences = (texts: readonly string[]) => [
       ...new Set(
         texts.flatMap((text) =>
@@ -370,7 +318,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         )
       ),
     ];
-    // Both owner compositions are label code. No deployment instructions or guidance can plant a feature.
     const ownerPrompts = [
       launch(request),
       launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
@@ -380,8 +327,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     const attested = !rule.taken;
     const subPlan = plan("subOwners"),
       composer = declared("prompts", "ComposeSubOwner");
-    // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
-    // architect's, the probe plan's own.
     const architectSubOwner = subPlan.present ? subOwnerLaunch("architect") : undefined;
     const subOwnerLaunched = architectSubOwner?.prompt !== undefined;
     const subLaunch = {
@@ -389,20 +334,10 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       evidence:
         architectSubOwner?.evidence ?? "not probed: the label's plan-check refuses a task's owner",
     };
-    // The step roles the head's own code declares are read where its plan-check holds attestation,
-    // for the attestation probes, or where the label launches a sub-owner, whose roles are the
-    // architect and each of them. A head whose roles cannot be read fails the read, naming what is
-    // missing.
     const stepRoles =
       !attested && !subOwnerLaunched
         ? undefined
-        : StepRoles.parse(
-            JSON.parse(command(label, [...labelFeaturesCommand(), "-step-roles", label], env))
-          );
-    // The prompt of each sub-owner a run can start: the architect's, then that of each step role
-    // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
-    // plan means no plan of the label names such a sub-owner, so none starts; a taken one that the
-    // launch does not compose is the label's fault, never absence.
+        : StepRoles.parse(JSON.parse(runLabelFeatures(label, ["-step-roles", label], env)));
     const subOwnerPrompts: { role: string; prompt: string }[] = [];
     const refusedSubOwners: string[] = [];
     if (architectSubOwner?.prompt !== undefined && stepRoles !== undefined) {
@@ -431,8 +366,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ...attestationSentences(subOwnerPrompts.map(({ prompt }) => prompt)),
       ]),
     ];
-    // Which steps attest is probed only where the head's plan-check holds attestation, over the
-    // step roles its own code declares, the implementer itself left out.
     const attesting = attested
       ? stepRoles?.names
           .filter((role) => role !== "implementer")
@@ -446,28 +379,26 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ? ""
         : ` and the sub-owner of ${subOwnerPrompts.map(({ role }) => role).join(", ")}`
     } -> exit 0${refusedSubOwners.length === 0 ? "" : `; ${refusedSubOwners.join("; ")}`}`;
-    // The step roles' declaration as read, for the attestation probes or for the sub-owners'
-    // launches alone, or that it was not read: reading it probes no plan.
     const rolesRead =
       stepRoles === undefined
         ? "the step roles were not read"
         : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
     const roles = declared("daemon", "DeploymentRolesFragment");
-    const offered = entry("launch", { ...request, roles: [] });
-    let launchable = false;
-    let launchEvidence: string;
-    if (offered.status === 0) {
-      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8")));
-      launchable = true;
-      launchEvidence = 'launch with "roles": [] -> exit 0, LaunchAnswer';
-    } else {
-      const refusal = offered.log.split("\n").find((line) => /unknown field "roles"/.test(line));
-      if (refusal === undefined)
-        throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
-      launchEvidence = `launch with "roles": [] -> exit ${offered.status}: ${refusal.trim()}`;
-    }
+    const planted = "zqprobedrole (testing)";
+    mkdirSync(path.join(scratch, ".legion", "roles"), { recursive: true });
+    file(".legion/roles/zqprobedrole.md", "---\ntype: testing\n---\n# Probed\n");
+    const offered = entry("launch", request);
+    if (offered.status !== 0)
+      throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
+    const told = readFileSync(
+      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8"))).systemPromptFile,
+      "utf8"
+    );
+    const launchable = told.includes(planted);
+    const launchEvidence = `launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt ${
+      launchable ? "names" : "does not name"
+    } ${planted}`;
     const manyTasks = plan("manyTasks");
-    // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present
       ? plan("needs")
       : {
@@ -519,8 +450,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
   }
 }
 
-/** The cached record of the label's tree, read once: the target is keyed by the tree read first,
- * and a record of any other tree, cached or just read, is refused rather than kept under it. */
 export function keptLabelFeatures(
   label: string,
   cache: string,

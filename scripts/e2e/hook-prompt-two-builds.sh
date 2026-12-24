@@ -1,58 +1,6 @@
 #!/usr/bin/env bash
-# The proof that the daemon of this change ships before the listener of this change: a hook prompt
-# to a released role reaches the role's woken session when the daemon and the listener are both
-# this checkout's, and is lost when the daemon is an earlier build's and the listener this
-# checkout's. This checkout's listener refuses, with 404 and nothing kept, a role publish that names
-# no source session while no live session holds the role, and the daemon's hook prompts name none.
-# The daemon publishes a released role's prompt once its wake has launched the pod and before the
-# woken session has claimed the role, so the publish meets that refusal. An earlier build's daemon
-# ends the prompt's row at the 404, as it did when the listener kept the prompt and answered 202,
-# so nothing reaches the woken session. This checkout's daemon keeps the row waiting on its backoff
-# until the woken session holds the role, and delivers the prompt once.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/hook-prompt-two-builds.sh --base-commit <rev>
-#
-# --base-commit is required and names the commit of the earlier daemon: the daemon release
-# before this change, legion-v23.21.0, or any later commit that still ends a hook prompt's row at
-# the listener's 404. Its tree is taken with `git archive` into the run's own work directory, so
-# the checkout is never touched. Every case runs the one Go test that drives a released role's
-# hook prompts through a real daemon, a real listener binary, a real nats-server and a real
-# PostgreSQL:
-# TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce
-# (packages/daemon/internal/daemon/idle_release_just_released_test.go). The test builds the
-# listener from the packages/envoy of the checkout that LEGION_E2E_REPO_ROOT names, or else of the
-# checkout it runs in (packages/daemon/internal/testbuild's RootEnv). When using this checkout's
-# listener with older tests, the archived rig provisions its own NATS before starting it.
-#
-# LEGION_TEST_PG_DSN is required and must name a loopback host: the test creates and drops
-# databases there, and lib/loopback-dsn.sh's require_loopback_env refuses any other host with exit
-# 2 before the run takes or builds anything. The test is skipped without it, and a skipped test is
-# never read as a pass or a loss: each case reads the subtest's own `--- PASS` or `--- FAIL` line.
-# LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL are required and name a loopback JetStream
-# nats-server 2.15.3 or later, since outside Bazel no nats_jetstream service gives
-# packages/daemon/internal/testnats a server. The test empties that server's streams.
-# Each case writes its `go test -v` output under TMPDIR; a failed run keeps the work directory.
-#
-# The three cases, in the order the run makes them:
-#
-#   base-alone              the earlier daemon with the earlier listener: the base tree's test
-#                           passes, so the base's rig works and the base's listener kept the
-#                           prompt for the woken session. This is the control that the loss below
-#                           is the listener's.
-#   earlier-daemon-loses    the earlier daemon with this checkout's listener: the base tree's test
-#                           fails, and its failure is the line that says no message reached the
-#                           woken session. The test's earlier steps, which hold that both rows
-#                           ended while the woken process was held before it registered, passed:
-#                           the rows ended at the 404, and the prompts were lost.
-#   this-build              this checkout's daemon with this checkout's listener: this checkout's
-#                           test passes, so the rows waited and the woken session got each prompt
-#                           once.
-#
-# --legacy-case selects one proof with the daemon at 2326c5d65772d3fbd040d91e70b8c8c314f32a88
-# and this checkout's listener. Only the archived tests receive the fixture. The keep and
-# keep-with-stopped-agent cases require two 202s and delivery. The refuse control requires two
-# 404s and the old delivery failure. Each legacy case prints its complete Go test output.
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -134,9 +82,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The base-only control runs unmodified. Before a mixed run, give an older archived rig the same
-# provisioning step as the current rig. Its EnvoyBinary builds fixturebuckets from this checkout
-# through LEGION_E2E_REPO_ROOT, and the rig passes the URL of the server it just started or reset.
 provision_in_archived_rig() {
   local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
   if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
@@ -160,16 +105,6 @@ PATCH
     fail "could not add NATS provisioning to the archived idle listener rig"
 }
 
-# run_subtest TREE LISTENER LOG runs the subtest from TREE's packages/daemon with the listener
-# built from LISTENER's packages/envoy, writing `go test -v`'s output to LOG, and prints the
-# subtest's result:
-#   - PASS: its `--- PASS` line and a `go test` that exited 0;
-#   - FAIL: its `--- FAIL` line and a `go test` that exited non-zero;
-#   - SKIP: a `--- SKIP` line for the subtest or its parent, since `go test` exits 0 for a test
-#     that was skipped;
-#   - UNKNOWN: anything else, such as a PASS line beside a non-zero exit (the parent test or the
-#     binary failed after the subtest) or a run that printed no line of the subtest at all.
-# No case takes SKIP or UNKNOWN as its result.
 run_subtest() {
   local tree=$1 listener=$2 log=$3 status=0
   (
@@ -188,7 +123,6 @@ run_subtest() {
   fi
 }
 
-# Read the variable by name so an invalid URL with credentials is not echoed under bash -x.
 is_loopback_nats_url() {
   local -
   set +x
@@ -201,7 +135,6 @@ run_legacy_case() {
   provision_in_archived_rig
   local archived_tests="$work/base/packages/daemon/internal/daemon"
   local scenario="$archived_tests/idle_release_just_released_test.go"
-  # Keep Git from discovering the current checkout if TMPDIR is inside it.
   GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply -- \
     "$root/scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch" ||
     fail "could not apply the archived test fixture"
@@ -245,7 +178,6 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
-# This checkout's rig makes its fixture repositories with jj (the this-build case), as the doc says.
 for tool in go git tar grep jj; do
   command -v "$tool" >/dev/null || refuse "no $tool on PATH"
 done
@@ -284,7 +216,6 @@ if [ -n "$legacy_case" ]; then
   exit 0
 fi
 
-# The original comparison checks the listener's default behavior.
 unset ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
 
 begin base-alone

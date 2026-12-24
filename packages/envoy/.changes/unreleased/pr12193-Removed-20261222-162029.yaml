@@ -1,0 +1,5 @@
+kind: Removed
+body: Continuous integration no longer rejects a Dispatch server README edit in the same change as a new route, setting, mounted path, or migration.
+time: 2026-12-22T16:20:29Z
+custom:
+    Issue: pr12193

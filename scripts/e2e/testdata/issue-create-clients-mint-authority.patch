@@ -1,20 +1,26 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -1883,7 +1883,7 @@
- 			return
+@@ -2583,7 +2583,7 @@
+ 		lacked := -1
+ 		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+ 			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
+-				return !actor.Credential.Holds(scope)
++				return !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens"))
+ 			})
  		}
- 		for _, scope := range scopes {
--			if !actor.Credential.Holds(scope) {
-+			if !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
- 				refuseMissingScope(w, r, scope, fmt.Sprintf(
- 					"this request's credential does not hold the %s scope, which this route requires", scope))
- 				return
-@@ -2271,7 +2271,7 @@
+ 		timed.stop()
+@@ -3027,8 +3027,14 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
--	if !actor.Credential.Holds(model.ScopePerson) {
-+	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+ 	person, holds := personLogin(actor)
++	if !holds && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens") {
++		person, holds = model.CanonicalLogin(actor.ID), true
++		if actor.Owner != nil {
++			person = model.CanonicalLogin(*actor.Owner)
++		}
++	}
+ 	if !holds {
  		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
  			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
  		return model.Actor{}, false

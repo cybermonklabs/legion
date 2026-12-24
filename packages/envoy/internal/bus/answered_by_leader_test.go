@@ -6,8 +6,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Each shape of cluster nats-server v2.15.4 names in an answer (clusterInfo), and whether the
-// server that answered with it is the stream's leader (answeredByLeader).
 func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *testing.T) {
 	t.Parallel()
 	peers := func(names ...string) []*jetstream.PeerInfo {

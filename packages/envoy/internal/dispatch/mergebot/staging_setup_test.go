@@ -194,13 +194,6 @@ func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
 				testFailure = ""
 			}
 			setupEvidence(t, r, "Set up Bazel", testFailure, kind == "setup_file")
-			if kind == "unexplained" || kind == "flaky" {
-				record, err := mergebotgithub.DecodeMainRecord(stagingFile(t, "main-record.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.b.Flaky = &fixtureFlakyRecord{record: record}
-			}
 			r.step(t)
 			st := r.first(t)
 			if kind == "named" {
@@ -214,8 +207,8 @@ func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
 			if kind == "unexplained" && (st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1) {
 				t.Fatalf("a setup recovery or retry erased the unexplained test failure: %+v; %s", st, r.logs.String())
 			}
-			if kind == "flaky" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRetry) {
-				t.Fatalf("setup erased a test's ordinary confirmed-flake retry: %+v", st)
+			if kind == "flaky" && (len(st.Pushes) != 1 || st.Verdict != mergebot.StagingLeaves) {
+				t.Fatalf("a failed input key alone started a retry or erased blame: %+v", st)
 			}
 			if kind == "unrelated" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRunsAgain || st.Cancels["setup shard"] != 1) {
 				t.Fatalf("unfinished setup work was not counted beside the unrelated test: %+v", st)

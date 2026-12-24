@@ -18,19 +18,12 @@ const (
 	systemctlChildArg    = "--envoy-test-systemctl-sleeper"
 )
 
-// systemctlSleep execs the silent sleeper so it alone holds the command's stdout and stderr,
-// ensuring install's bound kills that process rather than a shell with a descendant still holding
-// the output.
 const systemctlSleep = `exec "$` + systemctlChildBinary + `" ` + systemctlChildArg
 
 func startedAsSystemctlSleeper() bool {
 	return len(os.Args) > 1 && os.Args[1] == systemctlChildArg
 }
 
-// sleepAsSystemctlChild reads until its owner closes the connection. It has no timer and never
-// finishes on its own, so it cannot exit early before install's timeout and only install's
-// timeout ends the command. The kernel closes the owner end when the test binary exits, so a
-// sleeper cannot outlive that binary.
 func sleepAsSystemctlChild() error {
 	owner, err := net.Dial("unix", os.Getenv(systemctlChildSocket))
 	if err != nil {
@@ -55,7 +48,6 @@ func newSystemctlChild(t *testing.T) *systemctlChild {
 	if err := copyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	// The stand-in shell has only the rig's bin on PATH, so a relative binary name cannot work.
 	binary, err := filepath.Abs(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
@@ -69,16 +61,12 @@ func newSystemctlChild(t *testing.T) *systemctlChild {
 		defer close(child.accepting)
 		child.accepted, _ = listener.Accept()
 	}()
-	// Also close the lifetime if setup fails before start registers the call's join.
 	t.Cleanup(child.closeLifetime)
 	t.Setenv(systemctlChildSocket, listener.Addr().String())
 	t.Setenv(systemctlChildBinary, binary)
 	return child
 }
 
-// closeLifetime ends an accepted sleeper and cancels queued or future connections. Closing the
-// listener releases its backlog and joins Accept before the accepted connection is closed.
-// The socket lives in a 0700 directory of this test's own; no process lookup or signal is needed.
 func (c *systemctlChild) closeLifetime() {
 	c.closeOnce.Do(func() {
 		_ = c.listener.Close()
@@ -89,11 +77,6 @@ func (c *systemctlChild) closeLifetime() {
 	})
 }
 
-// start registers cleanup before launching call. The plain join keeps PATH and the timeout
-// variables in place until call ends: a bounded join could restore the machine's PATH while
-// install can still build another systemctl command. If call never returns, the join waits until
-// the test binary's timeout; the test's own testwait.Receive has already failed naming what it
-// waited for.
 func (c *systemctlChild) start(t *testing.T, call func() error) <-chan error {
 	t.Helper()
 	answer, finished := make(chan error, 1), make(chan struct{})
@@ -106,4 +89,13 @@ func (c *systemctlChild) start(t *testing.T, call func() error) <-chan error {
 		answer <- call()
 	}()
 	return answer
+}
+
+func (c *systemctlChild) waitRunning(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case <-c.accepting:
+	case err := <-done:
+		t.Fatalf("the call returned before its systemctl was running: %v", err)
+	}
 }

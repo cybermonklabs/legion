@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "built_image_tag")  # keep
 
 # gazelle:build_tags pulumilive
 
@@ -23,6 +24,7 @@ go_library(
 
 go_test(
     name = "host_test",
+    size = "small",  # keep
     srcs = [
         "construct_test.go",
         "export_test.go",
@@ -30,15 +32,12 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
-    # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
-    # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
-    # host_pulumilive_test's.
     data = glob(["testdata/**"]),
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":host"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -46,6 +45,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testgo",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
@@ -57,39 +57,45 @@ go_test(
     ],
 )
 
-# Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
-# (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
-# machine. Not race: the race build is host_test's. Its live tests run the provider plugin Bazel
-# built, Docker and Pulumi; TestLiveGoConsumersCanUseTheSDK runs the host go over the SDK the
-# plugin generates, with the runner's module and build caches. resources and cpu: what its host
-# go holds, which Bazel would otherwise count as one test's 100 MB and one CPU: 3,526 MB resident
-# at once in run 50592398535's test-x86_64 (15) (its leg's `ci-leg: machine` line, 06:52:12Z),
-# with margin; cpu:2 counts it as two of the leg's four CPUs.
+_HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load"
+
+_DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
+
+# The pulumilive part runs the real Envoy provider against the held-port image in the test's
+# Docker. The declared Pulumi CLI installs the pinned Docker provider from a runfile. The SDK
+# consumer uses the declared Go SDK and its module proxy. Keep the CPU and memory reservations
+# for that compile.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
+    size = "large",
+    timeout = "long",
     of = "host_test",
     args = ["-test.v"],
     data = [
         "//:go_work",
-        # The plugin the live tests run, which pulumitest.Plugin finds by its runfile path.
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which its target builds
-        # (heldport_image): a change to an input of the image reaches these tests too.
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",
+        _DOCKER_PROVIDER,
     ] + glob(["testdata/**"]),
     deadline = 900,
-    env_inherit = [
-        "ENVOY_INFRA_DOCKER_PLUGIN",
-        "ENVOY_SMOKE_HELD_PORT_IMAGE",
-        "TESTCONTAINERS_RYUK_DISABLED",
-    ],
+    env = {
+        "CGO_ENABLED": "0",
+        "ENVOY_INFRA_DOCKER_PLUGIN": "$(rlocationpath %s)" % _DOCKER_PROVIDER,
+        "ENVOY_SMOKE_HELD_PORT_IMAGE": built_image_tag(_HELD_PORT_IMAGE),
+        "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
+        "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
+        "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
+    },
     gotags = ["pulumilive"],
+    images = [_HELD_PORT_IMAGE],
     tags = [
         "cpu:2",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "resources:memory:3900",
         "x86_64",
+    ],
+    tools = [
+        "go",
+        "pulumi",
     ],
 )

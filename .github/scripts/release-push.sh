@@ -6,10 +6,18 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `section-sha256`, `restart`, `push-tag`, `push-pin`, `hand-over`,
-# `plugin-pair` and `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
-# `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
-# whoever opens or updates the release-pin pull request.
+# `release-section`, `section-sha256`, `release-gaps`, `push-tag`, `push-pin`,
+# `hand-over`, `plugin-pair`, `legion-assets` and `aws-provider-notes` the publish job's; `tag`,
+# `tagged` and `handed` serve both; `aws-provider-decision` is a job's that holds the
+# repository's read alone; `fold-orphans`, `fold-check` and `version-paths` are
+# a pull request's; `pin-commit` is for whoever opens or updates the release-pin
+# pull request.
+#
+# A release's version is X.Y.Z, each field a number without leading zeros,
+# except under the tag prefix envoy-infra-aws-v, the patched AWS provider
+# plugin's own releases, whose version is X.Y.Z-infra8591.N, N above 0
+# (packages/envoy/infra/aws-provider/pins.json): `tag`, `tagged` and `handed`
+# hold each prefix to its own form, below written X.Y.Z for both.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -47,44 +55,18 @@
 #            .github/scripts/check-legion-release-paths.sh runs it over
 #            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
 #            as the release's paths.
-# restart:   what a publish job runs when `version --expect` exited 4: see to
-#            it that a run of <workflow-file> on this run's branch
-#            ($GITHUB_REF_NAME, which is main for every publish job) releases
-#            this checkout, with $GH_TOKEN for gh. The branch is fetched right
-#            after the runs are listed, so every listed run's commit is here. A
-#            run of the workflow on the branch with a higher run number than
-#            $GITHUB_RUN_NUMBER, not finished, whose commit holds HEAD, is
-#            left to release it: it publishes a release holding HEAD, loses in
-#            turn and runs this itself, or fails where a person sees it. A
-#            ::notice names it and nothing is started. Only a later run counts,
-#            so two runs of one commit never each leave the release to the
-#            other. Otherwise a workflow_dispatch of <workflow-file> on the
-#            branch with lost_races=<lost-races>+1 starts a run, which decides
-#            the version again from the tags as they are then, and a ::notice
-#            names the run URL gh printed. <lost-races> is how many runs
-#            before this one each lost their version and started the next, a
-#            count from 0 to 99 (anything else exits 2, starting nothing). At 3
-#            nothing is started and the command fails with an ::error:: naming
-#            the command a person runs: each loss means another run published
-#            in between, so a chain that long means something keeps moving the
-#            tags. A commit left to another run loses an image and a version
-#            number of its own, never its change:
-#            .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#            says why, and is the one copy of that reasoning. The run started
-#            here is a workflow_dispatch, which release-envoy-listener.yaml's
-#            workflow-level group keys on its run id, so it is a group of its
-#            own and no newer push replaces it while it waits.
-# tag:       create the release tag <tag> on $GITHUB_SHA, the commit the
-#            release run started on, which main contains, as the legion-v,
-#            legion-envoy-v and envoy-infra-v tags always named it; pushes
-#            nothing (`push-tag` pushes) and commits nothing. Nothing of a
+# tag:       create the release tag <tag> on RELEASE_SHA (or GITHUB_SHA when
+#            the caller supplies no pin), which must match the run's source.
+#            It pushes nothing (`push-tag` pushes) and commits nothing. Nothing of a
 #            release is committed: the tags record every version, so no file
 #            of this checkout is written and a package's committed manifest
 #            keeps whatever version was last written to it. Only a publish job
 #            runs it: nothing else needs the tag, since fold-notes bounds a
 #            release's entries by HEAD, the commit this tags. <version> is the
-#            release's version, X.Y.Z, and $GITHUB_SHA must be 40 lower-case
-#            hex; either one refused is an ::error:: and exit 1. The tags are
+#            release's version, of the form <tag>'s prefix takes, and a <tag>
+#            under envoy-infra-aws-v must be that prefix and <version>;
+#            $GITHUB_SHA must be 40 lower-case hex; any of them refused is an
+#            ::error:: and exit 1. The tags are
 #            fetched first, so a tag pushed since the checkout is seen. A tag
 #            of that name already on $GITHUB_SHA is reused; one on any other
 #            commit is an ::error:: naming both commits, and nothing is
@@ -209,8 +191,72 @@
 #            refused, as its digest is that of a body without the section, and
 #            so is a file with a line starting '# ' or '## ': in a body that
 #            line ends the section, so no read would give the whole content.
-# Every GitHub call of `restart`, `release`, `add-asset` and
-#            `release-section` goes through gh_wait_reset of gh-read.sh,
+# aws-provider-decision: decide what release-envoy-infra.yaml's AWS provider
+#            route does with <tag>, envoy-infra-aws-v and the version
+#            pins.json names, from the checkout's source identity <identity>
+#            (64 lower-case hex, `build.sh identity`), and print the one line
+#            `action=` the caller appends to $GITHUB_OUTPUT, on exit 0. A
+#            complete release of <tag> is a published one holding each <file>,
+#            <record> and SHA256SUMS, whose SHA256SUMS lists <record> and each
+#            <file> once and <record>'s own digest, and whose <record> (a JSON
+#            file, `build.sh record`'s) holds an `identity`. The tags are
+#            fetched first, as `tag` fetches them. No tag <tag>: build. A
+#            complete release recording <identity>: none, nothing to do. A
+#            release whose <record> records another identity: an ::error::
+#            naming both, since the build inputs changed under a version a
+#            release holds and pins.json needs a new one. A tag whose release
+#            is not complete, published short of files or not published:
+#            finish, a build that publishes the files that release lacks to
+#            that tag, where the tag names $GITHUB_SHA (40 lower-case hex), and
+#            elsewhere an ::error:: naming both commits. A published SHA256SUMS
+#            that does not list <record> and each <file> once, or whose digest
+#            of a published <record> is not that file's, is an ::error:: too,
+#            since a published checksum file is never changed. Each refusal
+#            exits 1 and prints no action, as does a lookup that fails other
+#            than with GitHub's 404, which the REST route for a tag answers
+#            for a draft and for no release alike.
+#            Each <record> and <file> is a file name of letters, digits, '.',
+#            '_' and '-', which gh reads as a pattern.
+# release-gaps: name what a publish job uploads to the GitHub release of <tag>,
+#            in $GITHUB_REPOSITORY, from <dir>, which holds each <file> this run
+#            built and no SHA256SUMS, and print `published=`, then the
+#            multiline outputs `subjects` (the files to attest) and `files`
+#            (the files to upload), each as <dir>/<name>, which the caller
+#            appends to $GITHUB_OUTPUT, on exit 0. Where the REST route for a
+#            tag answers GitHub's 404, a draft or no release: published=false,
+#            <dir>/SHA256SUMS written over every <file>, every <file> attested
+#            and every <file> and SHA256SUMS uploaded, by `release`. Where it
+#            answers a published release: published=true, and the files it
+#            lacks alone are attested and uploaded, each by `add-asset`, which
+#            replaces no asset. A published SHA256SUMS is never changed, so
+#            each lacking file must be one it lists once with the digest this
+#            run built; any other is an ::error:: naming each such file and
+#            both digests, with nothing uploaded. A published release without
+#            SHA256SUMS gets one, written into <dir> from the digests of the
+#            files it holds, downloaded, and of the files this run built that
+#            it lacks.
+# aws-provider-notes: print the "## AWS provider" section a component release
+#            <tag>, envoy-infra-vX.Y.Z, carries when the AWS provider version
+#            it accepts, pins.json's version at <tag>, is not the previous
+#            release's: the highest envoy-infra-vX.Y.Z tag below <tag>, read at
+#            that tag, where no such tag and no pins.json there each count as
+#            another version. The section names the version, its release's tag
+#            envoy-infra-aws-v<version> in $GITHUB_REPOSITORY and that
+#            release's download URL, each with the version written out, then
+#            copies the consumer contract from its one source,
+#            packages/envoy/infra/README.md at <tag>: the section under the
+#            heading line `#### The consumer contract`, down to the next heading
+#            of level one to four (provider_contract), with each
+#            `envoy-infra-aws-v<version>` and `${VERSION}` in it written as
+#            that tag and that version, so the notes name the one release
+#            to select and hold neither pattern. It prints nothing where
+#            the version is the previous release's or <tag> holds no pins.json,
+#            and an ::error:: and exit 1 for a <tag> the checkout lacks, a git
+#            read that fails, a pins.json version of another form, and a
+#            README.md without that heading or with nothing under it. The
+#            caller writes what it prints with `release-section`.
+# Every GitHub call of `release`, `add-asset`, `release-section`,
+#            `release-gaps` and `aws-provider-decision` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
 #            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
@@ -483,12 +529,36 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-gaps <tag> <dir> <file>... | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh aws-provider-decision <tag> <identity> <record> <file>... | release-push.sh aws-provider-notes <tag> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
 # leading zero reads as octal).
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
+
+# The tag prefix of the patched AWS provider plugin's own releases, whose
+# version is the Pulumi AWS release it is built from, then infra8591 and a
+# build number N (packages/envoy/infra/aws-provider/pins.json).
+provider_prefix=envoy-infra-aws-v
+
+is_provider_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-infra8591\.[1-9][0-9]*$ ]]; }
+
+# is_release_version <tag-prefix> <value>: true when <value> is a version of
+# <tag-prefix>'s releases: X.Y.Z-infra8591.N for the provider's prefix, X.Y.Z
+# for every other. version_shape and version_rule name that form in a refusal.
+is_release_version() {
+  if [ "$1" = "$provider_prefix" ]; then is_provider_version "$2"; else is_plain_version "$2"; fi
+}
+version_shape() {
+  if [ "$1" = "$provider_prefix" ]; then echo X.Y.Z-infra8591.N; else echo X.Y.Z; fi
+}
+version_rule() {
+  if [ "$1" = "$provider_prefix" ]; then
+    echo 'X.Y.Z-infra8591.N, each field a number without leading zeros and N above 0'
+  else
+    echo 'X.Y.Z, each field a number without leading zeros'
+  fi
+}
 
 is_commit_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 
@@ -751,7 +821,8 @@ pair_member() {
 
 # pushed_tag <tag-prefix>: print the release tag an earlier attempt pushed for
 # this checkout, or nothing (the header's `tagged` paragraph). A tag that is
-# not <tag-prefix>X.Y.Z fails with an ::error::.
+# not <tag-prefix> and its version form (is_release_version) fails with an
+# ::error::.
 pushed_tag() {
   local prefix=$1 head tags candidate commit shown
   head=$(git rev-parse HEAD) || fail_error "reading HEAD failed"
@@ -765,9 +836,9 @@ pushed_tag() {
     commit=$(git rev-parse "$candidate^{commit}") ||
       fail_error "reading the commit of tag $(quote_all "$candidate") failed"
     if [ "$commit" = "$head" ]; then
-      if ! is_plain_version "${candidate#"$prefix"}"; then
+      if ! is_release_version "$prefix" "${candidate#"$prefix"}"; then
         printf -v shown '%q' "$candidate"
-        echo "::error::release-push.sh $command: $shown, the release tag for this checkout, is not ${prefix}X.Y.Z; refusing it" >&2
+        echo "::error::release-push.sh $command: $shown, the release tag for this checkout, is not ${prefix}$(version_shape "$prefix"); refusing it" >&2
         return 1
       fi
       echo "$candidate"
@@ -975,12 +1046,12 @@ check_hand_over() {
   fi
 }
 
-# handed_version <version>: refuse a <version> that is not X.Y.Z, each field a
-# number without leading zeros, as `handed` does: it is a build job's output,
-# and the publish job names files and a tag after it.
+# handed_version <tag-prefix> <version>: refuse a <version> that is not of
+# <tag-prefix>'s version form (is_release_version), as `handed` does: it is a
+# build job's output, and the publish job names files and a tag after it.
 handed_version() {
-  is_plain_version "$1" ||
-    fail_error "version $(quote_all "$1") is not X.Y.Z, each field a number without leading zeros; refusing it"
+  is_release_version "$1" "$2" ||
+    fail_error "version $(quote_all "$2") is not $(version_rule "$1"); refusing it"
 }
 
 # handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command after
@@ -994,11 +1065,14 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# run_commit_sha: refuse a $GITHUB_SHA that is not 40 lower-case hex: `tag`
-# and checkout_run_commit name the commit the run releases by it.
+# `tag` and `checkout_run_commit` use the same pin and refuse a different source claim.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
+  local sha=${RELEASE_SHA:-$GITHUB_SHA}
+  [[ "$sha" == "$GITHUB_SHA" ]] ||
+    fail_error "RELEASE_SHA does not match GITHUB_SHA, the run's source commit"
+  printf '%s\n' "$sha"
 }
 
 # The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
@@ -1068,8 +1142,9 @@ genuine_pin() {
 # the checkout's files is that commit's. git's lines go to stderr: stdout is
 # what the caller appends to $GITHUB_OUTPUT.
 checkout_run_commit() {
-  run_commit_sha
-  git checkout --force --detach "$GITHUB_SHA" >&2
+  local sha
+  sha=$(run_commit_sha)
+  git checkout --force --detach "$sha" >&2
   git clean -ffdx >&2
 }
 
@@ -1284,6 +1359,47 @@ render_notes() {
   return "$status"
 }
 
+provider_pins=packages/envoy/infra/aws-provider/pins.json
+
+# provider_version_at <rev>: the AWS provider version the envoy-infra component
+# of <rev> accepts, pins.json's version there, or nothing where <rev> holds no
+# pins.json.
+provider_version_at() {
+  local listed found
+  listed=$(git ls-tree "$1" -- "$provider_pins") ||
+    fail_error "reading whether $1 holds $provider_pins failed"
+  [ -n "$listed" ] || return 0
+  found=$(git show "$1:$provider_pins" | jq -er '.version | strings') ||
+    fail_error "reading the version of $provider_pins at $1 failed"
+  is_provider_version "$found" ||
+    fail_error "$provider_pins at $1 holds the version $(quote_all "$found"), not $(version_rule "$provider_prefix")"
+  printf '%s\n' "$found"
+}
+
+provider_readme=packages/envoy/infra/README.md
+
+# provider_contract <rev>: the consumer contract of the corrected AWS provider,
+# copied from its one source, README.md at <rev>: the lines under the heading
+# line `#### The consumer contract` down to the next heading of level one to
+# four outside a code fence, without leading and trailing blank lines. No such
+# heading, or a section of no text, is an ::error::.
+provider_contract() {
+  local readme text status=0
+  readme=$(git show "$1:$provider_readme") || fail_error "reading $provider_readme at $1 failed"
+  text=$(awk '
+    found && /^```/ { fence = !fence }
+    found && !fence && /^(#|##|###|####) / { exit }
+    found { if (NF == 0) { if (started) blank++; next } for (; blank > 0; blank--) print ""; print; started = 1; next }
+    $0 == "#### The consumer contract" { found = 1 }
+    END { if (!found) exit 3 }
+  ' <<<"$readme") || status=$?
+  [ "$status" != 3 ] ||
+    fail_error "$provider_readme at $1 holds no heading line '#### The consumer contract', the text an AWS provider section copies"
+  [ "$status" = 0 ] || fail_error "reading the consumer contract of $provider_readme at $1 failed"
+  [ -n "$text" ] || fail_error "the '#### The consumer contract' section of $provider_readme at $1 holds no text"
+  printf '%s\n' "$text"
+}
+
 version_args() {
   local usage="usage: release-push.sh $command <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>..."
   if [ $# -lt 1 ] || [[ $1 == -* ]]; then
@@ -1358,10 +1474,13 @@ case "$command" in
   tag)
     version=${2:?version}
     tag=${3:?tag}
-    is_plain_version "$version" ||
-      fail_error "the release version $(quote_all "$version") is not X.Y.Z, each field a number without leading zeros; refusing it"
-    run_commit_sha
-    sha=$GITHUB_SHA
+    prefix=''
+    [[ $tag != "$provider_prefix"* ]] || prefix=$provider_prefix
+    is_release_version "$prefix" "$version" ||
+      fail_error "the release version $(quote_all "$version") is not $(version_rule "$prefix"); refusing it"
+    [ -z "$prefix" ] || [ "$tag" = "$prefix$version" ] ||
+      fail_error "the tag $(quote_all "$tag") is not $prefix$version, the tag of version $version; refusing it"
+    sha=$(run_commit_sha)
     # The tags are fetched so a tag pushed since the checkout is seen: a
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
@@ -1516,56 +1635,6 @@ case "$command" in
       printf '%s\0' "${paths[@]}"
     fi
     ;;
-  restart)
-    usage='usage: release-push.sh restart <workflow-file> <lost-races>'
-    if [ $# -ne 3 ]; then
-      echo "::error::release-push.sh restart: $usage" >&2
-      exit 2
-    fi
-    workflow=$2 lost=$3
-    if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_REF_NAME:-}" ] ||
-      ! [[ ${GITHUB_RUN_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
-      echo "::error::release-push.sh restart: needs \$GITHUB_REPOSITORY, \$GITHUB_REF_NAME and \$GITHUB_RUN_NUMBER as GitHub Actions sets them" >&2
-      exit 2
-    fi
-    branch=$GITHUB_REF_NAME
-    by_hand="gh workflow run $workflow --repo $GITHUB_REPOSITORY --ref $branch"
-    # The count goes into arithmetic below, where bash would run a[$(…)].
-    if ! [[ $lost =~ ^(0|[1-9][0-9]?)$ ]]; then
-      echo "::error title=No release run started::release-push.sh restart: lost_races $(quote_all "$lost") is not a count from 0 to 99; start a run by hand: $by_hand" >&2
-      exit 2
-    fi
-    head=$(git rev-parse HEAD)
-    # shellcheck source=.github/scripts/gh-read.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    # Each in a command substitution, so a gh or jq failure fails the command.
-    runs=$(gh_wait_reset gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-      --branch "$branch" --limit 50 --json databaseId,number,headSha,status)
-    later=$(jq -r --argjson self "$GITHUB_RUN_NUMBER" \
-      '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
-    # The branch is fetched after the list, so every run the list names has its commit here; a
-    # commit still missing counts as not holding HEAD, and a run is started.
-    git fetch -q origin "refs/heads/$branch"
-    while read -r id sha; do
-      { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
-      if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
-        echo "::notice title=No release run started::another run took this run's version first; run ${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$id, started later and not finished, is on $branch at $sha, which holds this commit: it releases this commit, or fails where a person sees it" >&2
-        exit 0
-      fi
-    done <<< "$later"
-    if [ "$lost" -ge 3 ]; then
-      echo "::error title=No release run started::release-push.sh restart: this run and the $lost before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand" >&2
-      exit 1
-    fi
-    next=$((lost + 1))
-    # This `gh workflow run` is deliberately outside the leak guard, and stays
-    # there: its whole payload is lost_races, the count of 0 to 99 checked
-    # above, and nothing of this checkout reaches the run it starts.
-    # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
-    started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
-      -f "lost_races=$next")
-    echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, ${started:-the newest run of $workflow}, releases this commit (lost_races $next)" >&2
-    ;;
   release)
     shift
     usage='usage: release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>...'
@@ -1711,6 +1780,88 @@ case "$command" in
     fi
     fail_error "uploading $name to the published release $tag failed, as gh says above"
     ;;
+  release-gaps)
+    usage='usage: release-push.sh release-gaps <tag> <dir> <file>...'
+    [ $# -ge 4 ] || fail_error "a tag, a directory and at least one file are needed; $usage"
+    tag=$2 dir=${3%/}
+    shift 3
+    for name in "$@"; do
+      { [[ $name =~ ^[A-Za-z0-9._-]+$ ]] && [ "$name" != SHA256SUMS ]; } ||
+        fail_error "$(quote_all "$name") is not a file name of letters, digits, '.', '_' and '-' other than SHA256SUMS, which this command writes; refusing it"
+      [ -f "$dir/$name" ] && [ ! -L "$dir/$name" ] || fail_error "$(quote_all "$dir/$name") is not a regular file"
+    done
+    [ ! -e "$dir/SHA256SUMS" ] || fail_error "$(quote_all "$dir") already holds a SHA256SUMS, which this command writes"
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    answers=$(mktemp -d)
+    on_exit_remove "$answers"
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    held=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq '.draft, .assets[].name') &&
+      looked=0 || looked=$?
+    if [ "$looked" -ne 0 ]; then
+      if ! grep -qF '(HTTP 404)' "$answers/read"; then
+        cat "$answers/read" >&2
+        fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was written"
+      fi
+      (cd "$dir" && sha256sum -- "$@" > SHA256SUMS)
+      published=false subjects=("$@") uploads=("$@" SHA256SUMS)
+    else
+      mapfile -t lines <<<"$held"
+      [ "${lines[0]}" = false ] ||
+        fail_error "GitHub's release lookup for $tag answered $(quote_all "${lines[0]}") for draft, not false"
+      declare -A held_names=()
+      for name in "${lines[@]:1}"; do
+        held_names[$name]=1
+      done
+      missing=() present=()
+      for name in "$@"; do
+        if [ -n "${held_names[$name]:-}" ]; then present+=("$name"); else missing+=("$name"); fi
+      done
+      published=true subjects=("${missing[@]}") uploads=("${missing[@]}")
+      if [ -n "${held_names[SHA256SUMS]:-}" ]; then
+        gh_wait_reset gh release download "$tag" --repo "$repo" --dir "$answers/sums" --pattern SHA256SUMS >&2 ||
+          fail_error "downloading SHA256SUMS of the release $tag failed, as gh says above"
+        refused=()
+        for name in "${missing[@]}"; do
+          listed=$(awk -v n="$name" '$2 == n { print $1 }' "$answers/sums/SHA256SUMS")
+          built=$(sha256sum -- "$dir/$name" | cut -d' ' -f1)
+          if [ -z "$listed" ] || [[ $listed == *$'\n'* ]]; then
+            refused+=("$name, which it does not list once")
+          elif [ "$listed" != "$built" ]; then
+            refused+=("$name, which it lists as $listed and this run built as $built")
+          fi
+        done
+        if [ ${#refused[@]} -gt 0 ]; then
+          joined=$(printf '%s; ' "${refused[@]}")
+          fail_error "the published release $tag holds a SHA256SUMS, which is never changed, and it does not hold this run's ${joined%; }: nothing was uploaded"
+        fi
+      else
+        if [ ${#present[@]} -gt 0 ]; then
+          patterns=()
+          for name in "${present[@]}"; do
+            patterns+=(--pattern "$name")
+          done
+          gh_wait_reset gh release download "$tag" --repo "$repo" --dir "$answers/published" "${patterns[@]}" >&2 ||
+            fail_error "downloading the files the published release $tag holds, to write its SHA256SUMS, failed, as gh says above"
+        fi
+        for name in "$@"; do
+          if [ -n "${held_names[$name]:-}" ]; then
+            printf '%s  %s\n' "$(sha256sum -- "$answers/published/$name" | cut -d' ' -f1)" "$name"
+          else
+            printf '%s  %s\n' "$(sha256sum -- "$dir/$name" | cut -d' ' -f1)" "$name"
+          fi
+        done > "$dir/SHA256SUMS"
+        uploads+=(SHA256SUMS)
+      fi
+    fi
+    echo "published=$published"
+    echo "subjects<<SUBJECTS"
+    [ ${#subjects[@]} -eq 0 ] || printf '%s\n' "${subjects[@]/#/$dir/}"
+    echo "SUBJECTS"
+    echo "files<<FILES"
+    [ ${#uploads[@]} -eq 0 ] || printf '%s\n' "${uploads[@]/#/$dir/}"
+    echo "FILES"
+    ;;
   release-section)
     shift
     usage='usage: release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file>'
@@ -1815,6 +1966,140 @@ case "$command" in
       fail_error "$(quote_all "$2") holds a line starting '# ' or '## ', which would end its section in a release body before its content ends; refusing it"
     section_sha256 "$2"
     ;;
+  aws-provider-decision)
+    usage='usage: release-push.sh aws-provider-decision <tag> <identity> <record> <file>...'
+    [ $# -ge 5 ] || fail_error "a tag, a source identity, a record and at least one file are needed; $usage"
+    tag=$2 identity=$3 record=$4
+    shift 4
+    { [[ $tag == "$provider_prefix"* ]] && is_provider_version "${tag#"$provider_prefix"}"; } ||
+      fail_error "the tag $(quote_all "$tag") is not $provider_prefix$(version_shape "$provider_prefix"); refusing it"
+    [[ $identity =~ ^[0-9a-f]{64}$ ]] ||
+      fail_error "the source identity $(quote_all "$identity") is not 64 lower-case hex; refusing it"
+    for name in "$record" "$@"; do
+      [[ $name =~ ^[A-Za-z0-9._-]+$ ]] ||
+        fail_error "$(quote_all "$name") is not a file name of letters, digits, '.', '_' and '-'; refusing it"
+    done
+    run_commit_sha >/dev/null
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    git fetch --tags origin >&2 || fail_error "fetching the tags of origin failed"
+    tagged_commit=''
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+      tagged_commit=$(git rev-parse "$tag^{commit}") || fail_error "reading the commit of tag $tag failed"
+    fi
+    if [ -z "$tagged_commit" ]; then
+      echo "No tag $tag yet: this run builds its release" >&2
+      echo action=build
+      exit 0
+    fi
+    answers=$(mktemp -d)
+    on_exit_remove "$answers"
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    held=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq '.draft, .assets[].name') &&
+      looked=0 || looked=$?
+    if [ "$looked" -ne 0 ]; then
+      if ! grep -qF '(HTTP 404)' "$answers/read"; then
+        cat "$answers/read" >&2
+        fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was decided"
+      fi
+      [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+        fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and has no published release: only a run at $tagged_commit finishes it, so nothing was built"
+      echo "Tag $tag names this commit and has no published release: this run builds it and finishes that release" >&2
+      echo action=finish
+      exit 0
+    fi
+    mapfile -t lines <<<"$held"
+    [ "${lines[0]}" = false ] ||
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "${lines[0]}") for draft, not false"
+    declare -A held_names=()
+    for name in "${lines[@]:1}"; do
+      held_names[$name]=1
+    done
+    missing=()
+    for name in "$@" "$record" SHA256SUMS; do
+      [ -n "${held_names[$name]:-}" ] || missing+=("$name")
+    done
+    patterns=()
+    for name in "$record" SHA256SUMS; do
+      [ -z "${held_names[$name]:-}" ] || patterns+=(--pattern "$name")
+    done
+    if [ ${#patterns[@]} -gt 0 ]; then
+      gh_wait_reset gh release download "$tag" --repo "$repo" --dir "$answers/files" "${patterns[@]}" >&2 ||
+        fail_error "downloading $record and SHA256SUMS of the release $tag, those it holds, failed, as gh says above"
+    fi
+    sums=$answers/files/SHA256SUMS
+    if [ -n "${held_names[SHA256SUMS]:-}" ]; then
+      for name in "$@" "$record"; do
+        count=$(awk -v n="$name" '$2 == n' "$sums" | wc -l)
+        [ "$count" -eq 1 ] || fail_error "the SHA256SUMS of the release $tag lists $name $count times, not once, and a published checksum file is never changed: give pins.json a version no release holds; nothing was built"
+      done
+      if [ -n "${held_names[$record]:-}" ]; then
+        [ "$(awk -v n="$record" '$2 == n { print $1 }' "$sums")" = "$(sha256sum "$answers/files/$record" | cut -d' ' -f1)" ] ||
+          fail_error "$record of the release $tag is not the file its SHA256SUMS lists"
+      fi
+    fi
+    if [ -n "${held_names[$record]:-}" ]; then
+      recorded=$(jq -er '.identity | strings' "$answers/files/$record") ||
+        fail_error "$record of the release $tag records no source identity"
+      [ "$recorded" = "$identity" ] ||
+        fail_error "the release $tag records the source identity $recorded, and this checkout's is $identity: the build inputs changed under a version a release holds, so give pins.json a new version; nothing was built"
+    fi
+    if [ ${#missing[@]} -eq 0 ]; then
+      echo "The release $tag is complete and records this checkout's source identity: nothing to build" >&2
+      echo action=none
+      exit 0
+    fi
+    [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+      fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and its published release lacks $(quote_all "${missing[@]}"): only a run at $tagged_commit finishes it, so nothing was built"
+    echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
+    echo action=finish
+    ;;
+  aws-provider-notes)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh aws-provider-notes <tag>"
+    tag=$2
+    { [[ $tag == envoy-infra-v* ]] && is_plain_version "${tag#envoy-infra-v}"; } ||
+      fail_error "the tag $(quote_all "$tag") is not envoy-infra-vX.Y.Z; refusing it"
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail_error "this checkout holds no tag $tag"
+    current=$(provider_version_at "$tag")
+    if [ -z "$current" ]; then
+      echo "$tag accepts no AWS provider version, so it carries no AWS provider section" >&2
+      exit 0
+    fi
+    version=${tag#envoy-infra-v}
+    tags=$(git for-each-ref --sort=-v:refname --format='%(refname:strip=2)' 'refs/tags/envoy-infra-v*') ||
+      fail_error "listing the envoy-infra-v* tags failed"
+    previous_tag=''
+    for candidate in $tags; do
+      if is_plain_version "${candidate#envoy-infra-v}" && version_gt "$version" "${candidate#envoy-infra-v}"; then
+        previous_tag=$candidate
+        break
+      fi
+    done
+    previous=''
+    [ -z "$previous_tag" ] || previous=$(provider_version_at "$previous_tag")
+    if [ "$current" = "$previous" ]; then
+      echo "$tag accepts the AWS provider $current, as $previous_tag did, so it carries no AWS provider section" >&2
+      exit 0
+    fi
+    if [ -z "$previous_tag" ]; then
+      before='No earlier envoy-infra release exists.'
+    elif [ -z "$previous" ]; then
+      before="The previous release, $previous_tag, accepted no corrected AWS provider."
+    else
+      before="The previous release, $previous_tag, accepted $previous."
+    fi
+    provider_tag=$provider_prefix$current
+    contract=$(provider_contract "$tag")
+    contract=${contract//"${provider_prefix}<version>"/"$provider_tag"}
+    # shellcheck disable=SC2016 # Pulumi's placeholder as README.md writes it, which the notes name concretely
+    contract=${contract//'${VERSION}'/"$current"}
+    printf 'This release'\''s `aws:NatsService` accepts the corrected AWS provider plugin pulumi-resource-aws `%s` alone. %s\n\n' \
+      "$current" "$before"
+    printf -- '- version: `%s`\n' "$current"
+    printf -- '- provider release: [%s](https://github.com/%s/releases/tag/%s)\n' "$provider_tag" "$repo" "$provider_tag"
+    printf -- '- download URL: `https://github.com/%s/releases/download/%s`\n\n%s\n' "$repo" "$provider_tag" "$contract"
+    ;;
   push-tag)
     tag=${2:?tag}
     # Before the deploy key is written at all: a refused push needs no key, and
@@ -1892,7 +2177,7 @@ case "$command" in
       echo "::error::release-push.sh handed: usage: release-push.sh handed <tag-prefix> <version> <dir> <file>..." >&2
       exit 1
     fi
-    handed_version "$3"
+    handed_version "$2" "$3"
     handed_tag "$2" "$3" "$4" "${@:5}"
     ;;
   hand-over)
@@ -1902,7 +2187,7 @@ case "$command" in
     prefix=$3
     version=$4
     dir=$5
-    handed_version "$version"
+    handed_version "$prefix" "$version"
     checkout_run_commit
     name=$(jq -r .name "$manifest") ||
       fail_error "reading the package name of $(quote_all "$manifest") failed"
@@ -1922,7 +2207,7 @@ case "$command" in
     [ $# -eq 3 ] || fail_error "usage: release-push.sh legion-assets <version> <dir>"
     version=$2
     dir=${3%/}
-    handed_version "$version"
+    handed_version legion-v "$version"
     checkout_run_commit
     list=$(legion_targets)
     mapfile -t targets <<<"$list"

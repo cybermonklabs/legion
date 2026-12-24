@@ -22,7 +22,6 @@ const pointerAttributes = new Map(
   ])
 );
 
-/** Dispatch's ArtifactSlug spelling. The primary document is always `spec`, not `spec-md`. */
 function artifactSlug(name: string): string {
   return (
     name
@@ -34,12 +33,6 @@ function artifactSlug(name: string): string {
 
 type Pointer = { ref: string; document: string; checkedAtWrite: boolean };
 
-/** The block pointers of `markdown`, the document `source` names: each reference that a `block[]`
- * attribute of one of its typed blocks holds, the blocks read as Dispatch's server reads them
- * (typedBlockOpeners) and each value as pmdoc.ParseBlockPointerValue reads it
- * (parseBlockPointerValue). Attribute names and kinds come from the same manifest as
- * pmdoc.BlockPointers, not from the text of a block. A value Dispatch refuses is an error, since
- * Dispatch refuses the document that holds it. */
 function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
   for (const { type, opener } of typedBlockOpeners(markdown)) {
     const declared = pointerAttributes.get(type);
@@ -61,7 +54,6 @@ function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
           yield {
             ref,
             document: `${target.issue ?? target.project}/${target.document}`,
-            // CheckBlockPointers only looks up targets of attributes that declare target types.
             checkedAtWrite: (attribute.targets?.length ?? 0) > 0,
           };
         }
@@ -72,14 +64,11 @@ function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
 
 export type SeedDocument = {
   issue: string;
-  /** None for the primary spec. */
   name?: string;
   markdown: string;
   pointers: Pointer[];
 };
 
-/** The documents the run will write, keyed by the same issue and slug as a block reference.
- * Check only document presence here; Dispatch checks the target block, type and scope on write. */
 export function capturedSeedDocuments({
   issues,
 }: z.infer<typeof CaseDispatch>): Map<string, SeedDocument> {

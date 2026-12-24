@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedCut is what a reader takes from one of Split's blocks: its type, its text, and the bytes
-// of the stored body it was cut from.
 type storedCut struct {
 	Type, Text string
 	From, To   int
@@ -22,9 +20,6 @@ func storedCuts(blocks []Block) []storedCut {
 	return cuts
 }
 
-// loneCRsAsLineFeeds is text with each carriage return that no line feed follows written as a
-// line feed. Both are one byte, so every offset into text stands at the same place in the copy,
-// and a CR LF stays the two bytes it is.
 func loneCRsAsLineFeeds(text string) string {
 	copied := []byte(text)
 	for index, char := range copied {
@@ -35,12 +30,6 @@ func loneCRsAsLineFeeds(text string) string {
 	return string(copied)
 }
 
-// A lone carriage return ends a line, as it does in CommonMark and in the browser's reader, so
-// Split cuts a stored body that holds one into the blocks of its line-feed reading: the same types
-// at the same bytes. Each block is still the stored body's own slice, its lone CRs included, and a
-// CR LF counts as the two bytes it is, so a block after one starts where the stored body has it.
-// A body that pmdoc refuses with its lone CRs read as text and with them read as line feeds splits
-// at its blank lines, and a line that only a lone CR ends is one of them.
 func TestSplitReadsLoneCREndingsWithoutMovingStoredBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -53,7 +42,6 @@ func TestSplitReadsLoneCREndingsWithoutMovingStoredBytes(t *testing.T) {
 			want: []storedCut{{"paragraph", "a", 0, 1}, {"heading", "# h", 3, 6}},
 		},
 		{
-			// The CR LF before the heading and the one before the quote are two bytes each.
 			name: "lone CRs beside CR LFs", body: "a\r\n\r# h\r\n\r> q\r",
 			want: []storedCut{{"paragraph", "a", 0, 1}, {"heading", "# h", 4, 7}, {"blockquote", "> q", 10, 13}},
 		},

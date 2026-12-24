@@ -34,6 +34,26 @@ func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
 	}
 }
 
+func TestDocumentReferenceVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref     string
+		version int
+		valid   bool
+	}{
+		{"dispatch://LEGION-1/artifact/design-md@v3", 3, true},
+		{"https://dispatch.example/issues/LEGION-1/artifacts/design-md?v=%34#b-a", 4, true},
+		{"https://dispatch.example/projects/LEGION/documents/design-md?version=5", 5, true},
+		{"https://dispatch.example/issues/LEGION-1/spec", 0, true},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=0", 0, false},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=latest", 0, false},
+	} {
+		if version, valid := DocumentReferenceVersion(tc.ref); version != tc.version || valid != tc.valid {
+			t.Errorf("%s: version=%d, valid=%t; want %d, %t", tc.ref, version, valid, tc.version, tc.valid)
+		}
+	}
+}
+
 func TestExtractPreservesUnrecognizedServerAndExternalURLs(t *testing.T) {
 	got := Extract("https://dispatch.example/not-a-route https://other.example/issues/LEGION-1", NewOrigins("https://dispatch.example"))
 	want := []Ref{
@@ -170,6 +190,123 @@ func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {
 	for _, row := range rows {
 		if got := DispatchSpans(row.value); !reflect.DeepEqual(got, row.want) {
 			t.Errorf("DispatchSpans(%q) = %v, want %v", row.value, got, row.want)
+		}
+	}
+}
+
+func TestExtractAtClassifiesPersonPickerLinks(t *testing.T) {
+	const login = "bob+inbox@example.com"
+	const destination = "dispatch://person/" + login
+	for _, test := range []struct {
+		name, body            string
+		personMention, inCode bool
+	}{
+		{"picker link", "Ask [@Bób](" + destination + ")now.", true, false},
+		{"picker escapes", `[@Bób \[on call\] \\ \* \_ \` + "`" + ` \~ \< \&](` + destination + ")", true, false},
+		{"even backslashes before opener", `\\[@Bob](` + destination + ")", true, false},
+		{"escaped image marker", `\![@Bob](` + destination + ")", true, false},
+		{"bare destination", "Ask " + destination + ".", false, false},
+		{"autolink", "<" + destination + ">", false, false},
+		{"citation", "[Bob](" + destination + ")", false, false},
+		{"at in the middle", "[Ask @Bob](" + destination + ")", false, false},
+		{"image", "![@Bob](" + destination + ")", false, false},
+		{"inside image alt", "![caption [@Bob](" + destination + ")](image.png)", false, false},
+		{"inside nested image alt", "![outer ![caption [@Bob](" + destination + ")](inner.png)](outer.png)", false, false},
+		{"undefined reference image", "![[@Bob](" + destination + ")][logo]", true, false},
+		{"image reference defined only in code", "![[@Bob](" + destination + ")][logo]\n\n```\n[logo]: /logo.png\n```", true, false},
+		{"reference link around a picker link", "[[@Bob](" + destination + ")][logo]\n\n[logo]: /logo.png", true, false},
+		{"inside escaped image alt", `\![caption [@Bob](` + destination + ")](image.png)", true, false},
+		{"inside unclosed image alt", "![caption [@Bob](" + destination + ")](image.png", true, false},
+		{"inside link title", `[link](relative "[@Bob](` + destination + `)")`, false, false},
+		{"escaped opener", `\[@Bob](` + destination + ")", false, false},
+		{"escaped label closer", `[@Bob\](` + destination + ")", false, false},
+		{"missing label opener", "@Bob](" + destination + ")", false, false},
+		{"extra label closer", "[@Bob]](" + destination + ")", false, false},
+		{"missing destination closer", "[@Bob](" + destination, false, false},
+		{"trimmed destination", "[@Bob](" + destination + ".)", false, false},
+		{"broken label across paragraphs", "[@Bob\n\n](" + destination + ")", false, false},
+		{"formatted label", "[@**Bob**](" + destination + ")", false, false},
+		{"code in label", "[@`Bob`](" + destination + ")", false, false},
+		{"inline code", "`[@Bob](" + destination + ")`", false, true},
+		{"fenced code", "```\n[@Bob](" + destination + ")\n```", false, true},
+		{"indented code", "    [@Bob](" + destination + ")", false, true},
+		{"HTML comment", "<!-- [@Bob](" + destination + ") -->", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want := []Located{{
+				Ref:           Ref{Kind: "person", ID: login},
+				Offset:        strings.Index(test.body, destination),
+				InCode:        test.inCode,
+				PersonMention: test.personMention,
+			}}
+			if got := ExtractAt(test.body, Origins{}); !reflect.DeepEqual(got, want) {
+				t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
+			}
+		})
+	}
+}
+
+func TestExtractAtKeepsAnApostropheInAPickerLogin(t *testing.T) {
+	const login = "o'connor@example.co.uk"
+	const destination = "dispatch://person/" + login
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{"Ask [@O'Connor](" + destination + ")now.", true},
+		{"Ask [O'Connor](" + destination + ").", false},
+		{"Ask " + destination + ".", false},
+		{"See `[@O'Connor](" + destination + ")`.", false},
+		{"Use ![@O'Connor](" + destination + ").", false},
+		{"Bad [@O'Connor](" + destination + ".)", false},
+		{"Bad [@O'Connor](" + destination, false},
+	} {
+		got := ExtractAt(test.body, Origins{})
+		if !test.want {
+			if len(got) != 0 {
+				t.Errorf("ExtractAt(%q) = %+v, want no reference", test.body, got)
+			}
+			continue
+		}
+		want := []Located{{
+			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), PersonMention: true,
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
+		}
+	}
+}
+
+func TestExtractAtDoesNotChangeAgentAndRoleReferences(t *testing.T) {
+	const session = "dispatch://agent/agent_1"
+	const role = "dispatch://role/reviewer"
+	body := "[@Agent](" + session + ") `" + role + "` [@Reviewer](" + role + ")"
+	want := []Located{
+		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session)},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role)},
+	}
+	if got := ExtractAt(body, Origins{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("ExtractAt(%q) = %+v, want %+v", body, got, want)
+	}
+}
+
+func TestIsPersonLogin(t *testing.T) {
+	for _, test := range []struct {
+		login string
+		want  bool
+	}{
+		{"bob+inbox@example.com", true},
+		{"o'connor@example.co.uk", true},
+		{"Bob@example.com", false},
+		{"bob@EXAMPLE.com", false},
+		{"bob@localhost", false},
+		{"bob@example..com", false},
+		{"bob@example.com ", false},
+		{"person:bob@example.com", false},
+	} {
+		if got := IsPersonLogin(test.login); got != test.want {
+			t.Errorf("IsPersonLogin(%q) = %t, want %t", test.login, got, test.want)
 		}
 	}
 }

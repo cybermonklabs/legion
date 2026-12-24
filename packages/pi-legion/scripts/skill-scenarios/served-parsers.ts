@@ -1,15 +1,3 @@
-// served-parsers.ts OUT COMMIT=SOURCE...: the builds the replay tests take of each commit production
-// Dispatch served, and of this checkout, made ahead of the test run (//packages/pi-legion:
-// served_parsers and :repository_parsers, Bazel actions that run this with the rules_go SDK's go
-// and a declared module tree, and no network): for each COMMIT, from SOURCE, a writable copy of the
-// commit's declared source that holds its packages/envoy, and under OUT where servedBuilds places
-// them, its Dispatch parser (buildDispatchBlocks), the captured-ask tests' oracle (buildAskOracle)
-// and a checkout of the Go sources of the packages the glues read. A pair `repository=SOURCE`
-// names the copy of this checkout's declared files instead, whose envoy module it builds under
-// OUT where repositoryBuilds places them, stamped REPOSITORY_BUILD. dispatch-fixtures.ts
-// servedParser, servedCheckout, servedAskOracle, repositoryParser and their kin read them where
-// SKILL_SCENARIOS_SERVED_PARSERS or SKILL_SCENARIOS_REPOSITORY_PARSERS names OUT, in place of
-// fetching and building at test time.
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { buildAskOracle } from "./ask-oracle";
@@ -17,8 +5,6 @@ import { buildDispatchBlocks } from "./dispatch-blocks";
 import { selectParserBuild } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
-/** The packages of a checkout's envoy module whose Go sources the glues read (selectParserBuild
- *  reads api, docs and pmdoc, declarationsOf reads model), from the module. */
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
   path.join("internal", "dispatch", name)
 );
@@ -29,8 +15,6 @@ if (out === undefined || served.length === 0) {
   process.exit(2);
 }
 
-/** This checkout's builds under `output` (repositoryBuilds) from `module`, its envoy module: the
- *  tests' parser and the oracle in its `nodes` form. */
 function buildRepository(output: string, module: string): void {
   const builds = repositoryBuilds(output);
   mkdirSync(path.dirname(builds.parser), { recursive: true });

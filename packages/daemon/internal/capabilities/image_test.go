@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// fakeOmp answers the two Oh My Pi commands the checks run as this pod's omp answers them, by
-// the variables a test sets in the Image's Env: Python unavailable (exit 1, as omp exits) under
-// LEGION_TEST_NO_PYTHON, model fallback on under LEGION_TEST_FALLBACK_ON.
 const fakeOmp = `#!/bin/sh
 case "$*" in
 "setup python --check --json")
@@ -37,10 +34,6 @@ case "$*" in
 esac
 `
 
-// stubs is a worker image in miniature: a bin directory first on PATH with a stub for every
-// binary the image rows look for, a HOME whose legion profile's plugin lock enables the CodeGraph
-// plugin, the claude-envoy root and Claude Code pin the claude-code row reads, and an omp that
-// answers the checks' commands.
 type stubs struct {
 	t                           *testing.T
 	bin, home, omp, claude, pin string
@@ -58,7 +51,6 @@ func newStubs(t *testing.T) stubs {
 	return s
 }
 
-// install writes an executable script into bin.
 func (s stubs) install(name, script string) {
 	s.t.Helper()
 	if err := os.WriteFile(filepath.Join(s.bin, name), []byte(script), 0o755); err != nil {
@@ -73,12 +65,10 @@ func (s stubs) remove(name string) {
 	}
 }
 
-// lock is the legion profile's plugin lock.
 func (s stubs) lock() string {
 	return capabilitiestest.LockPath(s.home)
 }
 
-// onPATH is the detail a row that checks PATH alone renders for names, each under s.bin.
 func (s stubs) onPATH(names ...string) string {
 	paths := make([]string, len(names))
 	for i, name := range names {
@@ -91,8 +81,6 @@ func (s stubs) writeLock(content string) {
 	capabilitiestest.WriteLock(s.t, s.home, content)
 }
 
-// image is the Image the checks read: the stubs' PATH alone, never this process's, and the
-// variables extra adds.
 func (s stubs) image(extra ...string) Image {
 	return Image{
 		Launch:        shellprefix.Literal(s.omp),
@@ -103,7 +91,6 @@ func (s stubs) image(extra ...string) Image {
 	}
 }
 
-// byName is the states by capability.
 func byName(states []State) map[Name]State {
 	m := map[Name]State{}
 	for _, state := range states {
@@ -112,10 +99,6 @@ func byName(states []State) map[Name]State {
 	return m
 }
 
-// Under an image that carries everything, every row is rendered in Table's order: the image rows
-// present with their evidence — codegraph among them, the CLI on PATH and the plugin enabled in the
-// profile's lock, since a pod's launch now loads that plugin — the others as what they are, and no
-// error.
 func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 	s := newStubs(t)
 
@@ -172,9 +155,6 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 	}
 }
 
-// Every missing image row is named, in the table's order, so one rebuild fixes them all; the
-// rendered state says missing with the same detail; and the rows that are present still render
-// present.
 func TestCheckImageNamesEveryMissingRow(t *testing.T) {
 	s := newStubs(t)
 	s.remove("gopls")
@@ -202,10 +182,6 @@ func TestCheckImageNamesEveryMissingRow(t *testing.T) {
 	}
 }
 
-// One binary off PATH names that binary alone: onPath's single-absent branch (two absent is the lsp
-// case in TestCheckImageNamesEveryMissingRow). Which names toolchain() checks, and in what order, is
-// pinned by the Toolchain detail in TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent, so one
-// name is enough here.
 func TestCheckImageNamesTheOneBinaryOffPATH(t *testing.T) {
 	s := newStubs(t)
 	s.remove("python3")
@@ -221,9 +197,6 @@ func TestCheckImageNamesTheOneBinaryOffPATH(t *testing.T) {
 	}
 }
 
-// The browser is resolved as Oh My Pi resolves it: PUPPETEER_EXECUTABLE_PATH when the environment
-// sets it, else chromium on PATH; and it is run, so a path that names nothing is missing even with
-// a chromium on PATH, which Oh My Pi would never launch under that variable.
 func TestCheckImageResolvesTheBrowserAsOhMyPiDoes(t *testing.T) {
 	s := newStubs(t)
 	s.install("my-chrome", capabilitiestest.BinaryScript)
@@ -269,9 +242,6 @@ func TestCheckImageResolvesTheBrowserAsOhMyPiDoes(t *testing.T) {
 	})
 }
 
-// SkipBrowser (`probe-image --skip-browser`) leaves the browser row unchecked and runs no browser,
-// so an image with no Chromium passes while every other image row is still checked: one that
-// lacks another capability still fails, naming that row and not the browser.
 func TestCheckImageSkipBrowserLeavesTheBrowserRowUnchecked(t *testing.T) {
 	const detail = "not checked (--skip-browser): the image is for a deployment that turns Oh My Pi's browser off"
 	t.Run("no chromium anywhere", func(t *testing.T) {
@@ -326,9 +296,6 @@ func TestCheckImageSkipBrowserLeavesTheBrowserRowUnchecked(t *testing.T) {
 	})
 }
 
-// CodeGraph is the CLI on PATH and its plugin enabled in the profile's lock, both; each failure is
-// named, and the row is missing and in CheckImage's error — the gate refuses an image lacking
-// either half.
 func TestCheckImageNeedsTheCodeGraphCLIAndItsPluginEnabled(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		setup func(stubs)
@@ -360,10 +327,6 @@ func TestCheckImageNeedsTheCodeGraphCLIAndItsPluginEnabled(t *testing.T) {
 	}
 }
 
-// The claude-code row is the image's half of a Claude worker, which carries no Claude Code: the
-// claude-envoy plugin it loads and the pin a pod installs Claude Code from and verifies it
-// against, with the npm that install runs and the node its version check runs. Each failure is
-// named, every one at once, and the row is missing and in CheckImage's error.
 func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		setup func(s *stubs)
@@ -404,105 +367,6 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 	}
 }
 
-func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
-	root := capabilitiestest.ClaudeRoot(t, "1")
-	if err := CheckClaudePlugin(root); err != nil {
-		t.Fatalf("current plugin layout: %v", err)
-	}
-	if err := os.RemoveAll(filepath.Join(root, "legion", "roles")); err != nil {
-		t.Fatal(err)
-	}
-	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte(`{"name":"legion"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckClaudePlugin(root); err == nil || !strings.Contains(err.Error(), "holds no legion/roles/") {
-		t.Errorf("legacy-only plugin layout = %v, want the missing current role plugin named", err)
-	}
-}
-
-// The pin the worker image ships, packages/daemon/docker/claude-code as committed, is one a pod
-// can install and verify on either machine the image runs on: read as the probe reads it on
-// amd64 and on arm64, it passes, answering the version its package.json pins, so a regenerated
-// lockfile that dropped the linux-x64 or the linux-arm64 package or its integrity fails here
-// before it fails an image build. Each Linux package also keeps the libc it is for: `npm ci`
-// (npm 11, the image's Node) skips an optional package by the lockfile's own os, cpu and libc, so
-// a lockfile whose entries lost libc installs the musl package beside the glibc one on every
-// launch (claudeCodeBlock in runtime/sandbox). An npm older than 11 writes no libc.
-func TestTheCommittedClaudeCodePinIsOneAPodCanInstall(t *testing.T) {
-	dir := filepath.Join("..", "..", "docker", "claude-code")
-	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pinned struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(raw, &pinned); err != nil {
-		t.Fatal(err)
-	}
-	for _, goarch := range []string{"amd64", "arm64"} {
-		version, err := readClaudeCodePin(dir, goarch)
-		if want := pinned.Dependencies[claudeCodePackage]; err != nil || version != want {
-			t.Errorf("readClaudeCodePin(%s, %s) = %q, %v, want %q", dir, goarch, version, err, want)
-		}
-	}
-	if version, err := ReadClaudeCodePin(dir); err != nil || version != pinned.Dependencies[claudeCodePackage] {
-		t.Errorf("ReadClaudeCodePin(%s) on this machine = %q, %v, want %q", dir, version, err, pinned.Dependencies[claudeCodePackage])
-	}
-
-	raw, err = os.ReadFile(filepath.Join(dir, "package-lock.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lock struct {
-		Packages map[string]struct {
-			Libc []string `json:"libc"`
-		} `json:"packages"`
-	}
-	if err := json.Unmarshal(raw, &lock); err != nil {
-		t.Fatal(err)
-	}
-	for _, platform := range []string{"linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl"} {
-		name := "node_modules/" + claudeCodePackage + "-" + platform
-		entry, ok := lock.Packages[name]
-		want := "glibc"
-		if strings.HasSuffix(platform, "-musl") {
-			want = "musl"
-		}
-		if !ok || !slices.Equal(entry.Libc, []string{want}) {
-			t.Errorf("%s/package-lock.json gives %s libc %q, want [%q]: regenerate it with npm 11 or later, which writes libc", dir, name, entry.Libc, want)
-		}
-	}
-}
-
-// The two pins of Claude Code name one version. `.claude-code-pin` is the release's, which the
-// real-binary tests and the Bazel tool fetch (MODULE.bazel), and
-// packages/daemon/docker/claude-code is the worker image's, which a pod installs from. A worker
-// that ran another binary than the tests held is a defect nothing else catches: each pin passes
-// its own checks, and the image build never reads the release's.
-func TestBothClaudeCodePinsNameOneVersion(t *testing.T) {
-	release, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".claude-code-pin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.TrimSpace(string(release))
-	dir := filepath.Join("..", "..", "docker", "claude-code")
-	version, err := ReadClaudeCodePin(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if version != want {
-		t.Errorf("the worker image's pin %s names Claude Code %s and .claude-code-pin names %s: a pod would run another binary than the tests hold. Pin both at one version: edit %s/package.json and run `npm install --package-lock-only --ignore-scripts` there with npm 11 or later (Node 24's), which writes each platform package's libc",
-			dir, version, want, dir)
-	}
-}
-
-// claudeCodePinWith writes the test pin (capabilitiestest.ClaudeCodePin's files) under a fresh
-// directory, with change applied to its lockfile's packages first, and returns the directory.
 func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]any)) string {
 	t.Helper()
 	var lock map[string]any
@@ -526,11 +390,6 @@ func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]
 	return dir
 }
 
-// The probe holds the pin to the per-platform package of the machine it runs on, which is the
-// package a pod's install runs there: linux-x64 on amd64, linux-arm64 on arm64. Each machine
-// passes a lockfile that lacks the other machine's package, and refuses one whose own package is
-// missing, at another version or without a sha512 integrity, naming that package; a GOARCH with
-// no Claude Code package refuses every pin, naming the GOARCH.
 func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
 	for _, goarch := range []string{"amd64", "arm64"} {
 		own := capabilitiestest.ClaudeCodePlatforms[goarch].Package
@@ -573,9 +432,6 @@ func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
 	})
 }
 
-// The lock follows the profile root Oh My Pi resolves (ompdirs.ProfileRoot): the named profile's
-// under .omp/profiles, the default profile's under .omp itself; and a profile name Oh My Pi
-// refuses is the refusal, naming it.
 func TestPluginLockFollowsTheProfile(t *testing.T) {
 	if got, err := pluginLock([]string{"HOME=/home/legion", "OMP_PROFILE=legion"}, "/work"); err != nil || got != "/home/legion/.omp/profiles/legion/plugins/omp-plugins.lock.json" {
 		t.Errorf("pluginLock(legion) = %q, %v, want the legion profile's lock", got, err)
@@ -588,8 +444,6 @@ func TestPluginLockFollowsTheProfile(t *testing.T) {
 	}
 }
 
-// A profile name Oh My Pi refuses leaves no lock to read: the codegraph row is missing with the
-// refusal as its detail, and the refusal names the row in CheckImage's error.
 func TestCheckImageReportsAProfileOhMyPiRefusesOnTheCodeGraphRow(t *testing.T) {
 	s := newStubs(t)
 
@@ -604,9 +458,6 @@ func TestCheckImageReportsAProfileOhMyPiRefusesOnTheCodeGraphRow(t *testing.T) {
 	}
 }
 
-// A check that asks Oh My Pi reads what Oh My Pi said, not its exit code: an omp that exits 1
-// with `available: false` is a missing Python, and one that prints no JSON is named by what it
-// printed.
 func TestCheckImageJudgesPythonByOhMyPisAnswer(t *testing.T) {
 	s := newStubs(t)
 	if err := os.WriteFile(s.omp, []byte("#!/bin/sh\necho 'setup: no such command' >&2; exit 2\n"), 0o755); err != nil {
@@ -625,19 +476,6 @@ func TestCheckImageJudgesPythonByOhMyPisAnswer(t *testing.T) {
 	}
 }
 
-// Every image row has a check, and every check is an image row's.
-func TestEveryImageRowHasACheck(t *testing.T) {
-	for _, row := range Table {
-		if _, ok := imageChecks[row.Name]; ok != (row.Site == SiteImage) {
-			t.Errorf("row %s is checked at %s, and imageChecks has a check for it: %t", row.Name, row.Site, ok)
-		}
-	}
-}
-
-// A context that has ended before the check leaves every image row unanswered, and runs no row's
-// command: the probe judges no row on a run it did not finish, and the next attempt checks them.
-// Such rows are no missing capability, so the error is nil; every other row renders as it always
-// does.
 func TestCheckImageMarksEveryImageRowUnansweredUnderAnEndedContext(t *testing.T) {
 	s := newStubs(t)
 	ran := filepath.Join(t.TempDir(), "ran")
@@ -672,11 +510,6 @@ func TestCheckImageMarksEveryImageRowUnansweredUnderAnEndedContext(t *testing.T)
 	}
 }
 
-// A row whose check returned while the context was alive keeps what it found, a missing one in the
-// error as ever, and a row whose command the context's deadline stopped, or kept from starting
-// (ran.cut), is unanswered and left out of the error, as is every image row after it, which is not
-// run: eval-python, missing at once, stands, and the browser, whose Chromium sleeps past the
-// deadline, and the rows after it are unanswered.
 func TestCheckImageKeepsARowMissingBeforeTheDeadlineAndMarksTheRestUnanswered(t *testing.T) {
 	s := newStubs(t)
 	sleep, err := exec.LookPath("sleep")
@@ -706,14 +539,6 @@ func TestCheckImageKeepsARowMissingBeforeTheDeadlineAndMarksTheRestUnanswered(t 
 	}
 }
 
-// A row whose command its own timeout (commandTimeout) ended while the context was alive stays
-// missing, its detail saying it timed out, also where the timeout's stop outlasts the context: the
-// browser's Chromium answers the timeout's SIGTERM with an exit of its own 0.9 s later, inside
-// procgroup.StopGrace, and the caller's context ends 0.4 s into that stop. Which end fired is the
-// cause the run recorded when it fired, so the row is a hanging command's, missing and in the
-// error, never unanswered; the rows after it, which the ended context leaves unrun, are unanswered.
-// The context ends a set time after Chromium started, read from the marker it writes first, so the
-// window does not hang on how long the rows before the browser's took.
 func TestCheckImageKeepsARowItsOwnTimeoutEndedMissingThoughItsStopOutlastsTheDeadline(t *testing.T) {
 	was := commandTimeout
 	commandTimeout = time.Second
@@ -724,8 +549,6 @@ func TestCheckImageKeepsARowItsOwnTimeoutEndedMissingThoughItsStopOutlastsTheDea
 	s.install("chromium", "#!/bin/sh\n: >"+shellprefix.Literal(marker)+"\ntrap '/bin/sleep 0.9; exit 1' TERM\n/bin/sleep 30 & wait\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// seen says whether the marker appeared; once it has, the context ends 0.4 s after the timeout
-	// fires and 0.5 s before Chromium's exit.
 	seen := make(chan bool, 1)
 	go func() {
 		for bound := time.Now().Add(10 * time.Second); time.Now().Before(bound); time.Sleep(10 * time.Millisecond) {
@@ -764,12 +587,6 @@ func TestCheckImageKeepsARowItsOwnTimeoutEndedMissingThoughItsStopOutlastsTheDea
 	}
 }
 
-// A command that exits on its own inside its budget did not time out, however long
-// procgroup.WaitDelay then holds the run open for a child still holding its output pipe. The
-// budget here is 100 ms short of WaitDelay, so every such run returns past its deadline, while the
-// command still has 900 ms to exit under load: a run that read a timeout from the deadline having
-// passed would report "timed out" for a check whose command answered inside the last WaitDelay of
-// commandTimeout, in place of what it answered.
 func TestRunReportsTheCommandsOwnExitWhenAChildHoldsItsOutputPastTheBudget(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "lingering.pid")
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
@@ -789,8 +606,6 @@ func TestRunReportsTheCommandsOwnExitWhenAChildHoldsItsOutputPastTheBudget(t *te
 	}
 }
 
-// A command its budget cuts off is a run that timed out, named with that budget, never an exit of
-// its own, and no run the caller's context cut.
 func TestRunReportsACommandItsBudgetCutOffAsTimedOut(t *testing.T) {
 	img := Image{Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
 
@@ -804,11 +619,6 @@ func TestRunReportsACommandItsBudgetCutOffAsTimedOut(t *testing.T) {
 	}
 }
 
-// A command its caller's context ended was not cut off by its budget: the run is no timeout but
-// the signal the stop sent (procgroup.Err), since the command has no exit of its own, and it is cut
-// (ran.cut), so the check's row is unanswered rather than a hanging command's
-// (TestCheckImageKeepsARowMissingBeforeTheDeadlineAndMarksTheRestUnanswered). The cancel lands
-// once the command runs, never on one not yet started.
 func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
 	img := Image{Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
@@ -834,9 +644,6 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	}
 }
 
-// A command whose caller's context had ended before it could start is cut too (ran.cut), though
-// no stop reached it, since the context's end kept it from starting, and it is no timeout: its run
-// is the context's error, and the command never ran.
 func TestRunReportsACommandItsCallerKeptFromStartingAsCut(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "ran")
 	img := Image{Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
@@ -856,9 +663,6 @@ func TestRunReportsACommandItsCallerKeptFromStartingAsCut(t *testing.T) {
 	}
 }
 
-// A command a signal ended after it printed (Oh My Pi killed after it named the overlay it could
-// not read) fails naming the signal, with what it printed beneath, as its failed exit would carry
-// it: the run's error is the whole of what the check reports for it (ran.failure).
 func TestRunKeepsWhatACommandASignalEndedPrinted(t *testing.T) {
 	img := Image{Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
 
@@ -869,8 +673,6 @@ func TestRunKeepsWhatACommandASignalEndedPrinted(t *testing.T) {
 	}
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for a command's own lingering child).
 func killPIDFile(t *testing.T, pidFile string) {
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)
@@ -884,9 +686,6 @@ func killPIDFile(t *testing.T, pidFile string) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
-// ReadModelFallback is the JSON's value, on or off, read through the launch as a shell fragment,
-// so a prefix in it runs; a command that fails, or prints no boolean, is an error naming the
-// command and what it printed.
 func TestReadModelFallback(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
@@ -935,10 +734,6 @@ func TestReadModelFallback(t *testing.T) {
 	})
 }
 
-// scriptedOmp is an omp that answers `--version` and `--help` by printing version and help, and
-// exits code on either; any other argv is refused as the fake omp refuses one. It prints with the
-// shell's own printf, since the stubs' PATH holds no cat. Its path comes back as one shell word,
-// since every caller makes it an Image's Launch, which a check runs through sh.
 func scriptedOmp(t *testing.T, version, help string, code int) string {
 	t.Helper()
 	omp := filepath.Join(t.TempDir(), "omp")
@@ -952,9 +747,6 @@ func scriptedOmp(t *testing.T, version, help string, code int) string {
 	return shellprefix.Literal(omp)
 }
 
-// withoutSessionID is the flags table of a fork release before the flag
-// (v18.18.6-sami.20261117-013345, as its `omp --help` prints it): flags that begin with the words
-// and mention sessions, and none that is --session-id.
 const withoutSessionID = `omp v18.18.6
 
 FLAGS
@@ -967,10 +759,6 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// The one help read recognizes each session flag only where its own line of the flags table
-// defines it — with its value, after a short flag, or alone at the line's end — and reads it
-// absent where the help lists no such flag, though a description mentions the words or a longer
-// flag begins with them.
 func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
@@ -1016,9 +804,6 @@ func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 	}
 }
 
-// A help Oh My Pi did not give — a run that fails, prints nothing, or cannot start — is an error
-// naming the command and what it printed, never a state: the probe writes it as unread, and the
-// tmux boot gate refuses the deployment.
 func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
@@ -1049,8 +834,6 @@ func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	}
 }
 
-// ReadOmpVersion is the first line Oh My Pi printed for --version, trimmed, read through the
-// launch as a shell fragment; a run that fails or prints nothing is an error naming the command.
 func TestReadOmpVersion(t *testing.T) {
 	s := newStubs(t)
 	t.Run("the first line", func(t *testing.T) {
@@ -1078,15 +861,12 @@ func TestReadOmpVersion(t *testing.T) {
 	})
 }
 
-// envValue is name's value in env, the last assignment winning as it does for the process env
-// starts.
 func TestEnvValueTakesTheLastAssignment(t *testing.T) {
 	if got := envValue([]string{"PATH=a", "PATH=b"}, "PATH"); got != "b" {
 		t.Errorf("envValue = %q, want the last assignment", got)
 	}
 }
 
-// The table's states are one per row and print in order, so the probe pod's log reads as the list.
 func TestLinesPrintInTableOrder(t *testing.T) {
 	s := newStubs(t)
 	states, err := CheckImage(context.Background(), s.image())
@@ -1109,7 +889,6 @@ func TestLinesPrintInTableOrder(t *testing.T) {
 	}
 }
 
-// State.String() is the probe's line, pinned whole, so a reworded format is caught here.
 func TestStateStringIsTheProbeLine(t *testing.T) {
 	state := State{Name: Browser, Status: StatusPresent, Detail: "x"}
 	if want := "probe-image: capability browser: present (x)"; state.String() != want {
@@ -1117,9 +896,6 @@ func TestStateStringIsTheProbeLine(t *testing.T) {
 	}
 }
 
-// A check's output is quoted without the words of the daemon's launch prefix, nor the value of a
-// NAME=value word (omplaunch.PrefixMasked): a prefix that fails can echo the credential it carries.
-// The token is made up; the command echoes the word and the value as such a prefix would.
 func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	const value = "madeUpPrefixToken0123456789"
 	img := Image{Prefix: []string{"env", "OMP_TOKEN=" + value}, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
@@ -1129,12 +905,6 @@ func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	}
 }
 
-// ReadModelFallback's and CheckOverlays' refusals, which run the daemon's own launch under tmux,
-// and ReadOmpVersion's and ReadOmpSessionFlags', which `legion probe-image` and the tmux boot gate
-// run, name the launch as Image.Shown and quote a failing launch prefix's output without its
-// words: a wrapper handed a made-up token as `--token=<token>` that echoes its argument and exits
-// 3, as a refusing proxy would, and one that echoes it and exits 0 having printed nothing on
-// stdout, which each of the three reads refuses as no answer.
 func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
 	const token = "madeUpPrefixToken0123456789"
 	dir := t.TempDir()

@@ -71,11 +71,8 @@ type Decision struct {
 }
 
 var (
-	queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
-	// jq's started parser also accepts a shorter parent and a final newline.
-	groupBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
-	// Go's non-multiline $ is end-of-text, so a final newline is rejected as
-	// jq's \z rejects it.
+	queueBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
+	groupBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
 	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
@@ -170,15 +167,11 @@ func mergeGroup(run Run) bool {
 	return run.Event == "" || run.Event == "merge_group"
 }
 
-// ofPullRequest reports whether headBranch is a queue group branch of pull
-// request pr, read as jq's started parser reads one.
 func ofPullRequest(headBranch, pr string) bool {
 	branch := groupBranch.FindStringSubmatch(headBranch)
 	return branch != nil && branch[2] == pr
 }
 
-// A replacement must name a listed merge-group run on its own branch and head;
-// another dispatch cannot vouch for it.
 func keptWhy(run Run, runs []Run) string {
 	switch {
 	case mergeGroup(run):
@@ -220,10 +213,6 @@ func orderCancels(cancels []Verdict) {
 		if order := cmp.Compare(a.Run.CreatedAt.Unix(), b.Run.CreatedAt.Unix()); order != 0 {
 			return order
 		}
-		// jq sorts the UTC createdAt text, not ts. Compare fractional digits
-		// as RFC3339Nano writes them: an ending Z sorts after any next digit,
-		// and a whole-second Z sorts after a fractional dot. No formatting
-		// or allocation is needed to compare these canonical timestamps.
 		an, bn := a.Run.CreatedAt.Nanosecond(), b.Run.CreatedAt.Nanosecond()
 		for place := 100_000_000; an != bn; place /= 10 {
 			if an == 0 {

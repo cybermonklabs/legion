@@ -24,24 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// owedPassStart is the fake clock's first reading in each row of the owed pass's timer.
 var owedPassStart = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 
-// owedPassApply is one apply of the owed pass's timer: the fake clock's reading at it, its event id
-// and its fact.
 type owedPassApply struct {
 	at      time.Time
 	eventID string
 	fact    intake.OwedPass
 }
 
-// owedPassRig is the daemon's timer for the owed admission pass (owedPassTimer) on a fake clock,
-// with its loop running (wakeForOwedPasses) and a counting fact applier in place of
-// intake.ApplyFact. Each apply is counted, handed to the test once answered, and answered by
-// answer, which by default is ran: the owed pass runs, and its commit reports it before the apply
-// returns, as admission's commit hook does before ApplyFact returns. The test plays admission: it
-// tells the timer each owe and each other pass (owe, passed), as admission's commit hooks do. The
-// loop logs as JSON into logs.
 type owedPassRig struct {
 	t       *testing.T
 	clock   *clocktest.Fake
@@ -70,7 +60,6 @@ func newOwedPassRig(t *testing.T, boot string) *owedPassRig {
 	return r
 }
 
-// end stops the loop and waits for it to return.
 func (r *owedPassRig) end() {
 	r.ended.Do(func() {
 		r.stop()
@@ -78,14 +67,12 @@ func (r *owedPassRig) end() {
 	})
 }
 
-// answerWith answers the nth apply, counted from 1, with answer in place of ran.
 func (r *owedPassRig) answerWith(answer func(n int, apply owedPassApply) (intake.Result, error)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.answer = answer
 }
 
-// apply is the loop's fact applier.
 func (r *owedPassRig) apply(_ context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
 	apply := owedPassApply{at: r.clock.Now(), eventID: eventID, fact: fact}
 	r.mu.Lock()
@@ -100,14 +87,11 @@ func (r *owedPassRig) apply(_ context.Context, eventID string, fact intake.OwedP
 	return result, err
 }
 
-// ran is the owed pass apply runs, taking no time on the fake clock: its commit reports it, paying
-// the count its event id names, which is the owed count admission read as the pass began.
 func (r *owedPassRig) ran(apply owedPassApply) (intake.Result, error) {
 	r.timer.Passed(admit.PassReport{Fact: "intake.OwedPass", Owed: true, Began: apply.at, Ended: r.clock.Now(), Paid: r.countOf(apply.eventID)})
 	return intake.Result{}, nil
 }
 
-// countOf is the owed count eventID names (owed-pass:<project>:<boot>:<count>:<end>).
 func (r *owedPassRig) countOf(eventID string) uint64 {
 	parts := strings.Split(eventID, ":")
 	if len(parts) != 5 || parts[0] != "owed-pass" {
@@ -121,11 +105,8 @@ func (r *owedPassRig) countOf(eventID string) uint64 {
 	return count
 }
 
-// owe is the commit hook of a fact that owed a pass, or a catch-up release, with the owed count
-// after it.
 func (r *owedPassRig) owe(owed uint64) { r.timer.Owe(owed) }
 
-// passed is the commit hook of a pass of fact that took took and ends now, paying paid.
 func (r *owedPassRig) passed(fact string, took time.Duration, paid uint64) admit.PassReport {
 	now := r.clock.Now()
 	report := admit.PassReport{Fact: fact, Began: now.Add(-took), Ended: now, Paid: paid}
@@ -133,20 +114,17 @@ func (r *owedPassRig) passed(fact string, took time.Duration, paid uint64) admit
 	return report
 }
 
-// next is the loop's next apply, once answered.
 func (r *owedPassRig) next(what string) owedPassApply {
 	r.t.Helper()
 	return testwait.Receive(r.t, what, r.applied)
 }
 
-// count is how many applies the loop made.
 func (r *owedPassRig) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.applies)
 }
 
-// armedAt waits until the loop's one timer is armed for at, and nothing else is.
 func (r *owedPassRig) armedAt(what string, at time.Time) {
 	r.t.Helper()
 	testwait.Until(r.t, what+fmt.Sprintf(" (the timer armed for %s alone)", at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
@@ -155,7 +133,6 @@ func (r *owedPassRig) armedAt(what string, at time.Time) {
 	})
 }
 
-// unarmed waits until the loop's timer is armed for nothing.
 func (r *owedPassRig) unarmed(what string) {
 	r.t.Helper()
 	testwait.Until(r.t, what+" (no timer armed)", func() ([]time.Time, bool) {
@@ -164,9 +141,6 @@ func (r *owedPassRig) unarmed(what string) {
 	})
 }
 
-// quiet wakes the loop twice and waits until it has taken each wake, so it has finished the step
-// it was in when quiet began and waits again: a check after it reads what that step armed or
-// applied, rather than racing it.
 func (r *owedPassRig) quiet() {
 	r.t.Helper()
 	for range 2 {
@@ -175,8 +149,6 @@ func (r *owedPassRig) quiet() {
 	}
 }
 
-// appliedAt waits for the loop to arm its timer for at alone, then moves the clock to at and
-// answers the apply made there, which names since, the start of the pass the rest ran from.
 func (r *owedPassRig) appliedAt(what string, at time.Time, since admit.PassReport) owedPassApply {
 	r.t.Helper()
 	r.armedAt(what, at)
@@ -192,8 +164,6 @@ func (r *owedPassRig) appliedAt(what string, at time.Time, since admit.PassRepor
 	return apply
 }
 
-// wantEventID holds that apply's event id is the one the boot gives the owed count paid after a pass
-// that ended at end.
 func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, end time.Time) {
 	t.Helper()
 	if want := fmt.Sprintf("owed-pass:LEGION:%s:%d:%d", boot, count, end.UnixNano()); apply.eventID != want {
@@ -201,13 +171,6 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 	}
 }
 
-// The daemon's one timer for the owed admission pass (wakeForOwedPasses), one subtest per row of
-// its state table: a fact the pass rule owes a pass for runs none (admit's Admission.Apply), and the
-// timer applies intake.OwedPass once the owed count stands above the count paid and the rest since
-// the last pass of any kind ended has passed, the larger of owedPassRest and twice the summed
-// duration of the passes of its cycle (owedPassTimer.Passed). Admission's side of each row is
-// played by the test, through the reports admission's commit hooks send (admit.OwedPassTimer), on
-// internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
 	const tick = "intake.ControllerTick"
@@ -301,25 +264,18 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.clock.Advance(time.Hour)
 		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
 			if n == 1 {
-				// The fact committed once already, and that commit's outcome was unknown: its
-				// hooks, the pass's report among them, run late.
 				return intake.Result{Duplicate: true}, nil
 			}
 			return r.ran(apply)
 		})
 		r.owe(1)
 		duplicate := r.next("the apply answered as a duplicate")
-		// The commit's outcome is settled some seconds later, past the rest, and the pass's hooks
-		// run then: the loop applies nothing under the same event id meanwhile.
 		r.clock.Advance(5 * time.Second)
 		if n := r.count(); n != 1 {
 			t.Fatalf("the loop applied %d times before the duplicate's pass reported, want the one apply", n)
 		}
 		late := admit.PassReport{Fact: "intake.OwedPass", Owed: true, Began: duplicate.at, Ended: r.clock.Now(), Paid: 1}
 		r.timer.Passed(late)
-		// A later owe applies under the next count, after the rest from the late report, twice as
-		// long as the pass it reports, which ran to its late hook and is the one pass of its cycle:
-		// the count the duplicate stood for is paid.
 		r.owe(2)
 		next := r.appliedAt("the owed pass of the next owe", late.Ended.Add(2*late.Ended.Sub(late.Began)), late)
 		wantEventID(t, next, "boot-a", 2, late.Ended)
@@ -333,7 +289,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.owe(1)
 		first := r.next("the owed pass of count 1")
 		paidAt := r.clock.Now()
-		// The commit hook of a fact that committed before that pass ended runs after its report.
 		r.owe(2)
 		second := r.appliedAt("the owed pass of count 2", paidAt.Add(owedPassRest), admit.PassReport{Fact: "intake.OwedPass", Began: first.at})
 		wantEventID(t, first, "boot-a", 1, owedPassStart)
@@ -346,8 +301,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.passed(tick, 0, 0)
 		r.clock.Advance(time.Hour)
 		r.owe(1)
-		// The pause stops the pass where it begins, and the pass pays the count it read all the
-		// same (admit's promoteHolds): its report is any pass's.
 		paused := r.next("the owed pass the pause stops")
 		r.clock.Advance(time.Hour)
 		r.quiet()
@@ -369,8 +322,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.clock.Advance(100 * time.Millisecond)
 		r.owe(1)
 		r.armedAt("the owed pass after the floor", owedPassStart.Add(owedPassRest))
-		// A controller tick takes the fact lock at T+0.4 s, reads the owed count 1 and commits at
-		// T+0.5 s.
 		r.clock.Advance(400 * time.Millisecond)
 		listed := r.passed(tick, 100*time.Millisecond, 1)
 		r.unarmed("the timer once the tick paid the count")
@@ -385,8 +336,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r := newOwedPassRig(t, "boot-a")
 		last := r.passed(tick, 500*time.Millisecond, 0)
 		r.clock.Advance(200 * time.Millisecond)
-		// Admission's release of a boot catch-up hold, made outside any fact, raises the owed
-		// count and tells the timer (admit's ReleaseCatchUp); it reads and writes no record.
 		admission := admit.New(nil, nil, 1, "LEGION", quietLogger())
 		admission.UseOwedPassTimer(r.timer)
 		admission.ReleaseCatchUp("LEGION-7")
@@ -444,10 +393,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 			if n > 1 {
 				return r.ran(apply)
 			}
-			// Between the timer's firing and the owed fact's turn, a rank read's pass took the
-			// fact lock, paid the count 1 it read and committed, and a fact owed one more pass
-			// after that pass began. Under the lock the owed fact finds a pass begun after its
-			// Since, so it runs no pass and pays nothing (admit's applyOwedPass): nothing reports.
 			r.clock.Advance(100 * time.Millisecond)
 			rank = r.passed("intake.RankDecisionRead", 50*time.Millisecond, 1)
 			r.owe(2)
@@ -502,8 +447,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		paidAt := first.at.Add(2100 * time.Millisecond)
 		r.owe(2)
 		r.armedAt("the next owed pass 4.2 s after the first one's end", paidAt.Add(4200*time.Millisecond))
-		// A rank read's pass begins 1 s after the owed pass ended, within its rest, reads the owed
-		// count 2 and takes 2.5 s.
 		r.clock.Advance(3500 * time.Millisecond)
 		rank := r.passed("intake.RankDecisionRead", 2500*time.Millisecond, 2)
 		r.unarmed("the timer once the rank read paid the count")
@@ -519,8 +462,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.clock.Advance(100 * time.Millisecond)
 		r.owe(1)
 		r.armedAt("the owed pass after the 2 s floor, not twice the 0.5 s pass", owedPassStart.Add(owedPassRest))
-		// A controller tick begins 1.2 s after the first pass ended, within the floor though past
-		// twice that pass, reads the owed count 1 and takes 0.6 s.
 		r.clock.Advance(1700 * time.Millisecond)
 		listed := r.passed(tick, 600*time.Millisecond, 1)
 		r.unarmed("the timer once the tick paid the count")
@@ -545,8 +486,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		if !first.at.Equal(owedPassStart.Add(time.Hour)) {
 			t.Fatalf("applied at %s, want at once, at %s", first.at, owedPassStart.Add(time.Hour))
 		}
-		// The owed pass of 1.5 s opens a cycle of its own: the next rest is twice it, 3 s, neither
-		// twice the 4.5 s of both passes nor the 2 s floor.
 		paidAt := first.at.Add(1500 * time.Millisecond)
 		r.owe(2)
 		next := r.appliedAt("the owed pass 3 s after the first one's end", paidAt.Add(3*time.Second),
@@ -559,16 +498,11 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r := newOwedPassRig(t, "boot-a")
 		r.passed(tick, 0, 0)
 		r.clock.Advance(time.Hour)
-		// A rank read's pass begins now, and its commit's outcome is unknown: its hooks, its report
-		// among them, wait for the store's answer.
 		began := r.clock.Now()
 		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
 			if n > 1 {
 				return r.ran(apply)
 			}
-			// Under the fact lock the owed fact finds the rank read's pass unsettled and begun
-			// after its Since, so it runs no pass, and its commit reports that pass with the owed
-			// fact's start as its end, paying nothing (admit's bounded): a pass of 1.5 s.
 			r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: apply.at})
 			return intake.Result{}, nil
 		})
@@ -576,13 +510,9 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.owe(1)
 		r.next("the owed fact that bounds the rank read's pass")
 		r.armedAt("the owed pass 3 s after the bound, twice the bounded pass", began.Add(4500*time.Millisecond))
-		// A controller tick begins 0.5 s after the bound, within the rest, reads the owed count 1
-		// and takes 0.5 s.
 		r.clock.Advance(time.Second)
 		listed := r.passed(tick, 500*time.Millisecond, 1)
 		r.unarmed("the timer once the tick paid the count")
-		// The rank read's own hook runs once the store answers, after the tick's report: it reports
-		// the same pass, begun before the tick, ending at the hook and paying the count 0 it read.
 		r.clock.Advance(500 * time.Millisecond)
 		r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: r.clock.Now()})
 		r.owe(2)
@@ -597,8 +527,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.clock.Advance(time.Hour)
 		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
 			if n == 1 {
-				// The pass works for 3 s, and then its fact fails: its transaction rolls back, so
-				// nothing reports the pass.
 				r.clock.Advance(3 * time.Second)
 				return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
 			}
@@ -612,8 +540,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 			t.Fatalf("after the failed apply the timer is armed for %v, want %s alone: 6 s after the failure, twice the failed pass's 3 s, not the 2 s floor",
 				armed, retryAt.Format(time.RFC3339Nano))
 		}
-		// The failed pass paid nothing and is not the pass the rest runs from: the apply after it
-		// names the tick's start as its Since, under the event id of the tick's end.
 		retry := r.appliedAt("the apply 6 s after the failure", retryAt, last)
 		wantEventID(t, failed, "boot-a", 1, owedPassStart)
 		wantEventID(t, retry, "boot-a", 1, owedPassStart)
@@ -626,9 +552,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.clock.Advance(time.Hour)
 		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
 			if n == 1 {
-				// The pass works for 3 s, and the store cannot say whether its fact committed: its
-				// own late hook or the next owed pass's bound of its end reports it through Passed
-				// once it settles (admit's passed, bounded).
 				r.clock.Advance(3 * time.Second)
 				return intake.Result{}, fmt.Errorf("apply %d: %w", n, pg.ErrCommitOutcomeUnknown)
 			}
@@ -636,7 +559,6 @@ func TestTheOwedPassTimer(t *testing.T) {
 		})
 		r.owe(1)
 		failed := r.next("the apply that takes 3 s and fails with its commit's outcome unknown")
-		// The cycle held the tick's 0 s before the failure, so the rest stays the 2 s floor.
 		retryAt := failed.at.Add(3 * time.Second).Add(owedPassRest)
 		r.quiet()
 		if armed := r.clock.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
@@ -673,18 +595,6 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 	wantEventID(t, next, "boot-a", 2, listed.Ended)
 }
 
-// The owed pass on the daemon's own handlers, its timer running at the production rest: a Dispatch
-// event of a recorded root owes the pass its records ask for and runs none, and the timer's pass,
-// intake.OwedPass applied through intake.ApplyFact once the rest has passed since the last pass
-// ended, the larger of owedPassRest and twice the tick's pass, the one pass of its cycle, admits the
-// root to the free slot. Each pass's `admission: pass` line names its fact: the controller tick's
-// before the event, and the owed pass's after it, which paid the event's owe and admitted the root,
-// so the event ran no pass of its own. The owed pass is the one `owed-pass` row of
-// processed_events.
-//
-// The rest is real time, which the test waits out, in the form of
-// TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline; it bounds the owed pass
-// from below only.
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
@@ -699,8 +609,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
-	// Registered after the stop, so it runs before it.
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the owed-pass loop to end", stopped) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			owedCount, paid, last := r.admission.OwedPasses()
@@ -708,19 +617,12 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		}
 	})
 
-	// Dispatch serves no delivery-rank route, so the line moves by the order it had before the
-	// rank reader with no rank read (record.RankReasonNoRoute), and the pass that admits the root
-	// is the one the test reads.
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
 	})
-	// The last pass before the event: a controller tick's, over a project with nothing in it.
 	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
-	// A root waiting for the one slot, recorded with no pass after it.
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
-	// Its Dispatch event, newer than its record, which the mirror and admission write: the fact
-	// owes its pass.
 	r.applyUnsettled(t, "dispatch", "rank", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: root, Rank: "0", HandedOver: true})
 
@@ -794,10 +696,6 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 }
 
-// Confirming an architect's task owes a pass even though the supervisor stored the confirmation
-// outside the fact transaction. The confirmation runs no pass of its own; the owed-pass timer runs
-// it, and the root waits on the person once that pass commits: within the rest the timer computes
-// and the duration the owed pass logs.
 func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	t.Parallel()
 	const root, token = "LEGION-208", "legion-legion-legion-208-architect"
@@ -815,7 +713,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the owed-pass loop to end", stopped) })
 
 	r.running(t, root, "A")
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -871,8 +769,6 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 		return armed, len(armed) == 1
 	})
 	clock.Set(deadline)
-	// The fake clock stands at the rest the timer computed: a pass armed later never fires, so a
-	// bounded real wait tells an owed pass at the rest from one delayed past it.
 	var owedPass map[string]any
 	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the owed pass by the rest the timer computed", func() bool {
 		lines := linesOf(t, logged, loadPassMsg)
@@ -891,8 +787,6 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	if err != nil || !isNumber {
 		t.Fatalf("owed pass line %v: began %q (%v), duration %v, want a time and integer nanoseconds", owedPass, beganText, err, owedPass["duration"])
 	}
-	// The root moves when the owed pass commits, so its deadline is the rest plus that pass's own
-	// duration.
 	took := time.Duration(nanos)
 	if committed, bound := began.Add(took), confirmedAt.Add(due.rest+took); committed.After(bound) {
 		t.Fatalf("the owed pass committed at %s, after the rest %s and its duration %s from the confirmation at %s", committed, due.rest, took, confirmedAt)
@@ -902,10 +796,6 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	})
 }
 
-const // loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
-// (admit's logPass).
-loadPassMsg = "admission: pass"
+const loadPassMsg = "admission: pass"
 
-const // loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
-// (wakeForOwedPasses).
-loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
+const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"

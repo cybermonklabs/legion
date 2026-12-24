@@ -1,16 +1,11 @@
 kind: Fixed
 body: >-
-    The retro beside the merge now ends whenever its task leaves its merge, with no rating, as it
-    already did when the merger sent the work back. Three ways out left it open: the task stopped at
-    its merge started again while a task it needs was not done, a later plan version removed that
-    task, and a later plan version made a new task need it, before or after its merge. Its agent's
-    late report was then taken and rated the plan, on the retro record of whichever task merged then,
-    and a relaunch of its agent on another role profile started the retro's run again, under a
-    removed task's id too. A retro's report now rates its own run's record. Its late report is
-    refused RETRO_NOT_OPEN and writes nothing, and that refusal names what ended the retro: the
-    merger sending the work back, the stopped task starting again, or a later plan version moving
-    the merge away from its task. A database migration admits the two new causes; its way back reads
-    them as the merger's return.
+    The retro beside the merge ends without a rating when the stopped merge task starts again
+    while a task it needs is not done, or when a later plan removes that task or makes a new task
+    need it. A late report for a retro ended this way is refused with RETRO_NOT_OPEN and writes
+    nothing. The refusal names the cause that ended the retro. A report from an open retro rates
+    its own run's record. The database migration adds the restart and plan-change causes. Its
+    rollback maps those causes to the previous merger-return cause.
 time: 2026-12-20T06:09:54Z
 custom:
     Issue: pr11234

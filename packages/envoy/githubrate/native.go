@@ -109,7 +109,6 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 	return s
 }
 
-// emit runs under mu (or before publication in NewReceiptStream).
 func (s *ReceiptStream) emit(r Receipt) {
 	s.sequence++
 	r.Schema, r.ProcessIdentity, r.Sequence = ReceiptSchema, s.identity, s.sequence
@@ -145,8 +144,6 @@ func (s *ReceiptStream) emit(r Receipt) {
 		attrs = append(attrs, slog.Int64("open", *r.Open))
 	}
 	record.AddAttrs(attrs...)
-	// Handle bypasses level filtering: receipts are evidence, not debug output.
-	// A failed write still advances sequence, so a later checkpoint cannot hide it.
 	_ = s.log.Handler().Handle(context.Background(), record)
 }
 
@@ -299,8 +296,6 @@ func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response,
 	a.timeout = response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout
 	r := Receipt{Kind: "answer", At: arrived, Attempt: a.id, Status: response.StatusCode, Resource: response.Header.Get("X-RateLimit-Resource")}
 	if a.api == "rest" {
-		// These are REST request units, not a claim about charged REST points.
-		// A response proves one request even when GitHub charges it no quota.
 		amount := int64(1)
 		r.Amount = &amount
 		s.open--
@@ -316,8 +311,6 @@ func (a *nativeAttempt) price(body []byte) {
 		r.Outcome, r.Amount = "priced", &cost
 	}
 	if a.timeout || timeout {
-		// A received cost is retained, but it does not bound GitHub's extra
-		// timeout penalty or the time of its later deduction.
 		r.Outcome = "timeout"
 	}
 	s.mu.Lock()
@@ -359,16 +352,16 @@ func graphQLCharge(body []byte) (int64, bool, bool) {
 
 type graphQLReceiptKey struct{}
 type graphQLReceipt struct {
-	mu      sync.Mutex
-	pending *nativeAttempt
-	quota   graphQLQuotaRefusal
+	mu            sync.Mutex
+	pending       *nativeAttempt
+	bufferedQuota bool
+	quota         graphQLQuotaAnswer
 }
 
 func (p *graphQLReceipt) accept(a *nativeAttempt) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending != nil {
-		// A redirect's answer has no price in the final body's evidence.
 		p.pending.price(nil)
 	}
 	p.pending = a
@@ -376,58 +369,58 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 
 func ignoreGraphQLBody([]byte) {}
 
-// GraphQLReceipt pairs an already-read body with the native attempt and retains any HTTP
-// refusal. A caller that classifies the provider's GraphQL envelope uses GraphQLReceiptWithQuota.
+// GraphQLReceipt pairs an already-read body with the native attempt.
 func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
-	ctx, p, _ := c.captureGraphQL(ctx)
+	ctx, p := c.captureGraphQL(ctx, false)
 	if p == nil {
 		return ctx, ignoreGraphQLBody
 	}
 	return ctx, p.finishUnclassified
 }
 
-func ignoreGraphQLAnswer([]byte, LimitKind) {}
+func ignoreBufferedGraphQLAnswer([]byte, bool) {}
 
-// GraphQLReceiptWithQuota returns the completion hook and whether quota needs the provider's
-// explicit refusal class. Finish even if reading the answer failed, before pacing or returning.
-func (c *Counter) GraphQLReceiptWithQuota(ctx context.Context) (context.Context, func([]byte, LimitKind), bool) {
-	ctx, p, observe := c.captureGraphQL(ctx)
+// GraphQLBufferedReceipt pairs already-read bytes with quota and native pricing, for a caller
+// that does not classify GraphQL itself. Finish even on read errors, and mark complete only
+// after reading the full body.
+func (c *Counter) GraphQLBufferedReceipt(ctx context.Context) (context.Context, func([]byte, bool)) {
+	ctx, p := c.captureGraphQL(ctx, true)
 	if p == nil {
-		return ctx, ignoreGraphQLAnswer, false
+		return ctx, ignoreBufferedGraphQLAnswer
 	}
-	return ctx, p.finish, observe
+	return ctx, p.finishBuffered
 }
 
-func (c *Counter) captureGraphQL(ctx context.Context) (context.Context, *graphQLReceipt, bool) {
+func (c *Counter) captureGraphQL(ctx context.Context, bufferedQuota bool) (context.Context, *graphQLReceipt) {
 	if c == nil {
-		return ctx, nil, false
+		return ctx, nil
 	}
-	observe := c.quota.Load() != nil
-	if !observe && c.ReceiptStream() == nil {
-		return ctx, nil, false
+	bufferedQuota = bufferedQuota && c.quota.Load() != nil
+	if !bufferedQuota && c.ReceiptStream() == nil {
+		return ctx, nil
 	}
-	p := &graphQLReceipt{}
-	return context.WithValue(ctx, graphQLReceiptKey{}, p), p, observe
+	p := &graphQLReceipt{bufferedQuota: bufferedQuota}
+	return context.WithValue(ctx, graphQLReceiptKey{}, p), p
 }
 
 func (p *graphQLReceipt) finishUnclassified(body []byte) {
-	p.finish(body, NoLimit)
+	p.finishBuffered(body, false)
 }
 
-func (p *graphQLReceipt) finish(body []byte, kind LimitKind) {
+func (p *graphQLReceipt) finishBuffered(body []byte, complete bool) {
 	p.mu.Lock()
 	quota := p.quota
-	p.quota = graphQLQuotaRefusal{}
+	p.quota = graphQLQuotaAnswer{}
 	if p.pending != nil {
 		p.pending.price(body)
 		p.pending = nil
 	}
 	p.mu.Unlock()
-	quota.finish(kind)
+	quota.finishBuffered(body, complete)
 }
 
-// GraphQLReceipt exposes the shared pricing hook through an installed transport,
+// GraphQLBufferedReceipt exposes the Counter's buffered receipt through an installed transport,
 // including the daemon's githubrest client, without a second accumulator.
-func (t countingTransport) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
-	return t.counter.GraphQLReceipt(ctx)
+func (t countingTransport) GraphQLBufferedReceipt(ctx context.Context) (context.Context, func([]byte, bool)) {
+	return t.counter.GraphQLBufferedReceipt(ctx)
 }
