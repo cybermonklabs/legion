@@ -719,9 +719,6 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]Store
 	return kinds, nil
 }
 
-// censusWaitingTypes is the block types that wait on a person, as the installed manifest declares
-// them, or as the embedded manifest does where the installed one declares none: the pre-deploy
-// census runs before the migration that flags the waiting type.
 func censusWaitingTypes() []string {
 	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
 		return waiting

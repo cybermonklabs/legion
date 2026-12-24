@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// seedDecisionsDocument writes the issue's decisions.md below the routes, through the document
-// service, as the release before stored one (the routes of this release refuse a new one): the
-// document, role decisions, holding markdown as its version 1 written by the agent's session and
-// indexed as an upload of a new document is.
 func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Service, issueKey, markdown string) string {
 	t.Helper()
 	ctx := context.Background()

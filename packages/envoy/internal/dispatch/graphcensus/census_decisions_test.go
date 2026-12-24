@@ -558,7 +558,6 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 	}
 }
 
-// writeTestTuples writes nodes and tuples to the store in a transaction of its own, and commits it.
 func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()

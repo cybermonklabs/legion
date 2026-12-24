@@ -126,8 +126,6 @@ func TestRetireDocumentTakesTheStoreLockOrder(t *testing.T) {
 	requireEachDocsStepIsWaitedAtInTurn(t, ctx, r, writer)
 }
 
-// lockStepDocument creates document slug of issue in project holding markdown as its version 1,
-// written by alice and indexed as an upload of a new document is, and settles it.
 func (r *docsWriterRig) lockStepDocument(t *testing.T, ctx context.Context, issue, project, slug, name, markdown string) string {
 	t.Helper()
 	var id string

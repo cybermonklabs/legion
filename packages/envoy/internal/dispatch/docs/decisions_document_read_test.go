@@ -50,12 +50,6 @@ func TestTheDecisionsDocumentReadReadsTheNewestVersionOfEachRetiredDocument(t *t
 	}
 }
 
-// seedRetiredDecisionsHistory stores project and its issues <project>-1 to <project>-<documents>
-// as rows alone, each with a retired decisions document of versions versions: the document, its
-// versions 1 to versions a minute apart, and its artifact_retirements row, dated at its last
-// version, with that version as its version mark, as docs' insertArtifactRetirement records it. Its
-// update mark (updates_through 0) has no update or checkpoint above it, so no document is owed
-// again. The tables are analyzed, so the planner reads these counts.
 func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project string, documents, versions int) {
 	t.Helper()
 	ctx := context.Background()

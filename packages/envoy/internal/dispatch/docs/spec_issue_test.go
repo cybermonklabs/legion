@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// specIssue is issue DOC-1 of a test database and its spec, written through the document service
-// and settled.
 type specIssue struct {
 	t        *testing.T
 	database *store.Store
@@ -22,8 +20,6 @@ type specIssue struct {
 	spec     string
 }
 
-// newSpecIssue creates project DOC, issue DOC-1 and its spec holding markdown, settled, so each
-// ask block of it holds its ask.
 func newSpecIssue(t *testing.T, markdown string) *specIssue {
 	t.Helper()
 	database := storetest.Open(t)
@@ -41,8 +37,6 @@ func newSpecIssue(t *testing.T, markdown string) *specIssue {
 	return issue
 }
 
-// document creates the issue's primary document slug, named name, holding markdown as its version
-// 1 written by alice and indexed, and settles it.
 func (issue *specIssue) document(slug, name, markdown string) string {
 	t := issue.t
 	t.Helper()
@@ -78,9 +72,6 @@ func (issue *specIssue) document(slug, name, markdown string) string {
 	return id
 }
 
-// replaceAsPerson writes markdown over document as alice, a person, with its version, whose facts
-// it appends with no event, and settles it. The upload names the token the document stands at,
-// read before the write as a caller reads it.
 func (issue *specIssue) replaceAsPerson(document, markdown string) {
 	t := issue.t
 	t.Helper()
@@ -102,7 +93,6 @@ func (issue *specIssue) replaceAsPerson(document, markdown string) {
 	settleCurrentGeneration(t, issue.service, document)
 }
 
-// answer has alice answer the ask of block blockID of document in text, and answers its id.
 func (issue *specIssue) answer(document, blockID, text string) string {
 	t := issue.t
 	t.Helper()
@@ -115,12 +105,10 @@ func (issue *specIssue) answer(document, blockID, text string) string {
 	return ask.ID
 }
 
-// specAskBlock is an ask block of id asking question, with the blank line after it.
 func specAskBlock(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n\n"
 }
 
-// heldRemovalsOf is every removed_by tuple of ask's node, in the order they were appended.
 func heldRemovalsOf(t *testing.T, database *store.Store, ask string) []graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.History(context.Background(), database.Pool, graphstore.KindAsk, ask, graphstore.TupleRemovedBy)

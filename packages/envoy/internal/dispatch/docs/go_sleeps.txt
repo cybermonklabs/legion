@@ -4,7 +4,6 @@ commit_classification_test.go 1 pending
 compaction_sweep_test.go 1 pending
 compaction_test.go 2 pending
 copied_asks_test.go 2 pending
-decision_step_catch_up_test.go 1 pending
 dropped_update_answer_test.go 1 pending
 edit_notices_test.go 1 pending
 issue_open_test.go 1 pending

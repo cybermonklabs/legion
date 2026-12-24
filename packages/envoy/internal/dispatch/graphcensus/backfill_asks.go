@@ -428,5 +428,4 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 	return int64(len(askIDs)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
 }
 
-// askPasses are the asks pass and the follower pass, in the order Backfill runs them.
 var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){backfillAsks, backfillAskFollowers}

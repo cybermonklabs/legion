@@ -217,8 +217,6 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 	return approval, nil
 }
 
-// newestApproval is the document's newest review where it is an approval, of whatever version, or
-// nil.
 func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.SupersededApproval, error) {
 	review, err := NewestReview(ctx, tx, artifactID)
 	if err != nil || review == nil || review.State != "approved" {

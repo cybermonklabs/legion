@@ -203,7 +203,6 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	requireNoCensusDifference(t, takeStoreCensus(t, database), refs.TupleShaped, refs.TupleShaped+"_edge")
 }
 
-// askMarked is whether ask's row names its node.
 func askMarked(t *testing.T, database *store.Store, ask string) bool {
 	t.Helper()
 	var marked bool
