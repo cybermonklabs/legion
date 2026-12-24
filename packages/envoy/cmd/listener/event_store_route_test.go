@@ -68,7 +68,10 @@ var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 func TestOneRecordThroughTheListener(t *testing.T) {
 	t.Parallel()
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	store.Migrate(t)
+	began := time.Now()
+	store.MigrateSchema(t)
+	t.Logf("timing: MigrateSchema %.2fs", time.Since(began).Seconds())
+	store.StartReader(t)
 	store.GrantReaders(t)
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
