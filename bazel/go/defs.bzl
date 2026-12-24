@@ -303,8 +303,8 @@ _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
-    The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label
-    (or a map from public shard names to their own fragment labels).
+    The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
+    every shard of a test with shards reads the same fragment, keyed by `name`.
     fixture_binary builds a raw, manual ci-inner executable for a harness that tests the runner
     itself. The inventory requires a separate owning public test; it is not a standalone run.
     The public test passes the test args and environment to the inner and owns the execution
