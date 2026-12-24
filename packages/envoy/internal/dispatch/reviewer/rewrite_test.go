@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,15 +32,23 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 	}
 	answer := Answer{Question: question, Text: "The node is the test server. Its first call fails."}
 
-	rewritten, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords, RuleAskParts}, askRecord(), answer)
+	rewritten, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords, RuleAskParts}, askRecord(), answer, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := keptRewrite(); !reflect.DeepEqual(rewritten.Text, want) || rewritten.NotApplied != nil {
 		t.Errorf("rewrite = %+v, not applied %v; want %+v applied", rewritten.Text, rewritten.NotApplied, want)
 	}
-	if len(rewritten.Calls) != 1 || rewritten.Calls[0] != (Call{Purpose: PurposeRewrite, Deployment: "rewriter", Attempts: 1, Served: "rewriter-2026-11-01", Usage: rewritten.Calls[0].Usage}) {
-		t.Errorf("calls = %+v, want the rewrite's call to the rewriter, served by rewriter-2026-11-01", rewritten.Calls)
+	if len(rewritten.Calls) != 1 {
+		t.Fatalf("calls = %+v, want the rewrite's call to the rewriter, served by rewriter-2026-11-01", rewritten.Calls)
+	}
+	got := rewritten.Calls[0]
+	if got.FirstPiece.IsZero() {
+		t.Error("the call holds no moment for the first piece of its reply")
+	}
+	got.Elapsed, got.FirstPiece = 0, time.Time{}
+	if got != (Call{Purpose: PurposeRewrite, Deployment: "rewriter", Attempts: 1, Served: "rewriter-2026-11-01", Usage: got.Usage}) {
+		t.Errorf("call = %+v, want the rewrite's call to the rewriter, served by rewriter-2026-11-01", got)
 	}
 	request := stand.Requests()[0].Text
 	for _, want := range []string{
@@ -55,7 +65,7 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 	}
 
 	// No answer came: the rewrite reads the record alone.
-	if _, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords}, askRecord(), Answer{}); err != nil {
+	if _, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords}, askRecord(), Answer{}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	request = stand.Requests()[1].Text
@@ -77,7 +87,7 @@ func TestARewriteThatBreaksARuleIsNotApplied(t *testing.T) {
 	broken := keptRewrite()
 	broken.Options = []model.AskOption{{Label: "Ship it", Description: "Release it today"}, broken.Options[1]}
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, broken)}})
-	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +111,7 @@ func TestARewriteOfAnAsksOptionsWritesNoID(t *testing.T) {
 		{ID: "b-2", Label: "Ship", Description: "Release it today"}, {ID: "b-3", Label: "Hold", Description: "Wait for the store"},
 	}
 	for name, record := range map[string]Record{"the row's options": askRecord(), "a read's options": read} {
-		rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, record, Answer{})
+		rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, record, Answer{}, "", nil)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -123,7 +133,9 @@ func TestARewriteOfAnAsksOptionsWritesNoID(t *testing.T) {
 // The schema of each kind Rewrite takes, an ask's and a decision block's question with its
 // options, lies inside the structured-output subset agentloop holds every schema to, which it
 // refuses before any call: the rewrite makes its one call on each protocol and reads the reply
-// back, and on openai-chat the schema rides in OpenAI's strict mode.
+// back, and on openai-chat the schema rides in OpenAI's strict mode. On each protocol the schema
+// asks for the question, then its options, then the choice, and for each option's label before
+// its description, the order the prompt names them in.
 func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 	for _, kind := range []Kind{KindAsk, KindDecisionBlock} {
 		for protocol, newModel := range map[string]func(url, id string) Model{modeltest.Chat: chatModel, modeltest.Anthropic: anthropicModel} {
@@ -131,7 +143,7 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 				stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 				record := askRecord()
 				record.Text.Kind = kind
-				rewritten, err := Rewrite(t.Context(), newModel(stand.URL, "rewriter"), DefaultRules, record, Answer{})
+				rewritten, err := Rewrite(t.Context(), newModel(stand.URL, "rewriter"), DefaultRules, record, Answer{}, "", nil)
 				if err != nil {
 					t.Fatalf("Rewrite: %v", err)
 				}
@@ -146,6 +158,18 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 				requests := stand.Requests()
 				if len(requests) != 1 {
 					t.Fatalf("%d requests, want the rewrite's one", len(requests))
+				}
+				schema := sentSchema(t, requests[0])
+				for _, check := range []struct {
+					path []string
+					want []string
+				}{
+					{want: []string{"body", "options", "multiple"}},
+					{path: []string{"options", "items"}, want: []string{"label", "description"}},
+				} {
+					if got := propertyOrder(t, schema, check.path...); !slices.Equal(got, check.want) {
+						t.Errorf("the request asks for %v at %v in that order, want %v: %s", got, check.path, check.want, schema)
+					}
 				}
 				if protocol != modeltest.Chat {
 					return
@@ -162,8 +186,8 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 					t.Fatal(err)
 				}
 				format := body.ResponseFormat.JSONSchema
-				if format.Strict == nil || !*format.Strict || !jsonEqual(t, format.Schema, rewriteSchema(kind)) {
-					t.Errorf("the request's response format is strict %v with %s, want strict true with %s", format.Strict, format.Schema, rewriteSchema(kind))
+				if format.Strict == nil || !*format.Strict || !jsonEqual(t, format.Schema, rewriteSchema(kind, false)) {
+					t.Errorf("the request's response format is strict %v with %s, want strict true with %s", format.Strict, format.Schema, rewriteSchema(kind, false))
 				}
 			})
 		}
@@ -183,11 +207,11 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// An issue's rewrite is its title and its spec.
+// An issue's rewrite is its title and its spec, asked for in that order.
 func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"title":"Review agent texts before a person reads them","body":"The server reviews each agent text."}`}})
 	record := Record{Text: Text{Kind: KindIssue, Title: "Land the reviewer", Body: "This names the problem."}}
-	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RulePhrases}, record, Answer{})
+	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RulePhrases}, record, Answer{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +222,15 @@ func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	if body := string(stand.Requests()[0].Body); !strings.Contains(body, `"required":["title","body"]`) {
 		t.Errorf("an issue's rewrite does not ask for a title and a spec: %s", body)
 	}
+	if got, want := propertyOrder(t, sentSchema(t, stand.Requests()[0])), []string{"title", "body"}; !slices.Equal(got, want) {
+		t.Errorf("an issue's rewrite asks for its %v in that order, want %v", got, want)
+	}
 }
 
 // A model that fails gives the rewrite's *ModelError, with its call.
 func TestARewriteModelFailureIsAModelError(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Status: http.StatusTooManyRequests, Text: "slow down"}})
-	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, "", nil)
 	var failure *ModelError
 	if !errors.As(err, &failure) || failure.Purpose != PurposeRewrite || failure.Fault != agentloop.FaultProviderError {
 		t.Fatalf("err = %v, want the rewrite's provider error", err)

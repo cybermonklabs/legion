@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -134,9 +135,17 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	}
 }
 
-// startRetryTest holds the retry timer until the caller has repaired the failed destination.
+// startRetryTest holds the retry until the caller has repaired the failed destination: the retry
+// timer, which the outbox arms on timers, and the event's back-off, which falls due on the
+// database's clock (next_attempt_at against now()). That clock is frozen (frozenDatabaseClock), so
+// the event falls due only when plantRetry makes it due. On the moving clock a back-off of a second
+// (retry.Delay(1)) passed before the caller read it on a loaded runner, and a batch any wake of the
+// outbox started then attempted the event against the repaired destination and published it: in
+// #9943's merge group (run 49992374042) TestRunRetriesEventWhenRequiredAuthorRouteFails then read
+// the published event's next_attempt_at as NULL.
 func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id int64)) {
 	t.Helper()
+	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
 	database := outbox.deps.Store
 	check := recordAttemptMoment(t, database)
 	timers := clocktest.New(time.Time{})
@@ -626,8 +635,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 // A process that stops gracefully releases the publisher hold, and the other takes it over at once
 // rather than when the hold would have lapsed.
 //
-// Not parallel: neither process's timer clock moves; only a wake can let the standby try before
-// its lapse timer.
+//nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -835,7 +843,7 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 // for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
 // written after the cut.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -880,8 +888,9 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // taken the hold, published the event and stopped. How soon the other process publishes is
 // TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
@@ -1119,7 +1128,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 
 	ended := make(chan holdEnd, 1)
-	go func() { ended <- outbox.serve(ctx, hold) }()
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
 	testwait.Receive(t, "the disconnected holder entering its serve wait", waiting)
 	deadline := epoch.Add(natsLossGrace)
 	timers.AwaitArmedAt(t, "the end of the NATS loss grace", deadline)
@@ -1164,7 +1173,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 // that deadline but bracket the store that turned Publishing() false, so this is the row that
 // holds their order.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1347,7 +1356,7 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 // attribute names the moment the process stopped publishing rather than the moment it was
 // written.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1443,7 +1452,7 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 // batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
@@ -1457,7 +1466,7 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	served := make(chan holdEnd, 1)
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	waitFor(t, fmt.Sprintf("all %d held copies published", copies), func() bool {
 		return publishedCopies(t, database, commentID) == copies
@@ -1465,30 +1474,6 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	cancel()
 	if end := testwait.Receive(t, "serve returning once its context ended", served); end != stopping {
 		t.Fatalf("serve ended %q, want it to stop with its context", end)
-	}
-}
-
-// A pass whose claim failed backs the holder off rather than leaving it to pass again at once:
-// the claim read no row, so no row's next_attempt_at holds the wait, and a claim that keeps
-// failing would re-pass on every wake. The holder waits retry.BaseDelay, as it does after a scan
-// whose statement failed.
-func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	outbox := New(deps)
-	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (store.ErrNestedAcquire).
-	held, release := store.HoldsConnection(store.WithTransactionTracking(context.Background()))
-	defer release()
-
-	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
-
-	if full || !failed {
-		t.Fatalf("a pass whose claim failed reports full=%v failed=%v, want a failure and no full claim", full, failed)
-	}
-	if wait, ok := outbox.nextRetry(context.Background(), failed); !ok || wait != retry.BaseDelay {
-		t.Fatalf("the holder's next pass is armed to %s (armed=%v), want retry.BaseDelay = %s", wait, ok, retry.BaseDelay)
 	}
 }
 
@@ -1541,11 +1526,11 @@ func failedClaims(logged *lockedBuffer) int {
 // the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
 // pass's failure.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
@@ -1561,7 +1546,7 @@ func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	served := make(chan holdEnd, 1)
 	fake := clocktest.New(time.Time{})
 	outbox.clock = fake
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	deadline := fake.Now().Add(retry.BaseDelay)
 	fake.AwaitArmedAt(t, "the back-off after the failed fallback claim", deadline)

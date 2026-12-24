@@ -10,12 +10,12 @@ go_library(
 
 go_test(
     name = "pgdsn_test",
+    size = "small",
     srcs = ["pgdsn_test.go"],
     data = [
         "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
     ],
     embed = [":pgdsn"],
-    tags = ["native-envoy-go"],
     deps = [
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

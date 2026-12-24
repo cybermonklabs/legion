@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// With no pane user, a resume of a recorded file that is there resumes that file, whether or not
-// the launch's sessions directories can be resolved: the recorded path is read first, and the
-// directories are resolved only when the recorded path is not there, as sessionFileOf did on main.
-// Only a deployment that names a pane user resolves every directory first, for the carry that
-// runs before that user's search. A deployment that names no pane user gets no new launch failure
-// from a sessions directory it never needed to read.
 func TestAResumeWithNoPaneUserOfARecordedFileThatIsThereNeedsNoSessionsDirectory(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}

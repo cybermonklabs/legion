@@ -7,9 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A statement can read the old owner before it has assigned a transaction ID.
 func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
-	// Not parallel: the XID-rule control reads the cluster-wide transaction horizon.
+	t.Parallel()
 	for _, xidControl := range []bool{false, true} {
 		t.Run(map[bool]string{false: "seen_at barrier", true: "xid-rule control"}[xidControl], func(t *testing.T) {
 			db := openLabelTestStore(t)
@@ -22,8 +21,6 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// Attaching the seeded vector queues a repair. Clear that setup entry before
-			// staging the move, so this test measures the move's own repair.
 			tag, err := db.Pool.Exec(ctx, `delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("remove the attach's setup repair: rows=%d error=%v", tag.RowsAffected(), err)
@@ -94,7 +91,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 					t.Fatal(err)
 				}
 				var eligible bool
-				if err := db.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8`, marker).Scan(&eligible); err != nil || !eligible {
+				if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&eligible); err != nil || !eligible {
 					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
 				}
 				if _, err := db.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner('issue','LABL-1'); delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); err != nil {
@@ -138,3 +135,9 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 		})
 	}
 }
+
+const xidRuleDrainedInThisDatabase = `select not exists (
+	select 1 from pg_stat_activity
+	where datid = (select oid from pg_database where datname = current_database())
+	  and pid <> pg_backend_pid() and backend_xid is not null
+	  and age(backend_xid) >= age($1::xid8::xid))`

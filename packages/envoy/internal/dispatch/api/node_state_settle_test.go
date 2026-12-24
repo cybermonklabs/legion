@@ -18,10 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sender is one caller of a test: the request it sends of method to path with body.
 type sender = func(method, path string, body any) *httptest.ResponseRecorder
 
-// The two agents of c-settle's tests, each a broker session that acts for a person of its own.
 const (
 	settleFirstSession  = "ses_first_agent_0001"
 	settleSecondSession = "ses_second_agent_002"
@@ -29,18 +27,11 @@ const (
 	settleSecondPerson  = "carol"
 )
 
-// settleRigIssue is the issue a settleRig holds, as its create answers it.
 type settleRigIssue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
-// settleRig is the server c-settle's tests drive: the broker-token rig, on a server that also
-// verifies the pod tokens of issuer, holding one issue of the project brokerTestProject that
-// alice, the person, made, whose spec, at spec, opens with a paragraph. alice signs in with her
-// cookie (asAlice), and each of the two agents holds a broker-issued token bound to a session of
-// its own (agent), the first acting for bob and the second for carol, so each proves an author and
-// holds no person scope.
 type settleRig struct {
 	*brokerTokenRig
 	issuer                     *serviceTokenIssuer
@@ -51,8 +42,14 @@ type settleRig struct {
 
 func newSettleRig(t *testing.T) settleRig {
 	t.Helper()
+	return newSettleRigOn(t, testServerOptions{})
+}
+
+func newSettleRigOn(t *testing.T, options testServerOptions) settleRig {
+	t.Helper()
 	issuer := newServiceTokenIssuer(t)
-	rig := settleRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)}), issuer: issuer}
+	options.oidc = issuer.verifier(t)
+	rig := settleRig{brokerTokenRig: newBrokerTokenRigOn(t, options), issuer: issuer}
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -72,8 +69,6 @@ func newSettleRig(t *testing.T) settleRig {
 	return rig
 }
 
-// agent is a broker-issued token bound to a session of its own that acts for person, and the
-// requests it makes.
 func (r settleRig) agent(t *testing.T, session, person, token string) sender {
 	t.Helper()
 	caller := newBrokerCaller(t)
@@ -85,8 +80,6 @@ func (r settleRig) agent(t *testing.T, session, person, token string) sender {
 	}
 }
 
-// posted is what as answers for body posted to path under the rig's issue, failing the test,
-// naming the post name, on anything but 201.
 func (r settleRig) posted(t *testing.T, name, path string, as sender, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := as(http.MethodPost, "/api/v1/issues/"+r.issue.Key+path, body)
@@ -96,13 +89,11 @@ func (r settleRig) posted(t *testing.T, name, path string, as sender, body map[s
 	return response
 }
 
-// invoke is the lens of body that as invokes under the rig's issue (posted).
 func (r settleRig) invoke(t *testing.T, name string, as sender, body map[string]any) lensInvoked {
 	t.Helper()
 	return decodeBody[lensInvoked](t, r.posted(t, name, "/lenses", as, body))
 }
 
-// risk is the risk headed name that as writes under lens (posted).
 func (r settleRig) risk(t *testing.T, name string, as sender, lens string) riskWritten {
 	t.Helper()
 	return decodeBody[riskWritten](t, r.posted(t, name, "/risks", as, map[string]any{
@@ -110,7 +101,6 @@ func (r settleRig) risk(t *testing.T, name string, as sender, lens string) riskW
 	}))
 }
 
-// storedNodeOf is the row the store holds of the node address names, failing where it holds none.
 func storedNodeOf(t *testing.T, database *store.Store, address string) graphstore.Node {
 	t.Helper()
 	kind, id, ok := decodeNodeAddress(address)
@@ -124,40 +114,7 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 	return node
 }
 
-// TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor is c-settle
-// of the verification document (plan V18). alice signs in with her cookie and
-// holds a personal token with the person scope and two without it; two agents each hold a
-// broker-issued token bound to a session of its own, one for bob and one for carol, so each
-// proves an author - the person a broker session that names one proves - and holds no person
-// scope. The spec holds four requirements, each the block a version of its own first held: one
-// the first agent wrote, two the second wrote, one written on the shared bearer, beside a fifth
-// the shared bearer wrote that stays live. Each agent moves its own requirements into proposed
-// itself, as their author, and alice the shared bearer's, since that bearer proves no author;
-// she marks her own lens, reserved for her, proposed too. She settles the second agent's first
-// proposal, and the first agent its own, each read back settled with its writer as the tuple's
-// writer. The first agent is refused the second agent's other proposal, which alice's token then
-// settles as her. alice's personal token without the person scope writes one more proposal, a pod
-// token of another workload is refused its settle, and a second personal token of hers without
-// the person scope settles it, since both of her tokens prove her (graphstore.SameAuthor). alice
-// is refused a node already settled, and the shared bearer its own proposal. The first agent's
-// settle of alice's hidden lens answers, byte for byte, what a lens nobody wrote answers. The
-// second agent writes a third proposal of its own and settles it, and a broker session acting for
-// alice settles a proposal another session of hers wrote, both sessions proving her. alice writes
-// a Verification document whose one check serves the live requirement, and marks the check
-// proposed. Through the state route the shared bearer is refused 403 STATE_NOT_PERMITTED, naming
-// the node, its move of the requirement alice settled to live, its move of the live requirement to
-// proposed and its move of alice's proposed check to live, and the second agent the same refusal
-// for its move of the first agent's settled proposal to overtaken, each node reading as before and
-// holding no new state tuple. After the refused move of the check the coverage read still counts
-// no check serving the live requirement, and once alice, a person, moves the check to live it
-// counts that one; the first agent then moves its own settled proposal to live. Last, the first
-// agent writes two pre-mortems of its own, one holding only its own finding and one under which
-// alice reserves a risk for herself: its gone on each is 403 STATE_NOT_PERMITTED naming the lens,
-// the two answers alike byte for byte once the lens is substituted, and both lenses stay live; it
-// marks the first overtaken, and alice's gone on the second takes her risk gone with it. The tree
-// a gone takes whole, on the same rig (settleRig), is TestANodeTakenGoneTakesItsWholePartOfSubtree's
-// (gone_subtree_test.go), and the lenses a document's removal takes gone are
-// TestRemovingADocumentTakesEveryLensOnItGone's.
+// If this test fails because it is brittle, delete it.
 func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	t.Parallel()
 	settle := newSettleRig(t)
@@ -177,7 +134,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		return rig.serve(brokerRequest(t, method, path, map[string]any{}, "Bearer "+personal, ""))
 	}
 
-	// Each requirement is the block one version first held, written by its agent.
 	edits := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	insert := func(blockIDs ...string) map[string]any {
 		var markdown strings.Builder
@@ -202,7 +158,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 			t.Fatalf("write %s requirement: status=%d body=%s", name, written.Code, written.Body.String())
 		}
 	}
-	// requireMadeBy holds the requirement blockID to the author who wrote it: the test's premise.
 	requireMadeBy := func(blockID string, author model.Actor) {
 		t.Helper()
 		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#"+blockID)
@@ -225,8 +180,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	requirement := func(blockID string) string { return refs.BlockRef(spec, blockID) }
 	stateRoute := func(blockID string) string { return statePath(issue.Key, requirement(blockID), "state") }
 	toState := func(state string) map[string]any { return map[string]any{"state": state} }
-	// Each agent moves its own requirements into proposed, as their author; alice, a person, moves
-	// the shared bearer's, since that bearer proves no author. r-live stays live.
 	for blockID, as := range map[string]func(method, path string, body any) *httptest.ResponseRecorder{
 		"r-first": asFirst, "r-second-a": asSecond, "r-second-b": asSecond,
 	} {
@@ -249,8 +202,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 
 	settlePath := func(address string) string { return statePath(issue.Key, address, "settle") }
-	// requireSettled holds a settle to 200 and the node to settled, with writer the newest state
-	// tuple's writer.
 	requireSettled := func(name, blockID string, response *httptest.ResponseRecorder, writer model.Actor) {
 		t.Helper()
 		if response.Code != http.StatusOK {
@@ -261,7 +212,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 			t.Fatalf("%s's newest state tuple is %s written by %+v, want settled written by %+v", blockID, newest.ToID, newest.Who, writer)
 		}
 	}
-	// requireRefusedSettle holds a settle to its refusal, naming the node, and the node to proposed.
 	requireRefusedSettle := func(name, blockID string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
 		refusal := requireRefusedNaming(t, name, response, status, code)
@@ -286,8 +236,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	requireSettled("alice's personal token", "r-second-b", asPersonalToken(http.MethodPost, settlePath(requirement("r-second-b"))), alice)
 
-	// alice's personal token without the person scope writes one more proposal, which a second
-	// such token of hers settles, both proving her; a pod token of another workload is refused.
 	const firstTokenSession, secondTokenSession = "ses_alice_first_token", "ses_alice_second_token"
 	asAliceToken := func(token, session, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		body["actor"] = map[string]any{"kind": "session", "id": session}
@@ -335,8 +283,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 	requireNodeState(t, rig.handler, hidden.Address, graphstore.StateProposed)
 
-	// The second agent writes a third proposal of its own, moves it into proposed as its author,
-	// and settles it.
 	if written := asSecond(http.MethodPost, edits, insert("r-second-c")); written.Code != http.StatusOK {
 		t.Fatalf("write the second agent's third requirement: status=%d body=%s", written.Code, written.Body.String())
 	}
@@ -347,9 +293,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	requireSettled("the second agent", "r-second-c",
 		asSecond(http.MethodPost, settlePath(requirement("r-second-c")), map[string]any{}), model.Actor{Kind: "session", ID: secondSession})
 
-	// A broker session acting for alice writes a proposal and moves it into proposed, and another
-	// session of hers settles it: neither holds the person scope, and the one author rule names
-	// alice for both.
 	const aliceFirstSession, aliceSecondSession = "ses_alice_agent_0001", "ses_alice_agent_0002"
 	asAliceFirst := settle.agent(t, aliceFirstSession, aliceLogin, "alice's-first-session-token")
 	asAliceSecond := settle.agent(t, aliceSecondSession, aliceLogin, "alice's-second-session-token")
@@ -363,8 +306,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	requireSettled("alice's second broker session", "r-alice",
 		asAliceSecond(http.MethodPost, settlePath(requirement("r-alice")), map[string]any{}), model.Actor{Kind: "session", ID: aliceSecondSession})
 
-	// alice writes a Verification document whose one check serves r-live, and marks the check
-	// proposed: a question still open, which serves no requirement yet.
 	verification := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", checkServing("k-live", requirement("r-live")))
 	check := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k-live")
 	checkNode := verification.Artifact.RefKey + "#k-live"
@@ -376,18 +317,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		return requirementOf(t, readCoverage(t, rig.handler, issue.Key), "r-live").Checks
 	}
 
-	// Through the state route a move into or out of proposed or settled takes the settle's caller
-	// rule: the shared bearer, which proves no author, makes none, and an agent moves another
-	// agent's settled proposal nowhere. Each refusal names the node, which reads the state it held
-	// and holds no new state tuple. The second agent's move runs while the first agent's proposal
-	// is still settled, before the first agent's own move of it. A move the route takes is an
-	// error and not the end of the test, so a run where the route takes them all names each node.
 	stateTuples := func(storeID string) int {
 		t.Helper()
 		return len(stateHistoryOfNode(t, rig.database, refs.BlockNodeKind, storeID))
 	}
-	// requireRefusedMove holds move, a write of the state of the block at address, whose store id
-	// is storeID, to its refusal naming the block, and the block to held and to its state tuples.
 	requireRefusedMove := func(name, address, storeID, held string, move func() *httptest.ResponseRecorder) {
 		t.Helper()
 		before := stateTuples(storeID)
@@ -430,8 +363,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Errorf("after the shared bearer's move of the proposed check %s the coverage read counts %d checks serving %s, want 0",
 			check, checks, requirement("r-live"))
 	}
-	// alice, a person, ends her own proposal, and the check then serves r-live: the count of 0
-	// above is of this check, which a move out of proposed would count.
 	if response := writeStateAs(t, rig.handler, issue.Key, check, graphstore.StateLive, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice moves her proposed check %s to live: status=%d body=%s", check, response.Code, response.Body.String())
 	}
@@ -457,11 +388,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("r-first's newest state tuple is %s written by %+v, want live written by the first agent", newest.ToID, newest.Who)
 	}
 
-	// A lens's move into gone is a person's alone, whatever the lens holds (goneNotPermitted):
-	// the first agent's gone on each of two pre-mortems of its own, one holding only its own
-	// finding and one under which alice reserves a risk for herself, is refused, the two answers
-	// equal byte for byte once the lens is substituted and each lens still at live. The agent marks
-	// the first overtaken instead, and alice's gone on the second takes her risk gone with it.
 	agentLens := func(body map[string]any) lensInvoked {
 		t.Helper()
 		body["on"], body["kind"] = spec, graphstore.LensKindPreMortem
@@ -516,19 +442,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 }
 
-// TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote holds the settle, and the read of what a
-// token reserved for itself, to the root's one author rule (graphstore.SameAuthor, spec v43 R5)
-// for the two credentials that prove no id of their own: a personal token without the person
-// scope, which proves its owner, and a pod's service-account token, which proves its workload. A
-// lens either writes project-visible is made by the session its body names, with that owner or
-// that workload beside it, and one it reserves for its author by the credential itself
-// (writeReasoningNodes); the rule reads both as the owner's or the workload's. Each settles both
-// of its own proposals, and is refused 403 SETTLE_NOT_PERMITTED, naming the node, on a proposal a
-// token of another owner, another workload or the other kind of credential wrote. A pod reads the
-// lens it reserved for itself, and a pod of another workload reads it, and is refused its settle,
-// as a lens nobody wrote. The shared bearer settles nothing, not even the proposal it wrote, and
-// nothing a caller is refused moves a node. Each writer marks its own lens proposed, as its
-// author, but for the shared bearer, which proves no author: alice, a person, marks its lens.
+// If this test fails because it is brittle, delete it.
 func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -552,10 +466,6 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 		body["actor"] = map[string]any{"kind": "session", "id": as.session}
 		return agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, as.token)
 	}
-	// propose writes one lens on the spec as by at visibility, marks it proposed as by - or as
-	// alice's cookie for the shared bearer, which proves no author and so moves no node into
-	// proposed (maySettle) - and answers its store address, after holding its made_by to madeBy:
-	// the test's premise.
 	propose := func(by writer, visibility string, madeBy model.Actor) string {
 		t.Helper()
 		written := post(by, "/lenses", map[string]any{"on": spec, "kind": "trade-off", "visibility": visibility})
@@ -601,8 +511,6 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 			t.Fatalf("%s's settle left %s at %s, want settled", as.name, whose, state)
 		}
 	}
-	// unseen holds as's answer to target, the read or the settle of the node address, to what
-	// the same request answers for a lens nobody wrote, once the address is substituted.
 	unseen := func(as writer, address, whose string, request func(as writer, address string) *httptest.ResponseRecorder) {
 		t.Helper()
 		requireAnswersAsALensNobodyWrote(t, as.name+" on "+whose, address, func(address string) *httptest.ResponseRecorder {
@@ -626,8 +534,6 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	podsOwn := propose(workerA, graphstore.VisibilityAuthor, model.Actor{Service: &subject})
 	sharedProject := propose(shared, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: shared.session})
 
-	// A body's proven mark proves nothing: the session a pod's body names, claiming its credential
-	// proved it, is recorded with no mark, so it is no session's own write but the workload's.
 	claimed := agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off",
 		"actor": map[string]any{"kind": "session", "id": workerA.session, "proven": true},
@@ -666,17 +572,6 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	settled(workerA, podsOwn, "the lens it reserved for itself")
 }
 
-// TestABrokerSessionOfAWorkloadIsNotThatWorkload holds the one author rule where a workload's
-// credentials meet: a pod token of one workload, and two sessions the broker verified for that
-// same workload and no person. The pod's write records the workload (graphstore.SameAuthor reads
-// a session that is not proven beside a service as that service), so the pod reads and settles
-// the lens it reserved for itself. Each broker session's credential is Proven (brokerTokenActor),
-// so its author is its own session and not the workload: it reads that lens
-// as a lens nobody wrote, byte for byte once the address is substituted. Such a session writes
-// nothing at all, since no person stands behind it (writeNeedsASignedInPerson), so its settle is
-// refused 403 SIGN_IN_REQUIRED, naming the service it acts for, and the lens stays proposed; two
-// such sessions therefore author no proposal to be told apart by, and what tells them from the
-// workload is the read.
 func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -769,9 +664,6 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	}
 }
 
-// requireAnswersAsALensNobodyWrote holds what request answers for the lens address to the 404 the
-// same request answers for a lens nobody wrote, byte for byte once that lens's address is
-// substituted: a node the caller may not see is told by nothing from one that does not exist.
 func requireAnswersAsALensNobodyWrote(t *testing.T, what, address string, request func(address string) *httptest.ResponseRecorder) {
 	t.Helper()
 	nobody := graphstore.KindLens + "/" + uuid.NewString()

@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// A transaction runs again at most 3 times, so it uses at most 4 server connections, as the
-// store's own bound is: on a login that every try refuses (42501, no rights on the tables),
-// Written opens its transaction on exactly 4 distinct backends, 3 of them opened in place of one
-// it closed, closes each, and names the 4 tries and the last SQLSTATE. The numbers are written out
-// here and not read from tries, so a change of the bound fails this test.
 func TestATransactionUsesAtMostFourServerConnections(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn, admin := repairDatabase(t, "legion_ompsessions_bound")
 	_, roleURL := testLogin(t, admin, dsn, "legion_ompsessions_bound_norights")

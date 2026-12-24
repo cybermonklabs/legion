@@ -10,21 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The hold a start makes of the worker of a phase while a merge is owed to another role (holdOf)
-// and the completion's fence of that worker (oneAgent, which mergedForwardRefusalOf decides by)
-// decide whether one agent works both steps alike, from the same rows, with no database: the issue
-// stands in testing, its task a running at its tester's step (record.Issue.Running, as the issue's
-// read gives it), with the implementer's ask of the head open, so the tester is the worker held.
-// An issue key whose tester and implementer rows name one claim is one agent on both steps; one
-// whose rows name two is not; and a key that is no issue key, which no claim can name
-// (recordsSteps), has no worker on either step whatever its rows hold: both answer that no agent
-// works both, with no error, where its rows name one claim and where they name none.
-//
-// The fault it catches is the fence reading a key that names no claim through the role's rows,
-// which answers one agent for rows that name one claim and fails for rows that name none, while the
-// hold answers no worker for it (its control: oneAgent in internal/workflow/merge_forward.go
-// without its `if !recordsSteps(issue) { return false, nil }`, under which holdOf, which decides
-// through it, answers one agent in the third case and fails in the fourth).
+// If this test fails because it is brittle, delete it.
 func TestTheHoldOfAStartAndTheFenceOfACompletionDecideOneAgentAlike(t *testing.T) {
 	t.Parallel()
 	shared, other := agentClaim(t, "LEGION-208", "shared"), agentClaim(t, "LEGION-208", "other")

@@ -18,7 +18,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// env is a lookup over exactly the variables it names, whatever the shell running the test set.
 func env(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -26,7 +25,6 @@ func env(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// connect dials url as the user lookup names (natsauth.Seed with no configuration key).
 func connect(t *testing.T, url string, lookup func(string) (string, bool)) (*nats.Conn, error) {
 	t.Helper()
 	seed, err := natsauth.Seed("", lookup)
@@ -36,8 +34,6 @@ func connect(t *testing.T, url string, lookup func(string) (string, bool)) (*nat
 	return natsauth.Connect([]string{url}, seed, t.Name(), nats.Timeout(5*time.Second))
 }
 
-// usable proves a connection does what the daemon's boot does with it: open JetStream and read the
-// account.
 func usable(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := jetstream.New(conn)
@@ -49,8 +45,6 @@ func usable(t *testing.T, conn *nats.Conn) {
 	}
 }
 
-// With no seed configured, the daemon connects to a server that asks for no credential, as it did
-// before servers required one.
 func TestNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 	conn, err := connect(t, testnats.URL(t), env(nil))
 	if err != nil {
@@ -60,11 +54,9 @@ func TestNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 	usable(t, conn)
 }
 
-// A server that admits only its nkey users accepts the daemon naming the user's seed, from the file
-// (which wins over the variable) or the variable.
 func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -83,10 +75,9 @@ func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	}
 }
 
-// With no seed configured, the server that requires one refuses the daemon, and the error says so.
 func TestNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	_, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	conn, err := connect(t, url, env(nil))
 	if err == nil {
 		conn.Close()
@@ -97,9 +88,6 @@ func TestNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-// The configuration key's file outranks both variables, each of which would be refused: a
-// configured file is the seed whatever the environment says. Neither the key nor a variable set is
-// no seed, and Configured says which of those Seed will read.
 func TestTheConfigurationKeyOutranksBothVariables(t *testing.T) {
 	seed, _ := testnkeys.User(t)
 	file := testnkeys.SeedFile(t, seed+"\n")
@@ -127,8 +115,6 @@ func TestTheConfigurationKeyOutranksBothVariables(t *testing.T) {
 	}
 }
 
-// A seed configured but unusable is an error, naming the key or variable, and the path of a file
-// that was opened, never a fallback to the next source or to connecting without a credential.
 func TestAnUnusableSeedIsAnErrorNamingItsSource(t *testing.T) {
 	userSeed, _ := testnkeys.User(t)
 	missing := filepath.Join(t.TempDir(), "missing.seed")
@@ -176,10 +162,6 @@ func TestAnUnusableSeedIsAnErrorNamingItsSource(t *testing.T) {
 	}
 }
 
-// A seed file the daemon's own uid owns is held to 0600 by Seed as by SeedFile, so a daemon-owned
-// 0640 seed on a shared host is refused. Seed lets the group read only a root-owned file read by a
-// non-root uid (a kubelet-mounted Secret, read through the pod's fsGroup:
-// config.ReadGroupSecretPointer, whose test covers that case; a test cannot make a file root's).
 func TestADaemonOwnedSeedIsHeldTo0600(t *testing.T) {
 	userSeed, _ := testnkeys.User(t)
 	for _, mode := range []os.FileMode{0o640, 0o440, 0o660, 0o604} {

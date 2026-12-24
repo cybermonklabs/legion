@@ -13,20 +13,25 @@ describe("jsonErrorPosition", () => {
     }
   });
 
-  test("names the line and column where the text stops being JSON", () => {
-    const cases: [string, string][] = [
-      ['{\n  "dispatch": {"token": hunter2secret}\n}', "line 2, column 25"],
-      ['{"dispatch": {"token": SUSEED}}', "line 1, column 24"],
-      ["{", "line 1, column 2"],
-      ['{"a": 1,}', "line 1, column 9"],
-      ['{"a": 1} trailing', "line 1, column 10"],
-      ['{"a": "line\nbreak"}', "line 1, column 12"],
-      ['{"a" 1}', "line 1, column 6"],
-      ["", "line 1, column 1"],
-      ["[01]", "line 1, column 3"],
-    ];
-    for (const [text, position] of cases) {
-      expect([text, jsonErrorPosition(text)]).toEqual([text, position]);
-    }
+  test.each([
+    [
+      "unquoted value on the second line",
+      '{\n  "dispatch": {"token": placeholder}\n}',
+      "line 2, column 25",
+    ],
+    [
+      "unquoted value on the first line",
+      '{"dispatch": {"token": placeholder}}',
+      "line 1, column 24",
+    ],
+    ["unfinished object", "{", "line 1, column 2"],
+    ["trailing comma", '{"a": 1,}', "line 1, column 9"],
+    ["text after the object", '{"a": 1} trailing', "line 1, column 10"],
+    ["unescaped newline in a string", '{"a": "line\nbreak"}', "line 1, column 12"],
+    ["missing colon", '{"a" 1}', "line 1, column 6"],
+    ["empty input", "", "line 1, column 1"],
+    ["leading zero in a number", "[01]", "line 1, column 3"],
+  ] as const)("reports only the position for %s", (_, text, position) => {
+    expect(jsonErrorPosition(text)).toBe(position);
   });
 });

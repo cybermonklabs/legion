@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
 
-// seedFileVersion writes an issue, a file artifact and one version holding body in its row, as
-// an upload did before the store existed, and returns the version's id. Each call's row is
-// created later than the previous call's, so a pass visits them in the order they were seeded.
 func seedFileVersion(t *testing.T, database *store.Store, slug string, body []byte) string {
 	t.Helper()
 	ctx := context.Background()
@@ -56,7 +51,6 @@ func seedFileVersion(t *testing.T, database *store.Store, slug string, body []by
 	return id
 }
 
-// rowBytes is what the version's row holds: nil once the backfill cleared it.
 func rowBytes(t *testing.T, database *store.Store, id string) []byte {
 	t.Helper()
 	var content []byte
@@ -66,7 +60,6 @@ func rowBytes(t *testing.T, database *store.Store, id string) []byte {
 	return content
 }
 
-// storedBytes reads sha whole from store, as a caller that copies a body to its end does.
 func storedBytes(t *testing.T, store files.Store, sha string) []byte {
 	t.Helper()
 	body, err := files.ReadAll(context.Background(), store, sha)
@@ -76,8 +69,6 @@ func storedBytes(t *testing.T, store files.Store, sha string) []byte {
 	return body
 }
 
-// refusing is a store that refuses to write one hash and passes every other call on: a bucket
-// that fails for one object.
 type refusing struct {
 	files.Store
 	sha string
@@ -90,9 +81,6 @@ func (r refusing) Put(ctx context.Context, sha, mime string, body []byte) error 
 	return r.Store.Put(ctx, sha, mime, body)
 }
 
-// altering is a store whose object under one hash reads back with an extra byte and passes every
-// other call on: an object another writer replaced, or a bucket that answered for a write it did
-// not keep. The extra byte makes the verifying reader refuse the body at its end.
 type altering struct {
 	files.Store
 	sha string
@@ -106,7 +94,6 @@ func (a altering) Get(ctx context.Context, sha string) (*files.Object, error) {
 	body, err := io.ReadAll(object.Body)
 	_ = object.Body.Close()
 	if err != nil {
-		// The inner reader verified it: take the bytes it passed through before refusing.
 		body = append([]byte(nil), body...)
 	}
 	altered := append(body, '!')
@@ -122,7 +109,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	first := seedFileVersion(t, database, "first", firstBody)
 	second := seedFileVersion(t, database, "second", secondBody)
 	third := seedFileVersion(t, database, "third", thirdBody)
-	// A document version holds markdown and no bytes; it is never a candidate.
 	if _, err := database.Pool.Exec(ctx, `
 		with doc as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -135,8 +121,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	}
 	memory := filestest.NewMemory()
 
-	// The bucket refuses the second row: the pass names it, moves the rows either side of it, and
-	// leaves the second holding its bytes, which the server keeps serving.
 	var out strings.Builder
 	report, err := files.BackfillRows(ctx, database.Pool, refusing{Store: memory, sha: files.SHA256(secondBody)}, &out)
 	if err != nil {
@@ -152,7 +136,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 		t.Errorf("output does not name the failed row:\n%s", out.String())
 	}
 
-	// The next pass moves the one row left, and a pass after that moves nothing.
 	report, err = files.BackfillRows(ctx, database.Pool, memory, &out)
 	if err != nil || report.Done != 1 || report.Bytes != int64(len(secondBody)) || len(report.Failed) != 0 {
 		t.Fatalf("second pass: report %+v, err %v, want the second row's %d bytes alone", report, err, len(secondBody))
@@ -176,8 +159,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	}
 }
 
-// A row whose bytes do not hash to its recorded hash is named and passed over, and keeps its bytes:
-// moving it would store the bytes under a hash that is not theirs.
 func TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -200,8 +181,6 @@ func TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash(t *testing.T) {
 	}
 }
 
-// The schema lets a version's sha256 and mime be null. A row with no type is moved under the
-// upload route's default; a row with no hash is named and keeps its bytes.
 func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -230,8 +209,6 @@ func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
 	}
 }
 
-// A row's bytes are its only copy until the store reads them back under their hash, so a store that
-// acknowledged a write it did not keep must leave the row as it was.
 func TestBackfillKeepsARowsBytesUntilTheStoreReadsThemBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -276,9 +253,6 @@ func TestVerifyNamesARowWhoseObjectIsMissingOrWrong(t *testing.T) {
 	}
 }
 
-// The rollback: a restore writes every moved row's bytes back from the store, verified, so a
-// server with no store serves them from the row again; a row whose object is gone is named and
-// left empty; the objects stay, and a later backfill moves the rows out once more.
 func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -305,8 +279,6 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	if !strings.Contains(out.String(), "restored version "+kept) {
 		t.Errorf("output does not name the restored version:\n%s", out.String())
 	}
-	// A second restore has nothing to do for the kept row, and the object is still in the store,
-	// so a backfill moves it out again.
 	if report, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 0 {
 		t.Fatalf("second restore: %+v, %v", report, err)
 	}
@@ -315,10 +287,6 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	}
 }
 
-// A document an upload made of a file (the api package's storeArtifact) keeps the file's versions
-// before its first document version: version 1 stores bytes and no markdown under an artifact of
-// kind doc. The passes select a version by what it stores, so they move, verify and restore that
-// version's bytes as any file's, and pass over the document version beside it.
 func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -352,20 +320,16 @@ func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
 	}
 }
 
-// Two passes started together do not work the same rows in lockstep: the second is refused while
 func TestASecondPassIsRefusedWhileOneHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedFileVersion(t, database, "one", []byte("one"))
 	memory := filestest.NewMemory()
-	// Hold the lock the way a running pass does: on a connection kept for the duration, since an
-	// advisory lock is the session's and a pooled query would hand its session back.
 	holder, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection: %v", err)
 	}
-	// Return the connection even if an assertion fails, so the database cleanup can close the pool.
 	defer holder.Release()
 	var held bool
 	if err := holder.QueryRow(ctx, `select pg_try_advisory_lock(x'4c4547494f4e3532'::bigint)`).Scan(&held); err != nil || !held {

@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fixtureRank is the test board's default, with no rank inherited from blocked issues.
 func fixtureRank(project string, returned, starting, holding, waiting []string, issue func(string) dispatch.IssueSummary) *dispatch.RankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	var lookup func(string) testrank.Issue
@@ -51,9 +52,6 @@ func fixtureRank(project string, returned, starting, holding, waiting []string, 
 	}
 }
 
-// seedFixtureRank gives a test of one specific pass the current decision for its input line, of
-// whose keys waiting wait for a slot alone (blockers.SlotWaiters). It does not run the rank
-// reader's separate admission pass.
 func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, starting, waiting []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -83,12 +81,11 @@ func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, s
 	}
 }
 
-// startFixtureRankReader runs the rank reader and owed-pass timer in selected-loop fixtures.
 func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
 	w.useRankWake()
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -96,7 +93,7 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the rank reader to return", done)
 	})
 }
 
@@ -124,8 +121,8 @@ func (b *liveDispatch) rankIssue(key string) dispatch.IssueSummary {
 	if !found {
 		return dispatch.IssueSummary{}
 	}
-	rank, seq := issue.boardRank()
-	out := dispatch.IssueSummary{Rank: rank, LastSeq: seq}
+	rank, _ := issue.boardRank()
+	out := dispatch.IssueSummary{Rank: rank, LastSeq: b.lastSeq(key)}
 	if issue.priority != nil {
 		out.Priority = issue.priority.own
 		out.Resolved = &dispatch.ResolvedPriority{Priority: issue.priority.resolved, From: issue.priority.from}
@@ -177,10 +174,9 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
 }
 
-// drainFixtureRank settles the owed pass and runs the rank reader's fact path without daemon loops.
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
-	ctx := store.ForConcurrentWorker(t.Context())
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	settleOwedPasses(t, pool, handlers...)
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
@@ -199,13 +195,9 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 
 var owedPassDelivery atomic.Uint64
 
-// settleOwedPasses runs the admission passes a synchronous fixture owes after its facts commit,
-// applying the timer's fact through the same handlers. It may run beside the daemon's timer, which
-// a fixture can start too (startFixtureOwedPasses): whichever owed pass takes the fact lock first
-// pays the count, and the other runs no pass (admit's applyOwedPass).
 func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
-	if err := payOwedPasses(store.ForConcurrentWorker(t.Context()), pool, handlers...); err != nil {
+	if err := payOwedPasses(pg.Worker(t.Context(), pg.ClassSupervise), pool, handlers...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -233,7 +225,6 @@ func payOwedPasses(ctx context.Context, pool store.TxPool, handlers ...intake.Ha
 	return nil
 }
 
-// startFixtureOwedPasses supplies the timer to a fixture that starts selected runtime loops.
 func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	if w.owedPasses != nil {
@@ -247,7 +238,7 @@ func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
 	if !last.Began.IsZero() {
 		w.owedPasses.Passed(last)
 	}
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -255,6 +246,6 @@ func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the owed-pass timer to return", done)
 	})
 }

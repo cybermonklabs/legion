@@ -1,14 +1,11 @@
-// Dispatch's answers as the rebuild and owner-cases tests plant them (rebuild.test.ts,
-// owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
-// each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
-// named as built from the commit a test's case asks for (parserFor, parserProgramFor).
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { prebuiltProgram } from "../../test/prebuilt";
+import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
-import { gitEnvironment, PUBLIC_ORIGIN } from "./case-patch";
+import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -29,18 +26,16 @@ import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+import {
+  checkoutServed,
+  type RepositoryBuilds,
+  repositoryBuilds,
+  type ServedBuilds,
+  servedBuilds,
+} from "./served-checkout";
 
 let repository: DispatchBlocks | undefined;
 
-/** The tests' Dispatch parser's build (dispatch-blocks.ts), which every test of the replay that
- * reads or writes blocks answers them with, under the case's schema, and which a test hands a
- * process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's build
- * where the test's own process has it, else dispatch-blocks.go built from this repository's
- * packages/envoy at this repository's commit, in place of the commit a case's parser is built at.
- * A build stays in KEPT_PARSERS (keptDispatchBlocks), so parallel workers and later runs share it.
- * An uncommitted change of packages/envoy or SOURCE_FILES adds a digest to the build's key,
- * including untracked files, so a dirty checkout never opens the committed tree's build or
- * another dirty tree's build. The binary still names the repository's actual commit. */
 export function repositoryParser(): DispatchBlocks {
   if (repository !== undefined) return repository;
   const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
@@ -48,15 +43,35 @@ export function repositoryParser(): DispatchBlocks {
     repository = openDispatchBlocks(given);
     return repository;
   }
-  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
-  repository = keptDispatchBlocks(KEPT_PARSERS, key, (binary) =>
-    buildDispatchBlocks(ENVOY_MODULE, commit, binary)
-  );
+  const prebuilt = prebuiltRepository();
+  if (prebuilt !== undefined) {
+    repository = openDispatchBlocks(prebuilt.parser);
+    return repository;
+  }
+  repository = checkoutParser(KEPT_PARSERS, buildDispatchBlocks);
   return repository;
 }
 
-/** The real commit and kept-build key of a parser checkout. Tracked changes, including staged
- * ones, and untracked source files distinguish dirty trees without a disposable build directory. */
+export function checkoutParser(
+  kept: string,
+  build: (module: string, commit: string, binary: string) => unknown
+): DispatchBlocks {
+  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
+  return keptDispatchBlocks(kept, key, (binary) => build(ENVOY_MODULE, commit, binary));
+}
+
+function prebuiltRepository(): RepositoryBuilds | undefined {
+  const given = prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS");
+  return given === undefined ? undefined : repositoryBuilds(given);
+}
+
+export function repositoryAskOracleNodes(directory: string): string {
+  return (
+    prebuiltRepository()?.askOracleNodes ??
+    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
+  );
+}
+
 export function parserCheckoutKey(module: string, sources: readonly string[]) {
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(["git", ...args], { cwd: module, env: gitEnvironment });
@@ -83,71 +98,47 @@ export function parserCheckoutKey(module: string, sources: readonly string[]) {
   return { commit, key };
 }
 
-/** A detached checkout of a served commit: from this repository when it holds the commit, else
- * from the public origin. Both origins are injectable so shallow-checkout tests need no network.
- * The caller owns directory. Synchronous git keeps the checkout inside a kept build's lock. */
-export function checkoutServed(
-  commit: string,
-  directory: string,
-  repository = path.resolve(ENVOY_MODULE, "../.."),
-  fallback = PUBLIC_ORIGIN
-): void {
-  const env = { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file:https" };
-  const git = (cwd: string, ...args: string[]) =>
-    spawnWithin(
-      { part: `served parser git ${args[0]}`, boundMs: Number.POSITIVE_INFINITY },
-      ["git", "-c", "core.hooksPath=/dev/null", ...args],
-      { cwd, env }
-    );
-  const held = git(repository, "cat-file", "-e", `${commit}^{commit}`).exitCode === 0;
-  mkdirSync(directory);
-  for (const args of [
-    ["init", "--quiet", "--template="],
-    ["fetch", "--quiet", "--depth=1", "--no-tags", held ? repository : fallback, commit],
-    ["checkout", "--quiet", "--detach", commit],
-  ]) {
-    const result = git(directory, ...args);
-    if (result.exitCode !== 0)
-      throw new Error(
-        `git ${args[0]} exited ${result.exitCode}: ${result.stderr.toString().trim()}`
-      );
-  }
-}
-
 const servedParsers = new Map<string, DispatchBlocks>();
 
-/** A real parser of a served commit, shared through KEPT_PARSERS and built from the checkout of
- * that commit kept beside it (servedCheckout). Only a missing build needs that checkout, and it
- * makes it, under the build's lock, where none is kept yet, staged under directory from the
- * calling test file's temporary-directory fixture. */
+function prebuiltServed(commit: string): ServedBuilds | undefined {
+  const given = prebuiltProgram("SKILL_SCENARIOS_SERVED_PARSERS");
+  if (given === undefined) return undefined;
+  const builds = servedBuilds(given, commit);
+  return existsSync(builds.parser) ? builds : undefined;
+}
+
 export function servedParser(commit: string, directory: string): DispatchBlocks {
   const held = servedParsers.get(commit);
   if (held !== undefined) return held;
-  const parser = keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
-    const checkout = keptCheckout(commit, directory);
-    buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
-  });
+  const prebuilt = prebuiltServed(commit);
+  const parser =
+    prebuilt !== undefined
+      ? openDispatchBlocks(prebuilt.parser)
+      : keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
+          const checkout = keptCheckout(commit, directory);
+          buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
+        });
   servedParsers.set(commit, parser);
   return parser;
 }
 
-/** The checkout of a served commit kept beside its parser (servedParser), so a test file that
- * reads the commit's sources, as the captured-ask tests' oracle builds from them, shares the one
- * fetch and checkout the kept build was made from rather than making its own. A kept build that
- * stands without one, as one an older run or the rig (rebuild.ts keptParsers) kept does, gets one
- * here, staged under directory as servedParser stages its own; the parser is opened or built
- * first, so a missing build makes the checkout under its lock. */
 export function servedCheckout(commit: string, directory: string): string {
   servedParser(commit, directory);
+  const prebuilt = prebuiltServed(commit);
+  if (prebuilt !== undefined) return prebuilt.checkout;
   return keptCheckout(commit, directory);
 }
 
-/** The checkout of `commit` kept in KEPT_PARSERS, `<commit>-checkout`: one per commit, since it
- * depends on nothing else, where each kept build of that commit, one per digest of the program's
- * sources (keptDispatchBlocks), is built from it. It is checked out under `directory`, then
- * renamed into place whole, so no call reads half a checkout and a call killed while it checks out
- * leaves nothing there. A call that another worker's rename beat leaves its own copy under
- * `directory`, which the calling test file's fixture removes. */
+export function servedAskOracle(commit: string, directory: string): string {
+  const prebuilt = prebuiltServed(commit);
+  if (prebuilt !== undefined) return prebuilt.askOracle;
+  return buildAskOracle(
+    path.join(servedCheckout(commit, directory), "packages/envoy"),
+    path.join(directory, "ask-oracle"),
+    "attributes"
+  );
+}
+
 function keptCheckout(commit: string, directory: string): string {
   const checkout = path.join(KEPT_PARSERS, `${commit}-checkout`);
   if (existsSync(checkout)) return checkout;
@@ -162,20 +153,13 @@ function keptCheckout(commit: string, directory: string): string {
   return checkout;
 }
 
-/** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a
- * commit of its own, and a run refuses a parser built from another than the one it asks for
- * (rebuild.ts runStagedCase). */
 export function parserFor(commit: string): DispatchBlocks {
   const { binary, glue, docsGlue, declares } = repositoryParser();
   return new DispatchBlocks(binary, commit, glue, docsGlue, declares);
 }
 
-/** The complete forms selected from the repository checkout, shared by parser-check stubs. */
 let fixtureForms: ParserBuildForms | undefined;
 
-/** A successful check of `commit`'s parser (parser-build.ts checkParserBuild): the repository's
- *  memoized fixture forms with any supplied overrides, in place of a build at the commit its
- *  case's run would build at. */
 export function builtParserCheck(
   commit: string,
   forms: Partial<ParserBuildForms> = {}
@@ -190,11 +174,6 @@ export function builtParserCheck(
   };
 }
 
-/** The program `parserFor(commit)` is, for a test to hand a process it starts as
- * SKILL_SCENARIOS_DISPATCH_BLOCKS: a script in `directory` that names `commit` as the commit it
- * was built from (`dispatch-blocks built`) and runs the tests' parser for every other command;
- * with `killedOn`, a command it has a signal kill instead (SIGKILL, as an OOM kill does), a planted
- * failure of the parser's call. Its path. */
 export function parserProgramFor(directory: string, commit: string, killedOn?: string): string {
   const { binary, glue, docsGlue, declares } = repositoryParser();
   const program = path.join(directory, "dispatch-blocks");
@@ -215,7 +194,6 @@ export function parserProgramFor(directory: string, commit: string, killedOn?: s
 let textParser: DispatchParser | undefined;
 const storedTexts = new Map<string, ParsedText>();
 
-/** A fixture text accepted and stored by the real test parser under its embedded block schema. */
 export function storedText(markdown: string): ParsedText {
   const known = storedTexts.get(markdown);
   if (known !== undefined) return known;
@@ -229,15 +207,10 @@ export function storedText(markdown: string): ParsedText {
   return parsed;
 }
 
-/** Plan tasks from actual canonical parser output, as the replay records a stored upload. */
 export function storedPlanTasks(markdown: string): PlanTask[] {
   return planTasks(storedText(markdown).blocks);
 }
 
-/** What the replay names of `markdown` stored as `document`'s text (StoredText, `storedText` on
- * the write's line): the document's id, its issue and its name; its reference as the replay names
- * a document an upload made, `dispatch://<issue>/artifact/<slug of its name>`; the text the real
- * test parser stored and its canonical plan tasks. */
 export function storedTextFor(
   document: Pick<StoredText, "artifact" | "issue" | "name">,
   markdown: string
@@ -251,39 +224,13 @@ export function storedTextFor(
   };
 }
 
-let nestingParser: DispatchParser | undefined;
-
-/** A fixture text stored by the real test parser under its embedded block schema with
- *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
- *  container or another task among them, would declare it. Every schema Dispatch served a case
- *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
-export function storedNestingText(markdown: string): ParsedText {
-  if (nestingParser === undefined) {
-    const build = repositoryParser();
-    const schema: { types: { name: string; content: string }[] } = JSON.parse(
-      build.embeddedSchema()
-    );
-    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
-    nestingParser = build.under(caseBlockSchema(schema).staged);
-  }
-  const parsed = nestingParser.seed(markdown);
-  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
-  return parsed;
-}
-
-/** The path `dispatch plans --project <project>` sends: the plans read of a project. */
 export const plansPath = (project: string) =>
   `/api/v1/projects/${project}/plans?planned_or_rated=true&limit=20`;
 
-/** A read of `path` as a staged case captures it (CapturedRead): Dispatch's 200 with `body` as
- * JSON text. */
 export function capturedAnswer(path: string, body: unknown): CapturedRead {
   return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };
 }
 
-/** An issue as Dispatch's issue read answers it: `key`, its number and project, under `parent`,
- * an open issue with no claim, no route and no documents created at `created_at`, each of
- * `fields` in place of its own. */
 export function dispatchIssue(
   key: string,
   parent: string | null,
@@ -326,13 +273,6 @@ export function dispatchIssue(
   };
 }
 
-/** What a write's answer was: its outcome, its status and JSON body, whether the stand-in
- *  answered it as Dispatch does (undefined for a write it answered as not captured), whether its
- *  object is one the run or a captured read holds (false for a write answered as not captured) and
- *  why not where not, the Idempotency-Key it named back, the one the write sent, the block pointers
- *  it named that Dispatch would refuse, the check blocks it named as stored without the rule of a
- *  check block's own attributes, the refusal Dispatch's own code made that it named, and the
- *  document's text it stored with its plan tasks (StoredText). */
 export type Sent = {
   outcome: WriteOutcome;
   status: number;
@@ -348,11 +288,8 @@ export type Sent = {
   storedText: StoredText | undefined;
 };
 
-/** Each test write carries its own Idempotency-Key. */
 let sentWrites = 0;
 
-/** Sends JSON, raw bytes or multipart through the replay's write entry point, under `contentType`
- *  where given, else the type its encoding gives. */
 export async function send(
   writes: ReplayWrites,
   method: string,

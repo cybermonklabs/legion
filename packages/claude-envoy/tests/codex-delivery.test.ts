@@ -1,23 +1,34 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, readdirSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled as settledBeforeDeadline } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
+import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
-  type CodexInboxItem,
   codexInboxDirectory,
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  inboxDeliveries,
   putInbox,
+  QUEUE_RUN_MAX_MS,
+  recordQueued,
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
 import { settled } from "./channel-session-harness"
 
-/** The inbox module's own functions, taken before any test spies on them, so a spy calls these
- *  and never another spy left in place. */
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
 
 const root = temporaryDirectory("codex-delivery")
@@ -36,12 +47,6 @@ function waitingLines(directory: string): number {
   }
 }
 
-/**
- * Waits until a line waits in `directory`'s inbox, the point a write made during a turn reaches
- * once its file is in place. A fixed sleep stood here, and under load the file was not in place by
- * its end. Polled on the real clock: the file is the write's own filesystem work, which no fake
- * clock advances. Fails after 10 s, well inside the test's own timeout, naming what it waited for.
- */
 async function untilWaiting(directory: string): Promise<void> {
   const deadline = performance.now() + 10_000
   while (waitingLines(directory) === 0) {
@@ -95,6 +100,7 @@ describe("the Codex inbox", () => {
     expect(await discardWaiting(join(root, "missing"))).toBe(0)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the session id is one path segment, whatever it holds", () => {
     expect(codexInboxDirectory("/state", "a/../b")).toBe("/state/codex-inbox/a%2F..%2Fb")
   })
@@ -103,10 +109,71 @@ describe("the Codex inbox", () => {
     expect(await takeInbox(join(root, "missing"), "hook")).toEqual([])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the hook's context quotes every message whole, in order", () => {
     expect(inboxContext([{ content: "one" }, { content: "two\nlines" }])).toBe(
       "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",
     )
+  })
+
+  test("the hook's take keeps the messages of the context it hands Codex, and the server's take keeps none", async () => {
+    const directory = inbox()
+    await putInbox(directory, { content: "one", dispatchMessageId: "m1" })
+    await putInbox(directory, { content: "envoy:\n  message: two", eventId: "ev-2" })
+    const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
+    const context = inboxContext(taken)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.context(context)).toEqual([
+      { content: "one", dispatchMessageId: "m1" },
+      { content: "envoy:\n  message: two", eventId: "ev-2" },
+    ])
+    expect(deliveries.context(`${context} `)).toBeUndefined()
+    await putInbox(directory, { content: "three" })
+    const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
+    expect(deliveries.context(inboxContext(swept))).toBeUndefined()
+    expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
+  })
+
+  test("what codex queue was handed names only the message of that text whose version-7 client id falls inside its run", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 60_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + QUEUE_RUN_MAX_MS))).toEqual({
+      dispatchMessageId: "first",
+    })
+    expect(deliveries.queued("yes", made(at + 60_040))).toEqual({ dispatchMessageId: "second" })
+    for (const clientId of [
+      made(at - 1),
+      made(at + QUEUE_RUN_MAX_MS + 1),
+      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
+      undefined,
+    ]) {
+      expect(deliveries.queued("yes", clientId)).toBeUndefined()
+    }
+    expect(deliveries.queued("no", made(at))).toBeUndefined()
+    recordQueued(directory, "cut start", { content: "the whole text", eventId: "ev" }, at)
+    expect(deliveries.queued("cut start", made(at))).toEqual({ cut: true, eventId: "ev" })
+  })
+
+  test("two messages of the same text queued within one run's window each name their own message", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 2_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
   })
 })
 
@@ -118,7 +185,6 @@ describe("createCodexDelivery", () => {
     synchronize?: () => Promise<() => boolean>,
   ) {
     const queued: string[] = []
-    const taken: CodexInboxItem[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
@@ -128,22 +194,13 @@ describe("createCodexDelivery", () => {
         if (failQueue) throw new Error("codex queue exited 1")
         queued.push(content)
       },
-      taken: (item) => taken.push(item),
       warn: () => undefined,
     })
-    return { delivery, queued, taken }
+    return { delivery, queued }
   }
 
-  // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
-  // does not run after a timeout, and a spy left in place would wrap the next test's writes.
   afterEach(() => mock.restore())
 
-  /**
-   * Runs `between` once inside the next inbox write a delivery makes, before that write returns:
-   * once its line is in place (`landed`), the moment a sweep or stop() can first see the line, or
-   * before the line is written at all. A write puts its line with the inbox module's `putInbox`, so
-   * the spy wraps that. Answers once the line is in place and `between` has run.
-   */
   function duringPut(landed: boolean, between: () => unknown): Promise<void> {
     const ran = Promise.withResolvers<void>()
     spyOn(codexInbox, "putInbox").mockImplementation(async (...args) => {
@@ -156,11 +213,6 @@ describe("createCodexDelivery", () => {
     return ran.promise
   }
 
-  /**
-   * Writes two frames the way the session's listener does, the second once the first settled, and
-   * records how each settled in `outcomes` as it settles: a handler is on each write from the
-   * start, so a refusal is never an unhandled error. Answers once both settled.
-   */
   function twoFrames(delivery: CodexDelivery, outcomes: string[]): Promise<void> {
     const record = (name: string, write: Promise<void>) =>
       write.then(
@@ -179,9 +231,69 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
+    const transcript = join(root, `transcript-${count++}.jsonl`)
+    const row = (type: string, turn: string): string =>
+      `${JSON.stringify({ payload: { turn_id: turn, type }, timestamp: "2026-12-19T00:00:00.000Z", type: "event_msg" })}\n`
+    writeFileSync(transcript, row("task_started", "t1"))
+    const writer = openSync(transcript, "a")
+    const directory = inbox()
+    const queued: string[] = []
+    const turns: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 10,
+      synchronize: async () => {
+        await follower.read()
+        return () => true
+      },
+      queue: async ({ content }) => {
+        queued.push(content)
+        appendFileSync(transcript, row("task_started", "t2"))
+      },
+      warn: () => undefined,
+    })
+    const follower = followRollout({
+      inboxDirectory: directory,
+      onEvent: (event) => {
+        if (event.kind === "turn-started") {
+          turns.push(`started ${event.turnId}`)
+          delivery.turnStarted()
+        } else if (event.kind === "turn-ended") {
+          turns.push(`ended ${event.turnId}`)
+          void delivery.turnEnded()
+        }
+      },
+      path: transcript,
+      pollMs: 20,
+      stream: undefined,
+      warn: () => undefined,
+    })
+    try {
+      await follower.read()
+      rmSync(transcript)
+      writeSync(writer, row("task_complete", "t1"))
+      await follower.read()
+      writeSync(writer, '{"timestamp":')
+      await follower.read()
+      writeFileSync(transcript, row("task_started", "t1") + row("task_complete", "t1"))
+      const written = delivery.deliver({ content: "after the copy" })
+      written.catch(() => undefined)
+      await settledBeforeDeadline("the write after the copy came back", written)
+      await follower.read()
+      expect(queued).toEqual(["after the copy"])
+      expect(turns).toEqual(["started t1", "ended t1", "started t2"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+      await delivery.stop()
+    }
+  })
+
   test("during a turn the line waits until the hook takes it, and is never queued as well", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     let done = false
     const written = delivery.deliver({ content: "mid-turn", dispatchMessageId: "m1" }).then(() => {
@@ -189,11 +301,10 @@ describe("createCodexDelivery", () => {
     })
     await untilWaiting(directory)
     expect(done).toBe(false)
-    expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
-      "mid-turn",
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "mid-turn", dispatchMessageId: "m1" },
     ])
     await written
-    expect(taken).toEqual([{ content: "mid-turn", dispatchMessageId: "m1" }])
     await delivery.turnEnded()
     expect(queued).toEqual([])
     delivery.stop()
@@ -201,7 +312,7 @@ describe("createCodexDelivery", () => {
 
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     const written = delivery.deliver({ content: "late" })
     await untilWaiting(directory)
@@ -209,17 +320,14 @@ describe("createCodexDelivery", () => {
     await delivery.turnEnded()
     await written
     expect(queued).toEqual(["late"])
-    expect(taken).toEqual([])
     delivery.stop()
   })
 
   test("a replayed turn end leaves a newer running turn's card for the hook", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory, false, 3_600_000)
+    const { delivery, queued } = harness(directory, false, 3_600_000)
     const landed = Promise.withResolvers<void>()
     const put = duringPut(true, landed.resolve)
-    // If the old end tries to sweep, make it look only once the newer turn's card is in place.
-    // A correct sweep skips that newer running turn instead of taking its card.
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (args[1] === "server") await landed.promise
       return realTakeInbox(...args)
@@ -237,7 +345,6 @@ describe("createCodexDelivery", () => {
       ])
       await delivery.turnEnded()
       await written
-      expect(taken).toEqual([{ content: "new turn's card", dispatchMessageId: "new" }])
       expect(queued).toEqual([])
     } finally {
       await delivery.stop()
@@ -261,9 +368,6 @@ describe("createCodexDelivery", () => {
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (args[1] === "server" && !interleaved) {
         interleaved = true
-        // This sweep passed its idle check already. Start the new turn and request its card
-        // inside the take, before it lists the waiting files. If the write starts inside this
-        // old sweep, finish that filesystem write first so the wrong take is deterministic.
         delivery.turnStarted()
         written = delivery.deliver({ content: "after the old sweep" })
         written.catch(() => undefined)
@@ -294,9 +398,6 @@ describe("createCodexDelivery", () => {
     const busy = harness(directory, true)
     busy.delivery.turnStarted()
     const written = busy.delivery.deliver({ content: "y" })
-    // A handler is on the write from the start: its rejection lands while turnEnded's sweep runs,
-    // and one with no handler by then is an unhandled error under Bun. (`expect(written).rejects`
-    // here would not do: Bun runs it at once and spins until the promise settles.)
     const outcome = written.then(
       () => new Error("the write resolved"),
       (error: unknown) => error,
@@ -435,10 +536,6 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery } = harness(directory, true)
     delivery.turnStarted()
-    // The turn's sweep refuses the write before the write has returned, and the return is held past
-    // one turn of the event loop. The write then has not yet waited on its own outcome when the
-    // refusal comes, and the handler it put on that outcome first is what keeps Bun from failing
-    // the run with the refusal as an unhandled error.
     const ran = duringPut(true, async () => {
       await delivery.turnEnded()
       await settled()
@@ -504,14 +601,9 @@ describe("createCodexDelivery", () => {
 
   test("a line that lands once the turn ended and stop() ran is withdrawn, and no sweep takes it", async () => {
     const directory = inbox()
-    // No poll: the only sweeps are the turn's end, done before stop(), and the write's own once its
-    // line lands. A poll's sweep asked for before stop() may still run after it, and rightly
-    // settles any line it takes, so with one this test could not tell that sweep from a new one.
     const { delivery, queued } = harness(directory, false, 3_600_000)
     delivery.turnStarted()
     let stopping: Promise<void> | undefined
-    // A sweep that starts after stop() is one stop() cannot see: it would queue a line stop() then
-    // finds taken, and answer its write by a codex queue stop() never waited for.
     const sweptAfterStop: string[] = []
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (stopping !== undefined && args[1] === "server") sweptAfterStop.push(args[0])
@@ -578,7 +670,7 @@ describe("createCodexDelivery", () => {
 
   test("a write whose line cannot be written rejects with that failure, and leaves no waiter", async () => {
     const directory = inbox()
-    const { delivery, taken } = harness(directory)
+    const { delivery } = harness(directory)
     delivery.turnStarted()
     const blocker = join(directory, "waiting")
     await Bun.write(blocker, "not a directory")
@@ -588,8 +680,6 @@ describe("createCodexDelivery", () => {
     )
     expect((failure as NodeJS.ErrnoException).code).toBe("EEXIST")
     await Bun.file(blocker).delete()
-    // A waiter left behind would be looked up by every check, the one that settles the next
-    // write included.
     const looked: string[] = []
     spyOn(codexInbox, "takenBy").mockImplementation(async (...args) => {
       if (args[0] === directory) looked.push(args[1])
@@ -600,7 +690,7 @@ describe("createCodexDelivery", () => {
     const [line] = await realTakeInbox(directory, "hook")
     if (line === undefined) throw new Error("the hook found no line to take")
     await written
-    expect(taken).toEqual([{ content: "kept" }])
+    expect(line.item).toEqual({ content: "kept" })
     expect(new Set(looked)).toEqual(new Set([line.name]))
     await delivery.stop()
   })

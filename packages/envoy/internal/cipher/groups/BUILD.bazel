@@ -18,13 +18,13 @@ go_library(
 
 go_test(
     name = "groups_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "reader_test.go",
         "token_test.go",
     ],
     embed = [":groups"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

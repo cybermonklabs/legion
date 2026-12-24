@@ -13,12 +13,12 @@ go_library(
 
 go_test(
     name = "answer_test",
+    size = "small",
     srcs = [
         "answer_test.go",
         "export_test.go",
     ],
     embed = [":answer"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

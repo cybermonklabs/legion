@@ -10,7 +10,8 @@
 # of its own under the scratch directory, so the checkout is never replaced; no hash file of
 # another run takes part. The head's hashes are a partial graph rebuilt where go.mod, go.sum or
 # go.work.sum changed, as there. The base's worktree and its Bazel output base are removed at the
-# end, pass or fail.
+# end, pass or fail. The checkout holds the base's history without file contents, so git fetches
+# the files of the base that HEAD does not share, in one batch, as it makes the worktree.
 #
 # Where the two commits cannot be compared, the base holding no MODULE.bazel or the two naming
 # different Bazel versions in .bazelversion, bazel-diff's hashes of one would not be the other's,
@@ -33,7 +34,7 @@ bazel=${BAZEL:-$(command -v bazel)}
 tool=${BAZEL_DIFF:-bazel-diff}
 
 git cat-file -e "$base^{commit}" 2>/dev/null || {
-  echo "::error::impacted.sh: the base $base is not a commit the checkout holds; edited-migrations-base.sh fetches it" >&2
+  echo "::error::impacted.sh: the base $base is not a commit the checkout holds; the targets job's step \"Fetch HEAD's and main's history, without their files\" (.github/scripts/fetch-main-history.sh) fetches the history it is in" >&2
   exit 1
 }
 

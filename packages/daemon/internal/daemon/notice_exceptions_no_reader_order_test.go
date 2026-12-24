@@ -14,11 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A listener's failed-forward event can reach the exception subscriber before its HTTP success
-// reaches the outbox executor. That success must not turn a queued retry, or a terminal failure,
-// into a delivery in the durable records endpoint.
 func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T) {
 	t.Parallel()
 	for _, final := range []bool{false, true} {
@@ -57,7 +55,6 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 					return
 				}
 				if body.Topic == architect && notice.Kind == record.WorkspaceNoReaderNotice && notice.Resends == target && reported.CompareAndSwap(false, true) {
-					// The listener has answered 200, but its body has not reached the executor.
 					w.WriteHeader(http.StatusOK)
 					w.(http.Flusher).Flush()
 					reportResult <- rig.runner.rehold(ctx, failure)
@@ -76,15 +73,15 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 			if !reported.Load() {
 				t.Fatal("the listener never emitted its failed-forward report")
 			}
-			if err := <-reportResult; err != nil {
+			if err := testwait.Receive(t, "the failed-forward report's rehold", reportResult); err != nil {
 				t.Fatalf("process the failed-forward report: %v", err)
 			}
 
 			records := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-				Pool: rig.pool, Project: "legion", DispatchProject: "LEGION", Log: quietLogger(),
+				Pool: rig.pool, Project: "legion", DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: quietLogger(),
 			}).Handler)
 			defer records.Close()
-			response, err := http.Get(records.URL + "/legion/v1/issues/pod-release-records?issue=LEGION-1")
+			response, err := operatorGet(ctx, records.Client(), records.URL+"/legion/v1/issues/pod-release-records?issue=LEGION-1")
 			if err != nil {
 				t.Fatal(err)
 			}

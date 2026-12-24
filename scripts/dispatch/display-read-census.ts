@@ -1,79 +1,3 @@
-// display-read-census.ts - every stored text of production Dispatch, read by Go's display read
-// and by the browser's own engine, each reading put in a class.
-//
-// The pull request this serves moves the reading of stored markdown out of the browser: Go reads
-// a stored text for display (pmdoc.ReadForDisplay) and the server sends that tree to a request
-// holding `Dispatch-Trees: 1`. The question the census answers is whether that reading says what
-// the browser's reading said, over every text Dispatch holds, and above all whether Go's reading
-// ever drops text the browser showed.
-//
-// The recipe is INFRA-172's, recorded in docs/solutions/envoy/a-change-to-how-dispatch-reads-
-// stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md:
-// a version is read with `GET /api/v1/artifacts/{id}/versions/{n}`, never `/text`, which renders
-// the live tree again; each project's issues come from one unpaged `GET /api/v1/issues?project=`,
-// because offset paging repeats and skips issues while others write; a network failure or an
-// outage (`outage`: a 5xx, a 408 or a 429) is retried; the corpus lives under $TMPDIR and is never
-// committed.
-//
-// ## The two readers
-//
-// Both readings come from the readers themselves, through the pmdoc differential's own two
-// harnesses, so the census never reimplements either:
-//
-//   - the browser's, `gen/differential.ts`, which runs the fork's headless engine: `--read-only`
-//     is the read-only engine, what a reader is shown, and the plain run is the editing engine;
-//   - Go's, the `TestDifferentialDump` of `packages/envoy/internal/dispatch/pmdoc`, which dumps
-//     `ReadForDisplay(md, DisplayLatest)` and `ReadForDisplay(md, DisplayVersion)` with the block
-//     ids dropped (differential_test.go, differential_display_test.go).
-//
-// A stored text that is shown as it stands now is held to the read-only engine in `DisplayLatest`,
-// and a past document version to the editing engine in `DisplayVersion`: the pairing the
-// cross-reader gates of `TestDifferentialCompare` hold the head to.
-//
-// ## The classes
-//
-// Every text falls in exactly one class. Two trees are compared with the block ids ignored, as the
-// differential compares them: a node is its type, its text, its attributes (the block id dropped,
-// an attribute whose value is null counting as absent) and its marks (ordered by type and
-// attributes, as pmdoc.FromJSON sorts them); a table's short body rows are first padded to the
-// header's width, the canonicalisation Parse does and the engine does not. A reading's *visible
-// text* is every `text` node's text, in document order, run together.
-//
-//   - **the two agree** - the two trees are the same tree.
-//   - **format differs** - the trees differ and the visible text is the same character for
-//     character: the same words, drawn as other blocks or marks.
-//   - **the browser lost text** - the browser's visible text is Go's with characters deleted (a
-//     proper subsequence of it): Go shows everything the browser showed and more. A directive the
-//     browser's tokenizer swallows and the display read draws as its literal fence lines lands
-//     here.
-//   - **Go loses text** - Go's visible text is the browser's with characters deleted: the reader
-//     is shown less than the browser showed them. This class must be empty; a text in it is a
-//     defect of the pull request.
-//   - **the text differs both ways** - neither visible text is a subsequence of the other, so each
-//     reader holds text the other does not. A Go loss hides here too, which is why it is reported
-//     beside "Go loses text" and must be empty as well.
-//   - **the browser cannot read it** - the engine threw on the text. There is nothing to hold Go
-//     to; the throw is the browser's own.
-//   - **Go cannot read it** - the display read gave no tree Go's own schema holds. ReadForDisplay
-//     never refuses, so this stands for a tree `Node.JSON` would not write, and is a defect too.
-//
-// A *group* is where the text is stored: a comment's body, an issue message's body, an ask's
-// question, an option's label or description, an answer's text, a resolution's reason, a
-// document's approval reason, an architecture component's prose, or a document version.
-//
-// ## Running it
-//
-//   bun scripts/dispatch/display-read-census.ts                   # read, then class and report
-//   bun scripts/dispatch/display-read-census.ts --json            # the same run as one object
-//   bun scripts/dispatch/display-read-census.ts --no-fetch        # class the corpus already read
-//   bun scripts/dispatch/display-read-census.ts --check-no-stored-text FILE...
-//
-// The corpus doubles as the resume file: each unit of work (one list, one version) is appended as
-// one JSONL line as it lands, and a pass that dies after an hour skips every unit already in it.
-// INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
-//
-// A version the route answers as an attachment (`isAttachment`) adds no text, and is never decoded
-// as JSON. Which recorded version units a run reads again is `unverifiedVersion`'s rule.
 import {
   appendFileSync,
   closeSync,
@@ -90,28 +14,22 @@ import { parseArgs } from "node:util";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
 
-/** The repository this script stands in, whose pmdoc harnesses it runs. */
 const REPO = join(import.meta.dir, "..", "..");
-/** The browser's reader, and Go's: the differential's own two harnesses. */
 const ENGINE_READER = join(REPO, "packages/envoy/internal/dispatch/pmdoc/gen/differential.ts");
 const GO_MODULE = join(REPO, "packages/envoy");
 const GO_PACKAGE = "./internal/dispatch/pmdoc";
-/** At most this many requests a second leave the census, however many are in flight. */
 const DEFAULT_RATE = 5;
-/** Requests in flight at once: enough to keep the rate up over a slow answer, no more. */
 const IN_FLIGHT = 8;
-/** A network failure or an outage is tried this many times before the unit is recorded as failed. */
 const ATTEMPTS = 5;
-/** The shortest stored paragraph `--check-no-stored-text` judges, in normalised characters: a
- * shorter one ("Done.", "Approve") says nothing about where a file's words came from. */
-export const MIN_STORED_PARAGRAPH = 64;
+const MIN_STORED_PARAGRAPH = 64;
 
-export const GROUPS = [
+const GROUPS = [
   "comment",
   "message",
   "ask-question",
@@ -124,9 +42,9 @@ export const GROUPS = [
   "document-version",
 ] as const;
 
-export type Group = (typeof GROUPS)[number];
+type Group = (typeof GROUPS)[number];
 
-export const CLASSES = [
+const CLASSES = [
   "the two agree",
   "format differs",
   "the browser lost text",
@@ -136,19 +54,15 @@ export const CLASSES = [
   "Go cannot read it",
 ] as const;
 
-export type TextClass = (typeof CLASSES)[number];
+type TextClass = (typeof CLASSES)[number];
 
-/** A document version is held to the editing engine in the version mode; every other stored text
- * to the read-only engine in the latest mode. */
-export function readingMode(group: Group): "latest" | "version" {
+function readingMode(group: Group): "latest" | "version" {
   return group === "document-version" ? "version" : "latest";
 }
 
 type DispatchConfig = Pick<ActiveDispatchConfig, "url" | "credential">;
 
-/** One stored text, as the corpus holds it. */
-export interface StoredText {
-  /** Unique over the run, and the key the readers' outputs are joined on. */
+interface StoredText {
   readonly id: string;
   readonly group: Group;
   readonly markdown: string;
@@ -159,29 +73,19 @@ interface VersionRef {
   readonly number: number;
 }
 
-/** One unit of reading: what it found, so a resumed pass needs none of its requests again. */
 interface UnitRecord {
   readonly unit: string;
   readonly texts: readonly StoredText[];
-  /** The issue keys a project's issue list gave. */
   readonly issues?: readonly string[];
-  /** The versions a document list named. */
   readonly versions?: readonly VersionRef[];
-  /** How the version route served a version unit's version: `markdown`, its JSON, or `file`, an
-   * attachment, which holds no text. A version unit whose read failed has neither, and its
-   * `error` says why. */
   readonly served?: "markdown" | "file";
-  /** Why the unit holds nothing, for a unit the server would not answer. */
   readonly error?: string;
-  /** Requests the unit spent, failed attempts included. */
   readonly requests: number;
-  /** When the unit landed, and how long it took, so a report covers a run resumed from a pass
-   * that died an hour in rather than only the part this process read. */
   readonly at: number;
   readonly ms: number;
 }
 
-export interface PmNode {
+interface PmNode {
   readonly type: string;
   readonly text?: string;
   readonly attrs?: Record<string, unknown>;
@@ -189,51 +93,43 @@ export interface PmNode {
   readonly content?: readonly PmNode[];
 }
 
-export interface PmMark {
+interface PmMark {
   readonly type: string;
   readonly attrs?: Record<string, unknown>;
 }
 
-/** What the two readers made of one text. A null tree with no message is a reading neither reader
- * was asked for. */
-export interface TextReading {
-  /** Go's display read, in the mode the text's group takes. */
+interface TextReading {
   readonly go: PmNode | null;
-  /** The browser's reading, from the engine the text's group takes. */
   readonly browser: PmNode | null;
   readonly browserError?: string;
 }
 
-export interface ClassedText {
+interface ClassedText {
   readonly id: string;
   readonly group: Group;
   readonly class: TextClass;
 }
 
-export interface ClassCount {
+interface ClassCount {
   readonly class: TextClass;
   readonly texts: number;
   readonly groups: Readonly<Partial<Record<Group, number>>>;
 }
 
-export interface CensusReport {
+interface CensusReport {
   readonly texts: number;
   readonly requests: number;
-  /** Wall-clock seconds spent reading production, over every pass the corpus holds. */
   readonly readSeconds: number;
   readonly classSeconds: number;
   readonly failedUnits: number;
   readonly classes: readonly ClassCount[];
   readonly groups: readonly { group: Group; texts: number }[];
-  /** The id of every text in a class that must be empty, so each can be read again by hand. */
   readonly defects: readonly ClassedText[];
 }
 
 interface RunOptions {
   readonly json: boolean;
   readonly fetch: boolean;
-  /** Read production and stop, leaving the classing to a later `--no-fetch` run over the corpus:
-   * a pass takes hours, and nothing of the comparison should be able to lose it. */
   readonly fetchOnly: boolean;
   readonly projects: readonly string[];
   readonly corpus: string;
@@ -242,7 +138,6 @@ interface RunOptions {
   readonly checkFiles: readonly string[];
 }
 
-/** A text the census reads, left out when it is empty: an empty text has no tree to compare. */
 function text(id: string, group: Group, markdown: unknown): StoredText[] {
   return typeof markdown === "string" && markdown !== "" ? [{ id, group, markdown }] : [];
 }
@@ -267,8 +162,6 @@ interface ApiAsk {
 
 interface ApiArtifact {
   readonly id: string;
-  /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses. A `doc`
-   * can hold versions that are a file's bytes too (`StoredFileError`). */
   readonly kind?: string;
   readonly versions?: readonly { number: number }[] | null;
   readonly approval?: { reason?: string | null } | null;
@@ -278,11 +171,11 @@ interface ApiComponentTree {
   readonly components?: readonly { id?: string; prose?: string }[] | null;
 }
 
-export function commentTexts(comments: readonly ApiComment[]): StoredText[] {
+function commentTexts(comments: readonly ApiComment[]): StoredText[] {
   return comments.flatMap((comment) => text(`comment/${comment.id}`, "comment", comment.body));
 }
 
-export function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
+function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
   return threads.flatMap((thread) =>
     [thread.message, ...(thread.replies ?? [])].flatMap((message) =>
       message === undefined ? [] : text(`message/${message.id}`, "message", message.body)
@@ -290,7 +183,7 @@ export function messageTexts(threads: readonly ApiMessageThread[]): StoredText[]
   );
 }
 
-export function askTexts(asks: readonly ApiAsk[]): StoredText[] {
+function askTexts(asks: readonly ApiAsk[]): StoredText[] {
   return asks.flatMap((ask) => [
     ...text(`ask/${ask.id}/question`, "ask-question", ask.question),
     ...(ask.options ?? []).flatMap((option, index) => {
@@ -309,7 +202,7 @@ export function askTexts(asks: readonly ApiAsk[]): StoredText[] {
   ]);
 }
 
-export function approvalTexts(artifacts: readonly ApiArtifact[]): StoredText[] {
+function approvalTexts(artifacts: readonly ApiArtifact[]): StoredText[] {
   return artifacts
     .filter((artifact) => artifact.kind === "doc")
     .flatMap((artifact) =>
@@ -317,13 +210,13 @@ export function approvalTexts(artifacts: readonly ApiArtifact[]): StoredText[] {
     );
 }
 
-export function componentTexts(tree: ApiComponentTree, project: string): StoredText[] {
+function componentTexts(tree: ApiComponentTree, project: string): StoredText[] {
   return (tree.components ?? []).flatMap((component, index) =>
     text(`component/${project}/${component.id ?? index}`, "component-prose", component.prose)
   );
 }
 
-export function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[] {
+function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[] {
   return artifacts
     .filter((artifact) => artifact.kind === "doc")
     .flatMap((artifact) =>
@@ -334,10 +227,7 @@ export function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[
     );
 }
 
-// --- reading production ---------------------------------------------------------------------
-
-/** A token bucket: `rate` requests a second over the whole run, however many run at once. */
-export class Rate {
+class Rate {
   private next = 0;
   private readonly gap: number;
 
@@ -353,8 +243,6 @@ export class Rate {
   }
 }
 
-/** An outage (`outage`: a 5xx, a 408 or a 429) or a network failure is the server's weather and is
- * retried; any other refusal is this run's own answer and is recorded as the unit's error. */
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -364,31 +252,19 @@ class HttpError extends Error {
   }
 }
 
-/** A 2xx that is an attachment (`isAttachment`): never decoded, and thrown at once, as every other
- * refusal is. */
 class StoredFileError extends HttpError {}
 
-/** What one unit spends. Each unit counts its own requests: one counter shared by the eight
- * units in flight would attribute to each of them every request the others made while it ran. */
 interface Spend {
   requests: number;
 }
 
-export async function get<T>(
-  config: DispatchConfig,
-  path: string,
-  rate: Rate,
-  spend: Spend
-): Promise<T> {
+async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: Spend): Promise<T> {
   let last = "";
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     await rate.take();
     spend.requests += 1;
     try {
       const url = `${config.url}${path}`;
-      // Presented afresh for each attempt, as DispatchClient does: a broker credential proves this
-      // process's key per request, and a stale proof is what a retry would otherwise re-send. One
-      // deadline bounds both, the one DispatchClient puts on each of its own requests.
       const deadline = AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS);
       const response = await fetch(url, {
         headers: await config.credential.headers("GET", url, undefined, deadline),
@@ -416,11 +292,8 @@ export async function get<T>(
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
-/** Requests this process has sent, for the progress line alone: each unit's own count is what
- * the corpus records and what the report adds up. */
 let requests = 0;
 
-/** One unit of work: its name, and the reads that fill it, counting its own requests. */
 interface Unit {
   readonly unit: string;
   read(
@@ -436,8 +309,6 @@ function projectUnits(project: string): Unit[] {
     {
       unit: `project-issues/${project}`,
       async read(config, rate, spend) {
-        // Deliberately unpaged: without limit or offset the route answers every issue in one
-        // array, where offset paging repeats and skips issues while others write (INFRA-172).
         const issues = await get<{ key: string }[]>(
           config,
           `/api/v1/issues?project=${encoded}`,
@@ -459,8 +330,6 @@ function projectUnits(project: string): Unit[] {
           );
           return { texts: componentTexts(tree, project) };
         } catch (error) {
-          // A project with no architecture source is 404 SOURCE_NOT_FOUND: it stores no component
-          // prose, which is nothing read rather than a read that failed.
           if (error instanceof HttpError && error.status === 404) return { texts: [] };
           throw error;
         }
@@ -544,7 +413,6 @@ function versionUnit(version: VersionRef): Unit {
     unit,
     async read(config, rate, spend) {
       try {
-        // /versions/{n} is the stored markdown; /text renders the live tree again.
         const read = await get<{ markdown?: string }>(
           config,
           `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
@@ -553,8 +421,6 @@ function versionUnit(version: VersionRef): Unit {
         );
         return { texts: text(unit, "document-version", read.markdown), served: "markdown" };
       } catch (error) {
-        // An attachment holds no document text: nothing read, as a project with no architecture
-        // source is.
         if (error instanceof StoredFileError) return { texts: [], served: "file" };
         throw error;
       }
@@ -562,17 +428,8 @@ function versionUnit(version: VersionRef): Unit {
   };
 }
 
-/** What a unit's record says once its texts are on disk: enough to resume, to plan the units it
- * named and to count the run, and no stored text, which a pass of this size should not hold in
- * memory and never needs twice. */
 type UnitSummary = Omit<UnitRecord, "texts">;
 
-/**
- * Reads a JSONL file one line at a time, holding one line rather than the file: the corpus and
- * each reader's output run to hundreds of megabytes. `T` is the shape this script itself wrote
- * into the file; nothing else writes one, so each line is read as that shape unchecked, and a
- * file that is not this script's own fails where its fields are used.
- */
 function* jsonLines<T>(path: string): Generator<T> {
   const handle = openSync(path, "r");
   try {
@@ -600,20 +457,11 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
-/**
- * Whether a corpus line is a version unit with a text and no `served`. Its text may be a stored
- * file's bytes, since a file can spell a document version's JSON, and the text itself tells
- * nothing either way. Such a unit is not done, so a run that fetches reads it again, and no run
- * reads the corpus's texts while one has no later record (`refuseUnverified`). A version unit with
- * no text and no `served` stays: it holds nothing false.
- */
 function unverifiedVersion(line: UnitRecord): boolean {
   return line.unit.startsWith("version/") && line.served === undefined && line.texts.length > 0;
 }
 
-/** Every text of the corpus, the first one of each id, but those of a line `unverifiedVersion`
- * holds. */
-export function* storedTexts(path: string): Generator<StoredText> {
+function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
   for (const unit of jsonLines<UnitRecord>(path)) {
     if (unverifiedVersion(unit)) continue;
@@ -625,10 +473,8 @@ export function* storedTexts(path: string): Generator<StoredText> {
   }
 }
 
-/** The corpus file, which is the resume file: one unit a line, appended as it lands. */
 class Corpus {
   readonly done = new Map<string, UnitSummary>();
-  /** The version units whose last record `unverifiedVersion` holds. */
   readonly unverified = new Set<string>();
 
   constructor(readonly path: string) {
@@ -644,7 +490,6 @@ class Corpus {
         this.done.set(summary.unit, summary);
       }
     } catch (error) {
-      // A corpus not written yet is an empty one; anything else is the operator's to see.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
@@ -657,7 +502,6 @@ class Corpus {
   }
 }
 
-/** Refuses a corpus that `Corpus.unverified` holds a unit of, before any text of it is read. */
 function refuseUnverified(corpus: Corpus): void {
   const count = corpus.unverified.size;
   if (count === 0) return;
@@ -669,7 +513,6 @@ function refuseUnverified(corpus: Corpus): void {
   );
 }
 
-/** Runs every unit not already in the corpus, `IN_FLIGHT` at a time at the run's rate. */
 async function readUnits(
   config: DispatchConfig,
   corpus: Corpus,
@@ -741,14 +584,7 @@ function recordedVersions(corpus: Corpus): VersionRef[] {
   return all;
 }
 
-/**
- * The order a pass should read versions in: every document's newest version, then every
- * document's next newest, and so on. A pass cut short has then read the version of each document
- * a reader is shown now rather than the whole history of the first few documents, and one
- * document of 4,802 versions cannot eat the pass. INFRA-172's recipe counts the latest version of
- * every document first for the same reason.
- */
-export function versionOrder(versions: readonly VersionRef[]): VersionRef[] {
+function versionOrder(versions: readonly VersionRef[]): VersionRef[] {
   const byArtifact = new Map<string, number[]>();
   for (const version of versions) {
     const numbers = byArtifact.get(version.artifact);
@@ -788,8 +624,6 @@ async function readCorpus(
   );
 }
 
-// --- comparing the two readings ---------------------------------------------------------------
-
 const BLOCK_ID = "blockId";
 
 function canonicalAttrs(
@@ -811,15 +645,11 @@ function canonicalMarks(marks: readonly PmMark[] | undefined): PmMark[] | undefi
     type: mark.type,
     ...(canonicalAttrs(mark.attrs) === undefined ? {} : { attrs: canonicalAttrs(mark.attrs) }),
   }));
-  // pmdoc.FromJSON sorts a node's marks before it compares them, so both sides are sorted here.
   canonical.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
   return canonical;
 }
 
-/** Gives every short body row of every table the cells Parse pads it with, each taking its header
- * cell's alignment: the canonicalisation pmdoc does to the engine's reading before comparing
- * (differential_test.go's padShortRows). A row holding no cell stays empty. */
-export function padShortRows(node: PmNode): PmNode {
+function padShortRows(node: PmNode): PmNode {
   const content = node.content?.map(padShortRows);
   if (node.type !== "table" || content === undefined || content.length === 0) {
     return content === undefined ? node : { ...node, content };
@@ -861,15 +691,11 @@ function canonicalNode(node: PmNode): unknown {
   };
 }
 
-/** The tree as the comparison sees it: block ids dropped, null attributes dropped, marks sorted,
- * short table rows padded. */
-export function canonicalTree(node: PmNode): string {
+function canonicalTree(node: PmNode): string {
   return JSON.stringify(canonicalNode(padShortRows(node)));
 }
 
-/** Every `text` node's text, in document order, run together: what a reader is shown, without the
- * blocks and marks it is shown in. */
-export function visibleText(node: PmNode): string {
+function visibleText(node: PmNode): string {
   const parts: string[] = [];
   const walk = (current: PmNode): void => {
     if (typeof current.text === "string") parts.push(current.text);
@@ -879,10 +705,7 @@ export function visibleText(node: PmNode): string {
   return parts.join("");
 }
 
-/** Whether `part` is `whole` with characters deleted, equality included: one pass over each, and
- * no allocation, over texts that run to megabytes. `whole` walks by code point and `part` is
- * matched at the same width, so a surrogate pair is one character on both sides. */
-export function isSubsequence(part: string, whole: string): boolean {
+function isSubsequence(part: string, whole: string): boolean {
   let index = 0;
   for (const character of whole) {
     if (index >= part.length) return true;
@@ -891,7 +714,7 @@ export function isSubsequence(part: string, whole: string): boolean {
   return index >= part.length;
 }
 
-export function classify(reading: TextReading): TextClass {
+function classify(reading: TextReading): TextClass {
   if (reading.browser === null) return "the browser cannot read it";
   if (reading.go === null) return "Go cannot read it";
   if (canonicalTree(reading.go) === canonicalTree(reading.browser)) return "the two agree";
@@ -902,8 +725,6 @@ export function classify(reading: TextReading): TextClass {
   if (isSubsequence(go, browser)) return "Go loses text";
   return "the text differs both ways";
 }
-
-// --- the readers' own harnesses ----------------------------------------------------------------
 
 async function run(
   command: readonly string[],
@@ -927,8 +748,6 @@ async function run(
     closeSync(handle);
   }
 }
-/** Where one stored text stands, without its markdown: all the join needs, and small enough that
- * a hundred thousand of them fit in memory where the texts themselves do not. */
 interface TextPlace {
   readonly id: string;
   readonly group: Group;
@@ -945,17 +764,8 @@ interface Shard {
   readonly places: TextPlace[];
 }
 
-/** How much markdown one shard of the reader corpus holds. The browser's reader takes its whole
- * input file into one string, which a corpus of gigabytes cannot be, and the dump test's output
- * runs to about ten times the markdown it reads, which this disk cannot hold for the whole
- * corpus; a shard is read, classed and deleted before the next is read. */
 const SHARD_BYTES = 64 << 20;
 
-/**
- * Writes the texts `wanted` names as the readers take them - one `{id, md}` a line, in the
- * corpus's own order, which all three readers' outputs then follow line for line - in shards of
- * at most SHARD_BYTES of markdown.
- */
 function writeShards(batch: string, corpus: string, wanted: ReadonlySet<string>): Shard[] {
   const shards: Shard[] = [];
   let handle: number | undefined;
@@ -973,7 +783,6 @@ function writeShards(batch: string, corpus: string, wanted: ReadonlySet<string>)
       }
       const line = `${JSON.stringify({ id: stored.id, md: stored.markdown })}\n`;
       const length = Buffer.byteLength(line);
-      // On a full disk writeSync writes what fits and returns the short count instead of throwing.
       if (writeSync(handle, line) !== length) throw new Error("short write to a shard");
       bytes += length;
       shards[shards.length - 1].places.push({ id: stored.id, group: stored.group });
@@ -984,16 +793,12 @@ function writeShards(batch: string, corpus: string, wanted: ReadonlySet<string>)
   return shards;
 }
 
-/** One line of an engine's output: the reading of the `md` field, `{pm}` or `{err}`, under the
- * name the plain run writes and the name `--read-only` writes. */
 interface EngineLine {
   readonly id: string;
   readonly md?: { pm?: PmNode; err?: string } | null;
   readonly md_readonly?: { pm?: PmNode; err?: string } | null;
 }
 
-/** One line of the dump test: the display read's two readings, each with its block ids dropped,
- * absent where Node.JSON would not write the tree. */
 interface DumpLine {
   readonly id: string;
   readonly display?: PmNode;
@@ -1006,14 +811,7 @@ function engineReading(reading: EngineLine["md"]): PmNode | { error: string } {
   return reading.pm ?? { error: "no reading" };
 }
 
-/**
- * Classes each text of `places` from the three readings one batch directory holds, read in step
- * with it, one line each at a time, so a batch of tens of thousands of documents holds one pair
- * of trees rather than all of them. `visit` is given each text's two readings as they are
- * classed. It runs no reader itself: `classifyCorpus` runs them, and a batch already read can be
- * classed again from its files alone.
- */
-export function classifyBatch(
+function classifyBatch(
   places: readonly TextPlace[],
   batch: string,
   visit?: (stored: TextPlace, reading: TextReading) => void
@@ -1022,10 +820,6 @@ export function classifyBatch(
   const readOnlyLines = jsonLines<EngineLine>(join(batch, "engine-readonly.jsonl"));
   const dumpLines = jsonLines<DumpLine>(join(batch, "go-dump.jsonl"));
   const classed: ClassedText[] = [];
-  // The three readers are closed whatever happens, because a shard's directory is deleted the
-  // moment it is classed and a file a generator still holds open keeps its blocks: a generator
-  // driven with next() and never exhausted never runs its own finally, so twenty classed shards
-  // held sixteen gigabytes of deleted output open and filled this pod's disk.
   try {
     for (const stored of places) {
       const edit = editingLines.next().value;
@@ -1053,10 +847,6 @@ export function classifyBatch(
   return classed;
 }
 
-/** The class each text was put in by a pass before this one. Classing is the long half of a run -
- * hours over a hundred thousand texts on two cores - and a corpus read again has only grown, so a
- * text already decided is not decided twice. Delete the file to decide them all again, which is
- * what a change to either reader, or to the classes, calls for. */
 function readVerdicts(path: string): Map<string, TextClass> {
   const verdicts = new Map<string, TextClass>();
   try {
@@ -1067,13 +857,7 @@ function readVerdicts(path: string): Map<string, TextClass> {
   return verdicts;
 }
 
-/**
- * Classes every text of the corpus, running both engines and Go's display read over the texts no
- * pass has classed yet. Those are read in shards: each shard's readings are written under the
- * batch's own directory, classed, appended to the verdicts and deleted before the next shard is
- * read, so the disk holds one shard's readings and a run that dies loses at most one shard.
- */
-export async function classifyCorpus(corpus: string, work: string): Promise<ClassedText[]> {
+async function classifyCorpus(corpus: string, work: string): Promise<ClassedText[]> {
   const verdictsPath = join(work, "verdicts.jsonl");
   const verdicts = readVerdicts(verdictsPath);
   const places = textPlaces(corpus);
@@ -1105,10 +889,6 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
         REPO,
         join(shard.dir, "engine-readonly.log")
       );
-      // The display read is only reachable from inside its own module, so it is run through the
-      // differential's dump test, which writes ReadForDisplay's two readings with the block ids
-      // dropped. It is one package, never ./... : packages/daemon holds a test that pushes this
-      // pod's workspace.
       await run(
         ["go", "test", GO_PACKAGE, "-run", "^TestDifferentialDump$", "-count=1", "-timeout", "0"],
         GO_MODULE,
@@ -1134,11 +914,7 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
   }));
 }
 
-// --- the report ---------------------------------------------------------------------------------
-
-/** Each class's count and its split by group, in the order the classes are declared, so a run
- * with nothing in a class still prints that class as zero. */
-export function censusReport(
+function censusReport(
   classed: readonly { id: string; group: Group; class: TextClass }[],
   spent: readonly UnitSummary[],
   classSeconds: number
@@ -1193,34 +969,23 @@ function printReport(report: CensusReport): void {
   console.table(report.defects);
 }
 
-/** A paragraph as the guard compares it: every run of whitespace one space, the ends trimmed. A
- * file that re-wrapped a stored paragraph still holds it. */
-export function normalizeParagraph(paragraph: string): string {
+function normalizeParagraph(paragraph: string): string {
   return paragraph.replace(/\s+/gu, " ").trim();
 }
 
-export function paragraphs(markdown: string): string[] {
+function paragraphs(markdown: string): string[] {
   return markdown
     .split(/\n[ \t]*\n/u)
     .map(normalizeParagraph)
     .filter((paragraph) => paragraph.length >= MIN_STORED_PARAGRAPH);
 }
 
-/** Where one stored paragraph came from. The paragraph itself is not kept: for a corpus of this
- * size that would be the whole of production's prose in memory, and the head it is indexed by
- * already names it. */
-export interface StoredParagraph {
+interface StoredParagraph {
   readonly id: string;
   readonly group: Group;
 }
 
-/**
- * Every stored paragraph by its first MIN_STORED_PARAGRAPH characters, so one file is searched in
- * one pass over its own characters rather than once for each of a hundred thousand paragraphs.
- * That head is what a file is held to: that many characters of production's prose, run together,
- * is a quotation however the file goes on after them.
- */
-export function storedParagraphs(texts: Iterable<StoredText>): Map<string, StoredParagraph[]> {
+function storedParagraphs(texts: Iterable<StoredText>): Map<string, StoredParagraph[]> {
   const index = new Map<string, StoredParagraph[]>();
   for (const stored of texts) {
     for (const paragraph of paragraphs(stored.markdown)) {
@@ -1235,18 +1000,14 @@ export function storedParagraphs(texts: Iterable<StoredText>): Map<string, Store
   return index;
 }
 
-export interface StoredTextHit {
+interface StoredTextHit {
   readonly path: string;
-  /** The stored text the paragraph came from. */
   readonly id: string;
   readonly group: Group;
-  /** Where in the file the match begins, in normalised characters. */
   readonly offset: number;
 }
 
-/** Every stored paragraph the file opens, wherever it stands: each window of the file's
- * normalised text is looked up, so a paragraph quoted inside a longer one is found too. */
-export function storedTextIn(
+function storedTextIn(
   path: string,
   content: string,
   index: ReadonlyMap<string, readonly StoredParagraph[]>
@@ -1283,8 +1044,6 @@ function checkNoStoredText(files: readonly string[], corpus: string): number {
   );
   return hits.length === 0 ? 0 : 1;
 }
-
-// --- the run ---------------------------------------------------------------------------------
 
 function parseArguments(argv: readonly string[]): RunOptions {
   const { values } = parseArgs({
@@ -1328,8 +1087,7 @@ async function dispatchConfig(): Promise<DispatchConfig> {
     process.env,
     { cwd: process.cwd() }
   );
-  // A checkout's OpenCode-era file, which is not read, is said on every run while it is there.
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null
@@ -1371,7 +1129,6 @@ async function main(options: RunOptions): Promise<number> {
   const started = Date.now();
   const classed = await classifyCorpus(options.corpus, options.work);
   const report = censusReport(classed, [...corpus.done.values()], (Date.now() - started) / 1000);
-  // One object and nothing else on stdout under --json, so a program can read the whole of it.
   if (options.json) console.log(JSON.stringify(report));
   else printReport(report);
   return 0;

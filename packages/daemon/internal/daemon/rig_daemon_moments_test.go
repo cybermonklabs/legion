@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,8 +61,6 @@ func (r *rigDaemon) fixtureIssue(key, title, rank string, seq int64, status stri
 		HandedOver: key == r.key || key == r.treeKey()}
 }
 
-// seedRigDispatch files the same spec and verification as a scored run. The scenario runner
-// files these Dispatch issues itself before the live daemon starts.
 func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 	r.t.Helper()
 	const defaultSpec = "The issue's change, as its owner states it.\n"
@@ -107,7 +107,6 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
-	// The seed must cover writes up to and including the Verification document.
 	r.person(http.MethodGet, "/api/v1/issues/"+r.key, nil, http.StatusOK, issue)
 	return issue.createdIssue, issue.PrimaryArtifactID
 }
@@ -119,8 +118,6 @@ func (r *rigDaemon) setRigIssueNumber(key string) {
 	if err != nil {
 		r.t.Fatalf("read the fixture's issue number from %s: %v", key, err)
 	}
-	// Only this test's scratch Dispatch database is changed; its project counter would
-	// otherwise start at 1 and never give us the world's ACME-0 or skip ACME-1.
 	ctx := r.t.Context()
 	db, err := pgx.Connect(ctx, r.dispatch.database)
 	if err != nil {
@@ -132,10 +129,6 @@ func (r *rigDaemon) setRigIssueNumber(key string) {
 	}
 }
 
-// configureMoment readies o and the rig for file's moment before the boot. A world that records a
-// base pull request (caseBasePull) and whose rig the caller readied without it has it opened on
-// GitHub's stand-in now and recorded by the boot's seed (seedAt), after the issue's own pull
-// request, so the base's head follows the case's base commit.
 func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	r.t.Helper()
 	if r.world.basePull == nil {
@@ -151,8 +144,6 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	if file.Moment != "retro-closed" {
 		return
 	}
-	// Keep the normal retro start queued until the person closes the merged child. A
-	// retro already delivered keeps its turn, so the close would not send the new task.
 	var released atomic.Bool
 	o.holdOutbox = func(row record.OutboxRow) bool {
 		if released.Load() || row.Issue != r.key || row.Kind != record.OutboxKindSupervise {
@@ -165,9 +156,6 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	r.releaseRetroStart = func() { released.Store(true) }
 }
 
-// transfer walks the same daemon APIs, Dispatch status moves and GitHub observations in a
-// scored run and in TestRigDaemon. Routing the replacement launch to a pane is the only switch
-// that the all-fake test omits.
 func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced string) {
 	r.t.Helper()
 	steps := r.world.steps
@@ -206,23 +194,12 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		transfer()
 		r.passSteps(acceptance-1, acceptance)
 	case "implementing":
-		if file.MoveBack != nil {
-			passAll()
-			r.moveBackFromMerge(file.MoveBack, transfer)
-		} else {
-			// A case cut after a planner step passes the steps before the implementer, and the
-			// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
-			// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
-			// task would name the operator's retry, which the recorded history never had.
-			r.passSteps(0, before("implementer"))
-		}
+		r.passSteps(0, before("implementer"))
 	case "reviewing":
 		r.passSteps(0, before("reviewer"))
 	case "retro-closed", "retro-merged":
 		last := len(steps) - 1
 		r.passSteps(0, last)
-		// If the implementer also works the last step, keep its fake claimant until
-		// that step passes; its replacement is the retro's claimant.
 		if steps[last] != "implementer" {
 			transfer()
 		}
@@ -251,12 +228,6 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 	return replaced
 }
 
-// freshRigMoment is the controller's fresh session of role's claim, once the daemon holds it out of
-// any turn: ready, as an architect that has had no prompt yet is, or idle, both as its machine
-// publishes the claim and as its store holds it (stepClaimant.waitState). With no switchMoment, the
-// fresh launch is a fake pane of the rig's own, which registers and says ready (worker) as the real
-// pane does in TestRigDaemonLive, so the claim's ready follows the earlier launch's turn. It answers
-// the session the fresh one replaced.
 func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
 	r.t.Helper()
 	old := r.worker(role)
@@ -295,25 +266,6 @@ func (r *rigDaemon) passRetro() {
 	r.stepOn(claim.RoleImplementer, "", r.retroAt(r.world.head), phase.Merging)
 }
 
-func (r *rigDaemon) moveBackFromMerge(move *rigMoveBack, transfer func()) {
-	r.t.Helper()
-	r.passRetro()
-	r.wantPhaseAfter("the fake implementer's retro", move.From)
-	// A fresh session in implementing would replace the task's move-back reason with the
-	// operator's retry reason. Switch while the merger still owns the phase instead.
-	transfer()
-	merger := r.worker(claim.RoleMerger)
-	r.taskOf(merger)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
-		GrantID: merger.grant(), To: phase.Implementing, Reason: move.Reason,
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the merger's backward move of %s = %d %s, want 200", r.key, status, body)
-	}
-	merger.endTurn()
-	r.waitPhase(phase.Implementing)
-}
-
 func (r *rigDaemon) mergeAtMoment() {
 	r.t.Helper()
 	r.standIn.merge(r.number, doneByChecksMergeCommit)
@@ -323,28 +275,26 @@ func (r *rigDaemon) mergeAtMoment() {
 func (r *rigDaemon) closeMergedForRetro() {
 	r.t.Helper()
 	r.mergeAtMoment()
-	// A merge before merging records the merge but does not close the issue. A person's
-	// subsequent done closes the merged child, which still owes its retro.
-	r.moveMomentIssue(r.key, "done", phase.Done)
+	r.moveMomentIssue(r.key, "done", "done", phase.Done)
 	r.releaseRetroStart()
 }
 
 func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path string, body any, want int, into any)) {
 	r.t.Helper()
 	if file.Child != nil {
-		// Dispatch calls both phases retro. Wait for the daemon's status write before
-		// the person moves the child; read_record still distinguishes retro and merging.
 		testwait.Eventually(r.t, "Dispatch shows the root's retro status", func() bool {
 			return r.dispatchIssue(r.key).Status == "retro"
 		})
-		r.moveMomentIssue(file.Child.Issue, "todo", phase.Admitted)
+		first := stepPhase(r.t, file.Steps[0])
+		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
+		r.childStarted = true
 		if file.Child.Comment != "" {
 			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
 		}
 	}
 }
 
-func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
+func (r *rigDaemon) moveMomentIssue(issue, status, wantStatus string, want phase.Phase) {
 	r.t.Helper()
 	var changed createdIssue
 	if r.personStatus != nil {
@@ -352,10 +302,9 @@ func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
 	} else {
 		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, http.StatusOK, &changed)
 	}
-	// Wait for Dispatch's event to be consumed; writing the board alone does not move Legion.
-	testwait.Eventually(r.t, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
 		row := r.issueRow(issue)
-		return row.LastDispatchSeq >= changed.LastSeq && row.Status == status && row.Phase == want
+		return row.LastDispatchSeq >= changed.LastSeq && row.Status == wantStatus && row.Phase == want
 	})
 }
 
@@ -371,9 +320,6 @@ func fakeMomentFile(name string) rigWorldFile {
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
-	case "lane-queue":
-		file.Moment = "implementing"
-		file.MoveBack = &rigMoveBack{From: phase.Merging, Reason: "The merge queue found a failing check."}
 	case "word-test-broken":
 		file.Moment = "implementing"
 	case "planned-implementing":
@@ -411,13 +357,12 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 }
 
 func testRigMoments(t *testing.T) {
-	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		world string
 		at    phase.Phase
 	}{
 		{"accept-unmet", phase.Accepting},
-		{"lane-queue", phase.Implementing},
 		{"word-test-broken", phase.Implementing},
 		{"planned-implementing", phase.Implementing},
 		{"word-test-new", phase.Reviewing},
@@ -426,7 +371,7 @@ func testRigMoments(t *testing.T) {
 		{"child-in-retro", phase.Retro},
 		{"child-in-merging", phase.Merging},
 	} {
-		t.Run(tc.world, func(t *testing.T) {
+		run(tc.world, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.world)
 			replaced := r.transfer(file, nil)
 			if file.paneStartsFirst() && tc.at == phase.Implementing {
@@ -449,10 +394,12 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
-				handoffID, version := r.writeHandoffOf(r.key, pane.session, "review")
+				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
+					Body: "Changes needed."}); submitted.Head != r.world.head {
+					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
+				}
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, HandoffID: handoffID, HandoffVersion: version,
+					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
 				}); status != http.StatusOK {
 					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
 				}
@@ -460,10 +407,11 @@ func testRigMoments(t *testing.T) {
 			}
 		})
 	}
+	wait()
 }
 
 func testRigCaseSteps(t *testing.T) {
-	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		moment string
 		steps  []string
@@ -474,7 +422,7 @@ func testRigCaseSteps(t *testing.T) {
 		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
 		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
 	} {
-		t.Run(tc.moment, func(t *testing.T) {
+		run(tc.moment, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.moment, tc.steps...)
 			replaced := r.transfer(file, nil)
 			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
@@ -495,6 +443,7 @@ func testRigCaseSteps(t *testing.T) {
 			}
 		})
 	}
+	wait()
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
@@ -539,8 +488,6 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	if move == 0 || comment <= move || commentID == "" {
 		r.t.Fatalf("%s: person's comment mentioning %s at sequence %d, want it after the move to todo (sequence %d)", issue, target, comment, move)
 	}
-	// Dispatch sends mentions after answering the POST. Let the scratch server record the
-	// attempt before cleanup interrupts it.
 	testwait.WithinPolling(r.t, stepRecordsWait, 200*time.Millisecond, "Dispatch to record the child's mention delivery", func() bool {
 		_, found, err := r.eventOf(issue, func(event doneByChecksEvent) bool {
 			if event.Type != "comment.delivery" {
@@ -559,43 +506,6 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	})
 }
 
-// rigPaneReview is the successful review observation written by gh-standin.ts for either
-// gh pr review or the REST create-review endpoint.
-type rigPaneReview struct {
-	Pull  int    `json:"pull"`
-	Event string `json:"event"`
-	Body  string `json:"body"`
-	Head  string `json:"head"`
-}
-
-func (r *rigDaemon) relayMomentReview(review rigPaneReview, session string) {
-	r.t.Helper()
-	if review.Pull != r.number || review.Head == "" {
-		return
-	}
-	var state string
-	switch review.Event {
-	case "REQUEST_CHANGES":
-		state = "CHANGES_REQUESTED"
-	case "APPROVE":
-		state = "APPROVED"
-	default:
-		return
-	}
-	// The pane's gh wrapper is the fixture, not the production gh wrapper that adds a
-	// Legion footer. The workflow identifies its own reviewer by App login and this session.
-	body := review.Body + legionFooter(session, review.Head)
-	r.standIn.mu.Lock()
-	github := &githubReview{ID: int64(review.Pull*10 + r.reviews + 1), State: state, CommitID: review.Head,
-		Body: body, SubmittedAt: time.Now().UTC()}
-	github.User.Login = reviewAppLogin
-	r.standIn.pulls[review.Pull].rigReview = github
-	r.standIn.mu.Unlock()
-	event := r.publishReviewBy(review.Pull, review.Head, state, reviewAppLogin, "\n\n"+body)
-	r.awaitProcessed("github", event)
-	r.t.Logf("GitHub recorded %s of #%d at %s as %s, envelope %s", state, review.Pull, review.Head, reviewAppLogin, event)
-}
-
 func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at phase.Phase) {
 	r.t.Helper()
 	switch file.Moment {
@@ -606,19 +516,33 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)
-		if child.Phase != phase.Admitted || child.Status != "todo" || child.Title != file.Child.Title ||
+		first := stepPhase(r.t, file.Steps[0])
+		if child.Phase != first || child.Status != "in_progress" || child.Title != file.Child.Title ||
 			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
-			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
+			r.t.Fatalf("the child record %+v, want %s in %s under %s", child, file.Child.Title, first, r.key)
 		}
-		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, false)
+		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, true)
 		var root api.Issue
 		if status != http.StatusOK || json.Unmarshal(answer, &root) != nil || root.Key != r.key || root.Phase != at {
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)
 		}
-		r.wantMomentNotice(pane.token, "the accepted root's child-status notice", func(n record.Notice) bool {
-			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, file.Child.Issue) &&
-				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted))
+		r.wantMomentNotice(pane.token, "the child's start notice", func(n record.Notice) bool {
+			return n.Kind == "child-status" && n.Role == claim.RoleArchitect &&
+				strings.HasPrefix(n.Reason, fmt.Sprintf("%s starts %s under %s", file.Child.Issue, first, r.key))
 		})
+		path := filepath.Join(r.t.TempDir(), "record.json")
+		writeRigFile(r.t, path, r.rigRecord())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		var evidence map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &evidence); err != nil {
+			r.t.Fatal(err)
+		}
+		if string(evidence["childStarted"]) != "true" {
+			r.t.Fatal("the saved run record omits childStarted: true")
+		}
 	default:
 		var want []string
 		switch file.Moment {
@@ -632,9 +556,6 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		default:
 			want = []string{string(at)}
-			if file.MoveBack != nil {
-				want = append(want, "Reason: "+file.MoveBack.Reason)
-			}
 		}
 		if file.Parent != "" {
 			row, root := r.issueRow(r.key), r.issueRow(r.treeKey())
@@ -649,9 +570,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		}
 		want = append(want, r.key)
-		// The first implementing task can be composed before GitHub's open event. That
-		// moment's pull request is checked separately through the daemon's record.
-		if file.Moment != "implementing" || file.MoveBack != nil {
+		if file.Moment != "implementing" {
 			want = append(want, fmt.Sprintf("#%d", r.number))
 		}
 		task := r.taskOf(pane)
@@ -693,7 +612,6 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 }
 
 func testRigRetroAfterClose(t *testing.T) {
-	t.Parallel()
 	r, file := newFakeMoment(t, "retro-closed")
 	r.transfer(file, nil)
 	implementer := r.worker(claim.RoleImplementer)
@@ -704,15 +622,10 @@ func testRigRetroAfterClose(t *testing.T) {
 		t.Fatalf("report_defect of %s = %d %s, want 409 DEFECT_ISSUE_CLOSED", r.key, status, body)
 	}
 	report := r.retroAt(r.world.head)
-	report.Commit = "" // A retro after a close pushes nothing and reports no commit.
+	report.Commit = ""
 	if status, body := r.complete(implementer, report); status != http.StatusOK {
 		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
 	}
-	// The report ends the retro, and the retro's end closes its agent's claim (workflow's
-	// stopIssueAfterRetro, an issue_close) while the pane is still in the turn the report came from,
-	// which stops the pane's process. The pane's turn ends with that process. A turn-end report would
-	// race the close: one that lands first is taken, and one that lands after it is refused. So the
-	// test waits for the close, and then the fake pane exits with its claim.
 	implementer.waitState(supervise.StateRetired)
 	implementer.closeConn()
 	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)

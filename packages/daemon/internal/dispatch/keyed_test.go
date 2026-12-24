@@ -6,15 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The verdict of a keyed write's answer is the agents' client's (packages/envoy-client/src/
-// dispatch-http.ts, answerEvent): every answer of Dispatch's keyed layer names the request's key
-// back, so an answer that names none is no verdict whatever its status; a 2xx naming it is the
-// write landed; KEY_COMMITTED is a commit whose answer was lost; a replay, a handler's stored 4xx,
-// a 503 CHECK_STATES_UNSETTLED, which the keyed layer stores on every route, and KEY_REUSED are
-// Dispatch's verdict on this request; and an outage, any other 503 among them, a 401,
-// KEY_IN_FLIGHT and no answer at all settle nothing.
 func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -77,9 +72,6 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 	}
 }
 
-// An acceptance write carries its key, and the client reads whether each answer names it back and
-// was replayed: a 2xx naming it is the issue the write left; a 2xx naming none is no answer of the
-// keyed layer, an *Error whose verdict is Unsettled; a replayed refusal is Refused, with its code.
 func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 	t.Parallel()
 	var echo, replay bool
@@ -102,7 +94,7 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"ISSUE_CHANGED","error":"issue changed"}`))
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	write := AcceptanceWrite{Key: "legion:close_root:LEGION-4:k1", Issue: "LEGION-4", Status: "done", Sequence: 12}
 
 	echo, status = true, http.StatusOK

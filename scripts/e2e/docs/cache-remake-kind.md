@@ -26,9 +26,8 @@ This qualifies the listed runtime overlay, not the whole base source.
 An unchanged file, including `ghcredential.go` when it is absent from the change list, remains the checkout's source.
 The script records every overlay path and its base and checkout SHA-256 hashes in `base-overlay-sources.json`.
 It separately records whether the base overlays `ghcredential.go` and the hash of the source it actually uses in `control-sources.json`.
-The script reads the actual merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script reads the actual merge-base SHA with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)) and fetches that commit from `origin` only if the checkout lacks it.
 It refuses an empty change list or a base equal to head; it never selects a historical base.
-A 403 or 429 from the compare ends the run void with exit 2.
 
 | Named remake case on the actual-base runtime overlay | Live arms, in order | Driver expectations |
 | :--- | :--- | :--- |
@@ -92,7 +91,6 @@ The runtime after the restart uses the default one-minute interval and keeps the
 | | `verdict` | Print each arm's source scope, commit identity, expectation and shared image, plus the negative arm's two real 401 observations. | `ARM head ... pass` and, when already repaired, `ARM base ... pass` | `ARM base ... 401` for a pre-fix runtime overlay, otherwise `ARM cache-refresh-disabled ... 401` |
 
 The proof prints token comparisons, not token values.
-The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
 Each driver retains its 45-minute context and 46-minute binary timeout; the hosted timeout remains 120 minutes.
 Issue pods retain CPU limit/request `2`/`500m`, memory `4Gi`/`2Gi`, and ephemeral-storage limit/request `20Gi`/`2Gi`.
 The cache retains CPU `1`, memory `2Gi`, and ephemeral-storage limit/request `4Gi`/`1Gi`.

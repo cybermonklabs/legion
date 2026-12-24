@@ -81,7 +81,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	}
 	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport {
 		path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(held.Token))
-		status, body := r.d.request(http.MethodGet, path, nil, false)
+		status, body := r.d.request(http.MethodGet, path, nil, true)
 		var current api.Issue
 		if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
 			current.Generation != generation || current.CompletionPhase != phase.Merging {
@@ -224,7 +224,6 @@ func (r *lateCompletionLive) mergerReceipt(commit string) (uint64, int64) {
 }
 
 func (r *lateCompletionLive) unrelatedTasks() string {
-	// A server-ref store keeps R's schema, which may hold no plan_tasks; issues is in every release.
 	ctx := context.Background()
 	query := `select to_jsonb(i)::text from issues i where i.key = $1`
 	var tasks bool

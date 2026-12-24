@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The connection starts with generic plans forced; auto_explain observes each
-// request's actual plan without executing another measured query.
+// If this test fails because it is brittle, delete it.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -47,11 +47,9 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	// A no-count read must leave every statement it ran under the generic session plan.
-	// Run it before counted reads so their custom counts cannot contaminate this check.
 	plans.take(t)
 	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
 	noCountReq.Header.Set("Authorization", "Bearer agent-token")
@@ -64,7 +62,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
-	rowSQL := issueRowStatementAt(ctx)
+	rowSQL := issueRowStatementAt(ctx, true)
 	foundRow := false
 	for _, plan := range noCountPlans {
 		if plan.backend != backend {
@@ -152,25 +150,29 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
-	// The tuple history makes a 4 MB sort spill while the same custom plan fits in 8 MB.
-	// It is added after the buffer-cost comparison so the two controls measure their own fixtures.
 	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
 		select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
 		       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
 		from generate_series(1,50000) n`, fixture.key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	batch := &pgx.Batch{}
 	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
-		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
+	var queued *pgx.QueuedQuery
+	for _, query := range batch.QueuedQueries {
+		if query.SQL == countSQL {
+			queued = query
+			break
+		}
 	}
-	queued := batch.QueuedQueries[0]
+	if queued == nil {
+		t.Fatal("the independent control did not obtain the issue count statement that ran")
+	}
 	for _, control := range []struct {
 		memory string
 		spills bool

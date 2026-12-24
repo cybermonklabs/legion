@@ -28,12 +28,12 @@ go_library(
 
 go_test(
     name = "listenfd_test",
+    size = "small",
     srcs = [
         "check_test.go",
         "inspect_test.go",
     ],
     embed = [":listenfd"],
-    tags = ["native-envoy-go"],
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/testtmp",

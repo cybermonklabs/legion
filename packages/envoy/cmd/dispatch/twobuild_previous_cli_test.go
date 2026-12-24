@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// c-previous-release-cli: a `dispatch` command of the release before still requests approval of a
-// spec whose asks are all decided once processes.Live shows one build, since every version this
-// build writes then keeps each ask block's state on its opening line (docs' keptAskState), which
-// that command's refuseOpenDecisionBlocks reads from the spec's stored latest version.
-
 package main
 
 import (
@@ -22,47 +17,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// previousCLISpec is the spec the previous build writes: a paragraph of prose and four asks.
 const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n" +
 	":::ask{#first urgency=\"med\" multiple=\"false\"}\nShip the first part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#second urgency=\"med\" multiple=\"false\"}\nShip the second part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#third urgency=\"med\" multiple=\"false\"}\nShip the third part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#fourth urgency=\"med\" multiple=\"false\"}\nShip the fourth part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-// answeredBeforeTheCatchUpSpec is the spec the previous build writes for the row of the window
-// before this build's catch-up: a paragraph of prose and one ask, which the previous build answers.
 const answeredBeforeTheCatchUpSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
 	":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip the service?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-// eightAskAttributes is any of the eight server-owned attributes of an ask block as an opening
-// line writes it.
 var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
 
-// previousCLIAskOpener is the opening line of an ask block, at any depth and under any quote or
-// list prefix, and previousCLIAskAttribute one of the eight server-owned attributes on it with its
-// value, which holds no raw quote (the renderer writes one as a reference).
 var (
 	previousCLIAskOpener    = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
 	previousCLIAskAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
 )
 
-// withoutTheEightAskAttributes is markdown with the eight server-owned attributes taken off every
-// ask block's opening line, and every other byte as it is.
 func withoutTheEightAskAttributes(markdown string) string {
 	return previousCLIAskOpener.ReplaceAllStringFunc(markdown, func(line string) string {
 		return previousCLIAskAttribute.ReplaceAllString(line, "")
 	})
 }
 
-// The previous build writes the spec and a person answers its first ask there; the previous build
-// stops and leaves the fleet; through this build an agent changes one word of the spec's prose,
-// the spec's first accepted write on a fleet of one build, and once it has settled a person answers
-// the second ask, declines the third and resolves the fourth through this build's routes. The
-// previous build's CLI then requests approval of the spec against this build's server and is
-// refused nothing, and the spec's latest version, which the answer, the decline and the resolve
-// wrote, keeps on each ask's opening line the state its node holds, and the answerer and time
-// where answered, and nothing more; the live text serves that version, character for character,
-// with none of the eight.
+// If this test fails because it is brittle, delete it.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,8 +56,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	fourth := settledAskOf(t, previous, issue, "fourth")
 	answerThrough(t, previous, first, "Ship", "Ship the first now.")
 	waitForNoSettlementOwed(t, ctx, builds, spec)
-	// This build's decisions step catches the previous build's answer up onto the ask's node while
-	// both serve (ruling E1), which every version this build writes then reads it from.
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
 		if state, _, _ := nodeAnswerOf(t, ctx, builds, first); state == asks.StateAnswered {
 			break
@@ -93,7 +68,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	stop(t, previous)
 	waitForThePreviousBuildToLeaveTheFleet(t, builds)
 
-	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
@@ -162,13 +136,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 			}
 		}
 	}
-	// The live text as this build's CLI reads it, with `Dispatch-Asks: 1` (documentText).
 	text := current.documentText(t, spec)
 	if eightAskAttributes.MatchString(text) {
 		t.Errorf("GET /api/v1/artifacts/%s/text, read with Dispatch-Asks: 1, serves a server-owned ask attribute:\n%s", spec, text)
 	}
-	// It serves the same spec: the version's stored text with the eight taken off, character for
-	// character.
 	if want := withoutTheEightAskAttributes(markdown); text != want {
 		t.Errorf("GET /api/v1/artifacts/%s/text, read with Dispatch-Asks: 1, serves\n%s\nwant the spec's version %d with none of the eight server-owned ask attributes, character for character:\n%s",
 			spec, text, number, want)
@@ -176,24 +147,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
 }
 
-// The window before this build's catch-up. This build's decisions step is held
-// (DISPATCH_TEST_HOLD_DECISIONS_STEP), so its catch-up never states on the ask's node an answer the
-// previous build records, as a step whose last tick ran before that answer has not. Whether the
-// row reaches that window is the previous build's to say, and the row reads which build it runs
-// beside from what that build does, before this build starts (previousStatesAnswersOnAskNodes). A
-// build from before answers on ask nodes, as a release from before this change is, records a
-// person's answer and states none on the ask's node, so the node holds no answer until a catch-up
-// states it. A build that states them, such as this tree built as the previous build in the merge
-// group's dispatch-two-builds-same, states the answer on the ask's node as it records it, so there
-// is no window and the node holds the answer throughout.
-//
-// The previous build writes the spec and a person answers its one ask there; the previous build
-// stops and leaves the fleet; through this build an agent changes one word of the spec's prose,
-// the spec's first accepted write on a fleet of one build.
-// In both cases the version that write settles into keeps on the ask's opening line the state, the
-// answerer and the time the previous build's own version stored (R5), and none of selected,
-// answer and invalid; and the previous build's CLI then requests approval of the spec against this
-// build's server and is refused nothing.
 func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -205,7 +158,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
 	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window before the catch-up", "An answered ask")
 
-	// The previous build's version of its answer: the opener the previous build's CLI reads.
 	answeredVersion, answeredMarkdown := latestVersionOf(t, previous, spec)
 	answeredTree, err := pmdoc.ParseRendering(answeredMarkdown)
 	if err != nil {
@@ -224,9 +176,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 
 	stop(t, previous)
 	waitForThePreviousBuildToLeaveTheFleet(t, builds)
-	// Beside a build that states no answer on an ask's node, the window: the held step has stated
-	// no answer on it. Beside one that states answers, the node holds the answer it recorded: state
-	// answered, and the answerer and the time the previous build's own version stored.
 	nodeState, nodeAnsweredBy, nodeAnsweredAt := nodeAnswerOf(t, ctx, builds, ship)
 	if statesAnswers {
 		if nodeState != asks.StateAnswered {
@@ -241,7 +190,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window before the catch-up", ship)
 	}
 
-	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
@@ -284,14 +232,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 		requested, answeredVersion, answeredMarkdown, number, markdown)
 }
 
-// previousStatesAnswersOnAskNodes answers whether the previous build states a person's answer on
-// the ask's node as it records it. Through that build it answers the one ask of a spec of a
-// project of its own (answeredThroughThePrevious), and reads the ask's node: state answered is a
-// build that states the answer there itself, and any other state, or none, a build from before
-// that. It runs while the previous build's process is the only one live, so that build is the only
-// process that can have written the node: this build has not started, so neither its boot nor its
-// decisions step, held or not, can have written it. The probe's ask stays as it is for the rest of
-// the row: no process answers it again, and this build's held step states nothing on its node.
 func previousStatesAnswersOnAskNodes(t *testing.T, ctx context.Context, builds *twoBuilds) bool {
 	t.Helper()
 	_, _, ask := answeredThroughThePrevious(t, ctx, builds, "PRP", "Whether the previous build states answers on ask nodes", "An ask the previous build answers alone")
@@ -299,11 +239,6 @@ func previousStatesAnswersOnAskNodes(t *testing.T, ctx context.Context, builds *
 	return state == asks.StateAnswered
 }
 
-// answeredThroughThePrevious makes, through the previous build, a project whose key starts with
-// prefix and whose name is projectName, and in it an issue titled issueTitle whose spec is
-// answeredBeforeTheCatchUpSpec; it waits for the ask of the spec's block ship, answers it there as
-// the test's person, and waits until the spec owes no settlement. It answers the issue, the spec
-// and the ask.
 func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBuilds, prefix, projectName, issueTitle string) (issue, spec, ask string) {
 	t.Helper()
 	previous := builds.previous()
@@ -316,14 +251,11 @@ func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBu
 	return issue, spec, ask
 }
 
-// stringAttr is node's attribute name as a string, or "" where it holds none or another kind.
 func stringAttr(node *pmdoc.Node, name string) string {
 	value, _ := node.Attrs.Block[name].(string)
 	return value
 }
 
-// settledAskOf waits for the ask settlement indexed from the ask block blockID of the issue's
-// documents through p, and answers its id.
 func settledAskOf(t *testing.T, p *dispatchProcess, issue, blockID string) string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -345,19 +277,16 @@ func settledAskOf(t *testing.T, p *dispatchProcess, issue, blockID string) strin
 	}
 }
 
-// answerThrough answers the ask as the test's person through p's answer route.
 func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		jsonBody(t, map[string]any{"selected": []string{selected}, "text": text, "expected_edited_at": nil}), http.StatusOK)
 }
 
-// waitForNoSettlementOwed waits until doc_settlements_pending holds no row for the document.
 func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		// A write's settlement is armed a moment after the write answers.
 		time.Sleep(3 * time.Second)
 		var owed bool
 		if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
@@ -372,8 +301,6 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 	}
 }
 
-// latestVersionOf is the document's newest version, its number and its stored text, as p reads
-// them (GET /api/v1/artifacts/{id} and GET /api/v1/artifacts/{id}/versions/{number}).
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
 	t.Helper()
 	var artifact struct {
@@ -393,7 +320,6 @@ func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, 
 	return number, version.Markdown
 }
 
-// askBlockOf is tree's ask block blockID, or nil.
 func askBlockOf(tree *pmdoc.Node, blockID string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -405,8 +331,6 @@ func askBlockOf(tree *pmdoc.Node, blockID string) *pmdoc.Node {
 	return found
 }
 
-// nodeAnswerOf is what the ask's node holds now: its answer_state, the person its answered_by
-// names and its answered_at, each "" where it holds none.
 func nodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID string) (state, answeredBy, answeredAt string) {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(ctx, `

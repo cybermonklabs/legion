@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -16,26 +17,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// claimsReadsVersion is the version of 20261205105245_claims_reads.up.sql, the migration that adds
-// claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
+const shownClaimsVersion = 20261211045931
 
-// beforeClaimsReads is a database that records every embedded migration but claims_reads, each
-// applied in version order and recorded as it ran, and a store on it. Those it records include
-// the migrations whose versions are above claims_reads', such as
-// 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
-// writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
-// file was written, not the time it merged, so a database can record versions above one it has
-// not run, and Migrate applies each version a database has not recorded, wherever that version
-// stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
-// database migrated only through the versions below claims_reads' would lack those migrations.
-// A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone.
-func beforeClaimsReads(t *testing.T) (string, *Store) {
+const claimsWithoutDeduplicationVersion = 20261212194018
+
+func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := emptyDatabase(t)
@@ -48,11 +40,13 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == claimsReadsVersion }) {
-		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
+	for _, version := range []int{claimsReadsVersion, shownClaimsVersion, claimsWithoutDeduplicationVersion} {
+		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
+			t.Fatalf("no embedded migration has the version %d", version)
+		}
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion {
+		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -62,7 +56,25 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 	return dsn, st
 }
 
-// tokensOf is the tokens of claims, in their order.
+func migrateClaimsAtHead(t *testing.T, st *Store) {
+	t.Helper()
+	migrateThrough(t, st, shownClaimsVersion)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == claimsWithoutDeduplicationVersion {
+			if _, err := st.apply(context.Background(), migration); err != nil {
+				t.Fatalf("apply %s: %v", migration.Name, err)
+			}
+		}
+	}
+	if err := st.BuildClaimIndexes(context.Background()); err != nil {
+		t.Fatalf("build the indexes of claims: %v", err)
+	}
+}
+
 func tokensOf(claims []supervise.Claim) []claim.Token {
 	tokens := make([]claim.Token, 0, len(claims))
 	for _, c := range claims {
@@ -71,7 +83,6 @@ func tokensOf(claims []supervise.Claim) []claim.Token {
 	return tokens
 }
 
-// projectTokens is every token of project in the database st reaches, in the order order names.
 func projectTokens(t *testing.T, st *Store, project, order string) []claim.Token {
 	t.Helper()
 	rows, err := st.pool.Query(context.Background(), "select token from claims where project = $1 order by "+order, project)
@@ -85,22 +96,16 @@ func projectTokens(t *testing.T, st *Store, project, order string) []claim.Token
 	return tokens
 }
 
-// The read of every claim of one project is one statement through claims_project, reading no
-// claim of another project, in each plan form, on the project fixture, whose other projects'
-// claims outnumber the project's twelve to one; it answers every claim of the project in token
-// order, main's whole read filtered to the project. On a database holding one claim of another
-// project beside the project's, it is one statement that reads at most the project's claims and
-// that one claim, whichever path PostgreSQL takes. An empty project reads one statement and no row.
 func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newPlanFixture(t, pgplan.ProjectFixture)
 	want := projectTokens(t, f.st, "legion", "token")
 	reads := map[string]func(project string) ([]supervise.Claim, error){
-		"EveryClaimOfProject": func(project string) ([]supervise.Claim, error) { return f.st.EveryClaimOfProject(ctx, project) },
-		"EveryClaimOfProjectTx": func(project string) (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func(project string) ([]supervise.Claim, error) { return f.st.projectClaimsForTest(ctx, project) },
+		"projectClaimsTxForTest": func(project string) (claims []supervise.Claim, err error) {
 			err = f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = f.st.EveryClaimOfProjectTx(ctx, tx, project)
+				claims, err = projectClaimsTxForTest(ctx, tx, project)
 				return err
 			})
 			return claims, err
@@ -137,10 +142,10 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	one := newPlanFixture(t, pgplan.ProjectFixture, `delete from claims where project <> 'legion' and token <> 'legion-other-other-1-implementer'`,
 		"analyze claims")
 	for name, read := range map[string]func() ([]supervise.Claim, error){
-		"EveryClaimOfProject": func() ([]supervise.Claim, error) { return one.st.EveryClaimOfProject(ctx, "legion") },
-		"EveryClaimOfProjectTx": func() (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func() ([]supervise.Claim, error) { return one.st.projectClaimsForTest(ctx, "legion") },
+		"projectClaimsTxForTest": func() (claims []supervise.Claim, err error) {
 			err = one.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = one.st.EveryClaimOfProjectTx(ctx, tx, "legion")
+				claims, err = projectClaimsTxForTest(ctx, tx, "legion")
 				return err
 			})
 			return claims, err
@@ -166,21 +171,17 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	}
 }
 
-// The operator's page of claims is one statement through claims_project, with the project and the
-// page's token range in its condition, reading no claim of another project and none at or before
-// the page's cursor (the first page reads limit+1 rows in order; a page near the project's end may
-// read the rest of it and sort, which PostgreSQL finds cheaper on 2,500 claims), and says whether
-// more follow; its pages put end to end are every claim of the project in Go's byte order, which
-// the operator's list answers in, where the database's own collation could order them otherwise.
 func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newPlanFixture(t, pgplan.ProjectFixture)
+	f := newPlanFixture(t, pgplan.ProjectFixture, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select distinct issue, tree, 'LEGION', issue, 'implementing', 0, 'in_progress', issue, 0 from claims where project = 'legion';
+		analyze issues`)
 	var all []claim.Token
 	after, pages := claim.Token(""), 0
 	for {
 		f.meter.Reset()
-		page, more, err := f.st.ClaimsPage(ctx, "legion", after, ClaimsPageLimit)
+		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,8 +193,12 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		if len(statements) != 1 {
 			t.Fatalf("page %d sent %d statements, want one", pages, len(statements))
 		}
-		pgplan.Require(t, "a page", statements[0], "claims",
-			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: int64(pgplan.ProjectLegion - len(all))}))
+		pgplan.Require(t, "a page", statements[0], "claims", scans(
+			pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion}))
 		for _, measured := range statements[0].Measured {
 			var outer struct {
 				NodeType string  `json:"Node Type"`
@@ -205,11 +210,6 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 			if outer.NodeType != "Limit" || outer.Rows > float64(ClaimsPageLimit+1) {
 				t.Errorf("page %d, %s plan: outer node %q returned %g rows, want a Limit returning at most %d",
 					pages, measured.Form, outer.NodeType, outer.Rows, ClaimsPageLimit+1)
-			}
-			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
-				if !strings.Contains(scan.IndexCond, "token") {
-					t.Errorf("page %d, %s plan: the scan's condition %q holds no token range", pages, measured.Form, scan.IndexCond)
-				}
 			}
 		}
 		all = append(all, tokensOf(page)...)
@@ -226,7 +226,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		t.Errorf("the pages put end to end hold %d claims, want the project's %d in byte order", len(all), len(want))
 	}
 	for _, limit := range []int{0, ClaimsPageLimit + 1} {
-		if _, _, err := f.st.ClaimsPage(ctx, "legion", "", limit); err == nil {
+		if _, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", limit); err == nil {
 			t.Errorf("a page of %d claims was answered, want it refused", limit)
 		}
 	}
@@ -241,7 +241,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 				'idle', 0, 0, 0, 0 from generate_series(1, `+strconv.Itoa(c.claims)+`) as n`, "analyze claims")
 		got, after := 0, claim.Token("")
 		for {
-			page, more, err := exact.st.ClaimsPage(ctx, "legion", after, ClaimsPageLimit)
+			page, more, err := exact.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0),
 		('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, "analyze claims")
-	every, err := order.st.EveryClaimOfProject(ctx, "legion")
+	every, err := order.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	var paged []claim.Token
 	after = ""
 	for {
-		page, more, err := order.st.ClaimsPage(ctx, "legion", after, 1)
+		page, more, err := order.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,9 +284,6 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	}
 }
 
-// legacySeed writes 2,500 claims of project legion and 3,000 of project other, one legion claim
-// with a per-claim Sandbox locator that lacks its pod's uid, as a release before the pod layout
-// wrote it.
 const legacySeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
@@ -299,16 +296,10 @@ update claims set locator = '{"runtime": "sandbox", "claim": "legion-legion-legi
 	where token = 'legion-legion-legion-7-implementer';
 analyze claims`
 
-// Of the boot's two reads of the whole database, the store's is one statement a call and keeps
-// main's answers: HasLegacySandboxClaims, on a database that records every embedded migration but
-// claims_reads (beforeClaimsReads) and on one migrated through every embedded migration, finds the
-// legacy locator of a legion claim, and none among other's claims.
-// The other, internal/record's RecentClaimIssues, is held there
-// (TestRecentClaimIssuesKeepsMainsAnswerInOneStatement).
 func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	before, _ := beforeClaimsReads(t)
+	before, _ := beforeClaimsReadIndexes(t)
 	seedDatabase(t, before, legacySeed)
 	migrated := migratedStoreTemplate.Clone(t, "legion_store_legacy")
 	seedDatabase(t, migrated, legacySeed)
@@ -332,7 +323,24 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
-// retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
+func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_retired_legacy")
+	seedDatabase(t, dsn, legacySeed)
+	st := meteredStore(t, dsn, pgplan.New(t, "claims"))
+	legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || !legacy {
+		t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
+	}
+	seedDatabase(t, dsn, `update claims set state = 'retired'
+		where token = 'legion-legion-legion-7-implementer'`)
+	legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || legacy {
+		t.Fatalf("retired legacy locator: found=%t err=%v, want false", legacy, err)
+	}
+}
+
 func retiredDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
 	var wrong int
@@ -342,19 +350,17 @@ func retiredDisagreements(t *testing.T, st *Store) int {
 	return wrong
 }
 
-// claims.retired is state = 'retired' on every row: after the migration's backfill of a populated
-// table, after a retirement and after a retry.
 func TestRetiredIsTheStateRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	_, st := beforeClaimsReads(t)
+	_, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
 			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsAtHead(t, st)
 	if wrong := retiredDisagreements(t, st); wrong != 0 {
 		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
 	}
@@ -382,9 +388,6 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	}
 }
 
-// The claims of the named issues are those issues' claims alone, in token order, whatever their
-// state, and no claim of another issue or another project; the read of no issue sends no
-// statement, and the transaction form answers what the standalone read answers.
 func TestTheClaimsOfNamedIssuesAreThoseIssuesClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -428,8 +431,6 @@ func TestTheClaimsOfNamedIssuesAreThoseIssuesClaims(t *testing.T) {
 	}
 }
 
-// A grant whose tree or issue holds a NUL, or bytes UTF-8 cannot read, names no key a stored claim
-// can hold: GrantClaim answers no claim and no error, and sends no statement.
 func TestTheGrantClaimOfAnUnstorableKeyIsNoClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -451,15 +452,10 @@ func TestTheGrantClaimOfAnUnstorableKeyIsNoClaim(t *testing.T) {
 	}
 }
 
-// The widest token a Dispatch key makes fits claims_project's entry beside its project: on a
-// database that records every embedded migration but claims_reads (beforeClaimsReads), a claim
-// whose token has a 10-character project, a 10-character issue project, a 19-digit number and the
-// longest agent name the role grammar admits, written incompressible, then claims_reads builds
-// claims_project, and the claim reads back through it.
 func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dsn, st := beforeClaimsReads(t)
+	dsn, st := beforeClaimsReadIndexes(t)
 	letters := strings.ToLower(strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' {
 			return r
@@ -478,10 +474,10 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 		values ($1, $2, $3, $3, 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, string(token), project, issue); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsAtHead(t, st)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
-	claims, err := read.EveryClaimOfProject(ctx, project)
+	claims, err := read.projectClaimsForTest(ctx, project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,16 +486,6 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	}
 }
 
-// The reads of the project's live claims plan with liveReadPageCost and keep it inside the read
-// (liveRead): LiveClaims, in a read-only transaction of its own, sends the setting before its read
-// and leaves the next transaction on its pool's one connection at the random_page_cost that
-// connection had before it; in a transaction that set a random_page_cost of its own, LiveClaimsTx
-// and RecordClaimsTx each send the setting before their read, answer their claims, and leave that
-// transaction at its own value and in no savepoint: a row it writes after the read takes the
-// transaction's own id, as its row written before any read did, where a row written inside a
-// savepoint takes a subtransaction's. A LiveClaimsTx that fails, waiting out its lock_timeout
-// behind another transaction's lock of claims, answers its read's error and leaves its caller's
-// transaction usable, at its own value and in no savepoint.
 func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -507,22 +493,45 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
-	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0)`)
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0);
+	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-1', 'LEGION-1', 'legion', 'root', 'implementing', 1, 'in_progress', '1', 0),
+	('LEGION-2', 'LEGION-1', 'legion', 'child', 'done', 1, 'done', '2', 0)`)
 	const live, retired = claim.Token("legion-legion-legion-1-implementer"), claim.Token("legion-legion-legion-2-implementer")
 	sent := &sentStatements{}
 	st := meteredStore(t, dsn, sent)
 
-	// setFirst fails the read what unless the statements sent from mark on set the read's
-	// random_page_cost before they read claims.
+	readsClaims := func(sql string) bool { return strings.Contains(sql, "from claims") }
+	onlyThePageCost := func(statements []string) error {
+		savepoint := slices.Index(statements, "savepoint claims_live_read")
+		read := slices.IndexFunc(statements, readsClaims)
+		if savepoint < 0 || read < savepoint {
+			return fmt.Errorf("the savepoint claims_live_read at %d and the read of claims at %d of %d statements, want the savepoint first",
+				savepoint, read, len(statements))
+		}
+		var sets []string
+		for _, sql := range statements[savepoint+1 : read] {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "set ") {
+				sets = append(sets, sql)
+			}
+		}
+		if want := []string{"set local random_page_cost = 1.1"}; !slices.Equal(sets, want) {
+			return fmt.Errorf("between the savepoint claims_live_read and the read of claims it sent the set statements %q, want %q alone", sets, want)
+		}
+		return nil
+	}
 	setFirst := func(what string, mark int) {
 		t.Helper()
-		setting := "set local random_page_cost = " + liveReadPageCost
+		setting := "set local random_page_cost = " + storetext.LiveReadPageCost
 		statements := sent.statements()[mark:]
 		set := slices.Index(statements, setting)
-		read := slices.IndexFunc(statements, func(sql string) bool { return strings.Contains(sql, "from claims c") })
+		read := slices.IndexFunc(statements, readsClaims)
 		if set < 0 || read < set {
 			t.Errorf("%s sent %q at %d and its read of claims at %d of its %d statements, want the setting first",
 				what, setting, set, read, len(statements))
+		}
+		if err := onlyThePageCost(statements); err != nil {
+			t.Errorf("%s: %v", what, err)
 		}
 	}
 	pageCost := func(ctx context.Context, tx pgx.Tx) (string, error) {
@@ -540,7 +549,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	}
 
 	connection := nextTransaction()
-	if connection == liveReadPageCost {
+	if connection == storetext.LiveReadPageCost {
 		t.Fatalf("the server plans with random_page_cost %s, the live reads' own, so no read here can tell the read's setting from it", connection)
 	}
 	mark := len(sent.statements())
@@ -555,17 +564,31 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	if after := nextTransaction(); after != connection {
 		t.Errorf("after LiveClaims the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
 	}
+	planted := sent.statements()[mark:]
+	planted = slices.Insert(planted, slices.Index(planted, "savepoint claims_live_read")+1, "set local enable_seqscan = off")
+	if onlyThePageCost(planted) == nil {
+		t.Error("LiveClaims' statements with set local enable_seqscan = off added inside its savepoint pass the check, so it cannot see a live read that sets another planner setting")
+	}
+
+	mark = len(sent.statements())
+	issues, err := st.IdlePods(ctx, "legion")
+	if err != nil {
+		t.Fatalf("IdlePods: %v", err)
+	}
+	if want := []string{"LEGION-1"}; !slices.Equal(issues, want) {
+		t.Errorf("IdlePods answered %v, want %v", issues, want)
+	}
+	setFirst("IdlePods", mark)
+	if after := nextTransaction(); after != connection {
+		t.Errorf("after IdlePods the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
+	}
 
 	const own = "7"
-	// probeWrite is the transaction id a row tx writes takes: tx's own outside a savepoint, a
-	// subtransaction's inside one.
 	probeWrite := func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var id string
 		err := tx.QueryRow(ctx, "insert into live_read_probe values (1) returning xmin::text").Scan(&id)
 		return id, err
 	}
-	// ownTransaction gives tx a random_page_cost of its own and the probe table, and answers tx's
-	// own id, which the table's first row takes before any read opened a savepoint.
 	ownTransaction := func(ctx context.Context, tx pgx.Tx) (string, error) {
 		for _, statement := range []string{"set local random_page_cost = " + own, "create temp table live_read_probe (n int) on commit drop"} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
@@ -574,8 +597,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}
 		return probeWrite(ctx, tx)
 	}
-	// leftAsItWas fails the read what unless tx, after it, plans with its own random_page_cost and
-	// a row it writes takes its own id, id.
 	leftAsItWas := func(ctx context.Context, tx pgx.Tx, what, id string) error {
 		value, err := pageCost(ctx, tx)
 		if err != nil {
@@ -606,7 +627,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}{
 			{"LiveClaimsTx", func() ([]supervise.Claim, error) { return st.LiveClaimsTx(ctx, tx, "legion") }, []claim.Token{live}},
 			{"RecordClaimsTx", func() ([]supervise.Claim, error) {
-				return st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-2"})
+				return st.RecordClaimsTx(ctx, tx, "legion", "legion", time.Now().UTC(), []string{"LEGION-2"})
 			}, []claim.Token{live, retired}},
 		} {
 			mark := len(sent.statements())
@@ -649,7 +670,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 			return err
 		}
 		_, readErr := st.LiveClaimsTx(ctx, tx, "legion")
-		// 55P03 is lock_not_available, the error a lock_timeout answers.
 		var pgErr *pgconn.PgError
 		if !errors.As(readErr, &pgErr) || pgErr.Code != "55P03" {
 			t.Errorf("LiveClaimsTx behind a lock of claims answered %v, want its read's lock_timeout (55P03)", readErr)

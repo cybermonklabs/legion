@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for each version |
+| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans` and `skill://legion-plan-review` |
 | A change to a role prompt, a skill or a task agent | name `skill://writing-skills` on each task that writes the text |
 
 - **The component map** is the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the plan touches, and their `.dispatch/architecture/<id>.md` notes.
@@ -21,7 +21,7 @@
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
-  A pull request leaves out every test tagged `slow` or `merge-group-placement`; the merge group runs them, and no label changes that.
-  A step that needs such a test's result runs `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says.
+  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
+  Run `bazel test` on the test label at the head with the configuration in `CONTRIBUTING.md`, or use `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID when the pod cannot run it.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

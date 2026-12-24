@@ -6,20 +6,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// waitHolds compares and ends a declaration under the fact lock before new work is sent.
 func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
-	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err := store.TransactScoped(ctx, w.pool, "end a declared wait at a send", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		id, held, err := w.engine.WaitHoldsSend(ctx, tx, c, d)
 		holds = held
 		if err != nil || held || id == "" {
@@ -55,7 +51,6 @@ func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim
 	return waits, err
 }
 
-// A delayed time start is fenced before it creates or resumes a claim, as well as at send.
 func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, id string) (bool, error) {
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

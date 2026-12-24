@@ -13,10 +13,10 @@ go_library(
 
 go_test(
     name = "netaddr_test",
+    size = "small",
     srcs = [
         "destination_test.go",
         "netaddr_test.go",
     ],
     embed = [":netaddr"],
-    tags = ["native-envoy-go"],
 )

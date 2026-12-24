@@ -18,13 +18,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -72,7 +73,7 @@ type cancelGitHub struct {
 
 func startCancelGitHub(t *testing.T) *cancelGitHub {
 	t.Helper()
-	key, _ := testKeyPEM(t)
+	key, _ := githubtest.Key(t)
 	fake := &cancelGitHub{
 		t: t, public: &key.PublicKey, now: time.Now,
 		installations: map[string]int64{cancelTestClientID: cancelTestInstallation},
@@ -88,7 +89,7 @@ func startCancelGitHub(t *testing.T) *cancelGitHub {
 // cancelClient is the cancel App's client of this GitHub, built with options.
 func (f *cancelGitHub) cancelClient(t *testing.T, options ...Option) *CancelClient {
 	t.Helper()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	cancel, err := NewCancelClient(&auth.AppConfig{ID: cancelTestAppID, ClientID: cancelTestClientID, PEM: pemText}, f.server.URL, options...)
 	if err != nil {
 		t.Fatalf("new cancel client: %v", err)
@@ -128,7 +129,9 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "3600")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded"}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case override != nil:
 		override(w, r)
 	case issuer != "" && r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/web/installation" || r.URL.Path == app):
@@ -138,9 +141,13 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		setHeaders(w, appRate)
 		f.mint(w, installation, body)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
-		fmt.Fprint(w, list)
+		if _, err := fmt.Fprint(w, list); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/web/"):
-		fmt.Fprint(w, `{}`)
+		if _, err := fmt.Fprint(w, `{}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/web/actions/runs/") && strings.HasSuffix(r.URL.Path, "/force-cancel"):
 		w.WriteHeader(http.StatusAccepted)
 	default:
@@ -461,7 +468,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["POST /repos/acme/web/actions/runs/7/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"message":"Bad credentials"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Bad credentials"}`); err != nil {
+				t.Errorf("write the 401 to run 7's force-cancel: %v", err)
+			}
 		}
 	})
 	forceCancel(t, 7, http.StatusUnauthorized)
@@ -476,7 +485,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", reset)
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`)
+			if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`); err != nil {
+				t.Errorf("write the rate-limited 403 to run 9's force-cancel: %v", err)
+			}
 		}
 	})
 	if status, err := cancel.ForceCancel(ctx, "acme", "web", 9); status != http.StatusForbidden || !isRateLimit(err) {
@@ -490,7 +501,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["GET /repos/acme/web/actions/runs/11"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`); err != nil {
+				t.Errorf("write the 403 to run 11's read: %v", err)
+			}
 		}
 	})
 	if _, status, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/11", ""); err != nil || status != http.StatusForbidden {
@@ -543,7 +556,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 		f.grants[primaryTestClientID] = map[string]string{"contents": "read", "metadata": "read"}
 	})
 	database := storetest.Open(t)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	primary, err := New(&auth.AppConfig{ClientID: primaryTestClientID, PEM: pemText}, fake.server.URL, WithLimits(ratelimit.New(database.Pool)))
 	if err != nil {
 		t.Fatalf("new primary client: %v", err)
@@ -562,10 +575,10 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 
 	// A limit on the primary App holds its JWT calls and none of the cancel App's.
-	if err := ledger.Record(ctx, AppScope, time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
-	githubapptest.HoldLimits(t, database, stagedAhead, AppScope)
+	ratelimittest.HoldLimits(t, database, stagedAhead, AppScope)
 	_, err = primary.Token(ctx, primaryTestInstallation)
 	requireHeld(t, err, "the primary App's mint inside the primary App's limit")
 	if _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil {
@@ -580,7 +593,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 
 	// A limit GitHub answers the cancel App's JWT is recorded under app:<id>, and holds the cancel
 	// App's calls alone.
-	githubapptest.PassLimits(t, database)
+	ratelimittest.PassLimits(t, database)
 	fake.change(func(f *cancelGitHub) {
 		f.limited[cancelTestClientID+" POST /app/installations/88/access_tokens"] = true
 	})
@@ -588,14 +601,14 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden {
 		t.Fatalf("the cancel App's limited mint: %v; want GitHub's own 403 as a *RateLimitError", err)
 	}
-	if wait := githubapptest.RecordedWait(t, database, AppIDScope(cancelTestAppID)); wait != time.Hour {
+	if wait := ratelimittest.RecordedWait(t, database, AppIDScope(cancelTestAppID)); wait != time.Hour {
 		t.Fatalf("the cancel App's limit was recorded under %s with %s, want GitHub's hour", AppIDScope(cancelTestAppID), wait)
 	}
 	if wait, _, err := ledger.Wait(ctx, AppScope); err != nil || wait != 0 {
 		t.Fatalf("the primary App's scope holds %s (%v) after the cancel App's limit, want nothing", wait, err)
 	}
 	fake.change(func(f *cancelGitHub) { f.limited = map[string]bool{} })
-	githubapptest.HoldLimits(t, database, stagedAhead, AppIDScope(cancelTestAppID))
+	ratelimittest.HoldLimits(t, database, stagedAhead, AppIDScope(cancelTestAppID))
 	requests := len(fake.sent())
 	_, err = cancel.WriteToken(ctx, "acme", "web")
 	requireHeld(t, err, "the cancel App's mint inside its own limit")
@@ -608,11 +621,11 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 
 	// Each App's token calls are held under its own installation's scope.
-	githubapptest.PassLimits(t, database)
-	if err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour); err != nil {
+	ratelimittest.PassLimits(t, database)
+	if _, err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the cancel installation's limit: %v", err)
 	}
-	githubapptest.HoldLimits(t, database, stagedAhead, InstallationScope(cancelTestInstallation))
+	ratelimittest.HoldLimits(t, database, stagedAhead, InstallationScope(cancelTestInstallation))
 	_, _, _, err = cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", "")
 	requireHeld(t, err, "the cancel's read inside its installation's limit")
 	_, err = cancel.ForceCancel(ctx, "acme", "web", 5)
@@ -659,7 +672,9 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			setHeaders(w, headers(remaining))
 			w.WriteHeader(status)
-			fmt.Fprint(w, body)
+			if _, err := fmt.Fprint(w, body); err != nil {
+				t.Errorf("write the %d answer %q: %v", status, body, err)
+			}
 		}
 	}
 	fake := startCancelGitHub(t)
@@ -673,10 +688,14 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"queued"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/git/ref/heads/gh-readonly-queue/main/pr-17-"+head] = func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head)
+			if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head); err != nil {
+				t.Errorf("write the queue branch's ref: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/compare/"+head+"...main"] = answer(4997, http.StatusOK, `{"status":"behind"}`)
 		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = answer(4996, http.StatusAccepted, "")
@@ -780,5 +799,148 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	// installation token, even though their rate-limit scope is AppIDScope rather than AppScope.
 	if got := counter.AppJWT(); !maps.Equal(got, map[string]int{"merge_group_cancel": 3}) {
 		t.Errorf("the App-JWT counter recorded %v, want the lookup and both mints under merge_group_cancel", got)
+	}
+}
+
+// The cancel client's installation reaches the process's github_rate set: each token it mints is
+// of its App's installation on the repository's owner, which it tells the counter of
+// (githubrate.Counter.SeeInstallation), and its reads and force-cancels are counted under that
+// installation, the message the set now holds. No list of the process names the cancel App's
+// installations, so without the word its calls reach no message.
+func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) {
+		f.answer["GET /repos/acme/web/actions/runs/5"] = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+		}
+		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}
+	})
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(githubrate.NewAccumulator("merge_group_cancel"), false)
+	var seen []string
+	counter.OnInstallation(func(app, installation, account string) { seen = append(seen, app+"/"+installation+"/"+account) })
+	cancel := fake.cancelClient(t, WithRateCounter(counter))
+	ctx := githubrate.WithCaller(t.Context(), "merge_group_cancel")
+	if _, _, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", ""); err != nil {
+		t.Fatalf("read run 5: %v", err)
+	}
+	if status, err := cancel.ForceCancel(ctx, "acme", "web", 5); err != nil || status != http.StatusAccepted {
+		t.Fatalf("force-cancel run 5: %d, %v; want 202", status, err)
+	}
+	want := strconv.Itoa(cancelTestAppID) + "/" + strconv.Itoa(cancelTestInstallation) + "/acme"
+	if len(seen) == 0 || slices.ContainsFunc(seen, func(s string) bool { return s != want }) {
+		t.Fatalf("the counter was told of %v, want only the cancel App's installation %s", seen, want)
+	}
+	callers, _ := counter.Accumulator().Take(strconv.Itoa(cancelTestInstallation))
+	total := 0
+	for _, caller := range callers {
+		if caller.Caller == "merge_group_cancel" {
+			for _, call := range caller.Calls {
+				total += call.Count
+			}
+		}
+	}
+	if total != 2 {
+		t.Fatalf("installation %d's message counts %+v, want the cancel's read and force-cancel under merge_group_cancel", cancelTestInstallation, callers)
+	}
+}
+
+// A short page still follows its next link, using the original repository path and
+// filters rather than the link's URL. Cancellation alone requires consecutive pages;
+// malformed, repeated, skipped, foreign and oversized next links fail without another
+// request. A caller splitting an oversized window can stop after its first page.
+func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
+	t.Parallel()
+	const (
+		route = "/repos/acme/web/actions/workflows/ci.yaml/runs"
+		path  = route + "?event=merge_group&status=queued&created=2026-12-01..2026-12-02&exclude_pull_requests=true"
+		next  = "{origin}/repositories/11/actions/workflows/ci.yaml/runs?page=2&event=push&status=completed&created=changed&exclude_pull_requests=false&per_page=1"
+	)
+	for _, row := range []struct {
+		name, link, refusal string
+		first, pages        int
+		stop                bool
+	}{
+		{name: "a short page with a next link", link: next, first: 1, pages: 2},
+		{name: "a short page without a next link", first: 1, pages: 1},
+		{name: "a full page without a next link", first: 10, pages: 1},
+		{name: "a missing page", link: "{origin}/repositories/11/runs?cursor=next", refusal: "no page after the first", first: 1, pages: 1},
+		{name: "a nonnumeric page", link: "{origin}/repositories/11/runs?page=next", refusal: "no page after the first", first: 1, pages: 1},
+		{name: "a repeated page", link: "{origin}/repositories/11/runs?page=1", refusal: "no page after the first", first: 1, pages: 1},
+		{name: "a skipped page", link: "{origin}/repositories/11/runs?page=3", refusal: "the Link after page 1 names page 3", first: 1, pages: 1},
+		{name: "a malformed link", link: "{origin}/%zz?page=2", refusal: "parse next page link", first: 1, pages: 1},
+		{name: "a foreign link", link: "https://collector.example/runs?page=2", refusal: "leaves the API origin", first: 1, pages: 1},
+		{name: "an oversized link", link: "{origin}/" + strings.Repeat("x", nextLinkMaxBytes) + "?page=2", refusal: "longer than", first: 1, pages: 1},
+		{name: "the caller stops before validating another page", link: "{origin}/repositories/11/runs?page=3", first: 1, pages: 1, stop: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := startCancelGitHub(t)
+			var pages atomic.Int32
+			fake.change(func(f *cancelGitHub) {
+				f.answer["GET "+route] = func(w http.ResponseWriter, r *http.Request) {
+					page := int(pages.Add(1))
+					q := r.URL.Query()
+					if q.Get("page") != strconv.Itoa(page) || q.Get("per_page") != "10" ||
+						q.Get("event") != "merge_group" || q.Get("status") != "queued" ||
+						q.Get("created") != "2026-12-01..2026-12-02" || q.Get("exclude_pull_requests") != "true" {
+						t.Errorf("page %d changed the listing's path or filters: %s", page, r.URL.RequestURI())
+					}
+					count := 1
+					if page == 1 {
+						count = row.first
+						if row.link != "" {
+							w.Header().Set("Link", "<"+strings.ReplaceAll(row.link, "{origin}", fake.server.URL)+`>; rel="next"`)
+						}
+					}
+					runs := make([]map[string]int, count)
+					for i := range runs {
+						runs[i] = map[string]int{"id": page*100 + i}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": runs})
+				}
+			})
+			client := fake.cancelClient(t)
+			var mu sync.Mutex
+			var observed []RequestAnswer
+			retry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+				return ask(WithRequestObserver(ctx, func(answer RequestAnswer) {
+					mu.Lock()
+					defer mu.Unlock()
+					observed = append(observed, answer)
+				}))
+			}
+			items, visited := 0, 0
+			err := client.ReadListPages(t.Context(), "acme", "web", path, 10, retry, func(body []byte, page int) (bool, error) {
+				visited++
+				if page != visited {
+					t.Errorf("visited page %d, want %d", page, visited)
+				}
+				var answer struct {
+					Runs []struct {
+						ID int `json:"id"`
+					} `json:"workflow_runs"`
+				}
+				if err := json.Unmarshal(body, &answer); err != nil {
+					return false, err
+				}
+				items += len(answer.Runs)
+				return row.stop, nil
+			})
+			if row.refusal == "" && err != nil || row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)) {
+				t.Fatalf("listing error = %v, want refusal %q", err, row.refusal)
+			}
+			if read := int(pages.Load()); read != row.pages || visited != row.pages || items != row.first+row.pages-1 {
+				t.Fatalf("read %d pages, visited %d with %d items; want %d pages and %d items", read, visited, items, row.pages, row.first+row.pages-1)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if sent := len(fake.sent()); sent != 2+row.pages || len(observed) != sent {
+				t.Fatalf("sent %d requests and observed %d inside the page attempt; want the lookup, scoped mint and %d pages", sent, len(observed), row.pages)
+			}
+		})
 	}
 }

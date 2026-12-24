@@ -11,6 +11,8 @@
     "number": "42",
     "parent_kind": "pr",
     "repo": "example-org/example-repo",
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "review_id": "555000111",
     "state": "approved",
     "submitted_at": "2026-09-10T00:12:00Z",

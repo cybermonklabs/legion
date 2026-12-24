@@ -15,16 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// capSizedReads lets one read of a body of ResponseLimit or more run at a time: each such read
-// buffers about 64 MiB (readBounded), and the package runs storetest.DefaultParallel tests at once.
-// A test or subtest that makes one holds it from right after its t.Parallel to its end. A parent
-// that holds it lets it go as its own body returns, before its parallel subtests run.
 var capSizedReads sync.Mutex
 
-// stateServer is a daemon stand-in answering GET /legion/v1/state with body, and anything else
-// with 404.
 func stateServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +34,6 @@ func stateServer(t *testing.T, body string) *httptest.Server {
 	return server
 }
 
-// stuffing is an endless run of the letter a: the padding of a paddedState.
 type stuffing struct{}
 
 func (stuffing) Read(p []byte) (int, error) {
@@ -49,19 +43,12 @@ func (stuffing) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// paddedState streams a state document of size bytes: INFRA's daemon block and one issue,
-// INFRA-1 in implementing, whose pad member, which the decode ignores, takes the bytes the rest
-// leaves. A reader, so no test holds the document whole.
 func paddedState(size int) io.Reader {
 	const head = `{"daemon":{"project":"INFRA"},"issues":{"INFRA-1":{"key":"INFRA-1","phase":"implementing","pad":"`
 	const tail = `"}}}`
 	return io.MultiReader(strings.NewReader(head), io.LimitReader(stuffing{}, int64(size-len(head)-len(tail))), strings.NewReader(tail))
 }
 
-// streamedState is a daemon stand-in answering GET /legion/v1/state with the size-byte document
-// paddedState streams. It declares the document's Content-Length where declared is set; otherwise
-// net/http sends the document chunked. written receives, once the answer is over, the bytes of the
-// document the stand-in wrote before the document ended or the client hung up.
 func streamedState(t *testing.T, size int, declared bool) (server *httptest.Server, written <-chan int64) {
 	t.Helper()
 	wrote := make(chan int64, 1)
@@ -84,8 +71,6 @@ func streamedState(t *testing.T, size int, declared bool) (server *httptest.Serv
 	return server, wrote
 }
 
-// TestTheStateReadAsksForTheObservedView: a whole read asks for `?view=observed`, the view of the
-// route that carries only the members State decodes, and no other query.
 func TestTheStateReadAsksForTheObservedView(t *testing.T) {
 	t.Parallel()
 	asked := make(chan *http.Request, 1)
@@ -107,8 +92,6 @@ func TestTheStateReadAsksForTheObservedView(t *testing.T) {
 	}
 }
 
-// TestAStateOverTheOldCapIsReadWhole: a state of 9 MiB, over the 8 MiB that the INFRA daemon's
-// whole state passes about three days after 2026-11-20, is read whole and its issue is observed.
 func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
 	t.Parallel()
 	const size = 9 << 20
@@ -129,10 +112,6 @@ func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
 	}
 }
 
-// TestTheStateReadIsBoundedByTheRequestTimeout: the window is the daemon's own bound on the read,
-// sixty seconds (dispatch://INFRA-3931's D9), and New gives it to every client it builds, so a
-// daemon that accepts a connection and never answers ends one whole read rather than holding its
-// project's runner for good.
 func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	t.Parallel()
 	if RequestTimeout != 60*time.Second {
@@ -146,8 +125,6 @@ func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	}))
 	defer silent.Close()
 
-	// The client's window is what ends the read, shrunk here so the test does not wait the
-	// production sixty seconds out.
 	client := New(silent.URL, WithTimeout(150*time.Millisecond))
 
 	started := time.Now()
@@ -163,21 +140,11 @@ func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	}
 }
 
-// stateOfSize is a state document of exactly size bytes, valid JSON throughout, so what refuses
-// one is the cap and not the decode.
 func stateOfSize(size int) string {
 	const head, tail = `{"issues":{},"pad":"`, `"}`
 	return head + strings.Repeat("a", size-len(head)-len(tail)) + tail
 }
 
-// TestABodyOverTheCapIsAFailedRead: a daemon answering more than ResponseLimit, 64 MiB, is a
-// failed read, never a parse of the first 64 MiB, and the failure names the cap and what the read
-// knows of the answer's size. A Content-Length over the cap is refused before the body is read,
-// and the failure and the size name that length. A body with no Content-Length is read to one byte
-// past the cap and no further, whether it ends soon after the cap or never ends: the failure says
-// the read stopped there, and the size is that count, ResponseLimit+1. So a daemon that streams
-// without end costs one read of the cap and one byte. A body exactly at the cap is read, so the
-// bound refuses only what is over it.
 func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	capSizedReads.Lock()
@@ -188,13 +155,11 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 	stopped := fmt.Sprintf("the answer is over the %d-byte cap: it declares no Content-Length, and the read stopped at %d bytes",
 		ResponseLimit, ResponseLimit+1)
 	for _, over := range []struct {
-		name     string
-		size     int
-		declared bool
-		failure  string
-		bytes    int64
-		// sentBelow is a bound on the bytes the daemon wrote before the client hung up, 0 for none.
-		// A daemon writes past what the client read only into the connection's buffers.
+		name      string
+		size      int
+		declared  bool
+		failure   string
+		bytes     int64
 		sentBelow int64
 	}{
 		{"one byte over the cap, chunked", ResponseLimit + 1, false, stopped, ResponseLimit + 1, 0},
@@ -223,19 +188,12 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 			if over.sentBelow == 0 {
 				return
 			}
-			select {
-			case sent := <-written:
-				if sent >= over.sentBelow {
-					t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the daemon was still writing 30s after the read ended: the client did not hang up")
+			if sent := testwait.Receive(t, "the daemon to stop writing after the read ended and the client hung up", written); sent >= over.sentBelow {
+				t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
 			}
 		})
 	}
 
-	// A document one byte over the cap, which stateServer writes in one call: the failure names
-	// the cap's value, 67108864 bytes, and the size is ResponseLimit+1, where the read stopped.
 	over := stateServer(t, stateOfSize(ResponseLimit+1))
 
 	_, bytes, err := New(over.URL).State(t.Context())
@@ -262,10 +220,6 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 	}
 }
 
-// TestABodyCutShortPastTheCapStopsAtTheCap: a daemon that drops the connection in the middle of a
-// chunked body, after more than the cap, is a failed read over the cap. The read stops one byte
-// past the cap, before the drop, so the failure says the read stopped there and the size is
-// ResponseLimit+1, not the bytes the daemon sent.
 func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
 	t.Parallel()
 	capSizedReads.Lock()
@@ -274,7 +228,6 @@ func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.Copy(w, io.LimitReader(paddedState(2*sent), sent))
 		w.(http.Flusher).Flush()
-		// The server closes the connection, and the body never gets its last chunk.
 		panic(http.ErrAbortHandler)
 	}))
 	defer server.Close()
@@ -292,8 +245,6 @@ func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
 	}
 }
 
-// TestANineMiBStateIsReadWhole: a state past the 8 MiB the cap was before, as the INFRA daemon's
-// will be from about 2026-11-23, is read whole and parsed, not refused.
 func TestANineMiBStateIsReadWhole(t *testing.T) {
 	t.Parallel()
 	server := stateServer(t, stateOfSize(9<<20))
@@ -309,11 +260,6 @@ func TestANineMiBStateIsReadWhole(t *testing.T) {
 	}
 }
 
-// newFieldsState is a state document as a daemon on dispatch://INFRA-980 serves it: every issue
-// holding a slot in admission.active, children included; waiting ordered by tree root; a blocked
-// parent waiting for its children; a new admission.trees; a new per-issue tree; and a higher
-// contract version. Every one of those is a field this package names nowhere, except tree, which
-// it keeps optional.
 const newFieldsState = `{
   "daemon": {"project": "INFRA", "contract": 47, "schema": 212},
   "admission": {
@@ -344,9 +290,6 @@ const newFieldsState = `{
   "settings": {"concurrency": 4}
 }`
 
-// TestAStateWithTheNewAdmissionFieldsParses: the decode is loose, so a daemon that grows the route
-// under dispatch://INFRA-980 is still read. Nothing here assumes a slot holder is a root: INFRA-2
-// is a child of INFRA-1 and holds slot 1, and its slot is read from its own record.
 func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	t.Parallel()
 	server := stateServer(t, newFieldsState)
@@ -374,8 +317,6 @@ func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	}
 }
 
-// TestAStateFromTodaysDaemonParses: the same decode reads a daemon that carries none of those
-// fields — no tree, no admission.trees — so the two shapes are read by one reader.
 func TestAStateFromTodaysDaemonParses(t *testing.T) {
 	t.Parallel()
 	const today = `{"daemon":{"project":"INFRA","contract":46},
@@ -395,13 +336,6 @@ func TestAStateFromTodaysDaemonParses(t *testing.T) {
 	}
 }
 
-// TestTheStateReadStatesNoContractAndKeepsP0Holders: a whole read of the daemon's state states no
-// plugin contract, so a daemon places it in no pod and serves it the body of the daemon's own
-// contract, which carries `admission.p0Holders` (the daemon's api.contractsFor; the daemon's own
-// row, TestACallerInNoPodStatingNoContractIsServedTheP0Holders, pins that side). The decode keeps
-// the number and the read's admission observation records it, which is what the board's header
-// copies (dispatch://INFRA-5636). A read that stated a contract below the P0 start's entry would
-// be served no number, and every board would give null.
 func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Parallel()
 	const body = `{"admission":{"cap":2,"p0Holders":3,"active":["ACME-1","ACME-2","ACME-3","ACME-4","ACME-5"]},
@@ -427,7 +361,6 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	default:
 		t.Fatal("the daemon was asked nothing, so this test proves nothing")
 	}
-	// The daemon's pluginContractHeader (packages/daemon/internal/api/shaping.go).
 	if stated := header.Values("Legion-Plugin-Contract"); len(stated) != 0 {
 		t.Errorf("the read states Legion-Plugin-Contract %v, want none: the daemon serves its own body, P0 holders included, to a caller in no pod that states none", stated)
 	}
@@ -446,9 +379,6 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Fatal("the read records no admission block, so the board has no number to copy")
 }
 
-// TestAMalformedOrRefusedAnswerIsAFailedRead: a body that is not the route's JSON, and a status
-// that is not 200, are each a failed read, so a whole read records the failure and leaves the last
-// good observations standing.
 func TestAMalformedOrRefusedAnswerIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	malformed := stateServer(t, `{"issues": {`)
@@ -466,9 +396,6 @@ func TestAMalformedOrRefusedAnswerIsAFailedRead(t *testing.T) {
 	}
 }
 
-// TestAStateReadFollowsNoRedirect: a daemon answers its own routes and redirects nowhere, so a
-// 3xx is the answer it gave — a failed read naming the status — and not a second call. Following
-// one would read a state at a host no project's setting names.
 func TestAStateReadFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
 	elsewhere := stateServer(t, `{"issues":{"INFRA-1":{"key":"INFRA-1","phase":"implementing"}}}`)
@@ -491,15 +418,8 @@ func TestAStateReadFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestAFailedCallNamesNoAddress: legion_reads.error is shown on the project's board to every
-// reader of the project, and the daemon's address belongs to the deployment, so what is recorded
-// is the transport's reason without the URL net/http's *url.Error carries or the host and port
-// its *net.OpError names.
 func TestAFailedCallNamesNoAddress(t *testing.T) {
 	t.Parallel()
-	// A port that refuses every dial: the dial fails, which is the failure a daemon that is down
-	// gives, and the one whose text names the address. The test holds the port until it ends; a
-	// closed server's port is any process's to take, and one that takes it answers.
 	address := testport.Refused(t)
 
 	_, _, err := New("http://" + address).State(t.Context())

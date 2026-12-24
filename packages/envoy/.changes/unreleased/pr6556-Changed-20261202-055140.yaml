@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The listener's publish-denied error prefix is exported as `listenerwire.PublishDeniedPrefix`. The listener and daemon use the same constant; the HTTP response text is unchanged.
+time: 2026-12-02T05:51:40Z
+custom:
+  Issue: pr6556

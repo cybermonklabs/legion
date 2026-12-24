@@ -15,12 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -37,9 +38,9 @@ type StoreDrive struct {
 	// Name is the drive as a failure names it: the site it drives, and what it drives that site
 	// over where the test drives one site twice.
 	Name string
-	// Sites are the sites of the register of the store's writers (lockstep.StoreWriteCallSites)
-	// whose real code the drive runs: the site Name names, and every listed site that one runs in
-	// turn.
+	// Sites are the sites of the register of the store's writers
+	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
+	// every listed site that one runs in turn.
 	Sites []string
 	// Database is the database the drive writes, which its tuples are read off.
 	Database *store.Store
@@ -65,7 +66,7 @@ var ImportedDrives func(*testing.T) []StoreDrive
 // passes; and on every site a drive says it runs that the register does not list.
 func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	t.Helper()
-	listed := lockstep.StoreWriteCallSites()
+	listed := graphstoretest.StoreWriteCallSites()
 	driven := map[string][]string{}
 	for _, drive := range drives {
 		for _, site := range drive.Sites {
@@ -74,13 +75,13 @@ func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	}
 	for _, site := range slices.Sorted(maps.Keys(listed)) {
 		if len(driven[site]) == 0 {
-			t.Errorf("the register of the store's writers (lockstep.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
+			t.Errorf("the register of the store's writers (graphstoretest.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
 				site)
 		}
 	}
 	for _, site := range slices.Sorted(maps.Keys(driven)) {
 		if _, ok := listed[site]; !ok {
-			t.Errorf("%s says it runs %s, which the register of the store's writers (lockstep.StoreWriteCallSites) does not list",
+			t.Errorf("%s says it runs %s, which the register of the store's writers (graphstoretest.StoreWriteCallSites) does not list",
 				strings.Join(driven[site], " and "), site)
 		}
 	}
@@ -337,6 +338,67 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 			}
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
+	}}
+}
+
+// commandBarRunDrives count creation and expiration separately. The sweep starts
+// with an existing node, so a missed expiration cannot look like a new write.
+func commandBarRunDrives(t *testing.T) []StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	const (
+		id     = "00000000-0000-4000-8000-000000000188"
+		login  = "run-sizer"
+		create = "goingrun/interaction.go#writeGoingRunInteraction"
+		sweep  = "goingrun/interaction.go#sweepGoingConversation"
+	)
+	return []StoreDrive{{
+		Name: create, Sites: []string{create}, Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee) values ('RUNS', 'Run sizing', $1)
+			`, login); err != nil {
+				t.Fatalf("create the command-bar run's project: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
+					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
+					Context: &goingrun.Context{Project: "RUNS"},
+				}, goingrun.Grant{Kind: "header", Login: login})
+				return err
+			}); err != nil {
+				t.Fatalf("create command-bar run: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindInteraction, graphstore.AttributeVisibility}:   {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeState}:        {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeProject}:      {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeSource}:       {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeConversation}: {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:       {"command_bar_run"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:        {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:             {graphstore.KindPerson},
+		},
+	}, {
+		Name: sweep, Sites: []string{sweep}, Database: database,
+		Ready: func(t *testing.T) {
+			aged, err := database.Pool.Exec(t.Context(), `
+				update going_runs set created_at = now() - interval '8 days' where id = $1
+			`, id)
+			if err != nil || aged.RowsAffected() != 1 {
+				t.Fatalf("age the command-bar run: %v, %v; want one row", aged, err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if err := goingrun.Sweep(t.Context(), database.Pool); err != nil {
+				t.Fatalf("sweep the expired command-bar run: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {"command_bar_run"}},
 	}}
 }
 

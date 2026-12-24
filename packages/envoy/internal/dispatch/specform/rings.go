@@ -6,22 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
 )
 
-// footnoteRing is one loop of the footnotes that the texts of a judgment hold: footnotes each of
-// which holds each other one, as they refer to each other in turn, or one footnote alone. So all
-// footnotes of a ring use the same verbs with the footnotes that they hold. notes is in the order of
-// the texts (carry), and the first gives the ring's findings of the rule synonym-rotation
-// (rotations). below is the ring of each footnote outside the ring that a footnote of it refers to,
-// once for each reference.
 type footnoteRing struct {
 	notes []*Footnote
 	below []int
 }
 
-// footnoteRings is the rings of order, the footnotes that the texts hold in the order of the texts,
-// each footnote in one ring. A ring comes after each ring that it refers to, so a walk of the
-// rings in order reads the rings that a ring holds before it. It is Tarjan's algorithm with a
-// stack of its own, so a long chain of footnotes needs no deep call stack, and its work is in
-// proportion to the footnotes and their references.
 func footnoteRings(order []*Footnote) []footnoteRing {
 	at := make(map[*Footnote]int, len(order))
 	for index, note := range order {

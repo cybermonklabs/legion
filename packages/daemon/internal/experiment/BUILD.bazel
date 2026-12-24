@@ -19,18 +19,19 @@ go_library(
 
 go_test(
     name = "experiment_test",
+    size = "small",
     srcs = [
         "experiment_test.go",
+        "hash_test.go",
         "launch_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":experiment"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/runtime",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

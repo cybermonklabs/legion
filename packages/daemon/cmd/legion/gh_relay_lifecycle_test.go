@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Done signals a wait after the code finds a held flock or a pending publication.
-// These tests arrange no earlier Done call, so the signal needs no clock or sleep.
 type ghLockWaitContext struct {
 	context.Context
 	waiting chan struct{}
@@ -37,8 +36,6 @@ func (c *ghLockWaitContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A separate process holds the real flock until its stdin closes. The parent also tries the
-// lock itself, so a kernel that did not exclude another process cannot pass these tests.
 func TestTheCacheLockHolder(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("TEST_GH_RELAY_LOCK_PATH")
@@ -71,7 +68,14 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 	}
 	path := filepath.Join(dir, ".lock")
 	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheLockHolder$")
-	cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
+	env := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		switch name, _, _ := strings.Cut(entry, "="); name {
+		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
+			return true
+		}
+		return false
+	})
+	cmd.Env = append(env, "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
 	var stderr testlog.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
@@ -129,8 +133,6 @@ func (h ghHeldRelayLock) requireHeld(t *testing.T) {
 	}
 }
 
-// A relay request whose context ended before the relay sent it reaches no upstream: the relay
-// aborts it with no HTTP status and counts nothing.
 func TestARelayRequestThatEndedBeforeItWasSentIsNeitherSentNorCounted(t *testing.T) {
 	t.Parallel()
 	for _, end := range []string{"cancellation", "deadline"} {
@@ -230,7 +232,6 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 						t.Errorf("canceled cache mutation changed the held writer's entry: %v", err)
 					}
 				} else {
-					// Negative control: each mutation completes after the holder releases.
 					held.release()
 					testwait.Receive(t, "the released cache mutation to finish", finished)
 					if operation != "corrupt" && cacheErrors != 0 {
@@ -260,9 +261,6 @@ func TestTheRelayStreamsUntilDisconnectOrClose(t *testing.T) {
 			t.Run(route.name+"/relay-close="+strconv.FormatBool(relayClose), func(t *testing.T) {
 				t.Parallel()
 				resume, canceled := make(chan struct{}), make(chan struct{})
-				// The upstream aborts its response once its request is cancelled, as an upstream does
-				// whose client went away: a handler that returned would end the chunked body cleanly, and
-				// the relay could read that end and pass gh a complete response before it closes.
 				upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
 					defer close(canceled)
 					_, _ = io.WriteString(w, "before\n")
@@ -450,7 +448,6 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 				finalizing.pass(context.DeadlineExceeded)
 				wantErrors = 1
 			} else {
-				// Negative control: the same held lock permits storage before the deadline.
 				held.release()
 			}
 			testwait.Receive(t, "the handler to finish cache finalization", finished)
@@ -481,8 +478,8 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces ghOpenAt to observe the exact request's lock open.
 func TestTheCacheLockPermitsRelayShutdown(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to observe the exact request's lock open.
 	var sent atomic.Int32
 	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
 		sent.Add(1)
@@ -538,29 +535,28 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for cycle := range 3 {
-		// These are the files a process death leaves after creating .writing and while
-		// ghReplaceFile is writing either temporary. Even a plausible .size must be recounted.
 		entryTemp := filepath.Join(cache.dir, ".entry-"+strconv.Itoa(cycle))
 		sizeTemp := filepath.Join(cache.dir, ".size-"+strconv.Itoa(cycle))
+		readsTemp := filepath.Join(cache.dir, ghCacheReadsFile+"-"+strconv.Itoa(cycle))
 		for path, data := range map[string][]byte{
 			filepath.Join(cache.dir, ".writing"): nil,
 			entryTemp:                            []byte(strings.Repeat("x", 32<<10)),
 			sizeTemp:                             []byte("uncommitted total"),
+			readsTemp:                            []byte(strings.Repeat("r", 64)),
 			filepath.Join(cache.dir, ".size"):    []byte("0"),
 		} {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Negative control: an ordinary revalidated hit neither scans nor reclaims orphans.
 		ghCacheBoundaryHit(t, cache, "/keep", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp} {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatalf("a normal hit reclaimed an orphan: %v", err)
 			}
 		}
 		ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp, filepath.Join(cache.dir, ".writing")} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp, filepath.Join(cache.dir, ".writing")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Errorf("interrupted write survived recovery: %s: %v", path, err)
 			}
@@ -582,7 +578,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile} {
 		if err := os.WriteFile(filepath.Join(cache.dir, name), []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -630,7 +626,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 			t.Errorf("orphan survived the writer's end: %s: %v", name, err)
 		}
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ".entry-901", ".size-902", ".entry-903"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile, ".entry-901", ".size-902", ".entry-903"} {
 		if _, err := os.Lstat(filepath.Join(cache.dir, name)); err != nil {
 			t.Errorf("recovery removed an unrelated or unsafe file: %s: %v", name, err)
 		}
@@ -670,6 +666,65 @@ func TestTheCacheMarksAWriteBeforeCreatingItsTemporaries(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache.dir, ".writing")); !os.IsNotExist(err) {
 		t.Errorf("a completed write kept its recovery marker: %v", err)
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+func TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	ghFinishedRead(t, ghCallInPod(t, cache.dir), "actions/jobs/6/logs", http.StatusFound)
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a finished write of the record kept a recovery marker: %v", err)
+	}
+	killed := ghCallInPod(t, cache.dir)
+	var leftover string
+	killed.relays.cache.replaceRecord = func(path, prefix string, data []byte) error {
+		temporary, err := os.CreateTemp(filepath.Dir(path), prefix)
+		if err != nil {
+			return err
+		}
+		leftover = temporary.Name()
+		_, err = temporary.Write(data)
+		return errors.Join(err, temporary.Close(), errors.New("killed before its rename"))
+	}
+	ghFinishedRead(t, killed, "actions/jobs/7/logs", http.StatusFound)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a killed write of the record left no recovery marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{leftover, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the killed write's leftover survived the next store: %s: %v", path, err)
+		}
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+func TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	orphan := filepath.Join(cache.dir, ".entry-7")
+	for _, path := range []string{marker, orphan} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := ghCallInPod(t, cache.dir)
+	ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+	wantRoute(t, ghReportLine(t, call, true), "actions/jobs/*/logs", map[string]int{"charged": 1, "first": 1})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a write of the record removed an earlier writer's marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{orphan, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the earlier writer's leftover survived the next store: %s: %v", path, err)
+		}
 	}
 	ghCacheBoundaryTotal(t, cache)
 }

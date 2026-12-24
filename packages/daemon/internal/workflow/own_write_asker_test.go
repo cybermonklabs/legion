@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The echo of a route's own status write, once it takes the asker the route recorded before the
-// write (intake's takeOwnWriteAsker), is the route's own fact as the engine reads it, whichever of
-// the two applies first: its status is a move even where the record already shows Dispatch at that
-// status (intake.DispatchIssue.StatusMoveSeq). The controller's request on a closed child waits for
-// its merge read, so the record shows Dispatch at todo; the operator's set_status of todo at the
-// child's sequence 2 records its row, and its write's event, at 3, then takes over the pending
-// request as the operator's grant's own fact does, and the read starts one change carrying it. The
-// negative control is an echo that took the asker without the move, the release before: at todo
-// over todo it reads as an edit, the pending request stays the controller's, and the operator's
-// own fact after it at the same sequence changes nothing.
 func TestAnEchoTakesItsRoutesAskerAndMoveAsTheRoutesOwnFactDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

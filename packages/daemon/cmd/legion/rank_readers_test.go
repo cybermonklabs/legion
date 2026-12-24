@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
+//nolint:paralleltest // workflowConfig sets process-wide executable paths.
 func TestRankReaders(t *testing.T) {
-	// Not parallel: workflowConfig sets process-wide executable paths.
 	const since = "2026-12-01T14:00:00Z"
-	const token = "dispatch-token" // workflowConfig writes this bearer beside legion.yaml.
+	const token = "dispatch-token"
 	const old = `{"project":"A","admission":{"cap":4},"observed_at":"2026-12-01T14:01:00Z"}`
 	const current = `{"project":"B","admission":{"rank":{"order":[],"readAt":null,"unread":null}},"observed_at":"` + since + `"}`
 	const omitted = `{"project":"C","admission":null,"observed_at":null}`
@@ -50,7 +50,7 @@ func TestRankReaders(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			ln, err := testnats.ListenLoopback()
+			ln, err := testport.ListenLoopback()
 			if err != nil {
 				t.Fatal(err)
 			}

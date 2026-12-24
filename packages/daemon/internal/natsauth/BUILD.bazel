@@ -10,10 +10,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
-        "//packages/envoy/tlsalert",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -30,28 +30,15 @@ go_test(
         "export_test.go",
         "natsauth_test.go",
         "printed_test.go",
+        "reconnectbuffer_test.go",
         "service_test.go",
         "silentcut_test.go",
         "unreachable_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":natsauth"],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
-    env = {
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
-    },
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
-    # Its tests start NATS containers through the runner's Docker (testnats, testnkeys).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    env_inherit = [],
+    services = ["nats_jetstream"],
+    tags = [],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/notify",
@@ -63,9 +50,11 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )

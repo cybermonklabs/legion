@@ -16,11 +16,12 @@ go_library(
 
 go_test(
     name = "config_test",
+    size = "small",  # keep
     srcs = ["config_test.go"],
     embed = [":config"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fixtureenv",
     ],
 )

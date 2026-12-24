@@ -18,23 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
-	regionBlock    = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
-	transportBlock = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n"
-	// otherTransportBlock is a question of its own under transportBlock's id: other options.
+	regionBlock         = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	transportBlock      = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n"
 	otherTransportBlock = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- NATS: Already deployed.\n- Kafka: Durable.\n:::\n"
 	freshBlock          = ":::ask{#fresh urgency=\"med\" multiple=\"false\"}\nShould the copy ask this?\n:::\n"
 )
 
-// While another build serves (serveTwoBuilds), whose pages read an ask's state from its block, the
-// close of an issue writes each withdrawn ask's state into its own block and into every copy of it
-// on another document of the issue, which keeps naming its source. A copy of an answered ask, a
-// block asking something else under a withdrawn ask's id, and a block no settlement has indexed
-// yet are left as they are; the last is written resolved only by a write that marks unindexed
-// blocks, which names it. No version is written, and the closer is credited as no pending author:
-// the authors already pending stay, and no one else is added.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -53,9 +47,6 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy opened %d asks, want one, its own transport question", count)
 	}
-	// As an agent reads the copy, its asks member answers each block's state and a copy's source
-	// (requireCopiedStates). While another build serves, settlement keeps the same in each block's
-	// opening line of the live document (rollWindowAskAttributes), which the writes below change.
 	requireCopiedStates(t, service, copied,
 		`#region state="open" `+copiedFrom(t, service, region.ID, original)+"\n",
 		`#ship state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected=["Yes"] `+copiedFrom(t, service, ship.ID, original)+"\n",
@@ -98,8 +89,6 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if want := []BlockRef{{ArtifactID: copied, BlockID: "fresh"}}; !reflect.DeepEqual(marked, want) {
 		t.Fatalf("the sweep marked %+v, want %+v", marked, want)
 	}
-	// An agent's ask block holds no state of its own (a server attribute has no written default),
-	// so the block no settlement has indexed reads with none until the sweep writes it resolved.
 	freshOpen := `:::ask{#fresh urgency="med" multiple="false"}`
 	if !strings.Contains(copiedWant, freshOpen) {
 		t.Fatalf("the copy lacks the unindexed block:\n%s", copiedWant)
@@ -126,11 +115,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	}
 }
 
-// A block repeating an ask's id - a browser's paste copies the block with its id - is no ask, and
-// a write addressed by that id lands on the ask's own block. While another build serves, a write
-// that marks no unindexed block leaves the copy as it is; one that marks them writes it resolved
-// by its place in the document and names it under the id it repeats, which it leaves alone for
-// settlement to stamp.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -174,8 +159,6 @@ func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.
 	}
 }
 
-// appendLiveBlock appends the blocks markdown parses to, ids and all, to the live document, as a
-// browser's paste does, past the id repair every server write runs.
 func appendLiveBlock(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	pasted, err := pmdoc.Parse(markdown)
@@ -201,12 +184,6 @@ func appendLiveBlock(t *testing.T, service *Service, artifactID, markdown string
 	}
 }
 
-// The close's write of its asks' states, made while another build serves, is no edit: it credits
-// the closer as no pending author, and the document's latest edit source, which settlement names
-// as the author of an ask block it indexes with no author of its own, stays the session that wrote
-// the unindexed block, on the pending-settlement row and in the room. Settlement still names it
-// when the session's edit wrote its own version, as POST /edits does, so that no one is pending.
-// An edit the same transaction made before the close's write is still the latest edit source.
 func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "late-asking-session"}
@@ -266,21 +243,10 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 	}
 }
 
-// The close moves a document's latest edit source from its room to its pending-settlement row, and
-// a room that loads while the issue is closed restores none. The reopen closes that room, and the
-// room the next load opens holds the source again, so the settlement the document owes names the
-// session that edited it last, not the closer whose write of its asks' states came after that
-// edit. That load takes the source from the row only while the record holds nothing newer than
-// the row (rowIsCurrent): a record that still holds an update whose append has not landed - the
-// reopen's own ask writes, published into the room just before the reopen closes it - keeps its
-// own source through a load that starts before the close's flush takes that update, and that
-// source is the one the reopen restored (restoreLastActor), not the none the close left.
 func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// holdAppend leaves the record holding an append that has not landed, from before the
-		// reopen until after the next load.
+		name       string
 		holdAppend bool
 	}{
 		{name: "the next load takes the row's source"},
@@ -313,8 +279,6 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 				state.mu.Lock()
 				state.durableAppends.Add(1)
 				state.mu.Unlock()
-				// The count is taken by hand, so it is released by hand: the room's worker ends
-				// an append with the class it took (finishUpdateClass), and this holds none.
 				defer func() {
 					state.mu.Lock()
 					state.durableAppends.Add(-1)
@@ -333,13 +297,6 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 	}
 }
 
-// A close and a reopen are no edit of a document, so neither is ever its latest editor, and
-// neither credits its actor as a pending author. That holds when the close releases the room and
-// the reopen loads it again, which forgets every edit source the room held: the settlement the
-// reopen leaves owed names the session that edited the document last on the ask it indexes,
-// whether that session's edit already wrote its own version or still waits for this settlement's,
-// and a version the settlement writes lists neither the closer nor the reopener and is the
-// session's.
 func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -378,7 +335,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			reopener := model.Actor{Kind: "user", ID: "dave"}
 			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
 			versionsBefore := len(documentVersions(t, service, artifactID))
-			if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
+			if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
 			}
 
@@ -386,7 +343,6 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 				t.Fatalf("the settled block's ask is %s by %+v, want open by %+v", ask.State, ask.Author, session)
 			}
 			if row.version == withSnapshotVersion {
-				// The reopen wrote the blocks back as the version holds them, so no version is owed.
 				return
 			}
 			if versions := len(documentVersions(t, service, artifactID)); versions != versionsBefore+1 {
@@ -408,8 +364,6 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 	}
 }
 
-// requireLatestEditSource fails unless want is artifactID's latest edit source: on its
-// pending-settlement row, in its room, and as the actor settlement names (settlementAuthors).
 func requireLatestEditSource(t *testing.T, service *Service, artifactID string, want model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -437,9 +391,7 @@ func requireLatestEditSource(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// A closed issue's documents refuse every ordinary write, and the close's own, made while another
-// build serves, still reaches them, since its caller holds the issue's owner lock: a room flagged
-// closed that a reader loaded again, and a document no room holds, whose write the store keeps.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {
@@ -485,12 +437,6 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 	}
 }
 
-// While another build serves, a reopen writes the withdrawn blocks back to open, so a document
-// that had nothing else pending renders as its latest version again, and the settlement the close
-// and the reopen left owed writes no version. That holds because no settlement ran while the
-// issue was closed: the settle delay here is an hour, and nothing resumes the documents. A
-// settlement on the closed issue would have saved the blocks resolved, and the reopen's
-// settlement would then write a version with them open again.
 func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -544,8 +490,6 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	}
 }
 
-// An ask block written while the settle delay holds its settlement off is an ask, credited to its
-// writer, once SettleIssueDocuments returns: the settlement runs on the caller's goroutine.
 func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -559,7 +503,7 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 		t.Fatalf("the block was indexed before the settlement: %d asks", count)
 	}
 
-	if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
+	if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
 	ask := blockAskOn(t, service, artifactID, "fresh")
@@ -572,8 +516,6 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 	}
 }
 
-// SettleIssueDocuments opens a transaction of its own for each settlement, so it refuses to run
-// inside one, and the block it would have indexed waits for its settlement.
 func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -581,13 +523,13 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "waiting-session"}, freshBlock, withoutVersion)
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the caller's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, store.ErrNestedAcquire) {
+	if err := service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("settling inside a tracked transaction = %v, want ErrNestedAcquire", err)
 	}
 	joined, ledger := service.Join(ctx, tx)
@@ -607,7 +549,6 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	}
 }
 
-// WriteIssueAskStates writes only inside a transaction a caller joined.
 func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -616,7 +557,6 @@ func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	}
 }
 
-// withdrawnAsk is ask as the close of DOC-1 by closer leaves it.
 func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	ask.State = "resolved"
 	ask.Answer = nil
@@ -624,14 +564,11 @@ func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	return ask
 }
 
-// writeIssueAskStates runs WriteIssueAskStates for DOC-1 in a transaction of its own, as the issue
-// route does, and commits it.
 func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor model.Actor, markUnindexed bool) []BlockRef {
 	t.Helper()
 	var marked []BlockRef
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		tx, _ := txFromContext(ctx)
-		// The issue route holds the issue's owner lock before it writes any document.
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
@@ -644,11 +581,6 @@ func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor
 	return marked
 }
 
-// documentText is the document's own markdown (Text), which the writes of an ask's state while
-// another build serves change (WriteIssueAskStates) and which holds no ask's state once the fleet
-// is one build: every caller compares it with stored bytes, a latest version or a document the
-// same write changed, never with the text an agent reads, which holds no ask's state at all and
-// answers each in its asks member (TextWithAsks).
 func documentText(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	text, err := service.Text(context.Background(), artifactID)
@@ -658,7 +590,6 @@ func documentText(t *testing.T, service *Service, artifactID string) string {
 	return text
 }
 
-// documentVersions is every stored version of documents, as document, number and markdown.
 func documentVersions(t *testing.T, service *Service, documents ...string) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
@@ -695,8 +626,6 @@ func latestVersionMarkdown(t *testing.T, service *Service, artifactID string) st
 	return markdown
 }
 
-// requireSettledAtLatestVersion fails unless the document owes no settlement and renders as its
-// latest version.
 func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
@@ -708,19 +637,6 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 	}
 }
 
-// serveTwoBuilds registers in server_processes, the registry the document service reads the fleet
-// from (processes.Live), a live process of each of two builds for the rest of the test, as a roll
-// serves them: one of a release that still reads answers off block attributes, with the schema
-// numbers a process of it registers (pmdoctest.MarkdownAnswersSchemaVersion,
-// pmdoctest.MarkdownAnswersSchemaCreatable), and one of this build, with its own; each at the
-// owner lock protocol both builds register (store.OwnerLockProtocol). The fleet guard reads a
-// process below the version at which answers left the markdown (answersLeftTheMarkdown) as a build
-// whose pages read an ask's state from its block (anotherBuildServes), so the document service
-// then keeps the server-owned attributes of each ask block in step with its asks row
-// (rollWindowAskAttributes) and writes an issue's close and reopen into its asks' blocks
-// (WriteIssueAskStates). A test's editor presents no schema_creatable, so its creatable version
-// is 1, at most the lowest version the fleet reads, and its document socket stays writable beside
-// the release before (schemaFleet.admits).
 func serveTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

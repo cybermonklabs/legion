@@ -4,21 +4,17 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MaxCandidates is the combined number of returned, starting and holding keys a caller may ask for.
 const MaxCandidates = 2000
 
-const maxClosure = 5000
+const MaxClosure = 5000
 
-// ErrTooManyCandidates is a caller error. Callers should check MaxCandidates before opening a snapshot.
 var ErrTooManyCandidates = errors.New("too many delivery rank candidate keys")
 
 const (
@@ -26,36 +22,34 @@ const (
 	RankInputMissing = "RANK_INPUT_MISSING"
 )
 
-// Unread is why a complete rank decision could not be read.
+const (
+	closureBoundReason = "the dependency closure exceeds the delivery rank issue limit"
+	cycleReason        = "the delivery rank dependency closure contains a cycle"
+)
+
 type Unread struct {
 	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
 	Reason string `json:"reason"`
 }
 
-// Loaded holds the inputs of one decision. When Unread is set, it holds no ranking inputs.
 type Loaded struct {
-	Setting Setting
-	Unread  *Unread
+	Unread *Unread
 
-	candidates   map[string]Candidate
+	ranked       map[string]Ranked
 	readSet      ReadSet
 	revisions    ReadSet
-	hiddenInputs bool
+	explanation  *rankExplanation
+	stackLending []StackLending
 }
 
-// Load reads the ranking inputs for the exact returned, starting and holding keys. The
-// caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
-// The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
-// visibility rule covers only public projects. Hidden inputs still affect rank.
-func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return load(ctx, tx, project, returned, starting, holding, visible, maxClosure)
+func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
+	return load(ctx, tx, project, returned, starting, holding, readable, MaxClosure)
 }
 
-func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(returned)+len(starting)+len(holding) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
-	// A holder can also be in the line. Read each issue only once.
 	keys := make([]string, 0, len(returned)+len(starting)+len(holding))
 	seen := make(map[string]bool, cap(keys))
 	for _, part := range [][]string{returned, starting, holding} {
@@ -67,15 +61,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var setting string
-	var private bool
 	var seq, revision int64
 	err := tx.QueryRow(ctx, `
-		select `+SettingColumn+`, p.visibility = 'private', p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
-		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
-		from projects p`+SettingJoin+`
-		where p.key = $1
-	`, project, keys).Scan(&setting, &private, &seq, &revision, &found)
+		with `+readableProjects+`
+		select p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
+		       (select count(*) from issues i where i.project_key = p.key and i.key = any($4))
+		from readable_projects p where p.key = $3
+	`, readable.args(project, keys)...).Scan(&seq, &revision, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
@@ -85,87 +77,214 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
-	mode, err := ParseSetting(setting)
-	if err != nil {
-		return Loaded{}, readFailure(ctx, "read the delivery rank setting", err)
+	data := newLoaded()
+	data.readProject(project, seq, revision)
+	return data.rank(ctx, tx, keys, readable, closureLimit)
+}
+
+func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
+	return loadAcross(ctx, tx, keys, readable, MaxClosure)
+}
+
+func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
+	if len(keys) > MaxCandidates {
+		return Loaded{}, ErrTooManyCandidates
 	}
-	data := Loaded{
-		Setting:   mode,
+	var found int
+	if err := tx.QueryRow(ctx, `
+		with `+readableProjects+`
+		select count(*) from issues i join readable_projects p on p.key = i.project_key
+		where i.key = any($3)
+	`, readable.args(keys)...).Scan(&found); err != nil {
+		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	if found != len(keys) {
+		return unread(RankInputMissing, "one or more requested issues were not found"), nil
+	}
+	data := newLoaded()
+	data.explanation = &rankExplanation{}
+	data, err := data.rank(ctx, tx, keys, readable, closureLimit)
+	if err != nil || data.Unread != nil || len(keys) == 0 {
+		return data, err
+	}
+	if err := data.explanation.readDone(ctx, tx, readable); err != nil {
+		return Loaded{}, err
+	}
+	var refusal *Unread
+	if data.stackLending, refusal, err = readStackLending(ctx, tx, keys, readable, closureLimit); err != nil {
+		return Loaded{}, err
+	}
+	if refusal != nil {
+		return Loaded{Unread: refusal}, nil
+	}
+	return data, nil
+}
+
+type Each struct {
+	Ranked map[string]Ranked
+	Unread map[string]Unread
+}
+
+func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
+	return loadEach(ctx, tx, keys, visible, MaxClosure)
+}
+
+func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Each, error) {
+	if len(keys) > MaxCandidates {
+		return Each{}, ErrTooManyCandidates
+	}
+	rows, err := tx.Query(ctx, `
+		select i.key, p.key, p.visibility = 'private'
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1)
+	`, keys)
+	if err != nil {
+		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	defer rows.Close()
+	held := make(map[string]bool, len(keys))
+	for rows.Next() {
+		var key, project string
+		var private bool
+		if err := rows.Scan(&key, &project, &private); err != nil {
+			return Each{}, readFailure(ctx, "scan delivery rank candidates", err)
+		}
+		held[key] = covers(project, private, visible)
+	}
+	if err := rows.Err(); err != nil {
+		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]Unread{}}
+	found := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if held[key] {
+			found = append(found, key)
+		} else {
+			each.Unread[key] = Unread{Code: RankInputMissing, Reason: "the issue was not found"}
+		}
+	}
+	if len(found) == 0 {
+		return each, nil
+	}
+	var data Loaded
+	ranked, refusal, err := data.resolveRanks(ctx, tx, found, everyProject, closureLimit)
+	if err != nil {
+		return Each{}, err
+	}
+	if refusal == nil {
+		each.add(found, ranked)
+		return each, nil
+	}
+	for _, key := range found {
+		one := []string{key}
+		ranked, refusal, err := data.resolveRanks(ctx, tx, one, everyProject, closureLimit)
+		switch {
+		case err != nil:
+			return Each{}, err
+		case refusal != nil:
+			each.Unread[key] = *refusal
+		default:
+			each.add(one, ranked)
+		}
+	}
+	return each, nil
+}
+
+func (each Each) add(keys []string, ranked map[string]Ranked) {
+	for _, key := range keys {
+		if r, ok := ranked[key]; ok {
+			each.Ranked[key] = r
+		} else {
+			each.Unread[key] = Unread{Code: RankBound, Reason: cycleReason}
+		}
+	}
+}
+
+func newLoaded() Loaded {
+	return Loaded{
 		readSet:   ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
 		revisions: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
 	}
-	if data.sees(project, private, visible) {
-		data.readProject(project, seq, revision)
-	}
-	if len(keys) == 0 {
-		return data, nil
-	}
-	closure, refusal, err := readClosure(ctx, tx, keys, closureLimit)
-	if err != nil {
-		return Loaded{}, err
-	}
-	if refusal != nil {
-		return Loaded{Unread: refusal}, nil
-	}
-	inputKeys := append(keys, closure...)
-	inputs, refusal, err := data.readInputs(ctx, tx, inputKeys, visible)
-	if err != nil {
-		return Loaded{}, err
-	}
-	if refusal != nil {
-		return Loaded{Unread: refusal}, nil
-	}
-	if err := data.readPriorityRevisions(ctx, tx, inputKeys, visible); err != nil {
-		return Loaded{}, err
-	}
-	data.candidates = make(map[string]Candidate, len(keys))
-	for _, key := range keys {
-		issue := inputs[key]
-		if !issue.resolve() {
-			return unread(RankBound, "the delivery rank dependency closure contains a cycle"), nil
-		}
-		data.candidates[key] = Candidate{Base: issue.base, Effective: issue.effective}
-	}
-	return data, nil
 }
 
 func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-const closureQuery = `
-		with recursive unfinished_links as not materialized (
+func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
+	if len(keys) == 0 {
+		return data, nil
+	}
+	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, readable, closureLimit)
+	switch {
+	case err != nil:
+		return Loaded{}, err
+	case refusal != nil:
+		return Loaded{Unread: refusal}, nil
+	}
+	for _, key := range keys {
+		if _, ok := ranked[key]; !ok {
+			return unread(RankBound, cycleReason), nil
+		}
+	}
+	data.ranked = ranked
+	return data, nil
+}
+
+func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
+	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
+	if err != nil || refusal != nil {
+		return nil, refusal, err
+	}
+	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), readable)
+	if err != nil {
+		return nil, nil, err
+	}
+	ranked := make(map[string]Ranked, len(keys))
+	for _, key := range keys {
+		if input := inputs[key]; input.resolve() {
+			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
+		}
+	}
+	if data.explanation != nil {
+		data.explanation.inputs = inputs
+	}
+	return ranked, nil, nil
+}
+
+func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
+	var closure []string
+	if err := tx.QueryRow(ctx, `
+		with recursive `+readableProjects+`, unfinished_links as not materialized (
 			select l.issue_key, l.target_key
 			from issue_links l
 			join issues i on i.key = l.issue_key and i.status <> 'done'
+			join readable_projects p on p.key = i.project_key
 			join issues target on target.key = l.target_key and target.status <> 'done'
 			where l.kind = 'blocked_by'
 		), closure(key) as (
-			select issue_key from unfinished_links where target_key = any($1)
+			select issue_key from unfinished_links where target_key = any($3)
 			union
 			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
 		)
-		select array(select key from closure limit $2)
-`
-
-// readClosure follows unfinished dependents from the candidates. It counts a
-// key once, including a candidate reached by a dependency path.
-func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
-	var closure []string
-	if err := tx.QueryRow(ctx, closureQuery, candidates, limit+1).Scan(&closure); err != nil {
+		select array(select key from closure limit $4)
+	`, readable.args(candidates, limit+1)...).Scan(&closure); err != nil {
 		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 	}
 	if len(closure) > limit {
-		return nil, &Unread{Code: RankBound, Reason: "the dependency closure exceeds the delivery rank issue limit"}, nil
+		return nil, &Unread{Code: RankBound, Reason: closureBoundReason}, nil
 	}
 	return closure, nil, nil
 }
 
 var rankInputs = `
-	with recursive subjects as (select distinct unnest($1::text[]) as key), ` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `,
-	unfinished_priority as (
-		select start from priority_resolved_chain
-		where depth = $2 and priority is null and parent_key is not null
+	with ` + readableProjects + `,
+	subjects as (
+		select i.key, i.project_key, p.private, p.last_seq as project_seq,
+		       ` + store.ProjectRankRevisionOf("p.key") + ` as project_revision,
+		       i.rank, i.created_at, i.status, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + ` as revision
+		from issues i join readable_projects p on p.key = i.project_key
+		where i.key = any($3::text[])
 	),
 	prerequisites as (
 		select l.issue_key, array_agg(l.target_key) as keys
@@ -173,53 +292,37 @@ var rankInputs = `
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select i.key, p.key, ` + SettingColumn + `, p.visibility = 'private',
-	       p.last_seq, ` + store.ProjectRankRevisionOf("p.key") + `, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `,
-	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')
-	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key` + SettingJoin + `
-	` + refs.IssuePriorityJoin + `
-	left join unfinished_priority on unfinished_priority.start = i.key
-	left join prerequisites on prerequisites.issue_key = i.key and i.status <> 'done'`
+	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at, s.status,
+	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}')
+	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
-func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) (map[string]*rankInput, *Unread, error) {
-	rows, err := tx.Query(ctx, rankInputs, keys, refs.IssueDepthCap)
+func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
+	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
 	if err != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
+		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	defer rows.Close()
 	inputs := make(map[string]*rankInput, len(keys))
 	links := make(map[string][]string)
 	for rows.Next() {
 		var input rankInput
-		var setting string
-		var private, priorityTooDeep bool
 		var projectSeq, projectRevision, issueSeq, issueRevision int64
 		var prerequisites []string
-		if err := rows.Scan(&input.base.Issue, &input.base.Project, &setting, &private,
-			&projectSeq, &projectRevision, &input.base.Priority, &input.base.Board, &input.status, &issueSeq, &issueRevision,
-			&priorityTooDeep, &prerequisites); err != nil {
-			return nil, nil, readFailure(ctx, "scan delivery rank inputs", err)
-		}
-		if priorityTooDeep {
-			return nil, &Unread{Code: RankBound, Reason: "a priority source exceeds the delivery rank depth limit"}, nil
-		}
-		input.base.Setting, err = ParseSetting(setting)
-		if err != nil {
-			return nil, nil, readFailure(ctx, "read a delivery rank input setting", err)
+		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
+			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &issueRevision, &prerequisites); err != nil {
+			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
 		if len(prerequisites) != 0 {
 			links[input.base.Issue] = prerequisites
 		}
-		// The issue its priority comes from is read with the rest of its chain
-		// (readPriorityRevisions).
-		if data.sees(input.base.Project, private, visible) {
+		if data.readSet.Issues != nil {
 			data.readIssue(input.base.Issue, issueSeq, issueRevision)
 			data.readProject(input.base.Project, projectSeq, projectRevision)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
+		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
@@ -228,65 +331,46 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 			}
 		}
 	}
-	return inputs, nil, nil
+	return inputs, nil
 }
 
-// priorityRevisions is readPriorityRevisions' query: each issue of the priority walk, with its
-// project.
-var priorityRevisions = `with recursive subjects as (select distinct unnest($1::text[]) as key), ` +
-	refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
-		select distinct i.key, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, p.key, p.visibility = 'private',
-		       p.last_seq, ` + store.ProjectRankRevisionOf("p.key") + `
-		from priority_resolved_chain chain
-		join issues i on i.key = chain.key
-		join projects p on p.key = i.project_key`
-
-// readPriorityRevisions keeps every ancestor the priority walk read, including intermediate
-// ancestors that do not supply a priority. A later parent or priority change on any can move it.
-func (data *Loaded) readPriorityRevisions(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) error {
-	rows, err := tx.Query(ctx, priorityRevisions, keys)
-	if err != nil {
-		return readFailure(ctx, "read priority revision inputs", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var issue, project string
-		var private bool
-		var seq, revision, projectSeq, projectRevision int64
-		if err := rows.Scan(&issue, &seq, &revision, &project, &private, &projectSeq, &projectRevision); err != nil {
-			return readFailure(ctx, "scan priority revision inputs", err)
-		}
-		if data.sees(project, private, visible) {
-			data.readIssue(issue, seq, revision)
-			data.readProject(project, projectSeq, projectRevision)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return readFailure(ctx, "read priority revision inputs", err)
-	}
-	return nil
-}
-
-// readIssue records a visible issue the decision read: its whole-issue sequence in the read set,
-// which a daemon of today compares, and its rank revision beside it.
 func (data *Loaded) readIssue(key string, seq, revision int64) {
 	data.readSet.Issues[key], data.revisions.Issues[key] = seq, revision
 }
 
-// readProject records a visible project the decision read, as readIssue records an issue.
 func (data *Loaded) readProject(key string, seq, revision int64) {
 	data.readSet.Projects[key], data.revisions.Projects[key] = seq, revision
 }
 
-func (data *Loaded) sees(project string, private bool, visible func(string, bool) bool) bool {
-	if private && (visible == nil || !visible(project, private)) {
-		data.hiddenInputs = true
-		return false
-	}
-	return true
+func covers(project string, private bool, visible func(string, bool) bool) bool {
+	return !private || (visible != nil && visible(project, private))
 }
 
-// A driver error can contain data from a hidden row. Never pass it to the caller.
+type Readable struct {
+	every    bool
+	projects []string
+}
+
+var everyProject = Readable{every: true}
+
+func ReadableBy(projects []string) Readable {
+	return Readable{projects: projects}
+}
+
+func (r Readable) Covers(project string) bool {
+	return r.every || slices.Contains(r.projects, project)
+}
+
+func (r Readable) args(rest ...any) []any {
+	return append([]any{r.every, r.projects}, rest...)
+}
+
+const readableProjects = `readable_projects as (
+		select p.key, p.visibility = 'private' as private, p.last_seq
+		from projects p
+		where $1::boolean or p.key = any($2::text[])
+	)`
+
 func readFailure(ctx context.Context, operation string, cause error) error {
 	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
 	if err := ctx.Err(); err != nil {
@@ -299,32 +383,26 @@ type rankInput struct {
 	base      Base
 	status    string
 	lenders   []*rankInput
-	effective Effective
-	visiting  bool // Reaching an issue still being resolved means there is a cycle.
+	effective Base
+	resolved  bool
+	visiting  bool
 }
 
 func (input *rankInput) resolve() bool {
+	if input.resolved {
+		return true
+	}
 	if input.visiting {
 		return false
 	}
-	if input.effective != nil {
-		return true
-	}
-	if len(input.lenders) == 0 {
-		input.effective = Effective{input.base}
-		return true
-	}
 	input.visiting = true
-	ranks := map[string]Base{input.base.Issue: input.base}
+	effective := input.base
 	for _, lender := range input.lenders {
 		if !lender.resolve() {
 			return false
 		}
-		for _, rank := range lender.effective {
-			ranks[rank.Issue] = rank
-		}
+		effective = Highest(effective, lender.effective)
 	}
-	input.effective = Normalize(slices.Collect(maps.Values(ranks)))
-	input.visiting = false
+	input.effective, input.resolved, input.visiting = effective, true, false
 	return true
 }

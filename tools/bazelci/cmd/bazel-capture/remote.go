@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// bazelRemote is a running bazel-remote.
 type bazelRemote struct {
 	cmd      *exec.Cmd
 	done     chan error
@@ -26,16 +25,13 @@ type bazelRemote struct {
 	httpURL  string
 }
 
-// startBazelRemote starts bazel-remote with its store in dir and the flags given after the
-// listeners, and waits until both listeners take a connection.
 func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir string, extra ...string) (*bazelRemote, error) {
 	if err := freshDir(dir); err != nil {
 		return nil, err
 	}
 	grpcAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(o.grpcPort))
 	httpAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(o.httpPort))
-	args := o.bazelRemoteArgs()
-	args = append(args, "--dir="+dir, "--max_size=1", "--grpc_address="+grpcAddr, "--http_address="+httpAddr)
+	args := []string{o.bazelRemote, "--dir=" + dir, "--max_size=1", "--grpc_address=" + grpcAddr, "--http_address=" + httpAddr}
 	args = append(args, extra...)
 	c := command{dir: o.scratch, args: args}
 	rec.lines = append(rec.lines, c.String()+" &")
@@ -75,15 +71,6 @@ func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir strin
 	return br, nil
 }
 
-func (o *options) bazelRemoteArgs() []string {
-	if o.bazelRemote != "" {
-		return []string{o.bazelRemote}
-	}
-	return []string{"go", "run", "github.com/buchgr/bazel-remote/v2@" + bazelRemoteVersion}
-}
-
-// stop ends bazel-remote (its whole process group, so a go run's child ends too); a second stop
-// does nothing.
 func (br *bazelRemote) stop() {
 	if br == nil || br.cmd.Process == nil {
 		return
@@ -99,9 +86,6 @@ func (br *bazelRemote) stop() {
 	})
 }
 
-// seed puts every entry of a Bazel disk cache (cas/<xx>/<hash>, ac/<xx>/<hash>) into
-// bazel-remote through its HTTP API, CAS blobs first because bazel-remote checks that an
-// ActionResult's blobs are there.
 func (br *bazelRemote) seed(ctx context.Context, rec *recorder, diskCache string) error {
 	count := map[string]int{}
 	for _, kind := range []string{"cas", "ac"} {

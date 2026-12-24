@@ -9,8 +9,6 @@ import {
   type TextEditRange,
 } from "./block-spans";
 
-/** The blocks route's answer for a body, from each block's text: its id and where the text starts
- *  and ends in the body, in UTF-16 code units. */
 function blocksOf(body: string, ...blocks: [id: string, text: string][]) {
   let from = 0;
   return blocks.map(([id, text]) => {
@@ -27,7 +25,6 @@ function spansOf(body: string, ...blocks: [id: string, text: string][]): BlockSp
   return spans;
 }
 
-/** One textarea edit: `range` of the value replaced by `text`, as the browser reports it. */
 function edit(
   spans: BlockSpans,
   value: string,
@@ -40,7 +37,7 @@ function edit(
 }
 
 function carried(state: { spans: BlockSpans; value: string }) {
-  return carriedBlocks(state.spans, state.value, state.value);
+  return carriedBlocks(state.spans, state.value, state.value.trim());
 }
 
 const twoBlocks = "Alpha\n\nBeta";
@@ -74,7 +71,6 @@ test("Enter in the middle of a block keeps its start, and a paragraph typed abov
   state = edit(state.spans, state.value, { end: 10, start: 10 }, "\n", "insertLineBreak");
 
   expect(state.value).toBe("Alpha\n\nBe\n\nta");
-  // The server splits "Be" from "ta"; the part holding b2's start keeps b2.
   expect(state.spans.live).toEqual([
     { end: 5, id: "b1", start: 0 },
     { end: 13, id: "b2", start: 7 },
@@ -98,7 +94,6 @@ test("joining two blocks with Backspace leaves both starts in one block", () => 
   state = edit(state.spans, state.value, { end: 6, start: 5 }, "", "deleteContentBackward");
 
   expect(state.value).toBe("AlphaBeta");
-  // The server finds both in one block and keeps the first, b1.
   expect(carried(state)).toEqual([
     { from: 0, id: "b1" },
     { from: 5, id: "b2" },
@@ -128,7 +123,6 @@ test("deleting a block's whole text removes its span", () => {
     { from: 7, id: "b3" },
   ]);
 
-  // Deleting part of a block's text keeps the block, starting where its text now starts.
   const partly = edit(
     deleted.spans,
     deleted.value,
@@ -146,7 +140,6 @@ test("deleting a block's whole text removes its span", () => {
 test("typing over a block's whole text rewords it, and typing over several blocks removes them", () => {
   const body = "Alpha\n\nBeta\n\nGamma";
   const spans = spansOf(body, ["b1", "Alpha"], ["b2", "Beta"], ["b3", "Gamma"]);
-  // The first key typed over the selected block replaces its whole text; the next one grows it.
   let state = edit(spans, body, { end: 11, start: 7 }, "O", "insertText");
   state = edit(state.spans, state.value, { end: 8, start: 8 }, "ther", "insertText");
 
@@ -162,7 +155,6 @@ test("typing over a block's whole text rewords it, and typing over several block
     { from: 14, id: "b3" },
   ]);
 
-  // A paste over the selected block is a rewording too; words pasted over two blocks are neither.
   const pasted = edit(spans, body, { end: 11, start: 7 }, "\n\nPasted", "insertFromPaste");
   expect(pasted.spans.live).toContainEqual({ end: 15, id: "b2", start: 9 });
   const overTwo = edit(spans, body, { end: 18, start: 7 }, "Both", "insertText");
@@ -194,7 +186,6 @@ test("a block cut and pasted elsewhere keeps its id", () => {
     { from: 14, id: "b2" },
   ]);
 
-  // A second paste of the same text is a copy: the id went back with the first.
   const again = edit(state.spans, state.value, { end: 0, start: 0 }, "Beta\n\n", "insertFromPaste");
   expect(carried(again)?.map((block) => block.id)).toEqual(["b1", "b3", "b2"]);
 });
@@ -205,8 +196,8 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
   state = edit(state.spans, state.value, { end: 6, start: 6 }, "\n\nAlpha", "insertFromDrop");
   expect(state.value).toBe("\n\nBeta\n\nAlpha");
   expect(carried(state)).toEqual([
-    { from: 2, id: "b2" },
-    { from: 8, id: "b1" },
+    { from: 0, id: "b2" },
+    { from: 6, id: "b1" },
   ]);
 
   const typedAway = edit(
@@ -223,7 +214,7 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
     "Alpha",
     "insertFromPaste"
   );
-  expect(carried(typedBack)).toEqual([{ from: 2, id: "b2" }]);
+  expect(carried(typedBack)).toEqual([{ from: 0, id: "b2" }]);
 });
 
 test("a CR LF body's offsets move into the textarea's LF value", () => {
@@ -248,14 +239,13 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
     { from: 18, id: "b3" },
   ]);
 
-  // Blocks of another body - the comment changed after the editor opened - carry nothing.
   expect(spansFromBlocks(stored, "Alpha\n\nBeta", blocks)).toBeUndefined();
   expect(
     spansFromBlocks(stored, value, [{ from: 0, id: "b1", text: "Alpine", to: 5 }])
   ).toBeUndefined();
 });
 
-test("the carried starts are offsets into the body as written, its leading whitespace included", () => {
+test("the carried starts move back by the whitespace the save trims", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
     twoBlocks,
@@ -267,23 +257,21 @@ test("the carried starts are offsets into the body as written, its leading white
   expect(value).toBe("  \nAlpha\n\nBeta \n\n");
   const spans = mapSpans(typed.spans, typed.value, value, { end: 14, start: 14 }, "insertText");
 
-  expect(carriedBlocks(spans, value, value)).toEqual([
-    { from: 3, id: "b1" },
-    { from: 10, id: "b2" },
+  expect(carriedBlocks(spans, value, "Alpha\n\nBeta")).toEqual([
+    { from: 0, id: "b1" },
+    { from: 7, id: "b2" },
   ]);
-  // A start outside the body is dropped.
   expect(
     carriedBlocks(
-      { held: [], live: [...spans.live, { end: 17, id: "b3", start: 17 }] },
+      { held: [], live: [...spans.live, { end: 16, id: "b3", start: 15 }] },
       value,
-      value
+      "Alpha\n\nBeta"
     )
   ).toEqual([
-    { from: 3, id: "b1" },
-    { from: 10, id: "b2" },
+    { from: 0, id: "b1" },
+    { from: 7, id: "b2" },
   ]);
-  // Spans that are not offsets into the body sent carry nothing: the value trimmed is not it.
-  expect(carriedBlocks(spans, value, value.trim())).toBeUndefined();
+  expect(carriedBlocks(spans, value, "Alpha\n\nBeta and more")).toBeUndefined();
 });
 
 test("an emoji before a block counts as two UTF-16 units", () => {
@@ -300,8 +288,6 @@ test("an emoji before a block counts as two UTF-16 units", () => {
     { from: 12, id: "b2" },
   ]);
 
-  // Backspace after the emoji: the caret's range names one unit, the browser deletes the pair,
-  // and the spans follow what was deleted.
   const after = "😀 Alpha\n\nBeta";
   const deleted = mapSpans(
     typed.spans,
@@ -315,16 +301,11 @@ test("an emoji before a block counts as two UTF-16 units", () => {
     { from: 10, id: "b2" },
   ]);
 
-  // A start inside a surrogate pair moves to the pair's start.
   expect(
     carriedBlocks({ held: [], live: [{ end: 3, id: "b1", start: 1 }] }, "😀ab", "😀ab")
   ).toEqual([{ from: 0, id: "b1" }]);
 });
 
-// A save carries the block ids at the revision its If-Match names, which the server reads them
-// at. Ids the editor followed from one read of the comment's body are carried only by a save held
-// to that read's ETag: one held to another read - the comment read again once another save moved
-// it - carries none, and the server keeps each block's id by its text.
 test("a save carries the ids followed from the read its If-Match names, and none from another read", () => {
   const followed = {
     etag: '"4"',
@@ -345,10 +326,7 @@ test("a save carries the ids followed from the read its If-Match names, and none
   });
 });
 
-// Save sends the edit as written, so the ids it carries start where their blocks' words start in
-// that text, behind the indented code and the blank line the reader put before them: a trim
-// would leave the spans offsets into no body sent, and the server would give the words new ids.
-test("a save carries ids at offsets into the edit as written, whitespace before its words included", () => {
+test("a save carries ids at offsets into the edit trimmed, the whitespace before its words left out", () => {
   const pasted = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
     twoBlocks,
@@ -357,8 +335,8 @@ test("a save carries ids at offsets into the edit as written, whitespace before 
     "insertFromPaste"
   );
   expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
-  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value)).toEqual([
-    { from: 18, id: "b1" },
-    { from: 25, id: "b2" },
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value.trim())).toEqual([
+    { from: 13, id: "b1" },
+    { from: 20, id: "b2" },
   ]);
 });

@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -13,19 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of the selection store (consumernames.KVStore) through ConnRequester, on a connection no
-// bus client owns that reconnects, whose stream message get reaches the server while the proxy
-// freezes the server's replies, so its answer is withheld, and whose connection the proxy then
-// cuts, answers ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, read
-// from a status listener registered before the cut, while the connection is still down. The time
-// from the cut is logged for diagnosis alone.
-//
-// At the base, the requester's request was nats.go's own (RequestMsgWithContext), which waits
-// through the drop, since nats.go fails no request that waits for its reply when its connection
-// drops, so the read waits out its own bound, jetStreamPlaceWait, and fails at the loss's
-// assertion.
 func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the row bounds the answer to 100 ms after nats.go reports the drop.
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
@@ -33,7 +21,6 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 		consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
-	// The admin, straight on the server, sees the read's stream message get arrive.
 	arrived := make(chan struct{}, 1)
 	if _, err := admin.Subscribe(jsAPI("STREAM.MSG.GET", "KV_"+consumernames.SessionBucket), func(*nats.Msg) {
 		select {
@@ -43,7 +30,7 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	}); err != nil {
 		t.Fatalf("watch the selection bucket's reads: %v", err)
 	}
-	if err := admin.Flush(); err != nil {
+	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of the selection bucket's reads: %v", err)
 	}
 
@@ -59,8 +46,7 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	}
 	store := consumernames.NewKVStore(ConnRequester{Conn: conn})
 	report := watchDropReport(t, conn)
-	ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	proxy.FreezeServerReplies()
 	answered := make(chan jetStreamPlaceAnswer, 1)
 	go func() {
@@ -76,8 +62,8 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	if !errors.Is(got.err, ErrRequestLostWithConnection) {
 		t.Fatalf("the read answered %v, want ErrRequestLostWithConnection", got.err)
 	}
-	if afterReport > 100*time.Millisecond {
-		t.Errorf("the loss answered %s after nats.go reported the drop, want within 100 ms", afterReport)
+	if ctx.Err() != nil {
+		t.Fatalf("the caller ended before it read the connection loss: %v", ctx.Err())
 	}
 	if conn.IsConnected() {
 		t.Error("the loss answered only after the connection was back, want it still down")

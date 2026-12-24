@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-// runState is "spec-check state --scenario <dir> [--json]": it reads a scenario in the format of
-// specgraph.ReadScenario, derives the state of each check and each statement at each of its
-// subjects (specgraph.Derive), and prints them; with units.json, it also prints whether each wait
-// on a statement ends at the head of main and the cycle of waits (specgraph.WaitCycle). It answers
-// 0 for a scenario it reads, and 2, with one line on stderr naming the file and the fault, for one
-// it does not, or for arguments it does not take. The line of a fault of a file of the scenario is
-// "spec-check: <dir>/<file>: <fault>", with ":<line>" after the file for a line of a spec file.
 func runState(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("state", flag.ContinueOnError)
 	scenarioFlag := flags.String("scenario", "", "the directory of a scenario")
@@ -80,17 +73,8 @@ func runState(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// printStates writes the states as text: for each subject, its line, then each statement in the
-// order of Derive with each of its own checks that Derive judged after it, then each check that
-// Derive judged whose serves names a statement that the approved spec removed, which is no current
-// statement, in the order of Derive, so the text names each check that --json reports, then, at
-// the head of main, each wait of each unit; and, with units, the cycle of waits. A statement, check
-// or wait line starts with fixed text and passes through runnerlog.Printable, so no text of the
-// scenario starts a line of the runner's log or names a workflow command. Each value of the
-// scenario that a line names, an id, a commit, a branch, a deploy or a transaction, is cut
-// (specgraph.Cut); the states themselves are keyed by the whole ids.
 func printStates(stdout io.Writer, scenario specgraph.Scenario, states []specgraph.State, cycle []string) {
-	current, _ := scenario.Approved.Current() // ReadApproved refused every document that would be a problem here
+	current, _ := scenario.Approved.Current()
 	serves := make(map[string]string, len(current.Checks))
 	for _, c := range current.Checks {
 		serves[c.ID] = c.Serves
@@ -110,7 +94,7 @@ func printStates(stdout io.Writer, scenario specgraph.Scenario, states []specgra
 			say(stdout, "subject %s, the commit that production runs at deploy %s", specgraph.Cut(subject.Commit), specgraph.Cut(subject.Deploy))
 		}
 		checks := make(map[string]specgraph.CheckState, len(state.Checks))
-		checksOf := map[string][]specgraph.CheckState{} // by the statement each serves, in the order of state.Checks
+		checksOf := map[string][]specgraph.CheckState{}
 		for _, c := range state.Checks {
 			checks[c.ID] = c
 			checksOf[serves[c.ID]] = append(checksOf[serves[c.ID]], c)
@@ -155,7 +139,6 @@ func printStates(stdout io.Writer, scenario specgraph.Scenario, states []specgra
 	say(stdout, "cycle of waits: %s", strings.Join(named, " -> "))
 }
 
-// statementText is the state of a statement as a line of text says it, each id cut.
 func statementText(s specgraph.StatementState, checks map[string]specgraph.CheckState, approved specgraph.Approved) string {
 	detail := specgraph.Cut(s.Detail)
 	switch s.Reason {
@@ -192,8 +175,6 @@ func statementText(s specgraph.StatementState, checks map[string]specgraph.Check
 	return fmt.Sprintf("%s (%s %s)", stateWords(s.State), s.Reason, detail)
 }
 
-// checkText is the state of a check as a line of text says it, the commit cut. A failing example
-// whose planted_on names no commit of the history also names that commit.
 func checkText(c specgraph.CheckState) string {
 	switch c.State {
 	case specgraph.CheckTrue:
@@ -207,19 +188,14 @@ func checkText(c specgraph.CheckState) string {
 	return fmt.Sprintf("%s (%s)", c.State, c.Reason)
 }
 
-// stateWords is a state of a statement in words: "not_built" is "not built".
 func stateWords(state string) string {
 	return strings.ReplaceAll(state, "_", " ")
 }
 
-// printLine writes one line that starts with the fixed text of format, escaped by
-// runnerlog.Printable.
 func printLine(w io.Writer, format string, args ...any) {
 	fmt.Fprintln(w, runnerlog.Printable(fmt.Sprintf(format, args...)))
 }
 
-// printStatesJSON writes the states as one line of JSON with printJSON, []State, or with units
-// {"states":[…],"cycle":[…]}, "cycle" [] when there is none.
 func printStatesJSON(stdout, stderr io.Writer, dir string, states []specgraph.State, units bool, cycle []string) int {
 	var value any = states
 	if units {

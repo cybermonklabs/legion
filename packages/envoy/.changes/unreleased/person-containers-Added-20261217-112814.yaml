@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A person stores their own credential in their own container with `agent-secrets container set
+  <kind>.<you>`, and the broker writes it with its own store credential, the person as owner
+  (`PUT /v1/operator/containers/{name}`). `BROKER_PERSON_CONTAINERS` declares the kinds of
+  container and `BROKER_PERSON_DOMAIN` the domain whose people own them. The broker refuses another
+  person's container, a pod's login and a service's login, and takes no secret over. The helper's
+  `sign-launcher` signs the new route.
+  A `google-login` secret that a person owns may carry a `scopes` tag: the broker then reads each
+  token it mints back at Google's tokeninfo endpoint and releases it only when its scopes are the
+  declared ones (`openid` may come beside a declared userinfo scope) and its account is the owner.
+time: 2026-12-17T11:28:14Z
+custom:
+  Issue: person-containers

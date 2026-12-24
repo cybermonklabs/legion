@@ -2,18 +2,13 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "e2e_test",
+    size = "small",
     srcs = [
         "e2e_test.go",
         "groups_e2e_test.go",
         "release_compat_test.go",
     ],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",

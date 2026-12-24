@@ -15,14 +15,29 @@
 //     looked at since that event moved the head. Once the head's webhooks have had a grace to
 //     arrive (UnreadGrace), a pass asks the CI bucket whether the head's record carries it on by
 //     itself, which is no GitHub call: where it does, the pass stamps the head read; where it does
-//     not, the pass reads the head from GitHub whole and records what it read. A head whose record
-//     no webhook has marked (cistore's State.Webhook) -- a fork's head, whose webhooks name no pull
-//     request, and a head whose record a listener that does not mark records wrote last, until a
-//     webhook of the head marks it -- is read again while its pull request is open at that commit
-//     (waits.go), on a schedule set by the listener the pass runs beside, which it tells by the
-//     newest webhook mark the CI bucket's records hold, with no setting (besideMarks). Beside a
-//     listener that marks records, which marks every record it writes and asks for reads of the
-//     heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
+//     not, the pass reads the head from GitHub whole and records what it read. Beside a listener
+//     that marks records, a read whose answer shows that later CI reaches the head without a read
+//     stamps it too, though no webhook marked its record (takeUpHead): the record, read from the
+//     bucket's leader after the writes, waits on no end and holds no verify stop, the read was
+//     whole and holds no pending status, and every check run and suite GitHub answered names the
+//     head's pull request of the repository read in the listener's order (a suite lists it, or
+//     lists no pull request and is on refs/pull/<number>/head; a run lists it, or lists no pull
+//     request and is in such a suite), so the listener's webhooks of that repository bring the
+//     head's later check runs, or GitHub answered nothing at all. Its deadline is the record's
+//     expiry, or, where the bucket holds no record, the database's now() plus the bucket's MaxAge,
+//     seven days where the bucket keeps records for ever (stampAnswered), when the pass reads it
+//     again. Any other head whose record no webhook has marked (cistore's State.Webhook) -- a
+//     fork's head whose answer holds CI that names no pull request, a head whose CI lists only
+//     other pull requests, a head named only by another repository's pull request, a head whose
+//     CI still runs, a head whose answer holds a pending status or whose CI posts commit statuses
+//     alone where the token holds Commit statuses, a head whose status listing failed, and a head
+//     whose record a listener that does not mark records wrote last, until a webhook of the head
+//     marks it -- is read again while its pull request is open at that commit (waits.go), on a
+//     schedule set by the listener the pass runs beside, which it tells by the newest webhook mark
+//     the CI bucket's
+//     records hold, with no setting (besideMarks). Beside a listener that marks records, which
+//     marks every record it writes and asks for reads of the heads it holds (below), such a head is
+//     read on the pass's own doubling wait. Beside a
 //     listener that writes no mark and asks for no read, the pass reads every open head again at
 //     each pass in turn, where the process knows which listener ran in the last hour, as the pass
 //     that listed every open pull request did, those stamped beside a listener that marks records
@@ -55,14 +70,19 @@
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
 // that head up until the pull request's next event.
 //
-// An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through. Reads write with a cistore writer, which binds the listener's bucket and
-// creates none (cistore.OpenWriter), so one record per head is shared by both processes.
+// A check run or check suite read from GitHub maps through githubCheckRunObservation or
+// githubCheckSuiteObservation (heads.go) into contracts.NormalizeCIObservation, the normalization
+// the webhook's own mapping, contracts.GithubCIObservation, ends in. Both mappings take each field
+// they read of a check from the same field, and the typed ones write an id in decimal
+// (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
+// whole-second UTC times is the text the webhook's mapping writes. Reads write with a cistore
+// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
-// contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
-// head's statuses costs that head its statuses alone.
+// githubRepoStatusObservation into contracts.NormalizeStatusObservation and recorded, and a
+// pending one is not. GitHub refusing a head's statuses costs that head its statuses alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every
@@ -106,6 +126,8 @@
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
 // process's pass is what the App's budget pays for in a period however many processes run.
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -371,10 +393,21 @@ func (s *stop) endedThe(what string) error {
 // githubapp.Client's own read before every request does: the limits are the database's, and
 // GitHub still answers each process's requests with the limit.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
+}
+
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
+func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
+}
+
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (ratelimit.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
-	limit, found, err := r.Limits.InForce(ctx, under...)
+	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
 		return nil
@@ -386,7 +419,7 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 }
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
-// githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
+// githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
 // answered with rather than one already held does not carry. The stop ends the limit's wait after
 // the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a

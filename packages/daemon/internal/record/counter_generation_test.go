@@ -10,19 +10,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// legacyReviewerRunsMigration is the migration that writes the ended run of a reviewer's step that
-// no start recorded (20261210084214_legacy_reviewer_runs), on the run rows the step runs make.
 const legacyReviewerRunsMigration = 20261210084214
 
-// A converted started run resets on tree return until the way back removes its provenance.
-// Its retained plan then follows the native rule, including after the roll forward. A no-plan
-// run begun during the rollback window gets the legacy rule when the roll forward converts it.
+const signOffTimeMigration = 20261217084900
+
+const noRoundCountMigration = 20261217084908
+
+const generationBoundsMigration = 20261215102522
+
 func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
+	t.Parallel()
 	ctx, records := context.Background(), NewStore()
 	st := releaseBeforeTheStepRuns(t)
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"
-	counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
-		BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+	counts := ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			($1, $1, 'LEGION', 'root', 'admitted', 2, 'todo', 'A', 1),
@@ -49,12 +50,12 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, before the step runs'.
-	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
-	must(t, err)
-	_, err = st.Pool().Exec(ctx, legacyWayBack)
-	must(t, err)
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+		block, err := migrations.WayBack(version)
+		must(t, err)
+		_, err = st.Pool().Exec(ctx, block)
+		must(t, err)
+	}
 	wayBack, err := migrations.WayBack(stepRunsMigration)
 	must(t, err)
 	_, err = st.Pool().Exec(ctx, wayBack)

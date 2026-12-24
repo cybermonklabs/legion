@@ -5,21 +5,22 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
 const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 
-// EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
-// The default partition keeps a project's rows until the attach transaction moves them.
-func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
-		from public.projects p
-		where not exists (
+const meaningVectorProjectHasPartition = `exists (
 		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
 		   join pg_namespace n on n.oid=c.relnamespace
 		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
-		    and c.relname=public.meaning_vectors_partition_name(p.key))
+		    and c.relname=public.meaning_vectors_partition_name(p.key))`
+
+func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
+		from public.projects p
+		where not `+meaningVectorProjectHasPartition+`
 		order by p.key`)
 	if err != nil {
 		return fmt.Errorf("list missing meaning vector partitions: %w", err)
@@ -47,7 +48,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if isLockNotAvailable(err) {
+			if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
@@ -67,7 +68,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 		return err
 	}
-	// Serialize attach attempts without taking any lock in a project creation request.
 	var locked bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
 		return err
@@ -99,9 +99,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 		return err
 	}
-	// A sync planned before attach commits can still target the default partition
-	// after these rows move. Repair each moved owner after older writers drain.
-	// embedding_prefix is generated, so the move names every column it writes.
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
 		returning project_key, kind, id, owner_id, author_kind, model, embedding),
 		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding)

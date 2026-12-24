@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    The daemon reads the `reason` that the Envoy listener relays with a pull request's `dequeued`.
+    When GitHub's merge queue takes the pull request of an issue in `merging` out with the reason
+    `MERGE`, the daemon no longer reads the pull request from GitHub and tells the merger nothing:
+    it applies the merge that the `dequeued` reports, or, when the `dequeued` reports none, leaves
+    the merge to the pull request's `closed` event, and the second of the two events changes
+    nothing. This removes the outbox's REST read of that pull request, which ran when the daemon
+    applied the `dequeued` before the `closed`. A removal with any other reason, or with no reason
+    from a listener that relays none, is read once and reaches the merger as before.
+time: 2026-12-16T09:15:05Z
+custom:
+    Issue: INFRA-4192

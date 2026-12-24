@@ -126,8 +126,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
 				}
 				pending := pr.ForwardRead.ForwardMergeRead
-				// seedConflictIssue stands its issue on today's plan, whose one task is
-				// plan.DefaultTask, so its pull request's row and the read name that task.
 				wantPending := record.ForwardMergeRead{
 					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
 					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
@@ -182,7 +180,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatal("answered forward-merge read is still owed by ForwardMergeReadAt")
 				}
 
-				// Replay with an opposite answer writes nothing and enqueues nothing.
 				flipped := computed
 				flipped.Answer = dispatch.ForwardMergeAnswer{
 					Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
@@ -273,7 +270,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	t.Run("no authoritative approved head records empty From and closed PR rejects computed fact", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-		// Uncompleted person approval is not authoritative.
 		seedPhase(t, pool, record.PhaseRow{
 			Issue: "LEGION-208", Role: claim.RoleReviewer,
 			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,

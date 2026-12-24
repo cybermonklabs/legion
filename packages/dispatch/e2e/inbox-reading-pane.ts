@@ -1,11 +1,3 @@
-/** The Inbox's reading column as its rows read it: the questions the column is seeded with, the
- *  two columns it draws, and where a block stands in the scrolled one. Shared by
- *  `inbox-reading-pane.e2e.ts` and the rows of that family which run against a recording
- *  (`inbox-reading-pane.stub.e2e.ts`).
- *
- *  Every document here is made up: this repository is public, so nothing names a real person,
- *  host or project.
- */
 import { expect, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";
 
@@ -36,15 +28,9 @@ export const session = {
   as: "agent" as const,
 };
 
-/** The list the whole file reads: the cleared assignee filter, so the project document's own
- *  question - which nobody holds, a document having no assignee - is listed beside the rest. */
 export const INBOX = "/?assignee=everyone";
 
 export { inboxAt } from "./inbox-pane-scroll";
-
-// ---------------------------------------------------------------------------
-// The first spec: one section of 36 lines above the decision block.
-// ---------------------------------------------------------------------------
 
 export const SECTION_HEADING = "Rollout order";
 export const DECISION_BLOCK = "rollout-order";
@@ -67,25 +53,16 @@ const decisionSpec = [
   "",
 ].join("\n");
 
-// ---------------------------------------------------------------------------
-// The second spec: versions 3 and 4, 22 blocks apart, approved at 3.
-// ---------------------------------------------------------------------------
-
 export const APPROVAL_HEADING = "Ledger rollout";
 export const PLACEHOLDER = "Placeholder for the rollout body.";
-/** The two paragraphs both versions hold, which the removed block sat between. */
 export const SCOPE_ANCHOR = "Scope anchor: the ledger keeps a clock of its own in both versions.";
 export const WINDOW_ANCHOR = "Window anchor: the mirror keeps its retry budget in both versions.";
-/** The block version 4 no longer holds. */
 export const RETIRED_BLOCK = "Retired note: the nightly mirror job runs at 02:00 every day.";
-/** The one changed paragraph that kept all but one of its words. */
 export const WORDS_BEFORE = "The retry budget is three attempts per lease.";
 export const WORDS_AFTER = "The retry budget is seven attempts per lease.";
 export const REMOVED_WORD = "three";
 export const ADDED_WORD = "seven";
-/** How many blocks version 4 changed since version 3. */
 export const CHANGED_BLOCKS = 22;
-/** Which of them is the one that changed only some of its words. */
 export const WORD_LEVEL_STEP = 10;
 const changedParagraphs = Array.from({ length: CHANGED_BLOCKS }, (_, index) =>
   index === WORD_LEVEL_STEP
@@ -95,7 +72,6 @@ const changedParagraphs = Array.from({ length: CHANGED_BLOCKS }, (_, index) =>
         before: `Step ${index + 1}: the ledger writes the clock before the mirror reads it.`,
       }
 );
-/** Version 3's body, inserted under the heading in one edit. */
 const baselineBody = `${[
   SCOPE_ANCHOR,
   RETIRED_BLOCK,
@@ -103,17 +79,12 @@ const baselineBody = `${[
   ...changedParagraphs.map(({ before }) => before),
 ].join("\n\n")}\n`;
 
-/** The four classes `features/doc/change-marks.ts` draws an approval's marks with. */
 export const CHANGE_CLASSES = [
   "dispatch-change-block",
   "dispatch-change-added",
   "dispatch-change-removed",
   "dispatch-change-removed-words",
 ];
-
-// ---------------------------------------------------------------------------
-// The project document's own decision, and the two questions that are cards.
-// ---------------------------------------------------------------------------
 
 export const DOCUMENT_BLOCK = "mirror-window";
 const documentContent = [
@@ -146,12 +117,8 @@ export interface Seed {
   plainAskId: string;
 }
 
-/** The block index lands about 150 ms after the write that asks for it (measured), which falls
- *  inside Playwright's own 100/250/500 ladder: that ladder would not look again until a
- *  quarter-second after the row was already there, and every row of this file pays the seed. */
 const INDEX_PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** The Inbox row `match` names, once the server has indexed the block or opened the question. */
 async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
   let found: InboxRow | undefined;
   await expect
@@ -166,19 +133,9 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   return found;
 }
 
-/**
- * Six made-up questions, in the order the Inbox lists them (the issue's priority first): the
- * decision block of a spec, the request to approve version 4 of a spec approved at version 3, a
- * first request to approve another document, an anchored question, a question in no document, and
- * the decision block of a project document, which no issue priority orders.
- */
 export async function seedInbox(): Promise<Seed> {
   await createProject({ key: "PANE", name: "Pane rollout" });
 
-  // Every question is its own issue or document, and the Inbox orders them by the priorities set
-  // here rather than by the order they were made, so each chain goes out beside the others
-  // instead of after them. Only the two that share priority 3 stay in order, and they are made in
-  // one chain of their own, since that tie is broken by which was made first.
   const [decision, approval, firstApproval, { anchored, plain }, documentDecision] =
     await Promise.all([
       (async () => {
@@ -304,18 +261,10 @@ export async function seedInbox(): Promise<Seed> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Open page: one issue with a spec and a second document, a project document, and a question
-// of each kind the column draws.
-// ---------------------------------------------------------------------------
-
 export const OPEN_PROJECT = "OPEN";
-/** The heading of each document, which neither of the other two holds. */
 export const OPEN_SPEC_HEADING = "Spec heading only here";
 export const OPEN_TALK_HEADING = "Talk heading only here";
 export const OPEN_RUNBOOK_HEADING = "Runbook heading";
-/** The decision blocks, each id once across the three documents, since `indexedRow` matches a
- *  row by its block id alone. */
 export const OPEN_TALK_DECISION = "open-talk-decision";
 export const OPEN_BEFORE_HEADING = "open-talk-before-heading";
 const OPEN_SPEC_DECISION = "open-spec-decision";
@@ -323,7 +272,6 @@ const OPEN_RUNBOOK_DECISION = "open-runbook-decision";
 const OPEN_ANSWERED = "open-talk-answered";
 const ANSWERED_OPTIONS = ["The host", "The guest"] as const;
 
-/** A decision block as this file's documents write one, with the blank line after it. */
 export function decisionBlock(id: string, question: string, options: readonly string[]): string[] {
   return [
     `:::ask{#${id} urgency="med" multiple="false" state="open"}`,
@@ -346,8 +294,6 @@ const openSpec = [
   ]),
 ].join("\n");
 
-/** `talk.md`: a decision block above any heading, then the heading, the paragraph question 4
- *  quotes, and two decision blocks under it. */
 const talkContent = [
   "The talk runs for forty minutes.",
   "",
@@ -374,44 +320,24 @@ const runbookContent = [
   ]),
 ].join("\n");
 
-/** The questions of `seedOpenPage`, each by the Inbox row it is listed as and numbered as the
- *  row walks them, and what their addresses are built from. */
 export interface OpenPageSeed {
-  /** 1: a decision block under the heading of the issue's second document. */
   talkDecision: string;
-  /** 2: a decision block under the heading of the issue's spec. */
   specDecision: string;
-  /** 3: the request to approve the second document, and the version it names. */
   approval: string;
   approvalVersion: number;
-  /** 4: a question on a quote of the second document, and the block the quote sits in. */
   quoted: string;
   quotedBlockId: string;
-  /** 5: a question in no document. */
   plain: string;
-  /** 6: a decision block under the heading of a project document, handed to alice. */
   runbookDecision: string;
-  /** 7: a decision block of the second document that no heading stands above. */
   beforeHeading: string;
-  /** 8: the answered decision block under the second document's heading, by its ask id, and the
-   *  Reply thread row its answer and the session's reply make (`reply:<ask id>`). */
   answeredAskId: string;
   answeredThread: string;
-  /** The block id of each document's heading. */
   headings: { runbook: string; spec: string; talk: string };
   issueKey: string;
   runbookSlug: string;
   talkSlug: string;
 }
 
-/**
- * One question of each kind an issue holds, a project document's decision block, and the Reply
- * thread of an answered decision block, all waiting on alice, who makes the project and the issue
- * and so is their assignee. The order is the point: answering question 8 writes its block's state
- * and saves a new version of `talk.md`, and a request to approve keeps the person's turn only
- * while no write has moved the document past the version it names, so every write to `talk.md`
- * comes before question 3.
- */
 export async function seedOpenPage(): Promise<OpenPageSeed> {
   await createProject({ key: OPEN_PROJECT, name: "Open page" });
   const issue = await createIssue({ project: OPEN_PROJECT, spec: openSpec, title: "Talk week" });
@@ -431,11 +357,6 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
     indexedRow((row) => row.block_id === OPEN_ANSWERED),
   ]);
 
-  // Question 8's answer writes its block's state in the answer's own transaction, and the
-  // settlement that write arms saves it as a new version of `talk.md` once the settle delay has
-  // passed (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`). The live text's markdown holds no
-  // ask's state, so the seed waits until the text answers the ask answered in its `asks`, read
-  // from the ask, and until a version past the newest one before the answer is saved.
   const beforeAnswer = await latestVersion(talk.id);
   await answerAsk(
     answered.id,
@@ -469,7 +390,6 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
   );
   await handAskOn(runbookDecision.id, "alice");
 
-  // The session's reply in question 8's thread, after alice's answer: her Reply thread.
   await createComment(
     issue.key,
     { ask_id: answered.id, body: "The host closes it, then." },
@@ -510,7 +430,6 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
   };
 }
 
-/** The reading column's two columns, as rendered boxes: the list and the pane beside it. */
 export async function expectTwoColumns(page: Page): Promise<void> {
   const list = inboxList(page);
   const pane = inboxPane(page);
@@ -523,11 +442,6 @@ export async function expectTwoColumns(page: Page): Promise<void> {
   expect(paneBox.x).toBeGreaterThanOrEqual(listBox.x + listBox.width);
 }
 
-/**
- * Where the pane's scrolled column, its drawn section heading and the block `blockId` stand, in
- * viewport pixels. The column is the scrolling ancestor of the drawn document inside `inbox-pane`:
- * the pane holds its head above it, so the top of the column is not the top of the pane.
- */
 export function paneOffsets(page: Page, blockId: string) {
   return page.evaluate((id) => {
     const pane = document.querySelector<HTMLElement>('[data-testid="inbox-pane"]');

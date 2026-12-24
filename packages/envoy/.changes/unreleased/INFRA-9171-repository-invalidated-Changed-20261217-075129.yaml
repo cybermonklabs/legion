@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch appends `github_repository.invalidated` again. The delivery intake appends it as the
+  system actor `github-events`, notifying no one, in the transaction that applies a GitHub
+  repository or installation event naming repositories by numeric id, or naming every repository;
+  a delivery applied before, an installation event that lists no repository and an authorization
+  revocation append none. An open page drops its copies of those repositories' GitHub snippets
+  when the event reaches it, instead of keeping them until it reloads.
+time: 2026-12-17T07:51:29.975372745Z
+custom:
+    Issue: INFRA-9171

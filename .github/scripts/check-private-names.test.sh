@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
+# named paths such as the built site), what a public-only run says on stdout, file names, and a
+# pull request's title, body, branch name, commits (each one's message), issue comments, reviews
+# and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
-# rule, has a harness of its own,
-# check-private-names-terms.test.sh, and so does the issue-key rule,
-# check-private-names-keys.test.sh; the fixtures, the name pieces and the stand-in GitHub API they
-# read are check-private-names-test-lib.sh's.
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
+# rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
+# and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
 # over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_private_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.
@@ -153,28 +152,11 @@ for index in "${!namespaces[@]}"; do
   check "namespace-$index passes" "$(is "$status" 0)"
 done
 
-echo "case: a Tailscale MagicDNS host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-)
-assert_each_refused tailnet "names a Tailscale MagicDNS host" tailnet_hosts
-
-echo "case: the reserved example tailnet passes, under any machine name, and a longer word is not" \
-  "mistaken for one"
-root=$(fixture public-tailnet)
+echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+root=$(fixture tailnet-host)
 {
-  printf 'https://nats.%s.%s:4222\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'https://example-host-mx.%s.%s\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'nats://<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'nats://<name>.<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'host.%s.%swork, a longer word the boundary must not mistake for one\n' \
-    "$tailnet_label" "$tailnet_suffix"
+  printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
 } > "$root/docs/notes.md"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -311,6 +293,34 @@ run_check "$root" dist
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" 'dist does not exist')"
 
+echo "case: a repository git cannot list, or a search grep cannot finish, exits 2"
+root=$(fixture ls-files-fails)
+# The stand-in lives outside the fixture: the search case below runs the script from inside the
+# same fixture, and Bazel's test wrapper puts `.` first on PATH, so a `git` there would answer it.
+failing_git "$work/ls-files-fails-bin" ls-files
+PATH="$work/ls-files-fails-bin:$PATH" run_check "$root"
+said=$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")
+check "a repository git ls-files cannot list exits 2" "$(is "$status" 2)"
+check "says its files are unknown" "$said"
+# A failed check prints what the script printed, so a CI log shows which refusal it met.
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the ls-files run printed:\n%s\n' "$out"
+# A grep that fails as a broken search does (exit 2) whenever it is handed -H, which only the
+# search's own grep is.
+mkdir -p "$work/search-fails"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+for a in "$@"; do [ "$a" != -H ] || { echo "grep: the case refuses this search" >&2; exit 2; }; done
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/search-fails/grep"
+chmod +x "$work/search-fails/grep"
+PATH="$work/search-fails:$PATH" run_check "$root"
+said=$(contains "$out" '^check-private-names: the search with xargs failed (exit 124)$')
+check "a search grep cannot finish exits 2" "$(is "$status" 2)"
+check "names the search that failed" "$said"
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the search run printed:\n%s\n' "$out"
+
 echo "case: a relative path from a subdirectory is read from that subdirectory"
 root=$(fixture relative-subdir)
 mkdir -p "$root/work"
@@ -425,6 +435,48 @@ run_check "$root" docs/notes.md
 check "exits 0" "$(is "$status" 0)"
 check "scans the file" "$(contains "$out" '(1 files under docs/notes\.md)')"
 
+echo "case: a public-only run says on stdout that the deployment's own list was not checked"
+# Its notice is stderr's, so a reader of stdout alone would take a public-only pass for a pass of
+# the list: stdout says, beside the verdict, that the list was not checked and how to check it.
+# run_public_only_stdout <root> [path...]: the check public-only with no list, as CI's public-only
+# jobs run it, with `out` its stdout alone.
+run_public_only_stdout() {
+  PRIVATE_NAME_PUBLIC_ONLY=yes stdout_only=yes run_check_as pull_request '' "$@"
+}
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+by_hand='agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
+root=$(fixture public-only-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
+check "its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "names private-names.yaml, over a same-repository pull request" \
+  "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
+check "names docs-pages.yaml's site_names job, over the built site" \
+  "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
+check "names the release workflows' names jobs, over their packages' changelog entries" \
+  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over their packages' changelog entries")"
+check "names pi_legion_names, over the whole packed pi-legion package" \
+  "$(contains "$out" "release\.yaml's pi_legion_names job over the whole packed pi-legion package")"
+check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
+  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
+check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+run_public_only_stdout "$root" docs/notes.md
+check "a public-only run over a named path says so too" \
+  "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+run_check "$root"
+check "a run with the list over the same file: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:1: names a term')"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run with a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
+
 echo "case: a pull request's title, body, branch name and commits, which reach main and its release notes"
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a clean title, body and commits pass" "$(is "$status" 0)"
@@ -444,6 +496,15 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
+
+for marker in '[skip ci]' '[CI Skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
+  run_pr_text "fix(dispatch): keep the inbox order $marker" "Refs LEGION-7" "fix: keep the order"
+  check "a title holding $marker fails" "$(is "$status" 1)"
+  check "  and says GitHub starts no push run of it" \
+    "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+done
+run_pr_text "fix(dispatch): skip ci in the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that names skipping without a marker passes" "$(is "$status" 0)"
 
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -485,6 +546,27 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
+echo "case: each run prints a receipt: its mode, the rules it applied, the pull request, the head and updated_at"
+# A later reading tells which edits a run covered from this line alone, by the pull request's
+# updatedAt from the answer the run read its text from. The pull request as GitHub has it now
+# differs from the event's here, so the receipt is the answer's.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+jq '.title = "fix(dispatch): keep the edited order" | .body = "Line one.\nRefs LEGION-7\n"
+  | .updated_at = "2026-12-18T10:11:12Z"' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt: a run with the list, the title rule and rules 1 to 4, #7 at the event's head, the answer's updated_at" \
+  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "the receipt holds no text of the title or the body" \
+  "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run's receipt names its mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T10:11:12Z)"
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a run whose title fails prints its receipt too" \
+  "$(is "$status:$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)" 1:true)"
+
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 later_commit=$(pr_commit "fix: a later push ($key-7)")
@@ -506,10 +588,10 @@ write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep t
 jq -c '.total_commits = 300' "$work/compare" > "$work/compare.next"
 mv "$work/compare.next" "$work/compare"
 run_pr_text
-check "a list shorter than the route's own total fails loudly" "$(is "$status" 1)"
-check "names both counts" "$(contains "$out" 'reports 300 commits .* but listed 1')"
-check "says the compare route read it once GitHub's GraphQL comparison came back short" \
-  "$(contains "$out" 'listed 1 of its 300 commits, so the compare route reads them instead')"
+check "a list shorter than its total, which git cannot read either, fails loudly" "$(is "$status" 2)"
+check "says git reads it once GitHub's GraphQL comparison came back short" \
+  "$(contains "$out" 'listed 1 of its 300 commits, so git reads them instead')"
+check "and refuses it as UNKNOWN when git cannot" "$(contains "$out" "^::error::UNKNOWN: git could not read main's history (")"
 
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 second_commit=$(pr_commit "$(printf 'fix: keep the order\n\nCo-authored-by: A <a@%s%s.example>\n' "$company" "$labs")")
@@ -524,22 +606,27 @@ check "reads the comparison's second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"commitsAfter":"1"')"
 check "and from GraphQL alone" "$(is "$(contains "$(< "$work/calls")" '^api ')" false)"
 
-echo "case: a comparison GitHub's GraphQL API lists short of its total, as it does past 1000 commits"
+echo "case: a comparison GitHub's GraphQL API lists short of its total is read from git, as past 1000 commits"
 # GitHub's GraphQL comparison stops at 1000 commits and says no more follow while its total counts
-# them all (pull request 4259 of this repository on 2026-11-22: 1000 listed of its 1872). The
-# compare route serves them all.
+# them all (pull request 4259 of this repository on 2026-11-22: 1000 listed of its 1872). git, over
+# a clone of the base branch and the pull request's head, lists them all, with no REST read.
+co_authored=$(printf 'fix: keep the order\n\nCo-authored-by: A <a@%s%s.example>\n' "$company" "$labs")
+check "a run of 1000 commits or fewer clones nothing: no remote exists yet for git to read" \
+  "$(is "$([ -e "$work/remote" ] && echo yes || echo no)" no)"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq -c '.total_commits = 2' "$work/compare" > "$work/compare.next"
-jq -nc --argjson second "$second_commit" '{total_commits: 2, commits: [$second]}' >> "$work/compare.next"
+pr_start
+pr_git_commit "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
+jq -c '.commits[] | {total_commits: 2, commits: [.]}' "$work/compare" > "$work/compare.next"
 mv "$work/compare.next" "$work/compare"
 echo 1 > "$work/cut.commits"
 run_pr_text
 check "a commit past GraphQL's cut naming the company still fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" 'commits:4: names the company')"
-check "says the compare route read them instead" \
-  "$(contains "$out" '^check-pr-text: GitHub.s GraphQL comparison of main with event-head-sha listed 1 of its 2 commits, so the compare route reads them instead')"
-check "reads the compare route from the event's base to its head" \
-  "$(contains "$(< "$work/calls")" '^api repos/example/repo/compare/base-sha...event-head-sha?per_page=100 --paginate$')"
+check "says git reads them instead" \
+  "$(contains "$out" '^check-pr-text: GitHub.s GraphQL comparison of main with [0-9a-f]\{40\} listed 1 of its 2 commits, so git reads them instead')"
+check "and makes no REST call" "$(is "$(grep -c -v '^graphql ' "$work/calls" || true)" 0)"
 # GitHub answers a comparison it cannot make with an error, null at its path, on which gh fails: the
 # run is refused by name, never passed on no commits.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -551,49 +638,80 @@ check "names the read and gh's message" \
 # gh-read.sh reads the rate_limit route after a read that fails with no answer it can read, so the
 # row looks for the compare route itself.
 check "reads no compare route" "$(is "$(contains "$(< "$work/calls")" '^api repos/example/repo/compare/')" false)"
-# A total above 1000 goes to the compare route after the first page: the pages GraphQL would serve
-# after it cannot make the list whole.
+# A total above 1000 goes to git after the first page: the pages GraphQL would serve after it
+# cannot make the list whole.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq -c --argjson second "$second_commit" '[range(1000) as $i | .commits[0]] + [$second]
-  | [range(0; length; 100) as $i | .[$i:$i + 100]][] | {total_commits: 1001, commits: .}' \
-  "$work/compare" > "$work/compare.next"
-mv "$work/compare.next" "$work/compare"
+pr_start
+pr_many 1000 "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
 run_pr_text
 check "a 1001st commit naming the company fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" 'commits:1003: names the company')"
-check "reads one page of the comparison, then the compare route" \
-  "$(is "$(grep -c '^graphql PrText ' "$work/calls") $(grep -c '^api repos/example/repo/compare/' "$work/calls")" '1 1')"
-check "says why" "$(contains "$out" 'listed 100 of its 1001 commits, so the compare route reads them instead')"
+check "reads one page of the comparison, then git, in one call" "$(is "$(grep -c '' "$work/calls") $(grep -c '^graphql PrText ' "$work/calls")" '1 1')"
+check "says git lists them all, past the 1000 GitHub's comparison lists" \
+  "$(contains "$out" '^check-pr-text: git lists 1001 commits from main to [0-9a-f]\{40\}, past the 1000 that GitHub.s comparison lists; every one is read$')"
 
-echo "case: a compare answer the script cannot check against a total"
-short_comparison() {
-  write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-  cp "$work/compare" "$work/compare-rest"
-  jq -c '.total_commits = 1001' "$work/compare-rest" > "$work/compare"
-}
-short_comparison
-jq -nc '{commits: []}' > "$work/compare-rest"
+echo "case: a commit list git cannot read whole is UNKNOWN, refused, never passed"
+mv "$work/remote" "$work/remote.held"
 run_pr_text
-check "an answer carrying no total_commits fails" "$(is "$status" 1)"
-check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-
-short_comparison
-: > "$work/compare-rest"
+mv "$work/remote.held" "$work/remote"
+check "a base branch git cannot clone exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the branch" "$(contains "$out" "^::error::UNKNOWN: git could not read main's history (")"
+short_git "$work/short-git"
+PATH="$work/short-git:$PATH" run_pr_text
+check "a git log that exits 0 with one record of the 1001 exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming both counts" \
+  "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
+failing_git "$work/git-log-fails" log -z
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+PATH="$work/git-log-fails:$PATH" GIT_TRACE="$work/git-trace" run_pr_text
+check "a git log that fails exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the commits" \
+  "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} (fatal: the case refuses this read)")"
+check "and scans nothing" "$(is "$(contains "$out" '^check-private-names:')" false)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(< "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the fetch of the pull request's ref, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch -q --filter=tree:0 --no-tags origin +refs/pull/7/head:refs/pull/7/head\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and that fetch starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
+# A jq that fails whenever it is handed -R and -s, which only the reading of git's records is.
+mkdir -p "$work/records-jq"
+{
+  printf '#!/usr/bin/env bash\nREAL_JQ=%q\n' "$(command -v jq)"
+  cat <<'JQ'
+raw=no slurp=no
+for a in "$@"; do case $a in -R) raw=yes ;; -s) slurp=yes ;; esac; done
+[ "$raw" = yes ] && [ "$slurp" = yes ] || exec "$REAL_JQ" "$@"
+echo "jq: the case refuses this read" >&2
+exit 5
+JQ
+} > "$work/records-jq/jq"
+chmod +x "$work/records-jq/jq"
+PATH="$work/records-jq:$PATH" run_pr_text
+check "git's records that jq cannot read exit 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the records" \
+  "$(contains "$out" "^::error::UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} as records (jq: the case refuses this read)")"
+jq '.pull_request.head.sha = "0000000000000000000000000000000000000001"' "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
 run_pr_text
-check "an empty answer fails the same way" "$(is "$status" 1)"
-check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-
-# A total of the wrong type, with fewer commits listed than it claims: `[`'s integer test would
-# fail inside the guard's `if`, where set -e does not apply, and skip the guard.
-for total in '"300"' 300.5; do
-  short_comparison
-  jq -c --argjson total "$total" '.total_commits = $total' "$work/compare-rest" > "$work/compare.next"
-  mv "$work/compare.next" "$work/compare-rest"
-  run_pr_text
-  check "a total_commits of $total fails" "$(is "$status" 1)"
-  check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-done
-
+check "a head the remote does not hold exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the head" \
+  "$(contains "$out" "^::error::UNKNOWN: git could not read #7's head 0000000000000000000000000000000000000001 (")"
 for answer in '{"commits": []}' '{"total_commits": "300", "commits": []}' '{"total_commits": 300.5, "commits": []}'; do
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   printf '%s\n' "$answer" > "$work/compare"
@@ -607,6 +725,35 @@ done
 long_body=$(printf '%.0s–' {1..50000})
 run_pr_text "fix(dispatch): keep the inbox order" "$long_body" "fix: keep the order"
 check "a body larger than one environment variable may hold is read" "$(is "$status" 0)"
+
+echo "case: a head in neither the base branch nor the pull request's ref is fetched by its id, and git fetches nothing by itself"
+# A push after the event moves refs/pull/7/head to a commit that does not hold the event's head,
+# which the remote still holds (here under refs/keep/event-head). The clone is partial, so a read
+# that met the missing head would fetch it by itself, with every tree of its history, and the
+# script's fetch by id would never run. GIT_TRACE writes each git command and fetch to a file.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+pr_start
+pr_git_commit "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
+event_head=$(pr_git rev-parse HEAD)
+pr_git push -q --force "$pr_remote" HEAD:refs/keep/event-head
+pr_git commit -q --amend --allow-empty -m "fix: a later push"
+pr_git push -q --force "$pr_remote" HEAD:refs/pull/7/head
+jq -c '.commits[] | {total_commits: 2, commits: [.]}' "$work/compare" > "$work/compare.next"
+mv "$work/compare.next" "$work/compare"
+echo 1 > "$work/cut.commits"
+: > "$work/git-trace"
+GIT_TRACE="$work/git-trace" run_pr_text
+trace=$(< "$work/git-trace")
+check "the event's head, past its pull request's ref, is read: a commit naming the company fails" \
+  "$(is "$status" 1)"
+check "names its line" "$(contains "$out" 'commits:4: names the company')"
+check "the trace holds the script's clone, so it saw the run" \
+  "$(contains "$trace" 'built-in: git clone -q --bare --filter=tree:0 ')"
+check "git fetched no missing object by itself" "$(is "$(contains "$trace" 'fetch.*--stdin')" false)"
+check "the script fetched the event's head by its id, with no tree" \
+  "$(contains "$trace" "built-in: git fetch -q --filter=tree:0 --no-tags origin $event_head\$")"
 
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
@@ -733,7 +880,7 @@ check "reads the second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"comments":true.*"commentsAfter":"1"')"
 check "stops at the second page, which says none follow" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 2)"
 check "asks the second round for the comments alone" \
-  "$(contains "$(sed -n 2p "$work/calls")" '"commits":false,"history":false,"comments":true,"reviews":false,"threads":false')"
+  "$(contains "$(sed -n 2p "$work/calls")" '"commits":false,"comments":true,"reviews":false,"threads":false')"
 
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (2000 + .), body: "fine"} + $author]' > "$work/reviews.1"
@@ -832,7 +979,7 @@ for list in comments reviews threads; do
     threads) pages=review-comments name="review threads" ;;
   esac
   alone=$(jq -nc --arg list "$list" \
-    '{full: false, commits: false, history: false, comments: false, reviews: false, threads: false}
+    '{full: false, commits: false, comments: false, reviews: false, threads: false}
       | .[$list] = true')
   clean_pr
   items 9001 "fine" 9002 "fine" > "$work/$pages.1"
@@ -1003,6 +1150,21 @@ check "an answer that is no page of review threads fails" "$(is "$status" 1)"
 check "names the list" "$(contains "$out" "^::error::GitHub's GraphQL API answered no page 1 of the review threads of #7")"
 
 clean_pr
+items 4001 "fine" > "$work/review-comments.1"
+echo 1 > "$work/null.thread"
+run_pr_text
+check "a review thread GitHub answers no page of comments for fails" "$(is "$status" 1)"
+check "names the thread's comments" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered a review thread of #7 with no page of its comments, so they cannot all be checked$")"
+clean_pr
+jq -nc --argjson author "$app" '[[range(1; 102) | {id: (4000 + .), body: "fine"} + $author]]' > "$work/review-comments.1"
+echo 2 > "$work/null.thread"
+run_pr_text
+check "a review thread whose comments past its first page GitHub answers no page for fails" "$(is "$status" 1)"
+check "names the thread and how many came before" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no page of the comments of review thread 1 of #7 past its first 20, so they cannot all be checked$")"
+
+clean_pr
 items 101 "fine" > "$work/comments.1"
 jq -c '.[0].id = "IC_kwDOexample"' "$work/comments.1" > "$work/comments.next" && mv "$work/comments.next" "$work/comments.1"
 run_pr_text
@@ -1016,6 +1178,14 @@ mv "$work/event.next" "$work/event.json"
 run_pr_text
 check "a payload with no pull_request is refused" "$(is "$status" 1)"
 check "names the cause" "$(contains "$out" 'carries no pull request')"
+
+clean_pr
+jq '.title = null' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "a pull request GitHub answers no title for is refused" "$(is "$status" 1)"
+check "says what the answer lacks" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no title and head branch for #7$")"
 
 echo "case: only the comments of an App installed here or of the repository's own people count"
 # On a public repository anyone signed in can comment or review, and every run reports the required
@@ -1075,7 +1245,10 @@ check "skips the stranger's" "$(contains "$out" '^skipped comment:406: its autho
 
 # The pr-title step on a merge group: #7's group is built on #6's, which lands with it when it
 # passes. #6's title is no conventional commit subject; #7's is one. The step runs as CI runs it,
-# in a checkout one commit deep of a fixture origin whose main is the commit under both entries.
+# in a checkout of a fixture origin whose main is the commit under both entries: the one commit
+# actions/checkout leaves, and then the whole history of HEAD and of main, without file contents,
+# which the step that runs fetch-main-history.sh brings. The base script reads the range's base
+# from that history and fetches nothing.
 echo "case: the pr-title step on a merge group behind an entry whose title fails names that entry and fails"
 group_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
@@ -1085,6 +1258,7 @@ group_origin="$work/group-origin.git"
 group_fixture="$work/group-fixture"
 group_git init -q --bare "$group_origin"
 group_git -C "$group_origin" config uploadpack.allowAnySHA1InWant true
+group_git -C "$group_origin" config uploadpack.allowFilter true
 group_git init -q -b main "$group_fixture"
 for subject in 'main, its tip' 'Keep the inbox order (#6)' 'fix(dispatch): keep the inbox order (#7)'; do
   echo "$subject" > "$group_fixture/file.txt"
@@ -1097,10 +1271,18 @@ group_head=$(group_git -C "$group_fixture" rev-parse HEAD)
 group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/main" \
   "$group_head:refs/heads/gh-readonly-queue/main/pr-7-$group_ahead"
 group_checkout="$work/group-checkout"
-group_git init -q "$group_checkout"
-group_git -C "$group_checkout" remote add origin "file://$group_origin"
-group_git -C "$group_checkout" fetch -q --no-tags --depth=1 origin "$group_head"
-group_git -C "$group_checkout" checkout -q --detach FETCH_HEAD
+group_git clone -q --depth=1 --no-tags --single-branch \
+  --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir -p "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+(cd "$group_checkout" && PATH="$work/history-stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  "$script_dir/fetch-main-history.sh") > /dev/null
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
 # #6, laid out under $work/pr.6 as #7 is under $work.

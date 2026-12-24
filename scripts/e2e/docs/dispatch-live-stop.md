@@ -49,14 +49,16 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
   The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
-  If unset, the script builds v2.15.1 inside the run's directory.
+  If unset, the script builds v2.15.4 inside the run's directory.
 
 - `LIVE_STOP_ONLY` takes comma-separated check names.
   The selected checks run in the order below.
   A check can prepare its own stopped turn or withdrawal when the earlier check did not run.
 
-- `LIVE_STOP_BUILD_CACHE` can name a directory you created under `TMPDIR`.
-  The script reuses Go and Bun build inputs there and leaves that directory for you to remove.
+- On a shared development box, the script keeps the caller's `GOCACHE` and `GOMODCACHE`.
+  For a pod without those settings, it uses the run's cache directory for Go.
+  To reuse the fallbacks and the Bun cache across runs, set `LIVE_STOP_BUILD_CACHE` to an existing directory under `TMPDIR`.
+  The script leaves that directory for you to remove.
 
 | Check | What it verifies |
 | --- | --- |
@@ -149,12 +151,19 @@ Callers who override a default must supply their own suitable bound.
 Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
 The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
 The native contracts bundle has completed under this 3 GiB address-space limit.
-Bun's native bundler does not obey `NODE_OPTIONS`.
+Bun does not obey `NODE_OPTIONS`.
 
-The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+The browser builds run Vite on Bun (`bun --bun run build:web`), as each commit's image build does, so `NODE_OPTIONS` does not bound them.
+With a systemd user manager, each browser build runs in its own scope with `MemoryMax=4G` and `MemorySwapMax=0`.
+The kernel bounds the scope's aggregate memory, including its children, without restricting Bun's virtual address reservations.
+The caller's user-bus path reaches only the scope launcher, not the build or services.
+Without a user manager, the rig requires the container's cgroup memory limit to be at most 8 GiB; it records that limit and refuses an unlimited, larger or unreadable limit.
+A failed scope or bounded build is never retried without its bound.
+The builds run one at a time.
+At review, the dashboard built byte-identically under 4 GiB and 8 GiB cgroup limits; 1 GiB and 3 GiB controls were OOM-killed.
+The 3 GiB address-space limit for native builds cannot replace this cgroup bound: Vite on Bun fails under it.
 `GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
-None of these is a process-tree RSS or cgroup ceiling.
-Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.
+Each build log records the effective environment and browser memory bound, and each bounded native command records `/proc/self/limits`.
 
 The script prints the evidence directory under `TMPDIR` and preserves it through teardown.
 It contains:
@@ -212,8 +221,8 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
   Defaults to the caller's `ANTHROPIC_BASE_URL`.
 
-- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
-  Defaults to `/var/run/model-gateway-key/key`.
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model credential file.
+  Defaults to `/var/run/operator/token`.
   Never put key bytes in an argument.
 
 - `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
@@ -238,7 +247,7 @@ The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035d
 LIVE_STOP_ONLY=claude-bridge-live \
 LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
-LIVE_STOP_CLAUDE_KEY_FILE=/var/run/model-gateway-key/key \
+LIVE_STOP_CLAUDE_KEY_FILE=/var/run/operator/token \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-tmux-live \

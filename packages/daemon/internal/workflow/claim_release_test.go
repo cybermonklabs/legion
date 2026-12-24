@@ -14,37 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
-// a root's tree lingering for backlog, icebox or triage, a root released for want of a slot, a
-// child parked alone — leaves the claim of the session the daemon just stopped standing on the
-// board. The one claim_release row each park queues is what clears it, and a close queues none:
-// the close released it already. The row carries nothing of the holder, which it reads with the
-// issue's own record when it runs.
-//
-// Each parking row asserts the whole set of rows the departure queued, not the release alone: the
-// park suspends every role of what it parks, and queues the suspension and, for a root, the
-// linger's close. That set is how the test shows the release was added to the park and replaced
-// nothing. No row disarms a pull request, since the daemon changes no merge setting of any
-// (dispatch://INFRA-714 R2).
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
-	// A root's park acts on its whole tree: six suspends and an IssueSuspend for each of its two
-	// members, and the one row that closes the linger.
 	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1}
-	// A child's park ends the child alone, and tells the architect above it (here the tree's) which
-	// child left.
 	parkedChild := map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 1}
 	for _, tc := range []struct {
-		name string
-		// lingers seeds a root whose tree already lingers, and operator one whose tree the
-		// operator holds.
+		name     string
 		lingers  bool
 		operator bool
 		leave    func(ctx context.Context, tx pgx.Tx, engine *Engine, root, child record.Issue) error
-		// releases is the issue of each claim_release row the departure queued, oldest first.
 		releases []string
 		kinds    map[string]int
 	}{
@@ -81,8 +64,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds:    withRelease(parkedChild),
 		},
 		{
-			// The unslotted release leaves at the active status the root stands at, so the row is
-			// the leave's own rather than any status test's.
 			name: "a root released for want of an admission slot",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.LeaveUnslotted(ctx, tx, root)
@@ -105,8 +86,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds: parkedChild,
 		},
 		{
-			// The first leave of this tree queued its release; a root that already lingers leaves
-			// no second time and queues nothing at all.
 			name:    "a root whose tree already lingers",
 			lingers: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
@@ -115,11 +94,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds: map[string]int{},
 		},
 		{
-			// The move out of the workflow queues the release even while the operator holds the
-			// tree, and queues nothing else: the operator's claims, pod and workspaces are its own
-			// to clean up. The row releases nothing while the operator holds the tree, and records
-			// why in the issue's record (operator-tree), so a reader of the record learns why the
-			// claim stays.
 			name:     "a root whose tree the operator holds",
 			operator: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
@@ -167,7 +141,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	}
 }
 
-// withRelease is the rows a park queues with the one claim_release row of its own.
 func withRelease(park map[string]int) map[string]int {
 	kinds := map[string]int{"claim_release": 1}
 	for kind, count := range park {
@@ -176,22 +149,15 @@ func withRelease(park map[string]int) map[string]int {
 	return kinds
 }
 
-// applyInTx runs one of engine's departures as a fact applies it (factTx), after the boot's open
-// of each run no start counted (bootBefore), which comes before any fact the daemon applies.
 func applyInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	bootBefore(t, pool, engine)
 	factTx(t, pool, engine, apply)
 }
 
-// factTx runs apply in a transaction of its own and commits it (store.Transact), with the commit
-// scope the engine's deferred logging needs and the settle of the runs its writes end
-// (Engine.OpenFact, Engine.SettleFact), as a fact's application gives them, and keeps what it
-// left for the next boot pass's check (factLeft). It runs no boot pass before it: a test that
-// writes what the store held before the daemon booted calls it alone.
 func factTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		if err := apply(ctx, tx); err != nil {
 			return fmt.Errorf("leave: %w", err)
@@ -206,8 +172,6 @@ func factTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx con
 	factLeft(t, pool)
 }
 
-// seedOperatorTree opens key's tree lifecycle under the operator's authority, as an operator root
-// spawn under the root's key does: the workflow records nothing that acts on such a tree's claims.
 func seedOperatorTree(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -215,13 +179,11 @@ func seedOperatorTree(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, key, treelifecycle.AuthorityOperator)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, key, treelifecycle.AuthorityOperator)
 		return err
 	})
 }
 
-// claimReleases is the issue of each queued claim_release row, oldest first. Each row's payload is
-// read too: it holds nothing of the claim's holder, which the row reads when it runs.
 func claimReleases(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue, payload::text from outbox where kind = 'claim_release' order by id")
@@ -246,12 +208,6 @@ func claimReleases(t *testing.T, pool *pgxpool.Pool) []string {
 	return issues
 }
 
-// queuedKinds counts every queued row by kind, with no start passed over. In this package a phase
-// worker's start is one row and carries its task (StartOrOwe); a child's own architect's plain
-// start carries none (gateOpened, reviveArchitect), and the task-less starts admission brings back
-// are written in internal/admit, never here. A step record is left out: the tests of the step sites
-// (step_sites_test.go, step_sites_linger_test.go) read those rows exactly (stepWrites), so every
-// row of any other kind is still counted here.
 func queuedKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind from outbox where kind <> $1`, string(record.OutboxKindStepRecord))

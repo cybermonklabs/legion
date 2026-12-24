@@ -21,8 +21,9 @@
 # non-zero exits are hits (1) and a search that failed (2).
 #
 # Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it over the repository in ci.yaml's lint job, beside ci-job-lint.yaml's private-names job,
-# and its tests (check-plugin-names.test.sh) in ci.yaml's test job.
+# CI runs it over the repository as //.github/scripts:check_plugin_names, beside
+# //.github/scripts:check_private_names, and its tests as //.github/scripts:check_plugin_names_test,
+# each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -74,11 +75,7 @@ allowlist=(
   packages/daemon/internal/daemon/bootgate_test.go
   packages/daemon/internal/daemon/imageprobe_test.go
   packages/daemon/cmd/legion/controller_test.go
-  # The release workflow's first-release seed reads the old name's npm version, so the two new
-  # packages continue its version line instead of restarting at 0.x. Its notes file holds the
-  # paragraph that says why.
   .github/workflows/release.yaml
-  .github/ci-notes/release.md
   # This check and its test spell the name they hunt.
   .github/scripts/check-plugin-names.sh
   .github/scripts/check-plugin-names.test.sh

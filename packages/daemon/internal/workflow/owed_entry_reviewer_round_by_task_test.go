@@ -15,20 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The send of an owed entry whose run stores no task gives a reviewer its phase's resume task
-// naming the round of its own step's task (sendOwedEntry, namingReviewRun), at the phase that
-// task's canonical scope stands in (TaskScope.at), as a reviewer's start queued without its round
-// names it (RoundTask). Its reviewed head is read from the task's own report and its entry
-// from the stored run, never at the issue's phase, which is the phase of whichever running task
-// comes first in today's order. On roundKey's plan (roundIssue), a's reviewer's row stands on
-// entry 2 with no stored task and head-a reviewed, and b's
-// reviewer-2's row on entry 3, entered last. With both tasks at their reviewer's step the send to
-// a's reviewer names head-a and no entry, and it still does with b back at its tester's step, where
-// the issue stands in testing. A plan of one task names the round at the issue's phase, as before.
-//
-// The fault it catches is the round named at the issue's phase rather than the task's.
-// The control is sendOwedEntry's reviewer branch reading at := s.issue.Phase instead of s.at():
-// the send to a's reviewer while b tests names neither reviewed head nor round entry.
 func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer := func(task string, n int, entry int64, entryTask, head string) record.PhaseRow {
@@ -37,7 +23,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 			EntryTask: entryTask, ReviewedHead: head, Reviews: map[claim.Token]record.ReviewRead{worker: {Head: head, Entry: entry}}}
 	}
 	rows := []record.PhaseRow{reviewer("a", 1, 2, "", "head-a"), reviewer("b", 2, 3, "Review b.", "head-b")}
-	round := reviewround.Sentences("head-a", 0)
+	round := reviewround.RoundSentence("head-a")
 	send := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()
 		records := taskRecordsAt(t, issue, stored, rows)
@@ -57,7 +43,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 		}
 		var queued []record.OutboxRow
 		e := New(startRecords{taskRecords: records, queued: &queued}, Config{},
-			slog.New(slog.DiscardHandler))
+			slog.New(slog.DiscardHandler), testCore)
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
 			run, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 			if err != nil {

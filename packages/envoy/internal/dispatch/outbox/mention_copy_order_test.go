@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// describeHolder is what a test log says of the event a copy waits behind.
 func describeHolder(by *model.MentionCopyHolder) string {
 	switch {
 	case by == nil:
@@ -32,9 +32,6 @@ func describeHolder(by *model.MentionCopyHolder) string {
 	return fmt.Sprintf("event %d (publish error %q)", by.EventID, *by.PublishError)
 }
 
-// earlierEventAndComment writes, on issue T-1 routed to s1, an earlier event the outbox has not
-// published - a person's message - and then a comment of the same issue that mentions s1, whose
-// mention's send failed, and answers both events and the comment's id.
 func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.Broker) (earlier, comment model.Event, commentID string) {
 	t.Helper()
 	route := "session:s1"
@@ -56,15 +53,6 @@ func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.
 	return earlier, comment, commentID
 }
 
-// The rule a mention's copy waits on reads what the outbox recorded an earlier event still owes
-// (events.owed_keys), as of the owner's last_seq the recording batch read (events.owed_seq). An
-// event no record has written that for - null, as every new event is until the outbox's first
-// batch of it - holds the copy: it owes its topic family at least, and a copy let past it would
-// reach the session before it, which is the case the order exists for. So does an event whose
-// record read the owner before its last event: a write since may have made the session one of
-// its destinations. The controls in the same run are the same event recorded, as of the owner's
-// last event, as owing nothing, or owing another session's subject only, which hold no copy of
-// s1's; and the words that do hold it.
 func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,26 +102,16 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 			}
 		})
 	}
-	// Control: the rule reads earlier events only - the comment holds no copy of the event before it.
 	if by, err := copyHolder(ctx, deps, earlier.ID, s1, "s1"); err != nil || by != nil {
 		t.Fatalf("a copy of the earlier event itself waits behind %+v (%v), want nothing: no event of T-1 comes before it", by, err)
 	}
 }
 
-// The rule reads the owner's newest event through the owner's own column: a document's for a
-// comment on a document no issue owns (events.artifact_id), and a project's for an event of a
-// project (events.project_key), as it reads an issue's for an issue's comment. An earlier event
-// recorded owing nothing as of a seq before the owner's newest event holds s1's copy - a write
-// since may have made s1 one of its destinations - and the control, the same record as of the
-// owner's newest event, holds nothing. A rule that read no newest event for either owner would
-// hold nothing in either row.
 func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, owner := range []struct {
 		name string
-		// seed writes the owner and answers an event of it, its type and payload to be set, and
-		// the statement that reads the owner's last_seq.
 		seed func(t *testing.T, database *store.Store) (model.Event, string)
 	}{
 		{name: "a document no issue owns", seed: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -181,7 +159,6 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 	}
 }
 
-// seedProject inserts the project TT, which seedIssue inserts beside its issue.
 func seedProject(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -189,11 +166,6 @@ func seedProject(t *testing.T, database *store.Store) {
 	}
 }
 
-// A pending subscription command (subscription.remove_requested, which api/subscribers.go writes
-// pending) moves its owner's last_seq, but no batch reads it and it makes no session a
-// destination, so it leaves an earlier event's record current: s1's copy waits behind nothing for
-// it. The control is the same event appended not pending, a write the record did not see, which
-// holds the copy behind the earlier event.
 func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -234,7 +206,6 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 	}
 }
 
-// heldGauges scrapes registry and answers its body.
 func heldGauges(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -242,16 +213,9 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 	return response.Body.String()
 }
 
-// A fallback copy that waits behind an earlier event of its owner shows: the gauges count it and
-// read how long the oldest has waited, naming no owner, since /metrics answers whoever reaches the
-// port; and once it has waited past the warn threshold the pass logs one WARN naming the owner,
-// the event it waits behind and that event's last publish error - once, however many passes find
-// it waiting. When the event is published the row's copy goes and the gauges read none: the
-// control, as is the scrape before any pass.
-//
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)
@@ -330,7 +294,6 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 		}
 	}
 
-	// Control: the earlier event is published, so the copy goes and nothing is held.
 	if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, earlier.ID); err != nil {
 		t.Fatalf("publish the earlier event: %v", err)
 	}
@@ -347,48 +310,16 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	}
 }
 
-// The read load of fallback copies held behind an earlier event is bounded by the cost
-// requirement: M waiting rows read the order rule at most M times each 2 s (readEvery, written
-// here rather than read from mentionPendingDelay, so that a change to the outbox's wait fails this
-// test rather than moving its bound with it). Three things make it so, and the test reads each off
-// the passes themselves, in the database's own clock, never off a wall clock it waits on: a pass
-// reads the rule at most once for each row it claims; it claims a row only once the row is due;
-// and it writes a row that waits due again 2 s or more after that write. A trigger records, beside
-// each value of next_attempt_at written, the now() of the statement that wrote it: a row's claim
-// and its record. The test reads every statement the server ran or refused on a pass's
-// connections, off the bytes they write and the server's answers (SentStatements), so a statement
-// shows however it was sent - on its own, in a batch, prepared and run by name, bound in one round
-// trip and run in a later one - and each must be, byte for byte, one of the statements a pass
-// sends (passStatements), and run: any other, and any the server refused, fails the test, whatever
-// it reads. Each read of the rule is bound to one row's event and destination, and no row
-// may be read for more than once in a pass, nor read for at all unless the pass claims it. Fifty
-// rows wait behind an earlier event no record has written. The first pass claims all fifty,
-// reading the rule at least once to hold them. Half the rows are then written due an hour on, on
-// the database's clock, and a second pass runs: it must claim none of those, however long after
-// the first it starts, and claims whichever of the others are due by then. The control is a third
-// pass once the rows are made due, which claims all fifty again. In each, no row is claimed before
-// it is due, no row due at the pass's start is left, and each row claimed is written due again at
-// least 2 s on.
-//
-// The test sees what the test store's own connections send, and a connection the outbox opened
-// from a copy of their configuration; a read on a connection the code opens itself from a
-// connection string is outside it. The pass reads the rule through copyrule.Holder on the store's
-// pool (copyHolder passes deps.Store.Pool), which is the recorded pool here;
-// TestOnlyHolderReadsTheCopyRule keeps the rule's SQL and names in Holder and each road calling it,
-// and does not check which pool a call is given. A pass whose only reads of the rule moved to
-// another connection fails the floor of one read when it holds rows.
 func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	t.Parallel()
 	const rows = 50
 	const readEvery = 2 * time.Second
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	earlier, _, _ := earlierEventAndComment(t, database, broker)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	s1 := contracts.LegacyAgentSubject("s1")
-	// rowOf is each held row, "<comment id> <destination>" as the trigger below writes it, by the
-	// id of its comment's event, which a read of the rule for the row is bound to.
 	rowOf := map[int64]string{}
 	comments := make([]model.Event, 0, rows)
 	commentIDs := make([]string, 0, rows)
@@ -438,16 +369,11 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: storetest.SentStore(t, database, sent), Publisher: publisher, Broker: broker})
 	holder := holding(t, deps).instance
-	// passStatements is every statement a fallback pass sends, byte for byte: its claim, its read
-	// of the rows' own events, its two reads of each row's mentions, the rule's own statement, its
-	// read of whether a comment whose copy it would publish is deleted, and its record, and the
-	// pool's check of a connection that sat idle (PoolPing).
 	passStatements := map[string]bool{
 		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
 		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
 		fallbackRecordQuery: true, storetest.PoolPing: true,
 	}
-	// due is each row's next_attempt_at as last written, nil for due at once, as a fresh row is.
 	due := map[string]*time.Time{}
 	keys, err := database.Pool.Query(ctx, `select comment_id::text || ' ' || destination from comment_fallback_copies`)
 	if err != nil {
@@ -466,9 +392,6 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	}
 	var written int64
 	var problems []string
-	// pass runs one fallback pass and reads what it did: how many rows it claimed, and how many
-	// times it read the rule. Each claimed row is written twice, by the claim and by the record,
-	// and each read of the rule is bound to one row's event and destination.
 	pass := func(name string) (claimed, reads int) {
 		t.Helper()
 		var started time.Time
@@ -555,8 +478,6 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	if claimed, _ := pass("the first pass"); claimed != rows {
 		t.Fatalf("the first pass claimed %d of the %d fresh rows, want all: a row it did not decide shows no wait", claimed, rows)
 	}
-	// Half the rows due an hour on, on the database's clock, written before the second pass: it
-	// must leave them, however long after the first pass it starts.
 	if _, err := database.Pool.Exec(ctx, `
 		update comment_fallback_copies set next_attempt_at = now() + interval '1 hour'
 		where (comment_id, destination) in (
@@ -612,7 +533,6 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	}
 }
 
-// statementText is statement's first n characters, its runs of white space each one space.
 func statementText(statement string, n int) string {
 	text := strings.Join(strings.Fields(statement), " ")
 	if len(text) > n {
@@ -621,17 +541,12 @@ func statementText(statement string, n int) string {
 	return text
 }
 
-// fallbackDueWrite is one write of a fallback row's next_attempt_at, as the trigger
-// TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay installs records it: the row, the
-// now() of the statement that wrote it, and the value written.
 type fallbackDueWrite struct {
 	row string
 	at  time.Time
 	due *time.Time
 }
 
-// fallbackDueWritesSince is the writes the trigger recorded after id since, in order, and the id
-// of the last of them, since itself for none.
 func fallbackDueWritesSince(t *testing.T, database *store.Store, since int64) ([]fallbackDueWrite, int64) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

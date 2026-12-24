@@ -10,16 +10,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Durable comparisons include full rows, not only the fields a successful join changes.
 func sameReadDurable(t *testing.T, rig *waitRig) map[string][]string {
 	t.Helper()
 	got := map[string][]string{}
@@ -58,8 +60,6 @@ func sameReadDuplicateEvent(t *testing.T) {
 	}
 }
 
-// Faults become eligible only after the real write named by after succeeds.
-// Write failures are returned after the real write, so the rollback must undo it too.
 type sameReadFaultStore struct {
 	record.Store
 	after, call string
@@ -184,7 +184,6 @@ func (s *sameReadFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 func sameReadFault(t *testing.T, after, call string) {
 	t.Helper()
 	rig := sameReadRig(t, true)
-	// This child is outside the root's TreeIssues, so the read also consults its Issue row.
 	seedIssue(t, rig.pool, record.Issue{Key: sameReadExternalChild, Tree: sameReadExternalChild, Project: "LEGION", Repo: waitRepo,
 		DefaultBranch: "main", GitHubRepo: waitRepo, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V"})
 	beforeIssue, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
@@ -199,7 +198,7 @@ func sameReadFault(t *testing.T, after, call string) {
 		passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Answer: &answer}
 	const id = "retry-the-same-close-read"
-	_, err := intake.ApplyFact(t.Context(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if !errors.Is(err, sentinel) {
 		t.Errorf("ApplyFact = %v, want errors.Is the sentinel %v", err, sentinel)
 	}
@@ -222,9 +221,8 @@ func sameReadFault(t *testing.T, after, call string) {
 	if applied[id] {
 		t.Error("the failed fact is marked applied, so the identical event could not retry")
 	}
-	// Remove the fault, not the event identity or the result, for the successful retry.
 	rig.engine.store = record.NewStore()
-	result, err := intake.ApplyFact(t.Context(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("retry ApplyFact: %v", err)
 	}
@@ -275,7 +273,6 @@ func sameReadPostJoinError(t *testing.T) {
 	sameReadFault(t, "join_notice", "OpenDefects")
 }
 
-// The first fact waits before COMMIT, while the second queues on intake's real fact lock.
 type sameReadCommitGate struct {
 	reached chan struct{}
 	release chan struct{}
@@ -308,22 +305,22 @@ func sameReadCompetingEvent(t *testing.T) {
 		err    error
 	}
 	first, second := make(chan outcome, 1), make(chan outcome, 1)
-	// Dedicated fact connections leave the observation pool free even with pool_max_conns=1.
-	connect := func() *pgx.Conn {
-		conn, err := pgx.ConnectConfig(t.Context(), rig.pool.Config().ConnConfig.Copy())
+	connect := func() (*pgxpool.Pool, uint32) {
+		cfg := rig.pool.Config().Copy()
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() {
-			ctx, cancel := testwait.TeardownContext(t)
-			defer cancel()
-			if err := conn.Close(ctx); err != nil {
-				t.Errorf("close the competing fact's connection: %v", err)
-			}
-		})
-		return conn
+		t.Cleanup(pool.Close)
+		var pid uint32
+		if err := pool.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pool, pid
 	}
-	firstConn, secondConn := connect(), connect()
+	firstConn, _ := connect()
+	secondConn, pid := connect()
 	ctx, cancel := context.WithCancel(t.Context())
 	firstFinished, secondStarted, secondFinished := false, false, false
 	defer func() {
@@ -336,9 +333,8 @@ func sameReadCompetingEvent(t *testing.T) {
 			testwait.Receive(t, "the competing read to stop during cleanup", second)
 		}
 	}()
-	pid := secondConn.PgConn().PID()
 	go func() {
-		result, err := intake.ApplyFact(ctx, firstConn, "api", id, fact, rig.engine, gate, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
 		first <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the first read to reach its commit barrier", func() bool {
@@ -354,7 +350,7 @@ func sameReadCompetingEvent(t *testing.T) {
 	})
 	secondStarted = true
 	go func() {
-		result, err := intake.ApplyFact(ctx, secondConn, "api", id, fact, rig.engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(secondConn), "api", id, fact, rig.engine, admissionStub{})
 		second <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the second delivery's own backend to queue on the first fact", func() bool {

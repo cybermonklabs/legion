@@ -8,12 +8,12 @@
 # Each case builds a miniature git repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the symlink puts at the fixture root. No case runs the checker over this
-# repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml, "Check no
-# current file names the pre-split Oh My Pi plugin"), on every change, so a case here would only
-# run that same check a second time in the same CI run.
+# repository's own tree: the target //.github/scripts:check_plugin_names does ("Check no current
+# file names the pre-split Oh My Pi plugin"), in a test leg of ci.yaml, in every merge group, so a case
+# here would only run that same check a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-plugin-names.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_plugin_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -56,6 +56,19 @@ root=$(fixture clean)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it scanned" "$(contains "$out" 'no text file or path names the pre-split plugin')"
+
+echo "case: the release version-seed explanation is allowed only in its workflow"
+root=$(fixture release-seed)
+mkdir -p "$root/.github/workflows"
+seed_line="# $old_package, whose version line they continue: their own names hold only npm's"
+printf '%s\n' "$seed_line" > "$root/.github/workflows/release.yaml"
+git -C "$root" add .github/workflows/release.yaml
+run_check "$root"
+check "the release workflow is allowed" "$(is "$status" 0)"
+printf '%s\n' "$seed_line" >> "$root/docs/notes.md"
+run_check "$root"
+check "a copy outside the allowlist fails" "$(is "$status" 1)"
+check "the copy is named" "$(contains "$out" '^::error file=docs/notes.md,line=4::')"
 
 echo "case: a documentation line naming the old package fails, naming the file and line"
 root=$(fixture doc-line)

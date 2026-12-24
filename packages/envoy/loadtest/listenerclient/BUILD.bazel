@@ -10,8 +10,8 @@ go_library(
 
 go_test(
     name = "listenerclient_test",
+    size = "small",
     srcs = ["listenerclient_test.go"],
     embed = [":listenerclient"],
-    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/listenerwire"],
 )

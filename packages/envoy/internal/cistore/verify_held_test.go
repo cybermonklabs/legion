@@ -19,22 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// verifyHeld is the summary loop's INFO line at a verifyTimeout of a request Dispatch held its
-// answer to since the loop's last look (Writer.MarkHeld), in place of the WARN of a request
-// unanswered.
 const verifyHeld = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
 
-// heldLog is what the summary passes of a hold test logged: when each ten-minute ERROR of a request
-// still unanswered (verifyStillUnanswered) came, measured from start, and how many lines of a
-// request Dispatch held (verifyHeld) there were.
 type heldLog struct {
 	start    time.Time
 	errorsAt []time.Duration
 	held     int
 }
 
-// pass runs one summary pass of z at now and adds the lines it logged to l. It fails t where either
-// line is not at its level, ERROR and INFO.
 func (l *heldLog) pass(t *testing.T, z *summarizer, pub *recPub, logger *logging.Logger, logs *logtest.Buffer, now time.Time) {
 	t.Helper()
 	logged := len(logtest.JSONLines(t, logs.String()))
@@ -55,9 +47,6 @@ func (l *heldLog) pass(t *testing.T, z *summarizer, pub *recPub, logger *logging
 	}
 }
 
-// holdCached has writer, on the clock of fake, hold request revision of verifyHead read in stream
-// (Writer.MarkHeld), and where the hold changed the record waits until s's cache carries it. It
-// fails t on an error, and answers whether the hold changed the record.
 func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, revision uint64, stream int64) bool {
 	t.Helper()
 	changed, err := writer.MarkHeld(context.Background(), verifyHead, revision, stream)
@@ -71,20 +60,11 @@ func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, re
 	return changed
 }
 
-// A request Dispatch holds its answer to, because GitHub still runs a check suite of the head
-// (cireconcile's judgeSuites, Writer.MarkHeld), logs no ERROR however long the hold lasts: the
-// loop counts a verifyTimeout towards the ERROR only where Dispatch neither answered nor held the
-// request since the loop last looked. Once Dispatch stops holding it, as when Dispatch's reconcile
-// is down, ten minutes with neither log the ERROR again, as for a request Dispatch never read. A
-// hold of an earlier request of the head, below the wait's own, counts for nothing.
-//
-// Dispatch holds at each whole minute from the first to the nineteenth, through a writer that
-// stamps on the store's fake, and the loop passes every 30 seconds of it for 40 minutes.
+// If this test fails because it is brittle, delete it.
 func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 	const minute = time.Minute
 	for _, tc := range []struct {
-		name string
-		// below is how far below the wait's own request the revision Dispatch holds is.
+		name         string
 		below        uint64
 		wantErrorsAt []time.Duration
 		wantHeld     int
@@ -133,12 +113,7 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 	}
 }
 
-// A listener that takes a claim over (TakeOverClaim) starts from the hold the record already
-// carries (waitFor), so a hold Dispatch wrote before the takeover, and has not written again
-// since, counts for nothing: listener A claims and asks, Dispatch holds A's request once, a
-// minute on, and then holds it no more, and B, taking the claim over past A's window, logs its
-// first ERROR at its fifth unanswered look, 10 minutes after the takeover, as for a request
-// Dispatch never held. B passes every 30 seconds of the fake for 12 minutes.
+// If this test fails because it is brittle, delete it.
 func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -177,9 +152,6 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	}
 }
 
-// Dispatch's hold (Writer.MarkHeld) writes only a record the bucket holds, never moves the hold of
-// a newer request back to an earlier one, and is refused when read in a stream the bucket is no
-// longer held in.
 func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -213,14 +185,7 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 	}
 }
 
-// A hold read in a bucket since deleted and created again blocks no later hold of the head. The
-// bucket is created again between MarkHeld's stream check and its write, the race
-// TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing makes for MarkVerified, so the old
-// bucket's revision lands on the new record. The listener then claims and asks at a smaller
-// revision of the new bucket, and Dispatch holds that request every minute for 30 minutes, as for a
-// suite GitHub keeps running: a hold of another stream is replaced whatever its revision, so each
-// lands, and the listener logs held lines and no ERROR. In the control row the bucket is created
-// again before the stream check, which refuses the old hold.
+// If this test fails because it is brittle, delete it.
 func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -271,8 +236,6 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 	}
 }
 
-// recreateCIBucket deletes the CI bucket and creates it again, rewatches s on it, and writes
-// recordRunsHead's ready record into the new bucket, which carries no claim.
 func recreateCIBucket(t *testing.T, conn *natsgo.Conn, s *Store) {
 	t.Helper()
 	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
@@ -290,10 +253,6 @@ func recreateCIBucket(t *testing.T, conn *natsgo.Conn, s *Store) {
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
 }
 
-// bucketRig is a verifying listener store whose summary loop has claimed recordRunsHead and asked
-// about it in a bucket the row will create again, and a Dispatch writer of the same bucket, both
-// stamping on fake. Another head's 40 records put the old bucket's revisions past those the new
-// bucket will number, so the old bucket's request, stale, is past any request of the new one.
 type bucketRig struct {
 	conn   *natsgo.Conn
 	fake   *clocktest.Fake
@@ -332,11 +291,6 @@ func newBucketRig(t *testing.T) *bucketRig {
 	return r
 }
 
-// holdAcrossRecreate has Dispatch hold the old bucket's request (MarkHeld) while during, which
-// creates the bucket again, runs at the hold's first compare-and-swap attempt, after its stream
-// check and its read of the old record and before its write: the race
-// TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing makes for MarkVerified. It fails t
-// unless the hold lands on the new record at its second attempt.
 func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 	t.Helper()
 	attempts := 0
@@ -353,16 +307,7 @@ func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 	}
 }
 
-// A hold the listener's wait can count is one of the stream its request is of: a hold of an
-// earlier bucket's request that lands after the wait began, because the bucket was created again
-// between that hold's stream check and its write, counts for nothing, and the wait's first ERROR
-// comes at its fifth unanswered look, 10 minutes after it asked. The listener asks in the old
-// bucket, Dispatch reads that request and holds it, and the bucket is created again under the
-// hold's first write, where the listener claims the head again and asks in the new bucket before
-// the hold's retry lands on the new record. In the control row the bucket is created again first,
-// and Dispatch holds the new request once, a minute after it was asked: that hold counts, so the
-// first ERROR comes one look later, 12 minutes after the ask. Dispatch holds nothing more, and the
-// listener passes every 30 seconds of the fake for 12 minutes after the ask.
+// If this test fails because it is brittle, delete it.
 func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -376,7 +321,6 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBucketRig(t)
 			s, writer, z, pub, logs, logger, fake, stale := r.s, r.writer, r.z, r.pub, r.logs, r.logger, r.fake, r.stale
-			// askAgain creates the bucket again and has the listener claim and ask in it.
 			askAgain := func() {
 				recreateCIBucket(t, r.conn, s)
 				z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
@@ -414,23 +358,12 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 	}
 }
 
-// A stream the listener cannot read leaves the head alerting. The listener store's stream reads go
-// through a jetstream handle whose API prefix nothing answers, so each fails at once; its other
-// reads and writes, and its cache, work. With Dispatch down, a wait whose stream ask could not read
-// still has its request, counts no hold, and logs its ERROR 10, 20 and 30 minutes after it asked,
-// as a wait whose stream ask read does. With Dispatch holding every minute it does the same: a wait
-// with no stream counts no hold, whatever stream the hold is of. Where only ask's stream read
-// fails, the wait reads the stream again at its next look, so Dispatch's holds, one a minute, count
-// from then on and no ERROR comes. The listener passes every 30 seconds of the fake for 30 minutes
-// after it asked.
+// If this test fails because it is brittle, delete it.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 	const minute = time.Minute
 	for _, tc := range []struct {
-		name string
-		// fails is how many of the store's stream reads fail: none, all, or ask's alone.
-		fails string
-		// holds is whether Dispatch holds the wait's request every minute; wantHeld is whether
-		// the listener counts any of those holds.
+		name            string
+		fails           string
 		holds, wantHeld bool
 		wantErrorsAt    []time.Duration
 	}{

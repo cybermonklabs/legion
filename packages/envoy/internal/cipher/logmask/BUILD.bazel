@@ -13,13 +13,13 @@ go_library(
 
 go_test(
     name = "logmask_test",
+    size = "small",
     srcs = [
         "default_log_test.go",
         "logmask_test.go",
         "prefixes_test.go",
     ],
     embed = [":logmask"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
