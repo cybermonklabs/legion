@@ -4,6 +4,7 @@ import Engine.Proofs.R12b.PrefixSplice
 import Engine.Proofs.R12b.PulseTail
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12b.AttemptEnd
+import Engine.Proofs.R12b.RetryServices
 
 namespace Engine.V7.Proofs.R12b.RecoveredDecision
 
@@ -1370,5 +1371,264 @@ private theorem workTailOnlyRecurringAnswer {merge arm n id next}
   all_goals have same : id = 5 := onlyRecoveryCell sent
   all_goals subst id
   all_goals first | exact ⟨rfl, rfl⟩ | cases pending
+
+private theorem workTailOnlyAttempt {merge arm n id a}
+    (found : (world (workTailPoint merge arm n)).daemon.attempts id = some a) :
+    (id = 3 ∧ a = ⟨key, .architect, .running⟩) ∨
+      (id = 9 ∧ a = ⟨key, .worker, .ended⟩) := by
+  by_cases architect : id = 3
+  · subst id
+    cases arm <;> exact Or.inl ⟨rfl, (Option.some.inj found).symm⟩
+  · by_cases worker : id = 9
+    · subst id
+      cases arm
+      · exact Or.inr ⟨rfl, (Option.some.inj found).symm⟩
+      · cases found
+      · cases found
+    · cases arm
+      · change put (put (put (put (put (fun _ : Nat => (none : Option Attempt))
+          3 (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩))
+          9 (some acceptedWorker)) 9 (some runningAttempt)) 9 (some { runningAttempt with phase := .ended })
+          id = some a at found
+        simp [put, architect, worker] at found
+      · change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+          3 (some ⟨key, .architect, .running⟩) id = some a at found
+        simp [put, architect] at found
+      · change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+          3 (some ⟨key, .architect, .running⟩) id = some a at found
+        simp [put, architect] at found
+
+private theorem workTailNoPending {merge arm n id ticket}
+    (pending : (workTailPoint merge arm n).fleet.pending id ticket) : False := by
+  rcases workTailOnlyAttempt pending.2.2 with ⟨_, shape⟩ | ⟨_, shape⟩ <;>
+    cases congrArg Attempt.phase shape
+
+private theorem workTailNoFreshWorker {merge arm n k req payload id}
+    (committed : (world (workTailPoint merge arm n)).dispatch.work k.issue req = some payload)
+    (chosen : payload.worker = id) (fresh : (world (workTailPoint merge arm n)).daemon.attempts id = none) :
+    False := by
+  cases arm
+  · change (if k.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
+      else fun _ => none) req = some payload at committed
+    by_cases atRoot : k.issue = 0
+    · rw [ite_eq_left atRoot] at committed
+      by_cases same : req = ⟨0, 1⟩
+      · subst req
+        have shape : (⟨1, 9⟩ : V3.WorkRequest) = payload := Option.some.inj committed
+        subst payload
+        change 9 = id at chosen
+        subst id
+        cases fresh
+      · simp [put, same] at committed
+    · simp [atRoot] at committed
+  · cases committed
+  · cases committed
+
+private def workDaemonTimed : TimedFleet.Event → Prop
+  | .start .. => True
+  | .base action => DaemonHandler (.base action) ∨ ∃ id duty, action = .work (.enqueue id duty)
+  | event => DaemonHandler event
+
+private theorem workTailDaemonBase {merge arm n action next}
+    (step : Fleet.Step (fleet (workTailPoint merge arm n)) .daemon action next)
+    (guard : (workTailPoint merge arm n).fleet.baseGuard action)
+    (selected : DaemonHandler (.base action) ∨ ∃ id duty, action = .work (.enqueue id duty)) : False := by
+  rcases selected with handler | ⟨_, _, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      case reserve =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        have room : (fleet (workTailPoint merge arm n)).occupied.length <
+          (fleet (workTailPoint merge arm n)).engine.capacity := by assumption
+        cases arm <;> exact Nat.lt_irrefl 1 room
+      case release =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        exact workTailNoRelease (by assumption) (by assumption)
+    case engine action =>
+      cases action <;> try cases handler
+      case enqueue =>
+        cases step
+        cases ‹V7.Step _ _ _ _› <;> expose_names
+        · obtain ⟨linked, _, _, _, _, _, _, _, _⟩ := current
+          cases arm <;>
+            change put (fun _ : IssueId => (none : Option IssueId)) 0 none _ = some _ at linked <;>
+            simp [put] at linked
+        · cases arm <;> cases recorded
+      case engine event =>
+        cases event <;> try cases handler
+        case wakePersonWait issue =>
+          obtain ⟨id, ask, item, registration, answer, _, _, _⟩ := guard
+          cases arm <;>
+            have same : issue = 0 := onlyRecoveryCell registration
+          all_goals subst issue
+          all_goals have same := (Option.some.inj (show some 7 = some id from registration)).symm
+          all_goals subst id
+          all_goals cases answer
+        case nudgeArchitect =>
+          cases step
+          cases ‹V7.Step _ _ _ _›
+          cases ‹Move _ _ _ _›
+          expose_names
+          cases arm <;> have same : _ = 4 := onlyRecoveryCell recorded
+          all_goals subst_vars
+          all_goals first | cases openAct | cases once
+  · cases step
+    exact workTailNoDuplicateEnqueue (by assumption)
+
+private theorem workTailDaemonFromTimed {merge arm n e t}
+    (step : TimedFleet.Step (workTailPoint merge arm n).fleet .daemon e t)
+    (selected : workDaemonTimed e) : False := by
+  cases step
+  case base => exact workTailDaemonBase (by assumption) (by assumption) selected
+  case start =>
+    cases ‹Fleet.Step _ _ _ _›
+    expose_names
+    have held := (‹_ ∧ (fleet (workTailPoint merge arm n)).hasAdmittedSlot _›).2
+    have same := workTailSlotKey held
+    subst_vars
+    apply unique
+    cases arm <;> exact ⟨3, ⟨key, .architect, .running⟩, rfl, rfl, rfl, Or.inl rfl⟩
+  case worker =>
+    cases ‹Fleet.Step _ _ _ _›
+    cases ‹V7.Step _ _ _ _›
+    exact workTailNoFreshWorker (by assumption) (by assumption) (by assumption)
+  case send => exact workTailNoPending (by assumption)
+  case timeout => exact workTailNoPending (by assumption)
+  case retire => exact workTailNoPending (by assumption)
+  case finishRelease =>
+    obtain ⟨who, actor⟩ : ∃ who, (workTailPoint merge arm n).fleet.releaseActor = some who := ⟨_, by assumption⟩
+    cases arm <;> cases actor
+  all_goals cases selected
+
+private theorem workTailDaemonTimedOffer {merge arm n e t label}
+    (step : RuleRunner.Step arm.rules (workTailPoint merge arm n) .daemon e t)
+    (asTimed : timedEvent e = some label) (selected : workDaemonTimed label) : False := by
+  cases step <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at asTimed <;>
+    try contradiction
+  case fleet =>
+    cases asTimed
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDaemonFromTimed (by assumption) selected
+      | contradiction
+  case admission =>
+    cases asTimed
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDaemonFromTimed (by assumption) selected
+      | contradiction
+  case parent =>
+    cases asTimed
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDaemonFromTimed (by assumption) selected
+      | contradiction
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> cases asTimed
+    exact selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at asTimed
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at asTimed)
+    all_goals cases asTimed
+    all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h)
+
+private theorem workTailNoRetirement {merge arm n id a issue}
+    (found : (world (workTailPoint merge arm n)).daemon.attempts id = some a)
+    (recorded : (world (workTailPoint merge arm n)).dispatch.issues a.key.issue = some issue)
+    (stale : a.key.epoch < issue.row.basis.epoch ∨ (workTailPoint merge arm n).staleNativeIncumbent id a) :
+    False := by
+  rcases workTailOnlyAttempt found with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  all_goals have same : row = issue := by cases arm <;> exact Option.some.inj recorded
+  all_goals subst issue
+  all_goals rcases stale with old | stale
+  all_goals try exact Nat.lt_irrefl 0 old
+  · obtain ⟨_, _, _, ticket, epoch, _, _, _, stamp, below⟩ := stale
+    have exactEpoch : epoch = 0 := by
+      cases arm <;> exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp).symm
+    subst epoch
+    exact Nat.lt_irrefl 0 below
+  · cases stale.2.1
+
+private theorem workTailRequestQuiet (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    NoAutomaticRequest arm.rules (workTailPoint merge arm n) := by
+  cases arm
+  · exact committedCursorOffersExcluded (id := 5) rfl
+  · refine ⟨?_, ?_, ?_⟩
+    · intro id t step
+      cases step
+      cases ‹RequestTransport.Step _ _ _ _ _ _›
+      have blank : (droppedAt merge n).fleet.fleet.workReplies _ = some _ := by assumption
+      cases blank
+    · intro id t step
+      cases step
+      expose_names
+      cases (show some ({ id := 5 } : RequestTransport.Cursor) = some cursor from tracked)
+      cases ‹RequestTransport.Step _ _ _ _ _ _›
+      obtain ⟨_, impossible⟩ : ∃ reply, (none : Option WorkReply) = some reply := ⟨_, by assumption⟩
+      cases impossible
+    · intro id t step
+      cases step
+      expose_names
+      cases (show some ({ id := 5 } : RequestTransport.Cursor) = some cursor from tracked)
+      cases ‹RequestTransport.Step _ _ _ _ _ _›
+      expose_names
+      rcases allowed with legal | fault
+      · cases legal.1.2.1
+      · cases fault.1
+  · exact committedCursorOffersExcluded (id := 5) rfl
+
+private theorem workTailDaemon {merge arm n e t}
+    (step : RuleRunner.Step arm.rules (workTailPoint merge arm n) .daemon e t)
+    (selected : daemonSelected e) : False := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨k, id, label⟩ | ⟨id, duty, label⟩ | localEvent
+  · exact workTailDaemonTimedOffer step label (by cases event <;> first | exact handler | exact Or.inl handler | trivial)
+  · exact workTailDaemonTimedOffer step label trivial
+  · exact workTailDaemonTimedOffer step label (Or.inr ⟨id, duty, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case gap event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases step
+    all_goals obtain ⟨_, tracked⟩ : ∃ cursor, (workTailPoint merge arm n).gap = some cursor := ⟨_, by assumption⟩
+    all_goals cases arm <;> cases tracked
+  case request event =>
+    have settled := workTailRequestQuiet merge arm n
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals first | exact settled.2.1 _ _ step | exact settled.2.2 _ _ step
+  case queueExpired => cases step; exact workTailNoPending (by assumption)
+  case workerClock event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases step
+    all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    all_goals have running : ∃ id k, (world (workTailPoint merge arm n)).daemon.attempts id =
+        some ⟨k, .worker, .running⟩ := ⟨_, _, by assumption⟩
+    all_goals obtain ⟨_, _, found⟩ := running
+    all_goals rcases workTailOnlyAttempt found with ⟨_, same⟩ | ⟨_, same⟩
+    all_goals cases same
+  case replaceSilent => exact workTailNoSilent _ _ _ _ _ step
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases step
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+    exact workTailNotDraining phase
+  case retireOlder =>
+    cases step
+    exact workTailNoRetirement (by assumption) (by assumption) (by assumption)
+  case recoverReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (workTailPoint merge arm n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases arm <;> cases found
+  case retireReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (workTailPoint merge arm n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases arm <;> cases found
+  case applyCarriedWorkerNudge =>
+    cases step
+    obtain ⟨attempt, owed, stamp, enabled⟩ : ∃ attempt owed stamp,
+      (workTailPoint merge arm n).carriedWorkerNudgeEnabled attempt owed stamp := ⟨_, _, _, by assumption⟩
+    obtain ⟨_, tracked, _⟩ := enabled
+    cases arm <;> cases tracked
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
