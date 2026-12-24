@@ -101,7 +101,7 @@ function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, st
     : { sessionId, storedTitle: storedTitles?.get(sessionId) };
 }
 
-function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
+export function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
   const last = deliveries.at(-1);
   return last === undefined || last.session_id === ""
     ? targetPart(target)
@@ -528,7 +528,7 @@ function storedMentionTitles(
   return titles.size === 0 ? undefined : titles;
 }
 
-function CommentDeliveryList({
+export function CommentDeliveryList({
   comment,
   deleted,
   deliveries,

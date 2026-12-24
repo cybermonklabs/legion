@@ -17,6 +17,8 @@ import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "..
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
+import { RootPostBox, type RootPostKind } from "./RootPostBox";
+import { HandoffLinks, ThreadHandoff } from "./ThreadHandoffs";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -32,21 +34,32 @@ interface DrawnRecord {
 
 export function ThreadsView({
   addressActs,
+  addressedEntry,
   issue,
   route,
-}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
+  defaultPage = false,
+}: SlotProps & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly addressedEntry?: string | undefined;
+  readonly defaultPage?: boolean;
+}): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
-  const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const record = addressedEntry ?? issueAddress(route, search, hash, primarySpec(issue)?.slug).record;
+  const handoffId = defaultPage && route.kind === "handoff" ? route.handoffId : undefined;
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
+  const [rootPost, setRootPost] = useState<RootPostKind>();
   const [drawnRecord, setDrawnRecord] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
     setDrawnRecord(record);
     setPlacing(record);
-    if (record !== undefined) setNewThread(false);
+    if (record !== undefined) {
+      setNewThread(false);
+      setRootPost(undefined);
+    }
   }
   const [sent, setSent] = useState<Message>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
@@ -58,7 +71,8 @@ export function ThreadsView({
   const lookup = useThreadLookup(
     issue.key,
     record,
-    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined
+    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined,
+    addressedEntry !== undefined
   );
   const found = held ?? (lookup.kind === "found" ? lookup.record : undefined);
   const lastDrawn = useRef<DrawnRecord | undefined>(undefined);
@@ -83,7 +97,8 @@ export function ThreadsView({
     const under = recordChoice(opened, issue.project);
     if (!drawn && under !== lists.choice) lists.choose(under);
   }
-  const open = record !== undefined || newThread;
+  const hasAddress = record !== undefined || handoffId !== undefined;
+  const open = hasAddress || newThread || rootPost !== undefined;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
@@ -100,7 +115,7 @@ export function ThreadsView({
       label: THREADS_WORDS.close_record,
       palette: false,
       run: () => navigate(listPath),
-      when: () => record !== undefined,
+      when: () => hasAddress,
     },
   ]);
 
@@ -111,7 +126,8 @@ export function ThreadsView({
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
           onClick={() => {
             setNewThread(false);
-            if (record !== undefined) navigate(listPath);
+            setRootPost(undefined);
+            if (hasAddress) navigate(listPath);
           }}
           type="button"
           {...pageChrome}
@@ -119,10 +135,13 @@ export function ThreadsView({
           {THREADS_WORDS.back_to_list}
         </button>
       )}
-      {record !== undefined ? (
+      {handoffId !== undefined ? (
+        <ThreadHandoff handoffId={handoffId} issueKey={issue.key} />
+      ) : record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
-            focus={focusedEntry(state)}
+            defaultPage={defaultPage}
+            focus={addressedEntry ?? focusedEntry(state)}
             issue={issue}
             key={opened.id}
             record={opened}
@@ -140,6 +159,14 @@ export function ThreadsView({
             retrying={false}
           />
         ) : null
+      ) : rootPost !== undefined ? (
+        <RootPostBox
+          closed={issue.closed_at !== null}
+          issueKey={issue.key}
+          key={rootPost}
+          kind={rootPost}
+          onClose={() => setRootPost(undefined)}
+        />
       ) : newThread ? (
         <NewThread
           issueKey={issue.key}
@@ -162,14 +189,36 @@ export function ThreadsView({
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+          {defaultPage ? (
+            <div className="mb-3 flex flex-wrap gap-2 text-sm" {...pageChrome}>
+              {(["comment", "ask"] as const).map((kind) =>
+                kind === "ask" && issue.closed_at !== null ? null : (
+                  <button
+                    className={`rounded-lg border px-3 py-2 ${focusVisibleRing} ${pageLineBorder}`}
+                    key={kind}
+                    onClick={() => {
+                      setNewThread(false);
+                      setRootPost(kind);
+                      if (hasAddress) navigate(listPath);
+                    }}
+                    type="button"
+                  >
+                    {kind === "ask" ? THREADS_WORDS.new_question : THREADS_WORDS.new_comment}
+                  </button>
+                )
+              )}
+            </div>
+          ) : null}
           <ThreadList
             issue={issue}
             lists={lists}
             onNewThread={() => {
               setNewThread(true);
-              if (record !== undefined) navigate(listPath);
+              setRootPost(undefined);
+              if (hasAddress) navigate(listPath);
             }}
           />
+          {defaultPage ? <HandoffLinks issueKey={issue.key} /> : null}
         </div>
       ) : null}
       {wide || open ? main : null}

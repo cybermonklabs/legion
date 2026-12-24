@@ -11,7 +11,6 @@ export function issueTabs(
     { id: "verification", label: "Verification" },
     { id: "plan", label: "Plan" },
     { id: "steps", label: "Steps" },
-    { id: "conversation", label: "Conversation" },
     waitingCount === 0
       ? { id: "threads", label: "Threads" }
       : { id: "threads", label: "Threads", count: waitingCount },

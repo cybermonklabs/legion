@@ -6,7 +6,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -18,8 +17,8 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
+import { issueCoverageQuery } from "../../api/queries";
+import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -31,8 +30,6 @@ import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
-import type { IssueDocumentAddress } from "../conversation/ConversationCards";
-import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -44,7 +41,7 @@ import {
 } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
-import { type IssueRoute, type IssueTab, parseIssuePath } from "../refs/page-routes";
+import { buildIssuePath, type IssueRoute, type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -74,10 +71,13 @@ const ThreadsView = React.lazy(() =>
 );
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
+  }
+  if (route.kind === "conversation") {
+    return <Navigate replace to={{ pathname: buildIssuePath({ key: route.key, kind: "threads" }), search, hash }} />;
   }
   return (
     <FollowingReaderActsProvider>
@@ -154,7 +154,6 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t k", label: "Verification tab", tab: "verification" },
   { keys: "t p", label: "Plan tab", tab: "plan" },
   { keys: "t e", label: "Steps tab", tab: "steps" },
-  { keys: "t c", label: "Conversation tab", tab: "conversation" },
   { keys: "t t", label: "Threads tab", tab: "threads" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
@@ -250,19 +249,6 @@ function SpecDocument({
   );
 }
 
-function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
-  return (issue.artifacts ?? []).map(
-    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
-      id,
-      issue_key,
-      kind,
-      primary,
-      project,
-      session_id,
-      slug,
-    })
-  );
-}
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
@@ -273,8 +259,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     artifactRoute,
     askId,
     commentId,
-    conversationFocusItemId,
-    conversationHandoffId,
     drawn,
     isPrimaryArtifactRoute,
     highlightTerm,
@@ -336,9 +320,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, []);
 
-  const forgetConversationScroll = useCallback(() => {
-    delete panelScroll.current.conversation;
-  }, []);
 
   const priorityWrite = useIssuePriority(
     route.key,
@@ -435,7 +416,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     artifacts: activeTab === "artifacts",
     children: activeTab === "children",
     collaborators: activeTab === "collaborators",
-    conversation: activeTab === "conversation",
     dashboard: activeTab === "dashboard",
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
@@ -446,14 +426,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
-  const documentAddresses = useQuery({
-    ...issueQuery(route.key),
-    select: documentAddressesOf,
-  }).data;
-  const issueArtifacts = useMemo(
-    () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
-    [documentAddresses]
-  );
 
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
@@ -620,35 +592,21 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         ) : null}
       </div>
       <div
-        aria-hidden={activeTab !== "conversation"}
-        aria-labelledby="issue-conversation-tab"
-        hidden={activeTab !== "conversation"}
-        id="issue-conversation-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
-        ) : null}
-      </div>
-      <div
         aria-hidden={activeTab !== "threads"}
         aria-labelledby="issue-threads-tab"
         hidden={activeTab !== "threads"}
         id="issue-threads-panel"
         role="tabpanel"
       >
-        {route.kind === "threads" ? (
+        {activeTab === "threads" ? (
           <React.Suspense fallback={null}>
-            <ThreadsView addressActs={addressActs} issue={issue.data} route={route} />
+            <ThreadsView
+              addressActs={addressActs}
+              defaultPage
+              addressedEntry={isItemRoute(route) ? route.id : undefined}
+              issue={issue.data}
+              route={route}
+            />
           </React.Suspense>
         ) : null}
       </div>

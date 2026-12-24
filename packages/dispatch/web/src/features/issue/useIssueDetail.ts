@@ -46,11 +46,6 @@ export function useIssueDetail(route: IssueRoute) {
     issue.data,
     (readArtifact && !artifactMissing ? artifact.data : undefined) ?? listed
   );
-  const conversationFocusItemId =
-    route.kind === "ask" || route.kind === "comment" || route.kind === "message"
-      ? route.id
-      : undefined;
-  const conversationHandoffId = route.kind === "handoff" ? route.handoffId : undefined;
 
   return {
     activeTab,
@@ -60,8 +55,6 @@ export function useIssueDetail(route: IssueRoute) {
     artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
     askId,
     commentId,
-    conversationFocusItemId,
-    conversationHandoffId,
     drawn,
     isPrimaryArtifactRoute,
     highlightTerm,

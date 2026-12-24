@@ -20,7 +20,7 @@ function TabsHarness() {
   );
 }
 
-test("IssueTabs opens Threads next to Conversation at its canonical route", async () => {
+test("IssueTabs opens Threads at its canonical route", async () => {
   const user = userEvent.setup();
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
@@ -35,7 +35,6 @@ test("IssueTabs opens Threads next to Conversation at its canonical route", asyn
       "Verification",
       "Plan",
       "Steps",
-      "Conversation",
       "Threads",
       "Children",
       "Artifacts",

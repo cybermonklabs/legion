@@ -24,6 +24,7 @@ import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
+  createHandoff,
   createIssue,
   createMessage,
   createProject,
@@ -31,6 +32,7 @@ import {
   getComment,
   getMessage,
   listComments,
+  patchIssue,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -2147,7 +2149,8 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
 });
 
 // SLOW(>=2s): seeds issue threads, then opens Threads by tab, chord and direct link at both widths.
-test("the default issue page opens Threads next to Conversation @phone", async ({ browser }) => {
+test("the default issue page replaces Conversation with Threads and preserves exact links @phone", async ({ browser }) => {
+  test.setTimeout(180_000);
   const seed = await seedThreads();
   const first = (await allPages(seed.key))[0]?.rows[0]?.id;
   if (first === undefined) throw new Error("the seed holds no thread rows");
@@ -2226,6 +2229,61 @@ test("the default issue page opens Threads next to Conversation @phone", async (
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): seeds an issue, opens handoff versions, writes posts and changes thread state.
+test("Threads preserves handoff versions, root posts and comment resolution", async ({ browser }) => {
+  test.setTimeout(180_000);
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
+    const key = seed.key;
+    const older = await createHandoff(key, "implement", "The first handoff's body.", PLANNER);
+    await createHandoff(key, "implement", "The second handoff's body.", PLANNER);
+    await loadThreads(page, key);
+    const view = threadsView(page);
+    await view.getByText("Handoffs", { exact: true }).click();
+    await view.getByRole("link", { name: "implement handoff, version 1" }).click();
+    await expect(page).toHaveURL(endsWith(buildIssuePath({ handoffId: older.id, key, kind: "handoff" })));
+    for (const restart of [false, true]) {
+      if (restart) await page.reload();
+      await expect(threadsMain(page).getByText("The first handoff's body.")).toBeVisible();
+      await expect(threadsMain(page).getByText("The second handoff's body.")).toHaveCount(0);
+    }
+    await loadThreads(page, key);
+    await view.getByRole("button", { exact: true, name: "New comment" }).click();
+    const commentBox = view.getByRole("region", { name: "New comment" });
+    const field = commentBox.getByRole("textbox", { exact: true, name: "Comment" });
+    await field.fill("A new root comment for @Planner");
+    await expect(refPicker(page).getByText(/Planner/).first()).toBeVisible();
+    await page.keyboard.press("Enter");
+    const posted = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    await commentBox.getByRole("button", { name: "Comment", exact: true }).click();
+    const response = await posted;
+    expect(response.status()).toBe(201);
+    expect(response.request().postDataJSON().reply_to).toBeUndefined();
+    expect(response.request().postDataJSON().body).toContain(LIVE_PLANNER.session_id);
+
+    await view.getByRole("button", { exact: true, name: "New question" }).click();
+    const questionBox = view.getByRole("region", { name: "New question" });
+    await questionBox.getByRole("textbox", { exact: true, name: "Question" }).fill("Can we ship?");
+    const asked = answerTo(page, "POST", `/api/v1/issues/${key}/asks`);
+    await questionBox.getByRole("button", { name: "Ask", exact: true }).click();
+    expect((await asked).status()).toBe(201);
+
+    await page.goto(threadsPath(key, seed.comments.remark));
+    await openedRecord(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+    await expect.poll(async () => (await getComment(seed.comments.remark)).comment.resolved).toBe(true);
+    await openedRecord(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+    await expect.poll(async () => (await getComment(seed.comments.remark)).comment.resolved).toBe(false);
+
+    await patchIssue(key, { status: "done" });
+    await loadThreads(page, key);
+    await expect(view.getByRole("button", { exact: true, name: "New question" })).toHaveCount(0);
+    await view.getByRole("button", { exact: true, name: "New comment" }).click();
+    await commentBox.getByRole("textbox", { exact: true, name: "Comment" }).fill("A note after closing.");
+    const closedPost = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    await commentBox.getByRole("button", { name: "Comment", exact: true }).click();
+    expect((await closedPost).status()).toBe(201);
+  });
 });
 
 // SLOW(>=2s): the whole seed, then three cold loads of /threads/<id>, each read until it settles.

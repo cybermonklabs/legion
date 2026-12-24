@@ -74,7 +74,6 @@ export const ISSUE_TABS = [
   "verification",
   "plan",
   "steps",
-  "conversation",
   "threads",
   "children",
   "artifacts",
@@ -123,13 +122,13 @@ export function issueTabForRoute(
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }
-  if (route.kind === "conversation" || route.kind === "threads" || route.kind === "dashboard") {
+  if (route.kind === "threads" || route.kind === "dashboard") {
     return route.kind;
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
   }
-  return route.kind === "issue" || route.kind === "spec" ? "spec" : "conversation";
+  return route.kind === "issue" || route.kind === "spec" ? "spec" : "threads";
 }
 
 export function decodedSegment(value: string): string | undefined {

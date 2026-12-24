@@ -23,7 +23,7 @@ import { type Conversation, handoffFields } from "./conversation-model";
 
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
+export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
   const handoff = useQuery({
     queryKey: ["handoff", handoffId],
     queryFn: () => api.getHandoff(handoffId),

@@ -6,6 +6,7 @@ export type DispatchWritingBox =
   | "threads-comment-edit"
   | "threads-message"
   | "threads-new-thread"
+  | "threads-root-post"
   | "inbox-thread-reply"
   | "margin-composer"
   | "margin-comment-edit"
@@ -135,6 +136,22 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reason:
       "No reader reaches it yet: only an Edit opens the box's edit line - part M's in the facts, or part T's on the row of the reader's own comment - and the row is covered, with a driver step through that Edit, once the first of them is under the box.",
     write: "comment-edit",
+  },
+  {
+    box: "threads-root-post",
+    covered: true,
+    delivers: true,
+    files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
+    reach: "New comment",
+    write: "comment",
+  },
+  {
+    box: "threads-root-post",
+    covered: true,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
+    reach: "New question",
+    write: "ask",
   },
   {
     box: "threads-reply",

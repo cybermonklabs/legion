@@ -53,7 +53,8 @@ const messageThreadQuery = (key: string, id: string | undefined) =>
 export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
-  held: boolean | undefined
+  held: boolean | undefined,
+  byEntry = false
 ): ThreadLookup {
   const named = id !== undefined && RECORD_ID.test(id) ? id.toLowerCase() : undefined;
   const asked = named !== undefined && held === false;
@@ -69,12 +70,12 @@ export function useThreadLookup(
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
   const reply = comment.data?.comment;
-  const quotedReply =
-    reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
+  const followsReply =
+    reply !== undefined && reply.issue_key === issueKey && (byEntry || quoteOf(reply) !== undefined);
   const head =
-    quotedReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
+    followsReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =
-    quotedReply && reply.ask_id !== null && reply.reply_to === null ? reply.ask_id : undefined;
+    followsReply && reply.ask_id !== null && reply.reply_to === null ? reply.ask_id : undefined;
   const threadRead = commentQuery(head);
   const thread = useQuery({
     ...threadRead,
@@ -121,7 +122,9 @@ export function useThreadLookup(
   for (const answer of answers) {
     if (answer.source === undefined || answer.issue !== issueKey) continue;
     const records = threadRecords(answer.source);
-    const record = records.find((one) => one.id === named);
+    const record = records.find(
+      (one) => one.id === named || (byEntry && one.replies.some((entry) => entry.id === named))
+    );
     if (record !== undefined) return { kind: "found", record, thread: records };
   }
   if (answers.some((answer) => answer.out)) return { kind: "reading" };

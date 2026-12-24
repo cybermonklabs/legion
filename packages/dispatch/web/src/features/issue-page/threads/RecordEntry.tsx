@@ -39,6 +39,7 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  delivery,
   depth,
   edit,
   focusRef,
@@ -50,6 +51,7 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly delivery?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
@@ -92,6 +94,7 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
+      {delivery}
       {deleted !== null || edit !== undefined ? null : (
         <p className="flex gap-2 text-xs">
           <button

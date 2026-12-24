@@ -74,6 +74,9 @@ function referenceOf(href: string): string {
 
 export function renderDashboardPages(): string {
   const tabs = ISSUE_TABS.flatMap((tab) => {
+    if (tab === "threads") {
+      return [{ page: "conversation", reference: CONVERSATION_REFERENCE_SEGMENT }];
+    }
     const href = `/issues/${key}/${tab}`;
     const route = referenceRouteFromHref(href, [origin]);
     if (route === undefined && parseIssuePath(href)?.kind === tab) {
@@ -85,9 +88,7 @@ export function renderDashboardPages(): string {
     if (route.kind === "spec" || referencedArtifact(route) !== undefined) {
       return [];
     }
-    return [
-      { page: tab, reference: tab === "conversation" ? CONVERSATION_REFERENCE_SEGMENT : tab },
-    ];
+    return [{ page: tab, reference: tab }];
   });
   const documentPages: Record<string, string[]> = {};
   for (const document of documents) {
