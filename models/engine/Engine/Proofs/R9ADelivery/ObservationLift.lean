@@ -92,4 +92,46 @@ theorem reverseDrainHasNoWorkOrRefusalRead (r : Runner Original) (input : InputT
 #print axioms dutyModeDispositionFromLaterObservation
 #print axioms departedDutyFromLaterObservation
 
+/-- A terminal cutover discharges the original observation at its actual
+poststate, where the closing or stopping marker is visible. -/
+theorem cutoverTerminalExitDischargesEarlierDelivery {rules : Rules} (r : Runner rules) (b : Boundary)
+    {n m epoch : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    (after : n ≤ m) (exit : CutoverTerminalExit r m key epoch res) : DeliveryOutcome r b n key duty := by
+  obtain ⟨row, found, _, stopped | closed⟩ := exit.2.1
+  refine Or.inr ⟨m + 1, by omega, Or.inr (Or.inl ⟨row, found, ?_⟩)⟩
+  · obtain ⟨_, stop, exactKey, _, saved, _⟩ := stopped
+    exact Or.inr (Or.inl ⟨stop, saved, exactKey⟩)
+  · exact Or.inl closed.2.1
+
+/-- Native resumption either gives a real read, terminal exit, or an
+onward typed disposition, or leaves one of the exact responsibility
+outcomes that the caller must relate to the departing reader. -/
+theorem installedNativeSettlementGivesDeliveryOrResponsibility {rules : Rules} (r : Runner rules) (b : Boundary)
+    {n installed generation : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    (observed : n ≤ installed) (clock : DutyClock (r.state n) duty = some (debt.since, debt.deadline))
+    (settled : InstalledNativeDutySettlement r b installed key duty generation res) :
+    DeliveryOutcome r b n key duty ∨ DutyModeDisposition r n key duty ∨
+    ∃ next ≥ installed,
+      (∃ attempt, ActiveDeliveryReader (r.state next) key attempt ∧ DepartedDutyAt r b installed next key duty attempt) ∨
+      ArchitectOwed (r.state next) key ∨
+      ∃ ask, RegisteredWait (r.state next) key ask ∧ (world (r.state next)).dispatch.personAnswers ask = none ∧
+        (fleet (r.state next)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b next key duty := by
+  obtain ⟨next, later, tenure, resumed | terminal | onward⟩ := settled
+  · rcases resumed.2 with ⟨_, read | departed⟩ | owed | waiting
+    · obtain ⟨attempt, actual⟩ := read
+      exact Or.inl (Or.inr ⟨next, Nat.le_trans observed later, Or.inl
+        ⟨attempt, (tenure next later (Nat.le_refl _)).2.1, actual⟩⟩)
+    · exact Or.inr (Or.inr ⟨next, later, Or.inl departed⟩)
+    · exact Or.inr (Or.inr ⟨next, later, Or.inr (Or.inl owed)⟩)
+    · exact Or.inr (Or.inr ⟨next, later, Or.inr (Or.inr waiting)⟩)
+  · exact Or.inl (cutoverTerminalExitDischargesEarlierDelivery r b (Nat.le_trans observed later) terminal)
+  · have finalClock := (tenure next later (Nat.le_refl _)).2.2
+    obtain ⟨_, _, _, _, _, disposition⟩ := onward
+    exact Or.inr (Or.inl (dutyModeDispositionFromLaterObservation r (Nat.le_trans observed later)
+      (clock.trans finalClock.symm) ⟨generation, next, disposition⟩))
+
+#print axioms cutoverTerminalExitDischargesEarlierDelivery
+#print axioms installedNativeSettlementGivesDeliveryOrResponsibility
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
