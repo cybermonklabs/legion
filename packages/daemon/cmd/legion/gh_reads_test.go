@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -57,8 +58,8 @@ var ghCheckRefusesACredential = leakguardtest.Recording("cat >/dev/null 2>&1\n" 
 	"exit 0\n")
 
 type ghGuardRecord struct {
-	code                     int
-	stderr, gh, checked, log string
+	code                                    int
+	stderr, gh, checked, log, body, scanned string
 }
 
 func ghGuardRun(args []string) string {
@@ -97,6 +98,7 @@ func ghGuardRigWith(t *testing.T, checker, rules string) func(t *testing.T, chec
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := ghStandInPrefix(help) +
+		"prev=\nfor a; do\n  if [ \"$prev\" = --body-file ] && [ \"$a\" != - ]; then cat \"$a\" >\"$GH_STANDIN_RECORD.body\"; fi\n  prev=$a\ndone\n" +
 		"printf 'gh %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n" +
 		"printf 'env GH_PAGER=%s GH_BROWSER=%s BROWSER=%s GH_EDITOR=%s EDITOR=%s VISUAL=%s\\n' \"${GH_PAGER-unset}\" \"${GH_BROWSER-unset}\" \"${BROWSER-unset}\" \"${GH_EDITOR-unset}\" \"${EDITOR-unset}\" \"${VISUAL-unset}\" >>\"$GH_STANDIN_RECORD\"\n" +
 		"printf 'stdin %s\\n' \"$(cat)\" >>\"$GH_STANDIN_RECORD\"\n" +
@@ -133,7 +135,8 @@ func ghGuardRigWith(t *testing.T, checker, rules string) func(t *testing.T, chec
 		return ghGuardRecord{
 			code: code, stderr: stderr,
 			gh: readRecord(t, ghRecord), checked: readRecord(t, checkRecord),
-			log: readRecord(t, filepath.Join(state, "legion-gh", "calls.log")),
+			log:  readRecord(t, filepath.Join(state, "legion-gh", "calls.log")),
+			body: readRecord(t, ghRecord+".body"), scanned: readRecord(t, checkRecord+".scanned"),
 		}
 	}
 }
@@ -404,33 +407,71 @@ func TestLegionGhGuardsEveryWrite(t *testing.T) {
 func TestLegionGhRunsAWriteWithNoRuleFile(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
+	const text = "the runner answers at " + leakguardtest.RulesHost + " today\n"
 	body := filepath.Join(t.TempDir(), "body.md")
-	if err := os.WriteFile(body, []byte("the runner answers at "+leakguardtest.RulesHost+" today\n"), 0o600); err != nil {
+	if err := os.WriteFile(body, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	write := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file", body}
+	read := []string{"pr", "view", "1", "-R", "acme/widgets"}
 	for _, tc := range []struct {
 		name       string
-		args       []string
+		args, sent []string
+		body       string
 		env        string
 		visibility string
 	}{
-		{"a write", []string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file", body}, ghRigEnv, ghNoRulesVisibility},
-		{"a read", []string{"pr", "view", "1", "-R", "acme/widgets"}, ghRigReadEnv, ghCheckedOnlyVisibility},
+		{"a write", write, slices.Concat(write[:len(write)-1], []string{"/dev/fd/3"}), text, ghRigEnv, ghNoRulesVisibility},
+		{"a read", read, read, "", ghRigReadEnv, ghCheckedOnlyVisibility},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := run(t, ghCheckAt(t, ghCheckPasses), "", tc.args...)
 			if got.code != 7 || got.stderr != "" {
 				t.Errorf("legion gh %q with no rule file = exit %d, stderr %q; want gh's own 7 and nothing printed", tc.args, got.code, got.stderr)
 			}
-			if want := ghGuardRun(tc.args); got.checked != want {
-				t.Errorf("the shared check recorded %q, want its one run of the call, %q", got.checked, want)
+			if !ghCheckedTheKeptCall(got.checked, tc.args) {
+				t.Errorf("the shared check recorded %q, want its one run of the call, %q, with each file it sends at its kept copy", got.checked, ghGuardRun(tc.args))
 			}
-			if want := "gh " + strings.Join(tc.args, " ") + "\n" + tc.env + "stdin \n"; got.gh != want {
-				t.Errorf("gh recorded %q, want %q", got.gh, want)
+			if want := "gh " + strings.Join(tc.sent, " ") + "\n" + tc.env + "stdin \n"; got.gh != want || got.body != tc.body {
+				t.Errorf("gh recorded %q and the body %q, want %q and %q", got.gh, got.body, want, tc.body)
 			}
 			if wants := []string{"visibility=" + ghCallLogValue(tc.visibility), "repository=" + ghCallLogValue("acme/widgets"), "status=7"}; strings.Count(got.log, "\n") != 1 || slices.ContainsFunc(wants, func(want string) bool { return !strings.Contains(got.log, want) }) {
 				t.Errorf("the call log reads %q, want one line naming %q", got.log, wants)
 			}
 		})
+	}
+}
+
+func ghCheckedTheKeptCall(checked string, args []string) bool {
+	last := len(args) - 1
+	if last < 1 || args[last-1] != "--body-file" {
+		return checked == ghGuardRun(args)
+	}
+	kept, ok := strings.CutPrefix(checked, strings.TrimSuffix(ghGuardRun(args[:last]), "\n")+" ")
+	kept, ended := strings.CutSuffix(kept, "\n")
+	return ok && ended && kept != args[last] && strings.Contains(kept, "/gh-files-") && !strings.ContainsAny(kept, " \n")
+}
+
+func TestLegionGhSendsTheFileBytesTheSharedCheckScanned(t *testing.T) {
+	t.Parallel()
+	run := ghGuardRig(t, "")
+	const scanned, later = "the body the shared check scanned\n", "a body another role wrote after the scan\n"
+	body := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(body, []byte(scanned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := ghCheckAt(t, leakguardtest.Recording(
+		"prev=\nfor a; do\n  if [ \"$prev\" = --body-file ]; then cat \"$a\" >\"$LEAK_CHECK_RECORD.scanned\"; fi\n  prev=$a\ndone\n"+
+			"printf '%s' "+shellprefix.Literal(later)+" >"+shellprefix.Literal(body)+"\nexit 0\n"))
+	args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file", body}
+	got := run(t, check, "", args...)
+	if changed, err := os.ReadFile(body); err != nil || string(changed) != later {
+		t.Fatalf("the check left the body file holding %q (%v), want %q: this test proves nothing unless the file changes after the scan", changed, err, later)
+	}
+	if got.code != 7 || got.scanned != scanned {
+		t.Fatalf("legion gh %q = exit %d, stderr %q, and the check scanned %q; want gh's own 7 after a scan of %q", args, got.code, got.stderr, got.scanned, scanned)
+	}
+	if got.body != got.scanned {
+		t.Errorf("gh sent the body %q, and the shared check scanned %q: a file changed after the scan reached GitHub unscanned", got.body, got.scanned)
 	}
 }
