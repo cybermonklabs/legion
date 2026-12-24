@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -25,11 +26,11 @@ import (
 
 const (
 	laterDirect  = "s-direct"
-	laterPast    = "s-past"
 	laterCarried = "s-carried"
 	laterRetried = "s-retried"
 	laterCast    = "s-cast"
 	laterTaken   = "s-taken"
+	laterRolled  = "s-rolled"
 	laterMoved   = "s-moved"
 	laterEdited  = "s-edited"
 	laterReplied = "s-replied"
@@ -40,6 +41,15 @@ const (
 	laterAdopted = "s-adopted"
 	laterMirror  = "s-mirrored"
 	laterNamed   = "s-named"
+	laterRaced   = "s-raced"
+)
+
+const (
+	laterRounds       = 5
+	laterPassChain    = 20
+	laterNextPassRead = "min(d.next_attempt_at)"
+	laterDueReadMark  = "false as past_bound"
+	laterAgedClaim    = 3 * intentClaimRenewEvery
 )
 
 var laterAuthor = model.Actor{Kind: "user", ID: "alice"}
@@ -56,31 +66,43 @@ var laterPlanSizes = []int{1000, 16000}
 // The later release's rows are written by SQL, comments_one_owner dropped in the test's own
 // database and T-1 routed to s-edited, each with an intent of this build behind it on its lane
 // where it has an intent:
-//   - a direct post (a comment with no issue and no document) whose attempt has no claim and whose
-//     intent waits out a back-off on agent:s-direct, with a direct message to s-direct behind it;
-//   - a direct post whose intent, first tried in its first minute, committed 30 hours ago, past
-//     the day of an intent tried inside it, on agent:s-past, its attempt under the later
-//     release's live claim, with a direct message to s-past behind it;
+//   - a direct post (a comment with no issue and no document) to s-direct whose two attempts have no
+//     claim, the first opened 30 hours ago and the second, a Retry's, 10 minutes ago, each with
+//     its intent on agent:s-direct: the first's committed 30 hours ago and first tried in its
+//     first minute, past the day of an intent tried inside it, the second's waiting out a back-off
+//     (one intent to an attempt, as delivery_intents_attempt allows), with two direct messages to
+//     s-direct behind them;
 //   - two carried posts (a comment and a message of one id, with no comment.created) whose
 //     attempts are mirrored on the message side and named there by their comment intents, due on
 //     T-1's lane to s-carried - the first's new attempt under a lapsed claim, its first attempt
 //     abandoned behind it, the second's attempt with no claim - with an issue comment to s-carried
 //     behind them;
 //   - a carried direct message whose new attempt a Retry of this build in the same mode took over
-//     through the route, its message intent due on agent:s-retried beside the later release's
-//     comment intent of the same attempt, with a direct message to s-retried behind it;
+//     through the route, its claim aged past the claims' renewal on both sides, its message intent
+//     due on agent:s-retried beside the later release's comment intent of the same attempt, with a
+//     direct message to s-retried behind it;
 //   - a carried broadcast copy to s-cast in the same state, the Retry's intent a broadcast one, with
 //     a direct message to s-cast behind it;
-//   - a reply of the later release on T-1 to s-taken in the carried thread, with its comment.created,
-//     whose attempt 2, a Retry of this build as a message, waits out a back-off under its message
-//     intent, and whose copy of that attempt on the comment side that release's comment Retry took
-//     over with its claim and its comment intent, due, with an issue comment to s-taken behind them;
+//   - the comment-side pair a rollback can leave, on a reply of its own on T-1 to s-taken in the
+//     carried thread, with its comment.created and its messages row: attempt 2, a Retry of this
+//     build as a message, waits out a back-off under its message intent, and its copy on the
+//     comment side that release's comment Retry took over with its claim, aged past the claims'
+//     renewal, on both sides and its comment intent, due, with an issue comment to s-taken behind
+//     them;
+//   - the shape a rollback leaves, on a reply of its own on T-1 to s-rolled in the carried thread:
+//     attempt 2, named by a Retry of this build in its mode whose message intent is due under the
+//     claim it took, and by that release's comment intent over its mirror, which took the attempt
+//     with a claim of its own, aged past the claims' renewal, on both sides and waits out a
+//     back-off, with an issue comment to s-rolled behind them;
 //   - a carried post whose own first attempt only the adoption's comment arm owes;
 //   - the first carried post's edit adding a mention of s-edited, T-1's session, its event still
 //     to be published;
-//   - a reply in the carried thread (a message and a comment of one id, with its comment.created)
-//     whose intent is relayed, and a Retry of this build of the reply as a message, whose message
-//     attempt the later release mirrored to the comment side, both claims lapsed;
+//   - a reply in the carried thread (a message and a comment of one id, with its comment.created,
+//     still to be published) whose comment intent the outbox relays; then, with this build's relay
+//     of its message intents held, the later release mirrors that attempt, sent, to the message
+//     side, a Retry of this build in aside through the route opens message attempt 2 under a
+//     message intent, that release mirrors attempt 2 to the comment side in step, both claims of
+//     attempt 2 lapse, the hold ends, and an adoption pass takes nothing;
 //   - two full batches (batchSize each), older than any attempt an older build left and owed but
 //     for an intent that names each, which only the adoption's read leaves out: replies on T-1 to
 //     s-mirrored, each with a Retry of this build as a message, pending under a claim that lapsed
@@ -95,50 +117,120 @@ var laterPlanSizes = []int{1000, 16000}
 //     before the notice of a post of this build on T-1 to the role, a message behind the first and
 //     a comment behind the second, its attempt queued under a copy of its own.
 //
-// Beside them go a carried message to s-moved whose pending attempt, its claim lapsed, no comment
-// intent names, which this build adopts and sends; two direct messages of this build whose intents
-// committed 30 hours ago and were never tried, one to s-late behind a direct message whose event is
-// not published yet and one to s-flaky, whose listener is down until the test brings it up; a direct
-// message to s-early committed 30 hours ago and first tried in its first minute; a direct message to
-// s-window whose intent committed 73 hours ago and was never tried; and a message to s-adopted that
-// an older build left pending 60 hours ago, whose listener answers maybe_stored. The outbox reads
-// the kept lanes and the expiry notices from a NATS server of the test's own.
+// Beside them go a carried message to s-moved whose pending attempt, its claim lapsed and its
+// comment side copied in step, no comment intent names, which this build adopts and sends, leaving
+// the copy as it was; two direct messages of this build whose intents committed 30 hours ago and
+// were never tried, one to s-late behind a direct message whose event is not published yet and one
+// to s-flaky, whose listener is down until the test brings it up; one to s-early committed 30
+// hours ago and first tried in its first minute; one to s-window committed 73 hours ago and never
+// tried; and one to s-adopted that an older build left pending 60 hours ago, whose listener answers
+// maybe_stored. The outbox reads the kept lanes and the expiry notices from the test's NATS server.
 //
 // The outbox's first intent pass adopts the messages to s-moved and to s-adopted, past the batches
 // of later attempts older than them; sends each message of this build behind an intent of the later
 // release, and the one to s-moved, each by its one relay in that pass; tries the messages to s-flaky
 // and to s-adopted and backs them off, not failed; and fails the messages to s-early, past the day
 // it was first tried in, and to s-window, past its window, with no send. While another transaction
-// holds T-2's owner lock, the expiry pass reads past every notice of later-kept and records the end
-// of each copy as its notice names it, which the later release reads to settle its own attempts,
-// and settles the attempt of each post of this build behind the carried posts; once the ends are
-// past their 73 hours, the prune deletes those of this build's posts and keeps the carried posts'.
-// After a pass the test woke, the message to s-late is not sent ahead of the
-// one before it. Once the earlier event is published and s-flaky's listener is up, both messages to
-// s-late are sent, in their lane's order, and the one to s-flaky is sent. Once the adopted message's
-// attempt is past its 72 hours, its intent is failed by a relay that read it past its bound and sent
-// nothing. With the holder at rest the edit's event is published, to T-1's topic and to s-edited's,
-// with no relay destination for its intent. Then, after three more passes, each with a claim
-// renewal, and a read of when the intent pass is next due, every one of the later release's rows
-// reads as it did, the comment side it mirrored of this build's Retries among them, the stand-in
-// listener took one send of each intent of this build and of the reply's and nothing else but the
-// failed tries of the messages to s-flaky and to s-adopted, this build's Retries of the carried
-// direct message and broadcast copy were neither tried nor sent, no send went under either key of
-// the attempt both builds retried, the pass names its next wake at the back-off of this build's
-// Retries of the mirrored replies and none earlier for the back-offs of the later release's
-// intents, the abandoned attempt is not settled, and, with comments, messages and events at the
-// row counts of the package's plan test and every table they and their delivery rows are in
-// analyzed, none of the outbox's reads scans them whole or reads them by no index condition. The
-// adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may read
-// messages whole as the inner side of its message arm's join, a choice of main's join that a
+// holds T-2's owner lock, the expiry pass reads past every notice of later-kept, queueing behind
+// that lock at none, and records the end of each copy as its notice names it, which the later
+// release reads to settle its own attempts, and settles the attempt of each post of this build
+// behind the carried posts; once the ends are past their 73 hours, the prune deletes those of this
+// build's posts and keeps the carried posts'. After a pass the test woke, the message to s-late is
+// not sent ahead of the one before it. Once the earlier event is published and s-flaky's listener
+// is up, both messages to s-late are sent, in their lane's order, and the one to s-flaky is sent.
+// Once the adopted message's attempt is past its 72 hours, its intent is failed by a relay that
+// read it past its bound and sent nothing. With the holder at rest the edit's event is published,
+// to T-1's topic and to s-edited's, with no relay destination for its intent. Each intent of this
+// build and the reply's is settled; a row that waits for a relay fails once the outbox has run
+// laterRounds rounds, each to its intent pass's end and its holder's rest, without it. Then, after
+// three more passes, each run to its end and followed by a claim renewal, and a read of when the
+// intent pass is next due, every one of the later release's rows reads as it did, the comment side
+// it mirrored of this build's Retries among them, the stand-in listener took one send of each
+// intent of this build, its Retry of the reply in aside among them, and of the reply's, and nothing
+// else but the failed tries of the messages to s-flaky and to s-adopted, this build's Retries of
+// the carried direct message and broadcast copy were neither tried nor sent and keep their aged
+// claims, no send went under either key of the comment-side pair's attempt or of the rollback
+// shape's, the pass names its next wake at the back-off of this build's Retries of the mirrored
+// replies and none earlier for the back-offs of the later release's intents, the abandoned attempt
+// is not settled, and, with comments, messages and events at the row counts of the package's plan
+// test and every table they and their delivery rows are in analyzed, none of the outbox's reads
+// scans them whole or reads them by no index condition.
+// The adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may
+// read messages whole as the inner side of its message arm's join, a choice of main's join that a
 // fixture this small makes cheap, so its row shows that each of its reads of the posts tables has
 // an index path.
+//
+// A comment intent of a mirrored attempt that a relay pass's due read hands on, before a Retry of
+// this build in the same mode commits a message intent over that attempt, whose claim has lapsed,
+// is reached by the pass's relay and neither claimed nor sent, and the post's rows read as they
+// did; with no Retry it is sent once. With only the later release's intents waiting out a
+// back-off, each one the pass may take, the intent pass names no time to wake and no adoption;
+// once an intent of this build waits out one, it names that back-off. Each of the three renewals
+// moves a claim of this build aged past the renewal threshold, beside the aged claims it leaves.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
+	t.Run("a comment intent whose attempt a message intent comes to name after the due read is neither claimed nor sent", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name  string
+			named bool
+		}{
+			{"a Retry of this build commits its message intent between the due read and the relay", true},
+			{"no message intent names the attempt", false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				laterRelayAcrossTheRetry(t, row.named)
+			})
+		}
+	})
+	t.Run("with only the later release's intents in back-off the intent pass names no time to wake", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		rig := newRelayRig(t, newStandInListener(t, map[string]string{laterDirect: answersStored}, nil))
+		db := rig.database
+		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		seedLaterDirectPost(t, db)
+		thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the replies answer.", laterCarried)
+		seedLaterCommentSidePair(t, db, rig, thread)
+		seedLaterRollbackShape(t, db, rig, thread)
+		var skipped, eligible, others int
+		if err := db.Pool.QueryRow(ctx, `
+			select count(*) filter (where `+model.LaterReleaseIntentSQL("d")+`),
+			       count(*) filter (where `+model.LaterReleaseIntentSQL("d")+` and `+intentPassEligibleSQL+`),
+			       count(*) filter (where not `+model.LaterReleaseIntentSQL("d")+`)
+			from delivery_intents d where d.state = 'pending' and d.next_attempt_at > now()
+		`).Scan(&skipped, &eligible, &others); err != nil {
+			t.Fatalf("read the pending intents waiting out a back-off: %v", err)
+		}
+		if skipped != 4 || eligible != skipped || others != 0 {
+			t.Fatalf("%d of the later release's intents wait out a back-off, %d of them ones the pass may take, beside %d "+
+				"of this build's, want the direct post's two, the comment-side pair's message intent and the rollback "+
+				"shape's comment intent, each one the pass may take, and none of this build's", skipped, eligible, others)
+		}
+		outbox := New(rig.deps(t))
+		if due := outbox.nextIntentPass(ctx, false, time.Time{}); due.relaying || due.adopting {
+			t.Errorf("with only the later release's intents waiting out a back-off the intent pass names a wake in %s "+
+				"(relaying %t) and an adoption in %s (adopting %t), want neither", due.relay, due.relaying, due.adopt, due.adopting)
+		}
+		message := rig.directMessage(t, laterDirect, "s-direct, a message of this build that waits out a back-off.")
+		intent := requireCommittedIntents(t, db, message, 1)[0]
+		laterExec(t, db, "the message's event, published, and its intent, backed off two hours", `
+			with published as (update events set published_at = now() where id = $2)
+			update delivery_intents
+			set attempt_count = 1, next_attempt_at = now() + interval '2 hours', first_tried_at = now(),
+			    last_error = 'the listener was not up'
+			where id = $1
+		`, intent.ID, eventOfPost(t, db, "message.created", message))
+		if due := outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying || (due.relay-2*time.Hour).Abs() > time.Minute {
+			t.Errorf("with an intent of this build waiting out a back-off two hours out the intent pass names a wake in %s "+
+				"(relaying %t), want one at that back-off", due.relay, due.relaying)
+		}
+	})
 	ctx := context.Background()
 	answers := map[string]string{laterFlaky: answersOutage, laterAdopted: answersMaybeStored}
 	for _, session := range []string{
-		laterDirect, laterPast, laterCarried, laterRetried, laterCast, laterTaken, laterMoved, laterEdited, laterReplied,
+		laterDirect, laterCarried, laterRetried, laterCast, laterTaken, laterRolled, laterMoved, laterEdited, laterReplied,
 		laterLate, laterEarly, laterWindow,
 	} {
 		answers[session] = answersStored
@@ -153,8 +245,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 
 	direct := seedLaterDirectPost(t, db)
 	message := rig.directMessage(t, laterDirect, "s-direct, a message of this build behind the direct post.")
-	past := seedLaterDirectPostPastItsDay(t, db)
-	pastMessage := rig.directMessage(t, laterPast, "s-past, a message of this build behind the direct post.")
+	nextMessage := rig.directMessage(t, laterDirect, "s-direct, a second message of this build behind the direct post.")
 	carried := seedLaterCarriedPost(t, db)
 	claimFree := seedLaterCarriedPostClaimFree(t, db)
 	comment := rig.mention(t, "s-carried, a comment of this build behind the carried posts.", nil, "session:"+laterCarried)
@@ -162,13 +253,14 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	retriedMessage := rig.directMessage(t, laterRetried, "s-retried, a message of this build behind the Retry.")
 	cast := seedLaterMovedRetry(t, db, rig, laterCast, model.IntentPostBroadcast)
 	castMessage := rig.directMessage(t, laterCast, "s-cast, a message of this build behind the Retry of the copy.")
-	takenOver := seedLaterRetriesOfAReply(t, db, rig, carried)
-	takenOverComment := rig.mention(t, "s-taken, a comment of this build behind the Retries of a reply.", nil, "session:"+laterTaken)
+	takenOver := seedLaterCommentSidePair(t, db, rig, carried)
+	takenOverComment := rig.mention(t, "s-taken, a comment of this build behind the comment-side pair.", nil, "session:"+laterTaken)
+	rolled := seedLaterRollbackShape(t, db, rig, carried)
+	rolledComment := rig.mention(t, "s-rolled, a comment of this build behind the shape a rollback leaves.", nil, "session:"+laterRolled)
 	moved := seedLaterCarriedMessageOwed(t, db)
 	owedCopy := seedLaterCopyTheCommentArmOwes(t, db)
 	edit := seedLaterEdit(t, db, rig, carried)
 	reply, replyKey := seedLaterReply(t, db, rig, carried)
-	replyRetry := seedLaterReplyRetry(t, db, reply)
 	earlier := rig.directMessage(t, laterLate, "s-late, a message whose event is not published yet.")
 	old := rig.directMessage(t, laterLate, "s-late, a message whose intent committed 30 hours ago.")
 	flaky := rig.directMessage(t, laterFlaky, "s-flaky, a message whose intent committed 30 hours ago.")
@@ -178,17 +270,25 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	mirrors := seedLaterRetryMirrors(t, db, batchSize)
 	named := seedLaterNamedMessageAttempts(t, db, batchSize)
 	roleExpiries := seedLaterRoleExpiries(t, db, keptLanes)
+	retryClaims := map[string]*time.Time{}
+	for _, post := range []string{retried, cast} {
+		for _, intent := range intentsOfPost(t, db, post) {
+			if intent.PostKind != model.IntentPostComment {
+				retryClaims[intent.ID] = intent.ClaimedAt
+			}
+		}
+	}
 
 	behind := map[string]model.DeliveryIntent{
-		"the direct message behind the direct post in back-off":             requireCommittedIntents(t, db, message, 1)[0],
-		"the direct message behind the direct post past its day":            requireCommittedIntents(t, db, pastMessage, 1)[0],
+		"the first direct message behind the direct post's two intents":     requireCommittedIntents(t, db, message, 1)[0],
+		"the second direct message behind the direct post's two intents":    requireCommittedIntents(t, db, nextMessage, 1)[0],
 		"the issue comment behind the carried posts":                        requireCommittedIntents(t, db, comment, 1)[0],
 		"the direct message behind the Retry of the carried direct message": requireCommittedIntents(t, db, retriedMessage, 1)[0],
 		"the direct message behind the Retry of the carried broadcast copy": requireCommittedIntents(t, db, castMessage, 1)[0],
-		"the issue comment behind both builds' Retries of a reply":          requireCommittedIntents(t, db, takenOverComment, 1)[0],
+		"the issue comment behind the comment-side pair":                    requireCommittedIntents(t, db, takenOverComment, 1)[0],
+		"the issue comment behind the shape a rollback leaves":              requireCommittedIntents(t, db, rolledComment, 1)[0],
 	}
 	intents := maps.Clone(behind)
-	intents["the Retry of this build of the reply as a message"] = intentByID(t, db, replyRetry)
 	for _, read := range intentsOfPost(t, db, reply) {
 		if read.PostKind == model.IntentPostComment {
 			intents["the reply in the carried thread"] = read
@@ -213,9 +313,10 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the events of this build's writes, published as a batch beside them left them", `
 		update events set published_at = now() where id = any($1)
 	`, []int64{
-		eventOfPost(t, db, "message.created", message), eventOfPost(t, db, "message.created", pastMessage),
+		eventOfPost(t, db, "message.created", message), eventOfPost(t, db, "message.created", nextMessage),
 		eventOfPost(t, db, "comment.created", comment), eventOfPost(t, db, "message.created", retriedMessage),
 		eventOfPost(t, db, "message.created", castMessage), eventOfPost(t, db, "comment.created", takenOverComment),
+		eventOfPost(t, db, "comment.created", rolledComment),
 		eventOfPost(t, db, "message.created", early),
 		eventOfPost(t, db, "message.created", old), eventOfPost(t, db, "message.created", flaky),
 		eventOfPost(t, db, "message.created", window),
@@ -224,11 +325,10 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, held unpublished",
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
-	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, takenOver, owedCopy}, named...)
+	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, takenOver, rolled, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
-	mirrored := append([]string{reply}, mirrors...)
-	mirroredBefore := storetest.LaterReleaseRows(t, db, mirrored, laterMirroredReads...)
+	mirroredBefore := storetest.LaterReleaseRows(t, db, mirrors, laterMirroredReads...)
 
 	statements := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
@@ -239,13 +339,23 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t: t, listener: listener, statements: statements, database: db, parked: adopted,
 		made: map[string][]laterRelay{},
 	}
+	release := relays.hold(reply)
 	deps.Intents = relays.wrap(deps.Intents)
 	timers := clocktest.New(time.Time{})
-	var arms atomic.Int64
+	var arms, armedAt, holderWaits atomic.Int64
 	outbox := New(deps)
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	outbox.afterIntentPassArmed = func(time.Duration) {
+		armedAt.Store(int64(len(statements.Matching())))
+		arms.Add(1)
+	}
 	atRest := restReading(t, outbox)
+	restingHook := outbox.afterServeWait
+	outbox.afterServeWait = func() {
+		restingHook()
+		holderWaits.Add(1)
+	}
+	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, armedAt: &armedAt, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds %s's owner lock: %v", laterOwnedIssue, err)
@@ -277,18 +387,26 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		intents["the carried message's attempt no comment intent names, adopted"] = intent
 	}
 	adoptedIntents := intentsOfPost(t, db, adopted)
-	if len(adoptedIntents) != 1 {
-		t.Fatalf("the older build's attempt has the intents %+v after the first pass, want one, adopted by it "+
+	adoptedOne := len(adoptedIntents) == 1
+	if !adoptedOne {
+		t.Errorf("the older build's attempt has the intents %+v after the first pass, want one, adopted by it "+
 			"past the batches of the later release's attempts older than it", adoptedIntents)
 	}
-	adoptedIntent := adoptedIntents[0]
-	for _, tried := range []struct {
+	triedInTheFirstPass := []struct {
 		name, answered string
 		intent         model.DeliveryIntent
 	}{
 		{"the 30-hour message to s-flaky", sendOutage, flakyIntent},
-		{"the message to s-adopted, adopted 60 hours after its attempt opened", sendMaybeStored, adoptedIntent},
-	} {
+	}
+	var adoptedIntent model.DeliveryIntent
+	if adoptedOne {
+		adoptedIntent = adoptedIntents[0]
+		triedInTheFirstPass = append(triedInTheFirstPass, struct {
+			name, answered string
+			intent         model.DeliveryIntent
+		}{"the message to s-adopted, adopted 60 hours after its attempt opened", sendMaybeStored, adoptedIntent})
+	}
+	for _, tried := range triedInTheFirstPass {
 		now, passes, sends := intentByID(t, db, tried.intent.ID), relays.passesOf(tried.intent.ID), listener.sendsUnder(tried.intent.DedupeID)
 		if len(passes) == 0 || passes[0] != 1 || now.State != model.IntentPending || now.NextAttemptAt == nil ||
 			len(sends) == 0 || len(sendsAnsweredOtherThan(sends, tried.answered)) > 0 {
@@ -306,21 +424,47 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 				"want it failed by that pass with no send", name, now, now.LastError, sends)
 		}
 	}
-	laterAwaitSettled(t, db, "the relay to settle each intent behind the later release's rows, and the reply's", intents)
-	testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts", func() (int64, bool) {
-		cursor := expiryCursor(t, db)
-		return cursor, cursor == int64(roleExpiries.last)
+	expiry := testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts, "+
+		"to queue behind "+laterOwnedIssue+"'s owner lock, or to end short of them", func() (laterExpiryPass, bool) {
+		waiting, err := storetest.LockWaiters(ctx, ownerLock)
+		if err != nil {
+			t.Fatalf("read the backends queued behind %s's owner lock: %v", laterOwnedIssue, err)
+		}
+		pass := laterExpiryPass{waits: holderWaits.Load(), waiting: waiting, cursor: expiryCursor(t, db)}
+		return pass, pass.cursor == int64(roleExpiries.last) || pass.waiting > 0 || pass.waits > 0
 	})
+	if expiry.cursor != int64(roleExpiries.last) {
+		t.Errorf("the expiry pass stands at notice %d with %d backends queued behind %s's owner lock, which another "+
+			"transaction holds, and the holder waiting %d times since it took the hold, want it past every notice of %s (%d) "+
+			"without that lock before the holder first waits", expiry.cursor, expiry.waiting, laterOwnedIssue, expiry.waits,
+			laterRole, roleExpiries.last)
+	}
 	requireLaterRoleExpiriesPassed(t, db, roleExpiries)
 	if err := ownerLock.Rollback(ctx); err != nil {
 		t.Fatalf("release %s's owner lock: %v", laterOwnedIssue, err)
 	}
 	requireCarriedEndsOutliveThePrune(t, db, outbox.instance, roleExpiries)
 
-	waitFor(t, "a pass to arm its timer for a back-off", func() bool { return arms.Load() > 0 })
-	passes := arms.Load()
-	outbox.signalIntents()
-	waitFor(t, "the pass the wake ran to end", func() bool { return arms.Load() > passes })
+	replyIntent := intents["the reply in the carried thread"]
+	if driven.await(t, "the outbox to relay the reply in the carried thread under its comment intent", func() (string, bool) {
+		now := intentByID(t, db, replyIntent.ID)
+		return fmt.Sprintf("%s, the stand-in taking %v under %s", now.State, listener.sendsUnder(replyKey), replyKey),
+			now.State != model.IntentPending
+	}) {
+		if now, sends := intentByID(t, db, replyIntent.ID), listener.sendsUnder(replyKey); now.State != model.IntentSent || len(sends) != 1 {
+			t.Errorf("before this build's Retry of the reply its comment intent reads %+v (last error %v), the stand-in "+
+				"taking %v under %s, want it sent once", now, now.LastError, sends, replyKey)
+		}
+	}
+	replyRetry := retryLaterReplyInOrder(t, db, rig, reply, release)
+	intents["the Retry of this build of the reply as a message"] = intentByID(t, db, replyRetry)
+	replyMirrorBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
+	if adoption, _, err := outbox.adoptOldBuildAttempts(ctx, unfenced{}); err != nil || adoption.took > 0 {
+		t.Errorf("an adoption pass once both claims of the reply's attempt 2 lapsed took %d attempts (error %v), want none",
+			adoption.took, err)
+	}
+
+	driven.awaitPass(t, "the intent pass a wake runs while the earlier message to s-late waits for its event")
 	if sends := listener.sendsUnder(oldIntent.DedupeID); len(sends) > 0 {
 		t.Errorf("the listener took %v under the 30-hour message's key while the message before it on s-late's lane "+
 			"waited for its event, want none: it went out of its lane's order", sends)
@@ -333,48 +477,48 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, due", `update events set next_attempt_at = now() where id = $1`, earlierEvent)
 	listener.answer(laterFlaky, answersStored)
 	dueIntent(t, db, flakyIntent.ID)
-	outbox.signal()
 	lateIntents := map[string]model.DeliveryIntent{
 		"the direct message to s-late whose event was not published":       earlierIntent,
 		"the direct message to s-late committed 30 hours ago, never tried": oldIntent,
 		"the direct message to s-flaky committed 30 hours ago":             flakyIntent,
 	}
-	awaitFiring(t, timers, "the messages of this build to s-late and s-flaky settled", func() bool {
-		for _, intent := range lateIntents {
-			if intentByID(t, db, intent.ID).State == model.IntentPending {
-				return false
-			}
-		}
-		return true
-	})
-	rig.requireSentInOrder(t, laterLate, []model.DeliveryIntent{earlierIntent, oldIntent})
+	if driven.await(t, "the messages of this build to s-late and s-flaky settled", laterSettled(t, db, lateIntents)) {
+		rig.requireSentInOrder(t, laterLate, []model.DeliveryIntent{earlierIntent, oldIntent})
+	}
 	maps.Copy(intents, lateIntents)
 
-	triedAtAdoption := listener.sendsUnder(adoptedIntent.DedupeID)
-	laterExec(t, db, "the 13 hours that put the adopted message's attempt past its window", `
-		with attempt as (
-			update message_deliveries set created_at = created_at - interval '13 hours' where message_id = $1
-		)
-		update delivery_intents
-		set created_at = created_at - interval '13 hours', first_tried_at = first_tried_at - interval '13 hours'
-		where id = $2
-	`, adopted, adoptedIntent.ID)
-	dueIntent(t, db, adoptedIntent.ID)
-	awaitFiring(t, timers, "the adopted message past its window settled", func() bool {
-		return intentByID(t, db, adoptedIntent.ID).State != model.IntentPending
-	})
-	adoptedRelays := relays.of(adoptedIntent.ID)
-	if given := intentByID(t, db, adoptedIntent.ID); given.State != model.IntentFailed || len(adoptedRelays) == 0 ||
-		!adoptedRelays[len(adoptedRelays)-1].pastBound || adoptedRelays[len(adoptedRelays)-1].sends > 0 {
-		t.Errorf("the adopted message past its window reads %+v (last error %v), relayed %+v, want it failed by a relay "+
-			"that read it past its bound and sent nothing", given, given.LastError, adoptedRelays)
-	}
-	if taken := listener.sendsUnder(adoptedIntent.DedupeID); len(taken) != len(triedAtAdoption) {
-		t.Errorf("the stand-in took %v under the adopted message's key, want only %v, its tries inside its window",
-			taken, triedAtAdoption)
+	if adoptedOne {
+		triedAtAdoption := listener.sendsUnder(adoptedIntent.DedupeID)
+		laterExec(t, db, "the 13 hours that put the adopted message's attempt past its window", `
+			with attempt as (
+				update message_deliveries set created_at = created_at - interval '13 hours' where message_id = $1
+			)
+			update delivery_intents
+			set created_at = created_at - interval '13 hours', first_tried_at = first_tried_at - interval '13 hours'
+			where id = $2
+		`, adopted, adoptedIntent.ID)
+		relayedBefore := len(relays.of(adoptedIntent.ID))
+		dueIntent(t, db, adoptedIntent.ID)
+		var settling *laterRelay
+		driven.await(t, "a relay to settle the adopted message past its window", func() (string, bool) {
+			since := relays.of(adoptedIntent.ID)[relayedBefore:]
+			if at := slices.IndexFunc(since, func(relay laterRelay) bool { return relay.settled }); at >= 0 {
+				settling = &since[at]
+			}
+			return fmt.Sprintf("relayed %+v since it was past its window", since), settling != nil
+		})
+		if given := intentByID(t, db, adoptedIntent.ID); given.State != model.IntentFailed || settling == nil ||
+			!settling.pastBound || settling.sends > 0 {
+			t.Errorf("the adopted message past its window reads %+v (last error %v), settled by the relay %+v, want it "+
+				"failed by a relay that read it past its bound and sent nothing", given, given.LastError, settling)
+		}
+		if taken := listener.sendsUnder(adoptedIntent.DedupeID); len(taken) != len(triedAtAdoption) {
+			t.Errorf("the stand-in took %v under the adopted message's key, want only %v, its tries inside its window",
+				taken, triedAtAdoption)
+		}
 	}
 
-	atRest("the holder resting once every intent of this build has settled")
+	atRest("the holder resting after the passes the test woke")
 	if publishedAt(t, db, edit) == nil {
 		t.Errorf("the carried post's edit %d is unpublished with the holder at rest, want it published: a copy of it waits", edit)
 	}
@@ -395,15 +539,31 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		}
 	}
 
+	driven.await(t, "the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it",
+		laterSettled(t, db, intents))
+	reference := mirrors[0]
 	for pass := range 3 {
-		ran := len(statements.Matching(laterPassRead...))
-		outbox.signalIntents()
-		outbox.signal()
-		waitFor(t, fmt.Sprintf("intent pass %d after the rest", pass+1), func() bool {
-			return len(statements.Matching(laterPassRead...)) > ran
-		})
+		driven.awaitPass(t, fmt.Sprintf("intent pass %d after the rest", pass+1))
+		var aged time.Time
+		if err := db.Pool.QueryRow(ctx, `
+			with aged as (select now() - make_interval(secs => $2) as at),
+			attempt as (
+				update message_deliveries set claimed_at = (select at from aged) where message_id = $1 and attempt = 2
+			)
+			update delivery_intents set claimed_at = (select at from aged)
+			where post_kind = 'message' and post_id = $1 and attempt = 2 and state = 'pending'
+			returning claimed_at
+		`, reference, laterAgedClaim.Seconds()).Scan(&aged); err != nil {
+			t.Fatalf("age the claim of this build's Retry of a mirrored reply: %v", err)
+		}
 		if err := outbox.renewPendingIntentClaims(ctx, outbox.instance); err != nil {
 			t.Fatalf("renew the pending intents' claims: %v", err)
+		}
+		for _, intent := range intentsOfPost(t, db, reference) {
+			if intent.PostKind == model.IntentPostMessage && (intent.ClaimedAt == nil || !intent.ClaimedAt.After(aged)) {
+				t.Errorf("this build's Retry of a mirrored reply carries the claim %v after renewal %d, want one later than "+
+					"%v, the claim aged past the claims' renewal before it", intent.ClaimedAt, pass+1, aged)
+			}
 		}
 	}
 
@@ -435,16 +595,30 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			t.Errorf("the stand-in took %v under %s, the key of this build's Retry of an attempt the later release sends", taken, key)
 		}
 		for _, intent := range intentsOfPost(t, db, post) {
-			if intent.PostKind != model.IntentPostComment && (intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.FirstTriedAt != nil) {
+			if intent.PostKind == model.IntentPostComment {
+				continue
+			}
+			if intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.FirstTriedAt != nil {
 				t.Errorf("this build's Retry of %s reads %+v, want it pending, never tried and never claimed by a try", post, intent)
+			}
+			if aged := retryClaims[intent.ID]; aged == nil || intent.ClaimedAt == nil || !intent.ClaimedAt.Equal(*aged) {
+				t.Errorf("this build's Retry of %s carries the claim %v after the renewals, want %v, aged past the claims' "+
+					"renewal and left as it was", post, intent.ClaimedAt, aged)
 			}
 		}
 	}
-	for _, key := range []string{
-		model.MessageIdempotencyKey(takenOver, "steer"), model.CommentMentionIdempotencyKey(takenOver, "session:"+laterTaken, "steer"),
+	for _, shape := range []struct {
+		name, post, session string
+	}{
+		{"the comment-side pair's attempt", takenOver, laterTaken},
+		{"the attempt of the shape a rollback leaves", rolled, laterRolled},
 	} {
-		if taken := listener.sendsUnder(key); len(taken) > 0 {
-			t.Errorf("the stand-in took %v under %s, a key of both builds' Retries of the reply's attempt 2", taken, key)
+		for _, key := range []string{
+			model.MessageIdempotencyKey(shape.post, "steer"), model.CommentMentionIdempotencyKey(shape.post, "session:"+shape.session, "steer"),
+		} {
+			if taken := listener.sendsUnder(key); len(taken) > 0 {
+				t.Errorf("the stand-in took %v under %s, a key of both builds' intents of %s", taken, key, shape.name)
+			}
 		}
 	}
 
@@ -456,10 +630,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t.Fatalf("read when this build's Retries of the mirrored replies are next due: %v", err)
 	}
 	if mirrorsDue == nil {
-		t.Fatalf("this build's Retries of the mirrored replies have no pending intent, want each still waiting out its back-off")
-	}
-	mirrorsWait := time.Duration(*mirrorsDue) * time.Microsecond
-	if due := outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying || (due.relay-mirrorsWait).Abs() > time.Minute {
+		t.Errorf("this build's Retries of the mirrored replies have no pending intent, want each still waiting out its back-off")
+	} else if mirrorsWait, due := time.Duration(*mirrorsDue)*time.Microsecond, outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying ||
+		(due.relay-mirrorsWait).Abs() > time.Minute {
 		t.Errorf("the intent pass names a wake in %s (relaying %t), want one at the back-off of this build's Retries of the "+
 			"mirrored replies, %s out, and none earlier for the later release's intents waiting out a back-off",
 			due.relay, due.relaying, mirrorsWait)
@@ -469,31 +642,36 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		Payload: map[string]any{"id": carried},
 	}}
 	if _, err := abandoned.settleAbandoned(targetMentions, "session:"+laterCarried); err != nil {
-		t.Fatalf("settle the carried post's abandoned attempt: %v", err)
+		t.Errorf("settle the carried post's abandoned attempt: %v", err)
 	}
 
 	if after := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...); !maps.Equal(after, before) {
 		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 	}
-	if after := storetest.LaterReleaseRows(t, db, mirrored, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
+	if after := storetest.LaterReleaseRows(t, db, mirrors, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
 		t.Errorf("the comment attempts the later release mirrored of this build's Retries changed:\n%s",
 			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
+	if after := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...); !maps.Equal(after, replyMirrorBefore) {
+		t.Errorf("the comment attempt the later release mirrored of this build's Retry of the reply changed:\n%s",
+			storetest.LaterReleaseDiff(replyMirrorBefore, after))
+	}
 
 	reads := []struct {
-		name, fragment string
-		indexPath      bool
+		name      string
+		fragments []string
+		indexPath bool
 	}{
-		{"the intent pass's read of the due intents", "from delivery_intents newer", false},
-		{"the adoption's read of the attempts an older build left", "order by 11", true},
-		{"the batch's read of its events' intents", "waiting_on_newer", false},
-		{"the read of when the intent pass is next due", "min(d.next_attempt_at)", false},
+		{"the intent pass's read of the due intents", laterPassRead, false},
+		{"the adoption's read of the attempts an older build left", []string{"order by 11"}, true},
+		{"the batch's read of its events' intents", []string{"waiting_on_newer"}, false},
+		{"the read of when the intent pass is next due", []string{laterNextPassRead}, false},
 	}
 	ran := map[string]storetest.RecordedStatement{}
 	for _, read := range reads {
-		matched := statements.Matching(read.fragment)
+		matched := statements.Matching(read.fragments...)
 		if len(matched) == 0 {
-			t.Errorf("the outbox ran no statement holding %q (%s)", read.fragment, read.name)
+			t.Errorf("the outbox ran no statement holding %q (%s)", read.fragments, read.name)
 			continue
 		}
 		ran[read.name] = matched[len(matched)-1]
@@ -509,9 +687,14 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[string]model.DeliveryIntent) {
-	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
+type laterExpiryPass struct {
+	waits   int64
+	waiting int
+	cursor  int64
+}
+
+func laterSettled(t *testing.T, db *store.Store, intents map[string]model.DeliveryIntent) func() (string, bool) {
+	return func() (string, bool) {
 		var reading []string
 		settled := true
 		for _, name := range slices.Sorted(maps.Keys(intents)) {
@@ -520,7 +703,66 @@ func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[s
 			settled = settled && now.State != model.IntentPending
 		}
 		return strings.Join(reading, "; "), settled
+	}
+}
+
+type laterOutbox struct {
+	outbox     *Outbox
+	timers     *clocktest.Fake
+	statements *storetest.StatementArgsRecorder
+	armedAt    *atomic.Int64
+	atRest     func(what string)
+}
+
+func (o laterOutbox) passesSince(mark int) (ended bool, passes int) {
+	all := o.statements.Matching()
+	first := -1
+	for index := mark; index < len(all); index++ {
+		if !slices.ContainsFunc(laterPassRead, func(fragment string) bool { return !strings.Contains(all[index].SQL, fragment) }) {
+			passes++
+			if first < 0 {
+				first = index
+			}
+		}
+	}
+	return first >= 0 && int(o.armedAt.Load()) > first, passes
+}
+
+func (o laterOutbox) awaitPass(t *testing.T, what string) bool {
+	t.Helper()
+	mark := len(o.statements.Matching())
+	o.outbox.signalIntents()
+	o.outbox.signal()
+	var ended bool
+	passes := testwait.Until(t, what+" to end", func() (int, bool) {
+		var passes int
+		ended, passes = o.passesSince(mark)
+		return passes, ended || passes >= laterPassChain
 	})
+	if !ended {
+		t.Errorf("%s: the intent pass ran %d passes after the wake and came to rest after none", what, passes)
+	}
+	return ended
+}
+
+func (o laterOutbox) await(t *testing.T, what string, done func() (string, bool)) bool {
+	t.Helper()
+	for round := 1; ; round++ {
+		reading, held := done()
+		if held {
+			return true
+		}
+		if round > laterRounds {
+			t.Errorf("%s: not so after %d rounds of the outbox, each run until its intent pass and its holder came to rest: %s",
+				what, laterRounds, reading)
+			return false
+		}
+		fireArmed(o.timers)
+		if !o.awaitPass(t, fmt.Sprintf("round %d's intent pass, for %s,", round, what)) {
+			return false
+		}
+		o.atRest(fmt.Sprintf("round %d's holder to rest, for %s", round, what))
+	}
 }
 
 func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {
@@ -533,8 +775,10 @@ func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries late
 		if got := roleAttempts(t, db, behind.post); !slices.Equal(got, []roleAttempt{expiredAttempt(behind.queued)}) {
 			t.Errorf("the %s %s behind a carried post has the attempts %+v, want its queued one settled", behind.post.Kind, behind.post.ID, got)
 		}
-		checkExpiredReceipts(t, deliveryReceipts(t, db, behind.post), behind.post, laterRole, []roleAttempt{behind.queued},
-			model.KeptDeliveryExpiredError(false))
+		t.Run("the receipts of the "+behind.post.Kind+" behind a carried post", func(t *testing.T) {
+			checkExpiredReceipts(t, deliveryReceipts(t, db, behind.post), behind.post, laterRole, []roleAttempt{behind.queued},
+				model.KeptDeliveryExpiredError(false))
+		})
 	}
 }
 
@@ -557,6 +801,7 @@ type laterRelay struct {
 	pass      int
 	pastBound bool
 	sends     int
+	settled   bool
 }
 
 type laterRelays struct {
@@ -565,17 +810,31 @@ type laterRelays struct {
 	statements *storetest.StatementArgsRecorder
 	database   *store.Store
 	parked     string
+	held       string
+	gate       chan struct{}
 
 	mu   sync.Mutex
 	made map[string][]laterRelay
 }
 
+func (r *laterRelays) hold(post string) (release func()) {
+	r.held, r.gate = post, make(chan struct{})
+	return sync.OnceFunc(func() { close(r.gate) })
+}
+
 func (r *laterRelays) wrap(relay model.RelayFunc) model.RelayFunc {
 	return func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+		if intent.PostID == r.held && intent.PostKind != model.IntentPostComment {
+			select {
+			case <-r.gate:
+			case <-ctx.Done():
+				return model.IntentOutcome{}, ctx.Err()
+			}
+		}
 		made := laterRelay{pass: len(r.statements.Matching(laterPassRead...)), pastBound: intent.GivesUp()}
 		sendsBefore := len(r.listener.sendsUnder(intent.DedupeID))
 		outcome, err := relay(ctx, intent, turn, fence)
-		made.sends = len(r.listener.sendsUnder(intent.DedupeID)) - sendsBefore
+		made.sends, made.settled = len(r.listener.sendsUnder(intent.DedupeID))-sendsBefore, err == nil && outcome.Settled
 		if err == nil && outcome.Retry && intent.PostID == r.parked {
 			if _, parkErr := r.database.Pool.Exec(context.Background(), `
 				update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 and state = 'pending'
@@ -635,4 +894,71 @@ func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.Recorde
 		t.Fatalf("explain %s: %v\n%s", name, err, ran.SQL)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+func laterRelayAcrossTheRetry(t *testing.T, named bool) {
+	t.Helper()
+	ctx := context.Background()
+	listener := newStandInListener(t, map[string]string{laterRaced: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	post := seedLaterCommentRetryOfAMirror(t, rig.database, rig)
+	var read model.DeliveryIntent
+	for _, intent := range intentsOfPost(t, rig.database, post) {
+		if intent.PostKind == model.IntentPostComment {
+			read = intent
+		}
+	}
+	commits := storetest.NewCommitBetweenReads(laterDueReadMark)
+	deps := rig.deps(t)
+	traced := tracedStore(t, rig.database, commits)
+	deps.Store, deps.IntentStore = traced, traced
+	relays := &laterRelays{
+		t: t, listener: listener, statements: &storetest.StatementArgsRecorder{}, database: rig.database,
+		made: map[string][]laterRelay{},
+	}
+	deps.Intents = relays.wrap(deps.Intents)
+	reads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
+	var before map[string]string
+	commits.Arm(func() {
+		if named {
+			what := "the Retry of this build in aside of the message whose attempt 2 the later release opened"
+			if attempt := createdAttempt(t, what, dispatchAs(t, rig.handler, http.MethodPost,
+				"/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "aside"})); attempt != 2 {
+				t.Errorf("%s answered attempt %d, want 2: the pending attempt, its claim lapsed, resumed", what, attempt)
+			}
+			if committed := slices.DeleteFunc(intentsOfPost(t, rig.database, post), func(intent model.DeliveryIntent) bool {
+				return intent.PostKind != model.IntentPostMessage || intent.Attempt != 2
+			}); len(committed) != 1 || committed[0].State != model.IntentPending {
+				t.Errorf("%s committed the message intents %+v of attempt 2, want one, pending", what, committed)
+			}
+		}
+		before = storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...)
+	})
+	if _, failed, fenced, _ := holding(t, deps).relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+		t.Errorf("the relay pass failed (%t) or was fenced (%t)", failed, fenced)
+	}
+	if !commits.Fired() {
+		t.Fatalf("the relay pass ran no due read, so nothing committed between it and the relay")
+	}
+	relayed, now, sends := relays.of(read.ID), intentByID(t, rig.database, read.ID), listener.sendsUnder(read.DedupeID)
+	if !named {
+		if len(relayed) != 1 || now.State != model.IntentSent || len(sends) != 1 {
+			t.Errorf("with no message intent naming its attempt the comment intent reads %+v (last error %v) after the "+
+				"pass, relayed %+v, the stand-in taking %v under its key, want it sent once by that pass",
+				now, now.LastError, relayed, sends)
+		}
+		return
+	}
+	if len(relayed) != 1 || relayed[0].sends > 0 || len(listener.allSends()) > 0 {
+		t.Errorf("the relay pass relayed the comment intent %+v, the stand-in taking %v, want it reached once and nothing sent",
+			relayed, listener.allSends())
+	}
+	if now.State != model.IntentPending || now.AttemptCount != read.AttemptCount || now.FirstTriedAt != nil ||
+		now.ClaimedAt == nil || read.ClaimedAt == nil || !now.ClaimedAt.Equal(*read.ClaimedAt) {
+		t.Errorf("the comment intent reads %+v after the relay reached it, want it pending, untried and under the claim it "+
+			"was read with, %v", now, read.ClaimedAt)
+	}
+	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
+		t.Errorf("the relay of the comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
+	}
 }

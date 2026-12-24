@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var release1Tables = []string{"messages", "message_deliveries", "comments", "delivery_intents", "events"}
+var release1Tables = []string{"messages", "message_deliveries", "comments", "delivery_intents", "events", "request_keys"}
 
 const (
 	heldMessageBody       = "A message this build holds."
@@ -24,14 +27,17 @@ const (
 // and keeps the key's recovery point naming that comment, alone or as its message too. This build
 // cannot read such a point, or one whose message no row holds, so a repeat under the same key - of
 // POST agents/{session_id}/messages, issues/{key}/messages and broadcasts, on /api/v1 and /api/v2
-// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header, keeps no answer of
-// it and writes nothing: the caller asks again under that key until a process of the later build
-// answers it, where a refusal it took as final would have it send the post again under a new key.
-// The later build links a broadcast's copy to its broadcast through a column of comments this
-// build's schema lacks; before that column exists, a broadcast with no message copy answers as
-// before. A point that names a message this build holds answers that message, and a broadcast that
-// left every session out, so that neither side holds a copy, answers that broadcast, each replayed
-// under 201; a point that names neither a message nor a comment answers as before.
+// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header, each time it is
+// repeated, keeps no answer of it in request_keys and writes nothing: the caller asks again under
+// that key until a process of the later build answers it, where a refusal it took as final would
+// have it send the post again under a new key; the same key with another body answers 422
+// KEY_REUSED and writes nothing. A point that names a message this build holds answers that
+// message, and one that names a broadcast answers it with the sessions the first request left out
+// and the copies it holds in messages, if any, each replayed under 201 whether or not the later
+// build's column of comments that links a broadcast's copy to its broadcast exists; a point that
+// names neither a message nor a comment answers 500 INTERNAL, replayed. Each of these answers, its
+// status, headers and body, is the one the same repeat gets before any post or column of the later
+// build exists.
 func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -46,8 +52,13 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		unread = iota
 		replays
 		asBefore
+		reusedKey
 	)
-	type resource struct{ id, body string }
+	type resource struct {
+		id, body string
+		excluded []broadcastExclusion
+		copies   []string
+	}
 	type row struct {
 		name     string
 		key      string
@@ -73,12 +84,18 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		return row{name: version + " " + name, key: version + "-" + key, pattern: "/api/" + version + "/broadcasts",
 			target: "/api/" + version + "/broadcasts", body: broadcastBody, recovery: recovery}
 	}
-	replaying := func(r row, id, body string) row {
-		r.want, r.answer = replays, resource{id: id, body: body}
+	replaying := func(r row, answer resource) row {
+		r.want, r.answer = replays, answer
 		return r
 	}
-	send := func(rows []row) {
+	held := map[string]bool{}
+	first := map[string]*httptest.ResponseRecorder{}
+	send := func(phase string, rows []row) {
 		for _, row := range rows {
+			if held[row.key] {
+				continue
+			}
+			held[row.key] = true
 			holdRequestKey(t, database, heldKey{
 				login: "alice", key: row.key, pattern: row.pattern,
 				request: jsonRequest(t, http.MethodPost, row.target, row.body, row.path),
@@ -86,52 +103,109 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			})
 		}
 		for _, row := range rows {
+			name := row.name + ", " + phase
 			before := release1Fingerprint(t, database)
 			repeat := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
 			refused := repeat.Code == http.StatusServiceUnavailable && strings.Contains(repeat.Body.String(), `"code":"RECOVERY_UNREADABLE"`)
 			switch row.want {
 			case unread:
 				if !refused {
-					t.Errorf("%s: status=%d body=%s, want 503 RECOVERY_UNREADABLE", row.name, repeat.Code, repeat.Body.String())
+					t.Errorf("%s: status=%d body=%s, want 503 RECOVERY_UNREADABLE", name, repeat.Code, repeat.Body.String())
 				}
 				if header := repeat.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
-					t.Errorf("%s: answered %s %q, though it replays nothing", row.name, contracts.IdempotencyReplayedHeader, header)
+					t.Errorf("%s: answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
 				}
-				if again := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key); again.Code != repeat.Code ||
-					!strings.Contains(again.Body.String(), `"code":"RECOVERY_UNREADABLE"`) {
-					t.Errorf("%s: a second repeat answered status=%d body=%s, want 503 RECOVERY_UNREADABLE again", row.name, again.Code, again.Body.String())
+				again := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
+				if again.Code != repeat.Code || !strings.Contains(again.Body.String(), `"code":"RECOVERY_UNREADABLE"`) {
+					t.Errorf("%s: a second repeat answered status=%d body=%s, want 503 RECOVERY_UNREADABLE again", name, again.Code, again.Body.String())
+				}
+				if header := again.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
+					t.Errorf("%s: a second repeat answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
 				}
 			case replays:
 				var answered struct {
-					ID   string `json:"id"`
-					Body string `json:"body"`
+					ID         string               `json:"id"`
+					Body       string               `json:"body"`
+					Excluded   []broadcastExclusion `json:"excluded"`
+					Recipients []struct {
+						Message struct {
+							ID string `json:"id"`
+						} `json:"message"`
+					} `json:"recipients"`
 				}
-				if repeat.Code != http.StatusCreated || !replayed(repeat) || json.Unmarshal(repeat.Body.Bytes(), &answered) != nil ||
-					answered.ID != row.answer.id || answered.Body != row.answer.body {
-					t.Errorf("%s: status=%d replayed=%v body=%s, want 201 replayed with %s %q",
-						row.name, repeat.Code, replayed(repeat), repeat.Body.String(), row.answer.id, row.answer.body)
+				decoded := json.Unmarshal(repeat.Body.Bytes(), &answered) == nil
+				var copies []string
+				for _, recipient := range answered.Recipients {
+					copies = append(copies, recipient.Message.ID)
+				}
+				if repeat.Code != http.StatusCreated || !replayed(repeat) || !decoded || answered.ID != row.answer.id ||
+					answered.Body != row.answer.body || !reflect.DeepEqual(answered.Excluded, row.answer.excluded) ||
+					!slices.Equal(copies, row.answer.copies) {
+					t.Errorf("%s: status=%d replayed=%v body=%s, want 201 replayed with %s %q, excluded %+v and copies %v",
+						name, repeat.Code, replayed(repeat), repeat.Body.String(), row.answer.id, row.answer.body, row.answer.excluded, row.answer.copies)
 				}
 			case asBefore:
-				if refused {
-					t.Errorf("%s: answered 503 RECOVERY_UNREADABLE, a refusal kept for a point that names a later build's post", row.name)
+				var answer errorBody
+				if repeat.Code != http.StatusInternalServerError || json.Unmarshal(repeat.Body.Bytes(), &answer) != nil ||
+					answer.Code != "INTERNAL" || !replayed(repeat) {
+					t.Errorf("%s: status=%d replayed=%v body=%s, want 500 INTERNAL replayed", name, repeat.Code, replayed(repeat), repeat.Body.String())
+				}
+			case reusedKey:
+				var answer errorBody
+				if repeat.Code != http.StatusUnprocessableEntity || json.Unmarshal(repeat.Body.Bytes(), &answer) != nil ||
+					answer.Code != "KEY_REUSED" || replayed(repeat) {
+					t.Errorf("%s: status=%d replayed=%v body=%s, want 422 KEY_REUSED, not replayed", name, repeat.Code, replayed(repeat), repeat.Body.String())
+				}
+			}
+			if row.want == replays || row.want == asBefore {
+				if earlier, repeated := first[row.key]; !repeated {
+					first[row.key] = repeat
+				} else if repeat.Code != earlier.Code || !reflect.DeepEqual(repeat.Header(), earlier.Header()) ||
+					repeat.Body.String() != earlier.Body.String() {
+					t.Errorf("%s: status=%d header=%v body=%s, want the whole answer the same repeat got before the later build's rows: status=%d header=%v body=%s",
+						name, repeat.Code, repeat.Header(), repeat.Body.String(), earlier.Code, earlier.Header(), earlier.Body.String())
 				}
 			}
 			after := release1Fingerprint(t, database)
 			for _, table := range release1Tables {
 				if before[table] != after[table] {
-					t.Errorf("%s: the repeat changed the table %s", row.name, table)
+					t.Errorf("%s: the repeat changed the table %s", name, table)
 				}
 			}
 		}
 	}
 
-	var beforeColumn []row
+	var controls []row
 	for _, version := range versions {
-		id := seedRelease1Broadcast(t, database)
-		beforeColumn = append(beforeColumn, replaying(broadcast(version, "control: a broadcast with no message copy, before the later build's column",
-			"broadcast-before-the-column", broadcastRecovery{BroadcastID: id, Excluded: []broadcastExclusion{}}), id, release1BroadcastBody))
+		heldAgent, heldIssue := seedHeldMessage(t, database, nil), seedHeldMessage(t, database, &issue)
+		bare, leftOut, messaged := seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database)
+		copied := seedBroadcastCopy(t, database, messaged)
+		controls = append(controls,
+			replaying(agent(version, "control: an agent message whose point names a message this build holds", "agent-held",
+				messageRecovery{MessageID: heldAgent, Delivery: "btw"}), resource{id: heldAgent, body: heldMessageBody}),
+			replaying(onIssue(version, "control: an issue message whose point names a message this build holds", "issue-held",
+				messageRecovery{MessageID: heldIssue, Delivery: "btw"}), resource{id: heldIssue, body: heldMessageBody}),
+			replaying(broadcast(version, "control: a broadcast with no copy that left no session out", "broadcast-bare",
+				broadcastRecovery{BroadcastID: bare, Excluded: []broadcastExclusion{}}),
+				resource{id: bare, body: release1BroadcastBody, excluded: []broadcastExclusion{}}),
+			replaying(broadcast(version, "control: a broadcast that left every session out", "broadcast-none",
+				broadcastRecovery{BroadcastID: leftOut, Excluded: []broadcastExclusion{
+					{SessionID: "s1", Reason: "does not advertise btw"}, {SessionID: "s2", Reason: "does not advertise btw"},
+				}}),
+				resource{id: leftOut, body: release1BroadcastBody, excluded: []broadcastExclusion{
+					{SessionID: "s1", Title: "", Reason: "does not advertise btw"}, {SessionID: "s2", Title: "", Reason: "does not advertise btw"},
+				}}),
+			replaying(broadcast(version, "control: a broadcast whose copy is a message", "broadcast-messaged",
+				broadcastRecovery{BroadcastID: messaged, Excluded: []broadcastExclusion{{SessionID: "s2", Reason: "does not advertise btw"}}}),
+				resource{id: messaged, body: release1BroadcastBody, copies: []string{copied},
+					excluded: []broadcastExclusion{{SessionID: "s2", Title: "", Reason: "does not advertise btw"}}}),
+		)
 	}
-	send(beforeColumn)
+	neither := agent("v1", "control: an agent message whose point names neither a message nor a comment", "agent-neither",
+		map[string]any{"delivery": "btw"})
+	neither.want = asBefore
+	controls = append(controls, neither)
+	send("before the later build's rows", controls)
 
 	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
 	seedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
@@ -142,7 +216,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		movedAgent, movedIssue := seedRelease1Comment(t, database, nil, nil), seedRelease1Comment(t, database, &issue, nil)
 		copied := seedRelease1Broadcast(t, database)
 		seedRelease1Comment(t, database, nil, &copied)
-		heldAgent, heldIssue, leftOut := seedHeldMessage(t, database, nil), seedHeldMessage(t, database, &issue), seedRelease1Broadcast(t, database)
 		rows = append(rows,
 			agent(version, "an agent message whose point names a comment and no message", "agent-comment",
 				map[string]any{"comment_id": seedRelease1Comment(t, database, nil, nil), "delivery": "btw", "live_view": true}),
@@ -158,20 +231,11 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				messageRecovery{MessageID: uuid.NewString(), Delivery: "btw"}),
 			broadcast(version, "a broadcast whose copy is a comment", "broadcast-comments",
 				broadcastRecovery{BroadcastID: copied, Excluded: []broadcastExclusion{}}),
-			replaying(agent(version, "control: an agent message whose point names a message this build holds", "agent-held",
-				messageRecovery{MessageID: heldAgent, Delivery: "btw"}), heldAgent, heldMessageBody),
-			replaying(onIssue(version, "control: an issue message whose point names a message this build holds", "issue-held",
-				messageRecovery{MessageID: heldIssue, Delivery: "btw"}), heldIssue, heldMessageBody),
-			replaying(broadcast(version, "control: a broadcast that left every session out", "broadcast-none",
-				broadcastRecovery{BroadcastID: leftOut, Excluded: []broadcastExclusion{
-					{SessionID: "s1", Reason: "does not advertise btw"}, {SessionID: "s2", Reason: "does not advertise btw"},
-				}}), leftOut, release1BroadcastBody),
 		)
 	}
-	neither := agent("v1", "control: an agent message whose point names neither a message nor a comment", "agent-neither",
-		map[string]any{"delivery": "btw"})
-	neither.want = asBefore
-	send(append(rows, neither))
+	reused := agent("v1", "the key of an agent message whose point names a comment, under another body", "agent-comment", nil)
+	reused.body, reused.want = map[string]any{"body": "Another status?", "delivery": "btw"}, reusedKey
+	send("after the later build's rows", append(append(rows, reused), controls...))
 }
 
 func seedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *string) string {
@@ -196,6 +260,19 @@ func seedRelease1Broadcast(t *testing.T, database *store.Store) string {
 	return id
 }
 
+func seedBroadcastCopy(t *testing.T, database *store.Store, broadcast string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into messages (author, body, target, broadcast_id, broadcast_position)
+		values ('{"kind":"user","id":"alice"}', $1, 'session:s1', $2, 0)
+		returning id::text
+	`, release1BroadcastBody, broadcast).Scan(&id); err != nil {
+		t.Fatalf("commit the broadcast's copy: %v", err)
+	}
+	return id
+}
+
 func seedHeldMessage(t *testing.T, database *store.Store, issue *string) string {
 	t.Helper()
 	var id string
@@ -213,7 +290,11 @@ func release1Fingerprint(t *testing.T, database *store.Store) map[string]string 
 	all := databaseFingerprint(t, database)
 	tables := make(map[string]string, len(release1Tables))
 	for _, table := range release1Tables {
-		tables[table] = all[table]
+		digest, listed := all[table]
+		if !listed {
+			t.Fatalf("the schema has no table %s to fingerprint", table)
+		}
+		tables[table] = digest
 	}
 	return tables
 }

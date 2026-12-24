@@ -44,7 +44,6 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// delivered the mention, re-takes the claim and reports refuseReason, in the order the
 func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.intent
 	tx, err := c.s.begin(ctx)
@@ -55,12 +54,14 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var requestedBy *model.Actor
 	var heldUntil *time.Time
+	var laterRelease bool
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
+		       `+model.LaterReleaseCommentAttemptSQL("d")+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)
+	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil, &laterRelease)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -70,6 +71,9 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	c.read = attempt
 	if requestedBy != nil {
 		c.actor = *requestedBy
+	}
+	if laterRelease {
+		return relayAttemptState{laterRelease: true}, nil
 	}
 	if attempt.State != model.DeliveryStatePending {
 		return relayAttemptState{

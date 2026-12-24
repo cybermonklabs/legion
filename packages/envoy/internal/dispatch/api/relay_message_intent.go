@@ -70,13 +70,13 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if attempt.RequestedBy != nil {
 		m.actor = *attempt.RequestedBy
 	}
+	if laterRelease {
+		return relayAttemptState{laterRelease: true}, nil
+	}
 	if attempt.State != model.DeliveryStatePending {
 		return relayAttemptState{
 			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
 		}, nil
-	}
-	if laterRelease {
-		return relayAttemptState{laterRelease: true}, nil
 	}
 
 	var renewed time.Time

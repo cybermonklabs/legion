@@ -30,6 +30,13 @@ func newProbeRig(t *testing.T, tracer pgx.QueryTracer) probeRig {
 	t.Helper()
 	database := storetest.Open(t)
 	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, tracer)})
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the public project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	var visibility string
+	if err := database.Pool.QueryRow(context.Background(), `select visibility from projects where key = 'PROBE'`).Scan(&visibility); err != nil || visibility != "public" {
+		t.Fatalf("the probe's project is %q (%v), want public", visibility, err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
 		t.Fatalf("drop comments_one_owner: %v", err)
 	}
@@ -58,11 +65,12 @@ func (rig probeRig) copyMessage(t *testing.T, id string) {
 	}
 }
 
-func (rig probeRig) heldKeyedEdit(t *testing.T, message, key string) (*heldBody, chan *httptest.ResponseRecorder) {
+func (rig probeRig) heldKeyedEdit(t *testing.T, row, message, key string) (*heldBody, chan *httptest.ResponseRecorder) {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPatch, "/api/v1/comments/"+message, map[string]any{"body": "An edit."}, "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: request.Body}
+	request.Header.Set("Expect", "100-continue")
+	body := holdBody(row, request.Body)
 	request.Body = io.NopCloser(body)
 	served := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -70,10 +78,12 @@ func (rig probeRig) heldKeyedEdit(t *testing.T, message, key string) (*heldBody,
 		rig.handler.ServeHTTP(answer, request)
 		served <- answer
 	}()
-	select {
-	case answer := <-served:
-		t.Fatalf("PATCH /api/v1/comments/%s answered before it read its body: status=%d body=%s", message, answer.Code, answer.Body.String())
-	case <-body.reached:
+	answer, read := body.first(t, served)
+	if answer != nil {
+		t.Fatalf("%s: PATCH /api/v1/comments/%s answered before it read its body: status=%d body=%s", row, message, answer.Code, answer.Body.String())
+	}
+	if !read {
+		t.FailNow()
 	}
 	return body, served
 }
@@ -99,14 +109,19 @@ func readOfAMessagesIDWhoseCopyCommitsAfterTheFirstRun(t *testing.T) {
 }
 
 func keyedWriteHeldAtItsBody(t *testing.T) {
+	const row = "the keyed edit held at its body until the copy committed"
 	recorder := &storetest.StatementArgsRecorder{}
 	rig := newProbeRig(t, recorder)
 	message := rig.directMessage(t)
 	key := "ownerless-probe-held-" + uuid.NewString()
-	body, served := rig.heldKeyedEdit(t, message, key)
+	body, served := rig.heldKeyedEdit(t, row, message, key)
 	rig.copyMessage(t, message)
 	close(body.release)
-	requireMessageRefused(t, "the keyed edit held at its body until the copy committed", <-served)
+	answer := awaitHeldAnswer(t, row, served)
+	if answer == nil {
+		return
+	}
+	requireMessageRefused(t, row, answer)
 	for _, statement := range recorder.Matching("insert into request_keys") {
 		if slices.Contains(statement.Args, any(key)) {
 			t.Errorf("the keyed edit held at its body claimed its key %s before its refusal: %s", key, statement.SQL)
@@ -115,19 +130,23 @@ func keyedWriteHeldAtItsBody(t *testing.T) {
 }
 
 func keyedWriteWhoseCopyCommitsAfterTheSecondRun(t *testing.T) {
+	const row = "the keyed edit whose copy committed after the second run"
 	commits := storetest.NewCommitBetweenReads(ownerReadOfComment)
 	recorder := &storetest.StatementArgsRecorder{}
 	rig := newProbeRig(t, bothTracers{commits, recorder})
 	message := rig.directMessage(t)
 	key := "ownerless-probe-claimed-" + uuid.NewString()
-	body, served := rig.heldKeyedEdit(t, message, key)
+	body, served := rig.heldKeyedEdit(t, row, message, key)
 	commits.Arm(func() { rig.copyMessage(t, message) })
 	close(body.release)
-	answer := <-served
+	answer := awaitHeldAnswer(t, row, served)
+	if answer == nil {
+		return
+	}
 	if !commits.Fired() {
 		t.Fatal("the copy did not commit at the end of the second run's read")
 	}
-	requireMessageRefused(t, "the keyed edit whose copy committed after the second run", answer)
+	requireMessageRefused(t, row, answer)
 	if !slices.ContainsFunc(recorder.Matching("insert into request_keys"), func(statement storetest.RecordedStatement) bool {
 		return slices.Contains(statement.Args, any(key))
 	}) {
