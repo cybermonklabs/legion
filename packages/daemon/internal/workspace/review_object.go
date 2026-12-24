@@ -18,7 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-var reviewStagingRoot = os.TempDir
+var reviewStagingRoot = func() string {
+	if _, err := os.Stat(os.TempDir()); errors.Is(err, fs.ErrNotExist) {
+		return "/tmp"
+	}
+	return os.TempDir()
+}
 
 type reviewBounds struct {
 	objectBytes int64
@@ -109,7 +114,7 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 			return nil, fmt.Errorf("review object store path %q is not a directory", path)
 		}
 	}
-	format, err := reviewObjectFormat(ctx, run, gitDir)
+	format, err := reviewObjectFormat(gitDir)
 	if err != nil {
 		return nil, err
 	}
@@ -121,25 +126,26 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 	return store, nil
 }
 
-func reviewObjectFormat(ctx context.Context, run Runner, gitDir string) (string, error) {
-	if run == nil {
-		return "", errors.New("review needs a Git runner")
+func reviewObjectFormat(gitDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(gitDir, "config"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read the clone's object format: %w", err)
 	}
-	argv := append(slices.Clone(reviewGit), "config", "--file", filepath.Join(gitDir, "config"), "--get", "extensions.objectformat")
-	result, err := run.Run(ctx, Command{Argv: argv, Env: isolatedGitConfig, Dir: gitDir, Timeout: run.Timeout()})
-	if err := answered(argv, result, err); err != nil {
-		return "", err
+	format, section := "sha1", ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = strings.ToLower(strings.TrimSpace(strings.Trim(line, "[]")))
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok && section == "extensions" && strings.EqualFold(strings.TrimSpace(key), "objectformat") {
+			format = strings.ToLower(strings.TrimSpace(value))
+		}
 	}
-	switch format := strings.TrimSpace(result.Stdout); {
-	case result.ExitCode == 1 && format == "":
-		return "sha1", nil
-	case result.ExitCode != 0:
-		return "", fmt.Errorf("read the clone's object format: %w", commandFailure(argv, result))
-	case format == "sha1" || format == "sha256":
-		return format, nil
-	default:
+	if format != "sha1" && format != "sha256" {
 		return "", fmt.Errorf("the clone's object format %q is neither sha1 nor sha256", format)
 	}
+	return format, nil
 }
 
 func newReviewStore(ctx context.Context, run Runner, root, format string) (*reviewObjectStore, error) {
