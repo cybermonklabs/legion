@@ -51,3 +51,7 @@ Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
+
+`clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:event_store_seed`, a tar of a server's directories to which a build action applied the store's migrations, once for each set of them, and which `run-clickhouse.sh` unpacks before the server starts.
+It sets `TELEMETRY_CLICKHOUSE_MIGRATED=1`, so `telemetrytest.Start` neither clears nor makes the store and its tests begin without the schema step.
+`clickhouse` starts an empty server, on which each test applies the migrations itself.

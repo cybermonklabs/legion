@@ -8,6 +8,9 @@ export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
+if [[ -n ${CLICKHOUSE_SEED:-} ]]; then
+  "$runfiles/$CLICKHOUSE_SEEDER" -unpack "$runfiles/$CLICKHOUSE_SEED" -into "$dir"
+fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"

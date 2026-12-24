@@ -70,10 +70,43 @@ itest_service(
     so_reuseport_aware = False,
 )
 
+genrule(
+    name = "event_store_seed",
+    srcs = [
+        "config.xml",
+        "users.xml",
+        _FIXTURE + "legion.xml",
+        _FIXTURE + "users.xml",
+    ],
+    outs = ["event_store_seed.tar"],
+    cmd = " ".join([
+        "RUNFILES_DIR=$$PWD",
+        "CLICKHOUSE=$(execpath :clickhouse)",
+        "CLICKHOUSE_CONFIG=$(execpath config.xml)",
+        "CLICKHOUSE_BASE_USERS=$(execpath users.xml)",
+        "CLICKHOUSE_FIXTURE_CONFIG=$(execpath %slegion.xml)" % _FIXTURE,
+        "CLICKHOUSE_FIXTURE_USERS=$(execpath %susers.xml)" % _FIXTURE,
+        "CLICKHOUSE_MEMORY=858993459",
+        "LEGION_REPLICA=",
+        "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
+        "$(execpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/eventstoreseed)",
+        "-server $(execpath run-clickhouse.sh)",
+        "-out $@",
+    ]),
+    tools = [
+        "run-clickhouse.sh",
+        ":clickhouse",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/eventstoreseed",
+    ],
+)
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA,
+        data = _SERVER_DATA + ([
+            ":event_store_seed",
+            "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/eventstoreseed",
+        ] if seed else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -104,7 +137,10 @@ itest_service(
             ),
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        },
+        } | ({
+            "CLICKHOUSE_SEED": "$(rlocationpath :event_store_seed)",
+            "CLICKHOUSE_SEEDER": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/eventstoreseed)",
+        } if seed else {}),
         exe = ":run_clickhouse",
         health_check_timeout = "90s",
         http_health_check_address = "http://127.0.0.1:%s/ping" % named_port(
@@ -125,12 +161,13 @@ itest_service(
         visibility = ["//visibility:public"],
         deps = [":keeper"] if replica else [],
     )
-    for name, memory, replica in [
-        ("server", "858993459", ""),
-        ("server_volume", "1717986918", ""),
-        ("server_claims", "3435973836", ""),
-        ("replica_1", "858993459", "clickhouse-1"),
-        ("replica_2", "858993459", "clickhouse-2"),
+    for name, memory, replica, seed in [
+        ("server", "858993459", "", False),
+        ("server_migrated", "858993459", "", True),
+        ("server_volume", "1717986918", "", False),
+        ("server_claims", "3435973836", "", False),
+        ("replica_1", "858993459", "clickhouse-1", False),
+        ("replica_2", "858993459", "clickhouse-2", False),
     ]
 ]
 
