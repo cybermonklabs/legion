@@ -68,7 +68,7 @@ func (w knownWrite) next(held KnownSession, found bool, now int64) (KnownSession
 func (w knownWrite) followed(held KnownSession, now int64) (KnownSession, bool) {
 	next := held
 	next.Topics = slices.DeleteFunc(slices.Clone(held.Topics), func(topic string) bool { return !slices.Contains(w.record.Topics, topic) })
-	if !held.covers(w.registration) {
+	if !held.ScopeRecorded() || !held.covers(w.registration) {
 		return next, len(next.Topics) < len(held.Topics)
 	}
 	next.LastSeen = now
@@ -125,14 +125,14 @@ func (s *KnownSessions) readHeld(ctx context.Context, watcher *kvwatch.Watcher, 
 	if stored.Kind != bus.LeaderPut {
 		return held, nil
 	}
-	read, err := readStored(ctx, held, sessionID, stored)
+	read, err := s.readStored(ctx, held, sessionID, stored)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return held, nil
 	}
 	return read, err
 }
 
-func readStored(ctx context.Context, held knownHeld, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
+func (s *KnownSessions) readStored(ctx context.Context, held knownHeld, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
 	value, layout, revision, err := kvchunk.Read(ctx, held.kv, sessionID, stored.Value, stored.Revision)
 	switch {
 	case errors.Is(err, kvchunk.ErrDamaged):
@@ -140,7 +140,10 @@ func readStored(ctx context.Context, held knownHeld, sessionID string, stored bu
 		if json.Unmarshal(stored.Value, &view) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.record, held.found, held.revision = view, true, stored.Revision
+		held.revision = stored.Revision
+		if view.LastSeen >= s.cutoff() {
+			held.record, held.found = view, true
+		}
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -150,7 +153,10 @@ func readStored(ctx context.Context, held knownHeld, sessionID string, stored bu
 	if err != nil {
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
-	held.record, held.found, held.unknown, held.layout, held.revision = record, true, unknown, layout, revision
+	held.layout, held.revision = layout, revision
+	if record.LastSeen >= s.cutoff() {
+		held.record, held.found, held.unknown = record, true, unknown
+	}
 	return held, nil
 }
 
@@ -194,9 +200,8 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 	for attempt := 1; ; attempt++ {
 		held, err := s.readHeld(ctx, watcher, sessionID)
 		switch {
-		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
+		case w.kind == knownInterest && (errors.Is(err, errKnownUndecodable) || errors.Is(err, kvchunk.ErrDamaged)):
 			return nil
-		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
 		case err != nil && knownBucketGone(ctx, held.kv):
 			return nil
 		case err != nil:

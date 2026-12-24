@@ -1459,8 +1459,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			result = append(result, info)
 		}
-		if unresponsive && scope == nil && dirFilter == "" {
-			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, titleFilter); err != nil {
+		if unresponsive && scope == nil {
+			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, dirFilter, titleFilter); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}

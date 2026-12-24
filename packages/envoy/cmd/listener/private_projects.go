@@ -656,7 +656,8 @@ func (h *privateHold) stoppedRecord(known *session.KnownSessions, sessionID stri
 	if hidden, err = h.hidesStoppedRecord(known, sessionID, entry, record, recorded, false); err != nil || hidden || !recorded {
 		return session.KnownSession{}, false, hidden, err
 	}
-	if hidden, err = h.hidesScope(recordScope(record)); err != nil || hidden {
+	recordHidden, err := h.hidesScope(recordScope(record))
+	if err != nil || recordHidden {
 		return session.KnownSession{}, false, false, err
 	}
 	return record, true, false, nil

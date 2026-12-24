@@ -554,21 +554,23 @@ func TestAnInterestChangeWritesNoRecordWhereNoneIsAndOnlyTakesTopicsOffARecordWi
 	const kept, left, added = "notifications.team.kept", "notifications.team.left", "notifications.team.added"
 	const principal = "person:ada@example.com"
 	for _, row := range []struct {
-		name   string
-		stored *KnownSession
+		name      string
+		stored    *KnownSession
+		movesTime bool
 	}{
-		{"no record", nil},
-		{"a record with no scope", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true}},
-		{"control: a record scoped to PUB", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}},
+		{"no record", nil, false},
+		{"a record with no scope", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true}, false},
+		{"control: a record scoped to PUB", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			clock := time.Now()
 			known := openKnown(t, func() time.Time { return clock })
 			const sessionID = "ses_interest_change_removes"
+			before := clock.Add(-time.Hour).UnixMilli()
 			if row.stored != nil {
 				stored := *row.stored
-				stored.SessionID, stored.LastSeen = sessionID, clock.Add(-time.Hour).UnixMilli()
+				stored.SessionID, stored.LastSeen = sessionID, before
 				value, err := json.Marshal(stored)
 				if err != nil {
 					t.Fatal(err)
@@ -598,6 +600,67 @@ func TestAnInterestChangeWritesNoRecordWhereNoneIsAndOnlyTakesTopicsOffARecordWi
 			if !found || got.Title != row.stored.Title || !slices.Equal(got.Capabilities, row.stored.Capabilities) || !slices.Equal(got.Topics, []string{kept}) {
 				t.Errorf("after the interest change the record reads %+v (found %t); want its own title %q and capabilities %v, with only %s of its topics left",
 					got, found, row.stored.Title, row.stored.Capabilities, kept)
+			}
+			switch {
+			case row.movesTime && got.LastSeen != clock.UnixMilli():
+				t.Errorf("control: an interest change on a record whose scope covers its registration left last_seen at %d; want the clock's %d", got.LastSeen, clock.UnixMilli())
+			case !row.movesTime && got.LastSeen != before:
+				t.Errorf("an interest change on a record with no scope moved its last_seen from %d to %d; want it kept, since such a write only takes topics off", before, got.LastSeen)
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetentionBack(t *testing.T) {
+	t.Parallel()
+	const kept, left = "notifications.team.kept", "notifications.team.left"
+	const earlier, later = "person:ada@example.com", "person:grace@example.com"
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		expired bool
+	}{
+		{"a record past the retention", KnownSessionRetention + time.Hour, true},
+		{"control: a record inside the retention", time.Hour, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := time.Now()
+			known := openKnown(t, func() time.Time { return clock })
+			ctx := testwait.Context(t)
+			const sessionID = "ses_unsubscribe_over_an_aged_record"
+			old := KnownSession{SessionID: sessionID, Title: "the earlier registration's", Capabilities: []string{"aside"}, Topics: []string{kept, left},
+				LastSeen: clock.Add(-row.age).UnixMilli(), Principal: earlier, PrincipalRecorded: true, Scope: NewKnownScope(earlier, []string{"PUB"})}
+			value, err := json.Marshal(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+				t.Fatalf("write the earlier registration's record: %v", err)
+			}
+			admission, err := known.AdmitRegistration(ctx, sessionID, later, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the later registration: %v", err)
+			}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), nil); err != nil {
+				t.Fatalf("record the unsubscribe: %v", err)
+			}
+			got, found, err := known.Read(ctx, sessionID)
+			if err != nil {
+				t.Fatalf("read the record after the unsubscribe: %v", err)
+			}
+			if !row.expired {
+				if !found || got.Title != old.Title || !slices.Equal(got.Topics, []string{kept}) {
+					t.Errorf("control: after the unsubscribe the record reads %+v (found %t); want its own title %q with only %s of its topics left", got, found, old.Title, kept)
+				}
+				return
+			}
+			if found {
+				t.Errorf("an unsubscribe while the later registration's write was held brought the record past the retention back: %+v; want no record", got)
+			}
+			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept}, Principal: later, Scope: NewKnownScope(later, []string{"PUB"})}
+			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); err != nil {
+				t.Errorf("the later registration's write, held until after the unsubscribe: %v; want it written", err)
 			}
 		})
 	}

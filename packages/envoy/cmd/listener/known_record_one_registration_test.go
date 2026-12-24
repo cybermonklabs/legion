@@ -31,6 +31,7 @@ type oneRegistration struct {
 	title        string
 	capabilities []string
 	topic        string
+	dir          string
 	named        bool
 }
 
@@ -56,21 +57,29 @@ func (r oneRegistration) body(t *testing.T, target string, topics ...string) str
 	if len(topics) == 0 {
 		topics = []string{r.topic, sharedRegistrationTopic}
 	}
-	capabilities, err := json.Marshal(r.capabilities)
+	body, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID: target, SelfSubscribed: true, Dir: r.dir, Title: r.title, Capabilities: r.capabilities, Topics: topics,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	followed, err := json.Marshal(topics)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":%q,"capabilities":%s,"topics":%s,"delivery":{"consumer":true,"epoch":"epoch-1"}}`,
-		target, r.title, capabilities, followed)
+	return string(body)
 }
 
 func (r oneRegistration) register(t *testing.T, rig *privateRig, target string, topics ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.call(t, http.MethodPost, r.token(rig, target), subscribeRoute, r.body(t, target, topics...))
+}
+
+func (r oneRegistration) registerOver(t *testing.T, rig *privateRig, target string, landed bool, topics ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
+	if !landed {
+		failRegistrationRecordWrite(t, rig, target)
+		defer rig.deps.known.SetRegistrationWriteFault(nil)
+	}
+	return r.register(t, rig, target, topics...)
 }
 
 func failRegistrationRecordWrite(t *testing.T, rig *privateRig, target string) {
@@ -233,12 +242,7 @@ func TestACleanStopThatChangesAKnownRecordsScopeTakesNoFieldOfAnotherRegistratio
 			rig, token := newSnapshotRig(t, false)
 			priv, pub := oneRegistrations["PRIV"], oneRegistrations["PUB"]
 			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV")
-			rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
-			if !landed {
-				failRegistrationRecordWrite(t, rig, target)
-			}
-			pub.register(t, rig, target)
-			rig.deps.known.SetRegistrationWriteFault(nil)
+			pub.registerOver(t, rig, target, landed)
 			requireStatus(t, rig.call(t, http.MethodDelete, pub.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop under PUB")
 			requireNoneShown(t, rig, token, target, "after the clean stop", []string{priv.title, "priv-cap"})
 			requireShown(t, rig, token, target, "after the clean stop", pub.title)
@@ -260,12 +264,7 @@ func TestARecordBuiltAnswerShowsAKnownRecordOnlyToAReaderItsOwnScopeShows(t *tes
 			startSessionStandIn(t, rig.url, target, answerDone)
 			priv, pub := oneRegistrations["PRIV"], oneRegistrations["PUB"]
 			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV")
-			rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
-			if !landed {
-				failRegistrationRecordWrite(t, rig, target)
-			}
-			pub.register(t, rig, target)
-			rig.deps.known.SetRegistrationWriteFault(nil)
+			pub.registerOver(t, rig, target, landed)
 			rig.harness.sessionClock.Advance(session.GoneHorizon + time.Minute)
 			if entry, state := rig.deps.sessions.Lookup(target); state != session.Gone || !slices.Equal(entry.Projects, []string{"PUB"}) {
 				t.Fatalf("the session copy answers %s with %+v for %s, want the PUB entry, past the gone horizon and still held", state, entry, target)
@@ -288,15 +287,19 @@ func TestASessionListsFiltersAnswerAGuessAtAHiddenSessionAsTheyAnswerAMiss(t *te
 			t.Fatalf("the session copy reads %s for %s past the gone horizon, want gone", state, target)
 		}
 	}
+	stopped := func(t *testing.T, rig *privateRig) {
+		t.Helper()
+		deleteSessionEntry(t, rig, target)
+	}
+	standing := func(*testing.T, *privateRig) {}
 	for _, listed := range []struct {
 		name, path, filter, guess string
 		after                     func(t *testing.T, rig *privateRig)
 	}{
-		{"a_standing_entry_by_its_title", "/v1/sessions?ids=" + target, "title", "under PRIV", func(*testing.T, *privateRig) {}},
-		{"a_standing_entry_by_its_directory", "/v1/sessions?ids=" + target, "dir", "/work/priv", func(*testing.T, *privateRig) {}},
-		{"a_stopped_record_named_by_ids", "/v1/sessions?include=unresponsive&ids=" + target, "title", "under PRIV", func(t *testing.T, rig *privateRig) {
-			deleteSessionEntry(t, rig, target)
-		}},
+		{"a_standing_entry_by_its_title", "/v1/sessions?ids=" + target, "title", "under PRIV", standing},
+		{"a_standing_entry_by_its_directory", "/v1/sessions?ids=" + target, "dir", "/work/priv", standing},
+		{"a_stopped_record_named_by_ids", "/v1/sessions?include=unresponsive&ids=" + target, "title", "under PRIV", stopped},
+		{"a_stopped_record_named_by_ids_by_its_directory", "/v1/sessions?include=unresponsive&ids=" + target, "dir", "/work/priv", stopped},
 		{"a_gone_entry_of_the_gone_set", "/v1/sessions?include=unresponsive", "title", "under PRIV", gone},
 	} {
 		for _, blind := range []bool{true, false} {
@@ -312,8 +315,8 @@ func TestASessionListsFiltersAnswerAGuessAtAHiddenSessionAsTheyAnswerAMiss(t *te
 				requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the sender's registration")
 				rig.makePrivate(t, "PRIV")
 				priv := oneRegistrations["PRIV"]
-				body := strings.Replace(priv.body(t, target), "{", `{"dir":"/work/priv-guess",`, 1)
-				requireStatus(t, rig.call(t, http.MethodPost, priv.token(rig, target), subscribeRoute, body), http.StatusOK, "the registration under PRIV")
+				priv.dir = "/work/priv-guess"
+				requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV")
 				listed.after(t, rig)
 				if blind {
 					offset.Store(int64(privateProjectsStale + time.Minute))
@@ -325,6 +328,13 @@ func TestASessionListsFiltersAnswerAGuessAtAHiddenSessionAsTheyAnswerAMiss(t *te
 				if guess.Code != miss.Code || guess.Body.String() != miss.Body.String() {
 					t.Errorf("%s answers a %s guess at the PRIV session %d %s and a %s no session holds %d %s; want one answer to both, which tells nothing of the session",
 						listed.path, listed.filter, guess.Code, guess.Body.String(), listed.filter, miss.Code, miss.Body.String())
+				}
+				if !blind {
+					return
+				}
+				if unfiltered := rig.call(t, http.MethodGet, token, listed.path, ""); guess.Code != unfiltered.Code || guess.Body.String() != unfiltered.Body.String() {
+					t.Errorf("while the private projects are unreadable %s answers %d %s with a %s filter and %d %s with none; want one answer, which tells nothing of the session",
+						listed.path, guess.Code, guess.Body.String(), listed.filter, unfiltered.Code, unfiltered.Body.String())
 				}
 			})
 		}
@@ -347,10 +357,7 @@ func TestACleanStopOfAnotherRegistrationOfTheSameProjectsWritesThatRegistrations
 			requireStatus(t, first.register(t, rig, target), http.StatusOK, "the first registration under PUB")
 			stopping := first
 			if another {
-				rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
-				failRegistrationRecordWrite(t, rig, target)
-				requireStatus(t, second.register(t, rig, target), http.StatusOK, "the second registration under PUB, whose record write failed under the first one's record")
-				rig.deps.known.SetRegistrationWriteFault(nil)
+				requireStatus(t, second.registerOver(t, rig, target, false), http.StatusOK, "the second registration under PUB, whose record write failed under the first one's record")
 				stopping = second
 			}
 			requireStatus(t, rig.call(t, http.MethodDelete, stopping.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop")
@@ -421,12 +428,7 @@ func TestAPublishCountsASessionThatHasAnInterestRowByThatRowAlone(t *testing.T) 
 			startSessionStandIn(t, rig.url, target, answerDone)
 			priv, pub := oneRegistrations["PRIV"], oneRegistrations["PUB"]
 			requireStatus(t, pub.register(t, rig, target, topic, pub.topic), http.StatusOK, "the registration under PUB")
-			rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
-			if !landed {
-				failRegistrationRecordWrite(t, rig, target)
-			}
-			priv.register(t, rig, target, topic, priv.topic)
-			rig.deps.known.SetRegistrationWriteFault(nil)
+			priv.registerOver(t, rig, target, landed, topic, priv.topic)
 			if recipients, connected := publishCounts(t, rig, token, topic, "before-the-unsubscribe"); recipients != 1 || connected != 1 {
 				t.Fatalf("before the unsubscribe a publish on %s counts %d recipients, %d connected; want the session, 1 and 1", topic, recipients, connected)
 			}
@@ -491,12 +493,7 @@ func TestAnUnsubscribeTheRecordsScopeDoesNotCoverStillTakesTheTopicOffTheRecord(
 			startSessionStandIn(t, rig.url, target, answerDone)
 			priv, pub := oneRegistrations["PRIV"], oneRegistrations["PUB"]
 			requireStatus(t, pub.register(t, rig, target, topic, pub.topic), http.StatusOK, "the registration under PUB")
-			rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
-			if !landed {
-				failRegistrationRecordWrite(t, rig, target)
-			}
-			priv.register(t, rig, target, topic, priv.topic)
-			rig.deps.known.SetRegistrationWriteFault(nil)
+			priv.registerOver(t, rig, target, landed, topic, priv.topic)
 			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, topic)
 			requireStatus(t, rig.call(t, http.MethodPost, priv.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PRIV")
 			if _, err := rig.deps.registry.Remove(testwait.Context(t), target, nil, store.RoleReleaseAuthority{}, nil); err != nil {
@@ -585,8 +582,8 @@ func TestEveryKnownRecordWriterKeepsTheRecordToOneRegistration(t *testing.T) {
 						}
 						requireStatus(t, earlier.register(t, rig, target), http.StatusOK, "the registration under "+earlier.project)
 						check("the registration under " + earlier.project)
-						rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
 						if held {
+							rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
 							reached, release := holdRegistrationRecordWrite(t, rig, target)
 							answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodPost, subscribeRoute, later.token(rig, target), later.body(t, target)))
 							testwait.Receive(t, "the record write of the registration under "+later.project+" to be held", reached)
@@ -596,9 +593,7 @@ func TestEveryKnownRecordWriterKeepsTheRecordToOneRegistration(t *testing.T) {
 							release()
 							testwait.Receive(t, "the answer of the registration under "+later.project, answers)
 						} else {
-							failRegistrationRecordWrite(t, rig, target)
-							later.register(t, rig, target)
-							rig.deps.known.SetRegistrationWriteFault(nil)
+							later.registerOver(t, rig, target, false)
 							check("the registration under " + later.project + " whose record write failed")
 							writer.write(t, rig, target, later)
 						}

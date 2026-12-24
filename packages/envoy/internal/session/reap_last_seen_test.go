@@ -253,16 +253,17 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 	t.Parallel()
 	changed := []string{"notifications.team.scope", "notifications.team.changed"}
 	writers := []struct {
-		name  string
-		write func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
+		name          string
+		movesUnscoped bool
+		write         func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
 	}{
-		{"reap", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"reap", true, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
 		}},
-		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"interest_change", false, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, registration, nil)
 		}},
-		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"clean_stop", true, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.TouchWithin(ctx, sessionID, registration, nil)
 		}},
 	}
@@ -318,8 +319,9 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 				if err != nil || !found {
 					t.Fatalf("read the record after the write: %+v, %t, %v", got, found, err)
 				}
+				written := row.written && (row.recordScope != nil || writer.movesUnscoped)
 				want := record.LastSeen
-				if row.written {
+				if written {
 					want = registration.UpdatedAt
 				}
 				if got.LastSeen != want {
@@ -328,10 +330,10 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 				if row.recordScope != nil && (!got.ScopeRecorded() || !slices.Equal(got.ScopeProjects(), row.recordScope)) {
 					t.Errorf("the record's scope = %v (recorded %t); want %v kept", got.ScopeProjects(), got.ScopeRecorded(), row.recordScope)
 				}
-				if writer.name == "interest_change" && row.written && !slices.Equal(got.Topics, changed) {
+				if writer.name == "interest_change" && written && !slices.Equal(got.Topics, changed) {
 					t.Errorf("the record's topics = %v; want the interest change's %v", got.Topics, changed)
 				}
-				if row.written {
+				if written {
 					return
 				}
 				if !slices.Equal(got.Topics, record.Topics) || got.Title != record.Title {

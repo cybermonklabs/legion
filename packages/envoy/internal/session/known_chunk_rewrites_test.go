@@ -42,7 +42,7 @@ func newRewriteRig(t *testing.T) rewriteRig {
 	bucketWarned = known.watch() == nil
 	requireKnownBucket(t, known, logs)
 	record := KnownSession{SessionID: "ses_known_rewritten", Topics: kvchunktest.Topics("rewritten", 400)}
-	if err := seedRecord(testwait.Context(t), known, record); err != nil {
+	if err := register(t, known, record); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(record.SessionID)

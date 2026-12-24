@@ -899,40 +899,34 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 			t.Errorf("%s's record after the registration = %+v, found %t, %v; want it written, naming person:%s", gateClaimant, after, found, err, gatePerson)
 		}
 	})
-	t.Run("case: a session whose record an interest change created after it registered with the bucket shut is refused", func(t *testing.T) {
-		const shut, role, topic = "ses_gate_registered_shut", "gate-shut-role", "notifications.team.gate-shut"
+	t.Run("case: a session that registered with the bucket shut over a record another person's admission cleared is refused", func(t *testing.T) {
+		const shut, role = "ses_gate_registered_shut", "gate-shut-role"
 		shutToken := rig.personToken(shut, gatePerson)
-		rig.deps.known = &session.KnownSessions{}
-		registration, err := json.Marshal(map[string]any{
-			"session_id":      shut,
-			"self_subscribed": true,
-			"title":           "registered with the bucket shut",
-			"topics":          []string{topic},
-			"delivery":        map[string]any{"consumer": true, "epoch": "epoch-" + shut},
-		})
-		if err != nil {
-			t.Fatal(err)
+		rig.deps.known = open
+		if recorder := rig.registerTitled(t, shutToken, shut, "registered with the bucket open"); recorder.Code != http.StatusOK {
+			t.Fatalf("%s's registration with the bucket open answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
 		}
-		recorder := rig.postOn(t, shutToken, "/v1/interests/subscribe", string(registration))
+		open.SetRegistrationWriteFault(func(_ context.Context, id string) error {
+			if id != shut {
+				return nil
+			}
+			return bus.ErrRefused
+		})
+		rig.registerTitled(t, rig.personToken(shut, gateOther), shut, "registered as another person")
+		open.SetRegistrationWriteFault(nil)
+		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
+			t.Fatalf("%s's record after another person's registration whose record write the bucket refused = %+v, found %t, %v; the case needs one whose principal that registration's admission cleared", shut, record, found, err)
+		}
+
+		rig.deps.known = &session.KnownSessions{}
+		recorder := rig.registerTitled(t, shutToken, shut, "registered with the bucket shut")
 		var registered listenerwire.SubscribeResponse
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &registered) != nil || !slices.Contains(registered.Warnings, knownBucketNotOpenWarning) {
 			t.Fatalf("%s's registration with the bucket shut answered %d %s; want 200 with the warning %q", shut, recorder.Code, recorder.Body.String(), knownBucketNotOpenWarning)
 		}
-		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || found {
-			t.Fatalf("%s's record after its registration with the bucket shut = %+v, found %t, %v; the case needs none", shut, record, found, err)
-		}
-
 		rig.deps.known = open
-		change, err := json.Marshal(map[string]any{"session_id": shut, "topics": []string{topic}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if recorder := rig.postOn(t, shutToken, "/v1/interests/unsubscribe", string(change)); recorder.Code != http.StatusOK {
-			t.Fatalf("%s's interest change answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
-		}
-		record, found, err := open.Read(testwait.Context(t), shut)
-		if err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
-			t.Fatalf("%s's record after its interest change = %+v, found %t, %v; the case needs one the change created, naming no principal", shut, record, found, err)
+		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
+			t.Fatalf("%s's record after its registration with the bucket shut = %+v, found %t, %v; the case needs the cleared one, naming no principal", shut, record, found, err)
 		}
 
 		claim, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": role, "previous_session_id": shut})
