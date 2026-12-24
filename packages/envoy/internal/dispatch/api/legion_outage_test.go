@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -63,6 +64,29 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	got := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", body))
 	if got.Code != http.StatusOK {
 		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
+	}
+
+	rig.broker.Says("issue-creator", liveIssueCreateToken(caller.jkt, project, brokerTestSession))
+	effects := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project)
+	for _, tc := range []struct {
+		action string
+		body   map[string]any
+	}{
+		{"join", outageJoin(1, 2, project+"-1/another-task", "launch refused")},
+		{"end", map[string]any{"action": "end", "item": 1, "effect": 3}},
+	} {
+		t.Run(tc.action+" with issue-create but no daemon identity", func(t *testing.T) {
+			request := caller.presenting(t, http.MethodPost, path, "issue-creator", tc.body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, "issue-creator-"+tc.action)
+			response := rig.serve(request)
+			requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+			if got := response.Header().Get("WWW-Authenticate"); got != "" {
+				t.Errorf("unexpected authentication challenge: %q", got)
+			}
+			if got := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project); got != effects {
+				t.Errorf("refused %s changed outage effects from %d to %d", tc.action, effects, got)
+			}
+		})
 	}
 }
 

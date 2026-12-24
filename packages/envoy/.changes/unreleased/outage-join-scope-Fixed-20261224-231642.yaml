@@ -1,0 +1,5 @@
+kind: Fixed
+body: With `DISPATCH_ISSUE_CREATE_SCOPE` on, `POST /api/v2/projects/{key}/legion-outages` returns `403 ISSUE_CREATE_SCOPE_REQUIRED` for a join from a caller that holds neither `person` nor `issue-create` and is not the project's proven daemon. Only that daemon can write the outage.
+time: 2026-12-24T23:16:42Z
+custom:
+  Issue: outage-join-scope
