@@ -47,6 +47,12 @@ func recordGoingPosts(t tx) {
 	t.Exec("insert into post_body_history (message_id, body, edited_by) values ($1, $2, $3)")                                                                // want `recordGoingPosts names a message table or a column .*"message_id"`
 }
 
+// recordNamedPeople is the base's record of the people a post names (inbox/mentions.go): a bare
+// message_id in a statement on item_person_mentions.
+func recordNamedPeople(t tx) {
+	t.Exec("insert into item_person_mentions (comment_id, ask_id, message_id, login, writer) select $1, $2, $3, $4, $5") // want `recordNamedPeople names a message table or a column .*"message_id", in "insert into item_person_mentions`
+}
+
 // selectHead and selectTail split a read between two constants, which the fold joins.
 const (
 	selectHead = "select id fr"

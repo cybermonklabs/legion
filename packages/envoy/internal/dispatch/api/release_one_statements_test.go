@@ -141,10 +141,11 @@ func (rig *releaseOneRig) passEachJob(t *testing.T) {
 	if _, err := graphcensus.WriteOwedObjectNodes(ctx, rig.database, 1); err != nil {
 		t.Errorf("the graph census's object nodes: %v", err)
 	}
-	documents, ok := rig.served.deps.Docs.(*docs.Service)
+	recorder, ok := rig.served.deps.Docs.(contentWriteRecorder)
 	if !ok {
-		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.served.deps.Docs)
+		t.Fatalf("the rig's document service is a %T, want the contentWriteRecorder buildTestServer wraps it in", rig.served.deps.Docs)
 	}
+	documents := recorder.Service
 	if _, err := documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 		t.Errorf("the block-index tick: %v", err)
 	}

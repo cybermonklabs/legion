@@ -2,7 +2,7 @@
 --
 -- The stamps of a moved post's windows on both sides: the message_block row of
 -- embedding_window_states, owner message/<id>, and the comment_block row of its comment,
--- comment/<id>, as storetest.MovedPairs pairs them. It comes before the arm (20261224170056), as
+-- comment/<id>, as storetest.MovedPairs pairs them. It comes before the arm (20261224170109), as
 -- every mirror does, so a stamp written on a twin's comment side finds its mirror standing from the
 -- first twin on. The mirror of a message_block stamp reads the gate (mirror_armed, 20261224170020)
 -- before it looks for the owner's comment, as every function that writes the comment side from the

@@ -1,4 +1,4 @@
--- 20261224170102_moved_posts_copy.down.sql
+-- 20261224170110_moved_posts_copy.down.sql
 --
 -- Drops the copy's record and order. The rows the copy carried stay: they are moved posts' comment-
 -- side rows, which later writes of either build may have changed since.

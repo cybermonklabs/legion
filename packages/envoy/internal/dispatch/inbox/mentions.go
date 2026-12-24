@@ -84,10 +84,9 @@ var recordMentionsSQL = `
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do nothing
 	), named_people as (
-		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,
 		       case when $10::text = 'ask' then $11::uuid end,
-		       case when $10::text = 'message' then $11::uuid end,
 		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text

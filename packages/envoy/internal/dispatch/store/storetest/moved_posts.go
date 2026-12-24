@@ -145,6 +145,8 @@ var movedOwedQueues = []string{
 	"refs_decisions_forms_seed_owed",
 	"refs_forms_owed",
 	"refs_grammar_owed",
+	"refs_one_source_owed",
+	"refs_one_source_seed_owed",
 	"refs_result_forms_owed",
 	"refs_store_forms_owed",
 }
@@ -320,6 +322,18 @@ var MovedPairs = append([]MovedPair{
 			What:    "a going request's moved post, a message_id row and the comment_id row of the same request",
 			Message: "message_id is not null",
 			Comment: "comment_id in (select messages.id from messages)",
+		},
+	},
+	{
+		MessageTable: "item_person_mentions", CommentTable: "item_person_mentions",
+		MessageKey: []string{"message_id", "login"}, CommentKey: []string{"comment_id", "login"},
+		Rows: MovedRows{
+			What:    "a person named on a moved post, a message_id row and the comment_id row of the same person",
+			Message: "message_id is not null",
+			Comment: "comment_id in (select messages.id from messages)",
+		},
+		Columns: []MovedColumn{
+			{"writer", "writer", Same},
 		},
 	},
 	{

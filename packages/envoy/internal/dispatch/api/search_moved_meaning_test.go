@@ -466,6 +466,7 @@ func TestAMovedPostIsFoundByMeaningAlone(t *testing.T) {
 		if err := database.Migrate(ctx); err != nil {
 			t.Fatalf("run release 1's migrations: %v", err)
 		}
+		storetest.CopyMovedPosts(t, database)
 		rig := &movedMeaningRig{embedder: &relatedWordsEmbedder{}, bound: store.MovedCommentVectorExactWindows, project: project, issue: issue}
 		rig.handler, rig.database, rig.deps, rig.served = newRegisteredTestServer(t,
 			testServerOptions{store: database, embedder: rig.embedder, movedVectorPaths: rig.recordPaths})

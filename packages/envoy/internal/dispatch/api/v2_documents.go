@@ -744,7 +744,11 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		referencedBy = seenReferencedBy(r.Context(), referencedBy)
+		referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		items = make([]artifactReferenceV2, len(referencedBy))
 		for index, edge := range referencedBy {
 			items[index] = artifactReferenceV2{

@@ -132,6 +132,9 @@ func mirrorArmCommentSideWrites() []mirrorArmCommentSideWrite {
 		{"going_request_posts",
 			`insert into going_request_posts (request_id, comment_id) values ('{G}', '{M}')`,
 			`select count(*)::text from going_request_posts where request_id = '{G}' and message_id = '{M}'`, "1"},
+		{"item_person_mentions",
+			`insert into item_person_mentions (comment_id, login, writer) values ('{M}', 'carol', '{"kind":"user","id":"bob"}')`,
+			`select count(*)::text from item_person_mentions where message_id = '{M}' and login = 'carol'`, "1"},
 		{"ask_rewrites",
 			`insert into ask_rewrites (ask_id, run, state, asked_by, original, question_comment)
 				values ('{ASK}', gen_random_uuid(), 'rewriting', '{"kind":"session","id":"s1"}', '{}', '{M}')`,

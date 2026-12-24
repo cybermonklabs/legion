@@ -22,7 +22,7 @@ import (
 // batch reads its source rows `for share` (or `for update`, where it writes them), so a base write
 // of a row in the batch either committed before the batch locked it, which the batch then reads as
 // it stands, or waits for the batch to commit and then reaches the comment side through the mirror.
-// The mirror triggers and their arm (20261224170056) are migrations before it, so a base write
+// The mirror triggers and their arm (20261224170109) are migrations before it, so a base write
 // between two batches, or to a row no batch has reached yet, is carried by the mirror, a message
 // whole with its thread first. Each batch writes only rows whose two sides differ (`is distinct
 // from`), so a row a trigger carried first is made equal, an equal one is not written, and a batch
@@ -552,6 +552,22 @@ var movedPostsCopySteps = []copyStep{
 		  where not exists (select from going_request_posts c where c.request_id = b.request_id and c.comment_id = b.message_id)
 		)
 		select count(*) over (), request_id::text, message_id::text from batch order by request_id desc, message_id desc limit 1`},
+	// A person named on a message is named on its comment, with the writer the message's row holds.
+	{name: "item_person_mentions", keys: 2, batch: 5000, sql: `
+		with batch as (
+		  select p.message_id, p.login, p.writer from item_person_mentions p
+		  where p.message_id is not null
+		    and ($1::uuid is null or (p.message_id, p.login) > ($1::uuid, $2::text))
+		  order by p.message_id, p.login limit $3
+		  for share of p
+		),
+		written as (
+		  insert into item_person_mentions as c (comment_id, login, writer)
+		  select b.message_id, b.login, b.writer from batch b
+		  on conflict (comment_id, login) where comment_id is not null do update set writer = excluded.writer
+		  where c.writer is distinct from excluded.writer
+		)
+		select count(*) over (), message_id::text, login from batch order by message_id desc, login desc limit 1`},
 	{name: "user_agent_comment_thread_dismissed", keys: 2, batch: 5000, sql: `
 		with batch as (
 		  select d.message_id, d.login, d.dismissed_at from user_agent_thread_dismissed d
@@ -811,7 +827,7 @@ const movedThreadWalk = `
 // of rows of one table by kind.
 var movedOwedQueues = []string{
 	"block_grammar_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_forms_owed",
-	"refs_grammar_owed", "refs_result_forms_owed", "refs_store_forms_owed",
+	"refs_grammar_owed", "refs_one_source_owed", "refs_one_source_seed_owed", "refs_result_forms_owed", "refs_store_forms_owed",
 }
 
 func init() {

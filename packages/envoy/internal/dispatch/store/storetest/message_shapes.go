@@ -53,6 +53,7 @@ const (
 	ShapeRoleUndeliveredNote MessageShape = "a role-undelivered note"
 	ShapeKeptExpiry          MessageShape = "a kept-delivery expiry"
 	ShapeGoingPost           MessageShape = "a message a going request posted"
+	ShapeNamedPerson         MessageShape = "an issue message that names a person"
 )
 
 // MessageShapes is the id of every messages row SeedMessageShapes wrote, by its shape: the
@@ -204,6 +205,8 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 	w.exec("the mark of refs_decisions_forms_seed_owed", `insert into refs_decisions_forms_seed_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
 	w.exec("the mark of refs_result_forms_owed", `insert into refs_result_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
 	w.exec("the mark of refs_store_forms_owed", `insert into refs_store_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_one_source_owed", `insert into refs_one_source_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_one_source_seed_owed", `insert into refs_one_source_seed_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
 
 	ask := w.id("the rewritten ask", `
 		insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Ship it?') returning id::text`, on.IssueKey, w.sessions[0])
@@ -229,6 +232,10 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 		w.person, on.IssueKey)
 	going := w.message(ShapeGoingPost, seededMessage{issue: issue, author: w.person, body: "A message the going request posted."})
 	w.exec("the going request's post", `insert into going_request_posts (request_id, message_id) values ($1, $2)`, request, going)
+
+	named := w.message(ShapeNamedPerson, seededMessage{issue: issue, author: w.sessions[0], body: "@" + on.Login + " look at this."})
+	w.exec("the person the message names", `
+		insert into item_person_mentions (message_id, login, writer) values ($1, $2, $3::jsonb)`, named, on.Login, w.sessions[0])
 
 	return w.shapes
 }

@@ -624,7 +624,7 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 **Every stored message is a comment with the same id, and the mirror keeps the two sides of a moved post equal while both builds serve.**
 A moved post is a message of the build before release 1 together with the comment of the same id, which the copy or the mirror carried to the comment side and marked `comments.moved`, or a reply or an answer this build writes in the thread of one, which `comments_moved_mark` marks at its insert and the mirror carries to the message side.
 A comment that starts a conversation in this build is not marked, and nothing writes a message side for it.
-The mirror triggers come one table to a migration, each committed before the copy, and call the functions of `20261224170020_mirror_functions`, which come before any trigger.
+The mirror triggers come one table to a migration, each committed before the copy, and call the functions of `20261224170020_mirror_functions` and, for the one-source queues and the people named on a post, `20261224170104_mirror_functions_one_source_person_mentions`, each before the triggers that call it.
 `storetest.MovedPairs` names every pair they keep equal, and `TestEveryWriteToAMovedPostReachesTheOtherSide` writes each of them.
 A trigger carries a write of one side to the other in the writer's transaction, by the pair's key and only where a mapped column differs, so a mirrored write that changes nothing writes nothing.
 It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.

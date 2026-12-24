@@ -55,15 +55,16 @@ func logBatch(ctx context.Context, log *slog.Logger, pending []string) {
 // recovery point, a comment table, a table whose name only starts with a message table's, a file
 // of the module, and words of a sentence.
 func reads(t tx) {
-	t.Exec("POST /api/v1/issues/{key}/messages")                                              // allowed: a route's path
-	t.Exec("select recovery->>'message_id' from request_keys where recovery ? 'message_id'")  // allowed: a JSON key of a recovery point
-	t.Exec("select payload->>'message_id' from events where type = 'message.created'")        // allowed: a JSON key of a stored event
-	t.Exec("select id, body from comments where id = $1")                                     // allowed: a comment table
-	t.Exec("insert into comment_deliveries (comment_id, target, attempt) values ($1, $2, 1)") // allowed: a comment table
-	t.Exec("insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)") // allowed: the comment column of a shared table
-	t.Exec("select 1 from messages_archive")                                                  // allowed: another table
-	t.Exec("see api/messages.go for the route")                                               // allowed: a file of the module
-	t.Exec("the session reads its messages from the listener")                                // allowed: words of a sentence
+	t.Exec("POST /api/v1/issues/{key}/messages")                                                           // allowed: a route's path
+	t.Exec("select recovery->>'message_id' from request_keys where recovery ? 'message_id'")               // allowed: a JSON key of a recovery point
+	t.Exec("select payload->>'message_id' from events where type = 'message.created'")                     // allowed: a JSON key of a stored event
+	t.Exec("select id, body from comments where id = $1")                                                  // allowed: a comment table
+	t.Exec("insert into comment_deliveries (comment_id, target, attempt) values ($1, $2, 1)")              // allowed: a comment table
+	t.Exec("insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)")              // allowed: the comment column of a shared table
+	t.Exec("insert into item_person_mentions (comment_id, ask_id, login, writer) values ($1, $2, $3, $4)") // allowed: the comment column of a shared table
+	t.Exec("select 1 from messages_archive")                                                               // allowed: another table
+	t.Exec("see api/messages.go for the route")                                                            // allowed: a file of the module
+	t.Exec("the session reads its messages from the listener")                                             // allowed: words of a sentence
 }
 
 // keepReplacedBody is the base's history step (api/post_history.go), whose column comes from the

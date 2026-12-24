@@ -315,10 +315,8 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// directPostLinks is the ids of the comment nodes of no project among lists that are comments of no
-// issue and no document. Such a post has no project to hold a reader to: the graph read resolved
-// it only for a reader its conversation's session rule admits (refs' loadCommentNodes), so it
-// stays where every other node of no project leaves a reader who does not see every row.
+// directPostLinks is the ids of the comment nodes of no project among lists that are direct posts
+// (directPostIDs).
 func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.ReferenceLink) (map[string]bool, error) {
 	var ids []string
 	for _, links := range lists {
@@ -328,6 +326,14 @@ func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.Refe
 			}
 		}
 	}
+	return directPostIDs(ctx, q, ids)
+}
+
+// directPostIDs is the ids among ids of comments of no issue and no document. Such a post has no
+// project to hold a reader to: the graph read resolved it only for a reader its conversation's
+// session rule admits (refs' loadCommentNodes), so it stays where every other node of no project
+// leaves a reader who does not see every row.
+func directPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -362,9 +368,23 @@ func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []mod
 	})
 }
 
-func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
+func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model.ReferencedBy) ([]model.ReferencedBy, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return referencedBy, nil
+	}
+	var ids []string
+	for _, edge := range referencedBy {
+		if edge.Kind == string(refs.ItemComment) && edge.Project == "" {
+			ids = append(ids, edge.ID)
+		}
+	}
+	direct, err := directPostIDs(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	seen := referenceSeen(ctx)
-	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
+	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) && !direct[edge.ID] }), nil
 }
 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside

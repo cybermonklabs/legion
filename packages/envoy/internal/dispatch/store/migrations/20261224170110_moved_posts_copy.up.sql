@@ -1,4 +1,4 @@
--- 20261224170102_moved_posts_copy.up.sql
+-- 20261224170110_moved_posts_copy.up.sql
 --
 -- The record of release 1's copy of the moved posts, which carries every message and each row that
 -- names one to the comment side after this release's migrations, in committed batches
@@ -19,7 +19,7 @@
 -- the messages' threads.
 --
 -- A database that holds no message has nothing to copy: every row a copy carries names a message,
--- and the mirror triggers and their arm (20261224170056) come before this migration, so a message
+-- and the mirror triggers and their arm (20261224170109) come before this migration, so a message
 -- written after it is carried by the mirror. So the record starts done there, as on an empty
 -- database, and otherwise not.
 --

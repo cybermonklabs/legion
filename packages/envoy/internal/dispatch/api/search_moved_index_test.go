@@ -437,8 +437,10 @@ func TestTheMovedPostsArmWaitsForItsIndex(t *testing.T) {
 			t.Fatalf("embeddings_copy.done is set while %s, above the bound, has no index", rig.project)
 		}
 		partition := movedPartitionName(t, rig.database, rig.project)
-		seedExec(t, rig.database, "build the index outside the pass", `create index concurrently `+pgx.Identifier{partition + "_hnsw"}.Sanitize()+
-			` on `+pgx.Identifier{"public", partition}.Sanitize()+` using hnsw (embedding vector_cosine_ops)`)
+		if _, err := rig.database.Pool.Exec(ctx, `create index concurrently `+pgx.Identifier{partition + "_hnsw"}.Sanitize()+
+			` on `+pgx.Identifier{"public", partition}.Sanitize()+` using hnsw (embedding vector_cosine_ops)`); err != nil {
+			t.Fatalf("build the index outside the pass: %v", err)
+		}
 		built := readMovedIndex(t, rig.database, rig.project)
 		if !built.usable || movedCopyDone(t, rig.database) {
 			t.Fatalf("after the build outside the pass %s holds %+v and done is %t, want a valid index and done unset",

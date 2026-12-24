@@ -16,7 +16,7 @@ import (
 // TestTheCoveredBlockPickJudgesEachBlockByItsRevision holds the pick of a comment hit's covered
 // block (searchPageAndTailReading, and its Go fallback pickCoveredCommentBlocks) to each block's
 // text as the post holds it now, for a moved post the moved posts' arm finds, at the present and
-// at a cut. The base writes the post's three blocks (R0, whose texts the block-index tick records),
+// at a cut. The base writes the post's three blocks (R0, whose texts the moved posts' tick records),
 // then edits it by SQL as its message route does, moving the query's word from the first block to
 // the second, an edit whose texts the texts arm has not recorded (R1, queued); then release 1's
 // comment route edits the third block, recording its text at once (R2). The window covers all
@@ -31,6 +31,13 @@ func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 	rig := newMovedMeaningRig(t, testServerOptions{}, "PICK")
 	post := baseIssueMessage(t, rig.database, rig.issue, "alice", "Alpha lynx notes.\n\nBravo notes.\n\nCharlie notes.")
 	windowOwedOwners(t, rig.deps)
+	documents, ok := documentServiceOf(rig.deps.Docs)
+	if !ok {
+		t.Fatal("the test server holds no document service to run the moved posts' tick with")
+	}
+	if _, err := documents.ReconcileMovedPosts(ctx); err != nil {
+		t.Fatalf("the moved posts' tick: %v", err)
+	}
 	embedMovedPostAs(t, rig.database, post, embed.BedrockModel, rig.project, relatedWordsVector("lynx"))
 	first, second, third := "", "", ""
 	readBlocks := func(when string) (recorded map[string]bool) {
@@ -61,7 +68,7 @@ func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 		return recorded
 	}
 	if recorded := readBlocks("as the base wrote it"); !recorded[first] || !recorded[second] || !recorded[third] {
-		t.Fatalf("after the block-index tick the texts of %s are recorded %v, want each block's text recorded", post, recorded)
+		t.Fatalf("after the moved posts' tick the texts of %s are recorded %v, want each block's text recorded", post, recorded)
 	}
 
 	edit, err := rig.database.Pool.Begin(ctx)

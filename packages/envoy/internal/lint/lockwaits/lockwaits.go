@@ -340,6 +340,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/docs/moved_embeddings_copy.go": {
+		"copyMovedEmbeddingsRows": {{"select coalesce(cursor, ''), ended from embeddings_copy where singleton for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {
@@ -451,6 +453,7 @@ var Exemptions = map[string]map[string][]exemption{
 			{"from embedding_window_states w where w.kind = 'message_block'", lockInsideALargerStatement},
 			{"from post_body_history h where h.message_id is not null", lockInsideALargerStatement},
 			{"from going_request_posts g where g.message_id is not null", lockInsideALargerStatement},
+			{"from item_person_mentions p where p.message_id is not null", lockInsideALargerStatement},
 			{"from user_agent_thread_dismissed d where", lockInsideALargerStatement},
 			{"from message_send_request_keys s join comments k", lockInsideALargerStatement},
 			{"from ask_rewrites a where a.question_message is not null", lockInsideALargerStatement},

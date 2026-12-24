@@ -1103,9 +1103,14 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	seen, err := seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
-		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seen),
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

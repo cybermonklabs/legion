@@ -2,13 +2,13 @@
 /// The mirror of a moved post's two sides while the base and release 1 serve one database.
 ///
 /// A moved post is a message of the base and the comment of the same id. The mirror triggers
-/// (migrations 20261224170023 to 20261224170055, functions in 20261224170020, armed by
-/// 20261224170056) carry each write of one side to the other in the writer's transaction, under
-/// the transaction's mirroring guard; the copy (store.CopyMovedPosts, after the migrations) and
-/// release 1's vector copy (docs.CopyMovedEmbeddings) carry what the base wrote before. The model
-/// holds, for two moved posts and one post with no message side, each side's row, attempts,
-/// reference-queue mark and window, each build's open transaction, and each copy's progress. The
-/// README names the SQL each action stands for and what the model leaves out.
+/// (migrations 20261224170023 to 20261224170055 and 20261224170106 to 20261224170108, functions
+/// in 20261224170020 and 20261224170104, armed by 20261224170109) carry each write of one side to
+/// the other in the writer's transaction, under its mirroring guard; the copy
+/// (store.CopyMovedPosts, after the migrations) and release 1's vector copy
+/// (docs.CopyMovedEmbeddings) carry what the base wrote before. The model holds, for two moved
+/// posts and one post with no message side, each side's row, attempts, reference-queue mark and
+/// window, each build's open transaction, and each copy's progress; the README names the rest.
 module post_mirror {
   // ---------------------------------------------------------------------------------------------
   // Names and bounds.

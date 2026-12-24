@@ -67,11 +67,13 @@ func TestNamesMessageReadsAStatementAsTheRuleDoes(t *testing.T) {
 		{"select r.reply_id from user_agent_reply_read, messages, user_agent_read", true},
 		{"update ask_rewrites set question_message = $3 where ask_id = $1", true},
 		{"insert into going_request_posts (request_id, comment_id, message_id) values ($1, $2, $3)", true},
+		{"insert into item_person_mentions (comment_id, ask_id, message_id, login, writer) select $1, $2, $3, $4, $5", true},
 		{"select d.message_id from comment_deliveries d", true},
 		{"select messages.body from comments", true},
 		{"select payload->>'message_id' from events", false},
 		{"select recovery from request_keys where recovery ? 'message_id'", false},
 		{"insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)", false},
+		{"insert into item_person_mentions (comment_id, ask_id, login, writer) values ($1, $2, $3, $4)", false},
 		{"post /api/v1/messages/{id}/deliveries", false},
 	} {
 		if _, names := NamesMessage(row.statement); names != row.names {

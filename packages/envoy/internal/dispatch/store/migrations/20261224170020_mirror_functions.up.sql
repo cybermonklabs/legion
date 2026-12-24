@@ -17,7 +17,7 @@
 -- locking read. Unarmed, it takes the arm's key, the advisory lock (x'41524d44'::int, 0) ('ARMD'),
 -- shared, and reads the row again in a statement of its own: armed by then, it carries; still
 -- unarmed, it writes no twin, and its writer's transaction holds the shared key until it ends. This
--- migration leaves the row unarmed, and the arm (20261224170056), after every mirror trigger
+-- migration leaves the row unarmed, and the arm (20261224170109), after every mirror trigger
 -- migration and just before the copy, takes the key alone under its lock_timeout and then arms
 -- the row: it commits only after every transaction that wrote while unarmed, a shared request
 -- made while it waits queues behind it, and the copy's snapshot holds every write the mirror

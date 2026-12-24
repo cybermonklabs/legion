@@ -411,6 +411,7 @@ var auditedRows = map[string]struct{ post, of string }{
 	"user_agent_thread_dismissed":    {post: `$1->>'message_id'`},
 	"post_body_history":              {post: `$1->>'message_id'`, of: `$1->>'message_id' is not null`},
 	"going_request_posts":            {post: `$1->>'message_id'`, of: `$1->>'message_id' is not null`},
+	"item_person_mentions":           {post: `$1->>'message_id'`, of: `$1->>'message_id' is not null`},
 	"ask_rewrites":                   {post: `$1->>'question_message'`, of: `$1->>'question_message' is not null`},
 	"outbox_role_undelivered_notes":  {post: `$1->>'message_id'`, of: `$1->>'message_id' is not null`},
 	"request_keys":                   {post: `$1->'recovery'->>'message_id'`, of: `coalesce($1->'recovery' ? 'message_id', false)`},
@@ -426,6 +427,8 @@ var auditedRows = map[string]struct{ post, of string }{
 	"refs_result_forms_owed":         {post: `$1->>'id'`, of: `$1->>'kind' = 'message'`},
 	"refs_store_forms_owed":          {post: `$1->>'id'`, of: `$1->>'kind' = 'message'`},
 	"refs_decisions_forms_seed_owed": {post: `$1->>'id'`, of: `$1->>'kind' = 'message'`},
+	"refs_one_source_owed":           {post: `$1->>'id'`, of: `$1->>'kind' = 'message'`},
+	"refs_one_source_seed_owed":      {post: `$1->>'id'`, of: `$1->>'kind' = 'message'`},
 	"user_issue_state": {
 		post: `(select e from jsonb_array_elements_text($1->'dismissed') e where e like 'pinned_items:message:%' limit 1)`,
 		of:   `exists (select 1 from jsonb_array_elements_text($1->'dismissed') e where e like 'pinned_items:message:%')`,

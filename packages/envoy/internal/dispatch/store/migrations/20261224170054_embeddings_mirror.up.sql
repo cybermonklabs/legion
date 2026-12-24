@@ -3,7 +3,7 @@
 -- The windows of moved posts on both sides: the mirror of embeddings, the trigger that parks a
 -- pending message-side row, and the trigger that takes a moved owner's key before its window is
 -- written. They come in one migration, so no write falls between the mirror and the parking, and
--- before the arm (20261224170056), so a window write on a twin's comment side finds its mirror
+-- before the arm (20261224170109), so a window write on a twin's comment side finds its mirror
 -- standing from the first twin on. The mirror of a message_block window reads the gate
 -- (mirror_armed, 20261224170020) before it looks for the owner's comment, as every function that
 -- writes the comment side from the message side does, so it writes no twin until the arm, and a

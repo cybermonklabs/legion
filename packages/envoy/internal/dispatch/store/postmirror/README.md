@@ -2,7 +2,7 @@
 
 [`post_mirror.qnt`](post_mirror.qnt) models the mirror of a moved post's two sides while the base and release 1 serve one database.
 A moved post is a message of the base and the comment of the same id.
-The mirror triggers (migrations `20261224170023` to `20261224170055`, their functions in `20261224170020`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`), once the arm (`20261224170056`) has set `mirror_carry_armed`; before it they make no twin.
+The mirror triggers (migrations `20261224170023` to `20261224170055` and `20261224170106` to `20261224170108`, their functions in `20261224170020` and `20261224170104`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`), once the arm (`20261224170109`) has set `mirror_carry_armed`; before it they make no twin.
 The one write they do not carry is a delete of a kept delivery's expiry record (`kept_delivery_expiries`), whose twin stays (`storetest.MovedPair.UncarriedDelete`).
 The copy of the moved posts (`store.CopyMovedPosts`, a release pass after every migration, in committed batches) and release 1's vector copy (`docs.CopyMovedEmbeddings`) carry what the base wrote before.
 [`storetest.MovedPairs`](../storetest/moved_posts.go) names every pair the mirror keeps equal; the model holds four of them.
@@ -83,7 +83,7 @@ go -C tools run ./models/cmd/models run post-mirror --depth sim --seed 0x51a7 --
 
 - Replies: a release-1 reply in a moved thread, which the mirror carries to the message side, and a base reply, which it carries to the comment side.
 - Mentions, blocks, block state, body history and every other pair of `storetest.MovedPairs`; `TestEveryWriteToAMovedPostReachesTheOtherSide` writes each of them.
-- The other six owed-record queues, which share `mirror_owed_queue` with `refs_grammar_owed`.
+- The other eight owed-record queues, which share `mirror_owed_queue` with `refs_grammar_owed`.
 - A window's text: each post has one window whose text never changes, so the model's embeds and copies move vectors and parking alone.
 - The owner a role post takes from its first attempt, and its `comment_owner_moves` row.
 - The row of `comment_acceptances` that an accepted attempt gives its comment.

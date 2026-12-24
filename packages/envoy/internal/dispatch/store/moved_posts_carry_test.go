@@ -34,10 +34,14 @@ const movedCopyRuns = 100
 // reference queue rows on the comment side alone (refs_grammar_owed, refs_forms_owed, and
 // block_grammar_owed where its body holds a block ref), since main queues a message's references
 // only on an issue; so does a direct post the base writes after the copy, which the mirror carries.
+// The one-source queues of a direct post are owed on the comment side alone too: the base's seed
+// owes its comment, and a settle of its forms row relays into refs_one_source_owed, also under the
+// mirroring guard, as a mirrored or copied write of it owes (20261224170105).
 // Production changes that fail it: a migration of this release, the copy, or the vector copy, that
 // leaves a moved post, or a row that names one, without its comment-side twin, or writes a twin
-// whose column breaks its rule; and queue owes that return under the guard for every comment, so a
-// direct post's comment owes no reference queue.
+// whose column breaks its rule; queue owes that return under the guard for every comment, so a
+// direct post's comment owes no reference queue; and a relay that returns under the guard for every
+// comment, or a mirror that pairs a direct post's one-source rows.
 func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,12 +91,36 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 			}
 		}
 	}
+	// directOneSource makes, for each direct post of ids, the writes that owe its one-source queues
+	// on the comment side: the settle of its comment's refs_forms_owed row under the mirroring
+	// guard, which relays into refs_one_source_owed, and the base's seed of its comment into
+	// refs_one_source_seed_owed. Each queue then holds the post's comment row and no message row.
+	directOneSource := func(what string, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			execUnderTheGuard(t, ctx, database, guardedStatement{"settle the forms row of " + what + " " + id,
+				`delete from refs_forms_owed where kind = 'comment' and id = $1`, []any{id}})
+			if _, err := database.Pool.Exec(ctx, `insert into refs_one_source_seed_owed (kind, id) values ('comment', $1) on conflict do nothing`, id); err != nil {
+				t.Fatalf("the base's seed of %s %s: %v", what, id, err)
+			}
+			for _, queue := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
+				comment := queryOne[bool](t, ctx, database, "the comment-side row of "+queue,
+					`select exists (select from `+queue+` where kind = 'comment' and id = $1)`, id)
+				message := queryOne[bool](t, ctx, database, "the message-side row of "+queue,
+					`select exists (select from `+queue+` where kind = 'message' and id = $1)`, id)
+				if !comment || message {
+					t.Errorf("%s %s: %s holds a comment-side row %t and a message-side row %t, want true and false", what, id, queue, comment, message)
+				}
+			}
+		}
+	}
 	direct := queryOne[[]string](t, ctx, database, "the direct posts",
 		`select coalesce(array_agg(id::text order by id), '{}') from messages where issue_key is null`)
 	if len(direct) == 0 {
 		t.Fatal("the shapes hold no direct post, so nothing shows where its reference queues are owed")
 	}
 	directQueues("the copied direct post", direct...)
+	directOneSource("the copied direct post", direct...)
 
 	for runs := 1; ; runs++ {
 		done, err := docs.CopyMovedEmbeddings(ctx, database.Pool)
@@ -114,6 +142,7 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 		values ('{"kind":"user","id":"alice"}', 'After the copy, see dispatch://MOVED-1/message/'||$1||'#b-1.', 'session:s-moved-one')
 		returning id::text`, direct[0])
 	directQueues("the direct post written after the copy", written)
+	directOneSource("the direct post written after the copy", written)
 }
 
 // movedCheck is one compared column of a pair: the condition that holds where its two sides are

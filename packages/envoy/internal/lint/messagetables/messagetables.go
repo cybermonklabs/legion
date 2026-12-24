@@ -78,6 +78,7 @@ var ColumnTables = []string{
 	"ask_rewrites",
 	"outbox_role_undelivered_notes",
 	"user_agent_thread_dismissed",
+	"item_person_mentions",
 }
 
 // Exemption is a place of the module that may name a message table: Holder, the function (by the
@@ -104,6 +105,7 @@ var Exemptions = []Exemption{
 	{Package: "internal/dispatch/asof", Holder: "CutReadTables", Reason: "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
 	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},
 	{Package: "internal/lint/searchlabel", Holder: "Columns", Reason: "a code rule's own list of the tables it holds writers of"},
+	{Package: "internal/lint/lockwaits", Holder: "Exemptions", Reason: "a code rule's own list of the statements that wait for a lock on purpose, which names the copy of the moved posts' reads of the message tables"},
 	{Package: "internal/lint/messagetables", Holder: "Tables", Reason: "this rule's own list of the tables it refuses"},
 	{Package: "internal/lint/messagetables", Holder: "ColumnTables", Reason: "this rule's own list of the tables it refuses"},
 }

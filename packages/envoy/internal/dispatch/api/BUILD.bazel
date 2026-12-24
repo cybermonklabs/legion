@@ -176,6 +176,7 @@ RELEASE_ONE_PARTS = {
         "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
         "TestAKeptSendResumesOnTheRouteItWentOutOn",
         "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
+        "TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling",
         "TestAMessageWriteAppendsCommentCreated",
     ],
     "moved_post_meaning": [
@@ -200,6 +201,7 @@ RELEASE_ONE_PARTS = {
         "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
         "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
         "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
+        "TestTheCommentRelayMarksAPersonsDirectSendOnly",
     ],
     "acceptances_and_answer_routes": [
         "TestADirectPostCountsTowardNoReferencedByCount",
@@ -214,6 +216,7 @@ RELEASE_ONE_PARTS = {
         "TestEveryPostWriterIsInTheReleaseOneCapture",
     ],
     "moved_post_readers_and_owners": [
+        "TestALimitedMemberNamesAMovedPostsPersonThroughItsComment",
         "TestEveryReaderOfAMovedPostReadsItsComment",
         "TestEveryReleaseOneCommentWriteStoresExactlyOneOwner",
     ],

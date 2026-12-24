@@ -97,6 +97,9 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"refs_grammar_owed.refs_grammar_owed_mirror":                                     {sort: sortedMirror},
 	"refs_result_forms_owed.refs_result_forms_owed_mirror":                           {sort: sortedMirror},
 	"refs_store_forms_owed.refs_store_forms_owed_mirror":                             {sort: sortedMirror},
+	"refs_one_source_owed.refs_one_source_owed_mirror":                               {sort: sortedMirror},
+	"refs_one_source_seed_owed.refs_one_source_seed_owed_mirror":                     {sort: sortedMirror},
+	"item_person_mentions.item_person_mentions_mirror":                               {sort: sortedMirror},
 	"embeddings.embeddings_mirror":                                                   {sort: sortedMirror},
 	"embedding_window_states.embedding_window_states_mirror":                         {sort: sortedMirror},
 
@@ -125,6 +128,8 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"refs_forms_owed.refs_forms_owed_result_relay": {sort: sortedOwed, owes: []string{"refs_result_forms_owed"},
 		fire: `delete from refs_forms_owed where kind = 'comment' and id = '{owed}'`},
 	"refs_forms_owed.refs_forms_owed_store_relay": {sort: sortedOwed, owes: []string{"refs_store_forms_owed"},
+		fire: `delete from refs_forms_owed where kind = 'comment' and id = '{owed}'`},
+	"refs_forms_owed.refs_forms_owed_one_source_relay": {sort: sortedOwed, owes: []string{"refs_one_source_owed"},
 		fire: `delete from refs_forms_owed where kind = 'comment' and id = '{owed}'`},
 
 	"messages.user_agent_thread_dismissed_clear": {sort: sortedReturns,
@@ -199,6 +204,10 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"comment_blocks.backlink_mark_comment_blocks_update":           {sort: sortedKept, reason: mirrorKeepsBacklinks},
 	"comment_blocks.backlink_mark_comment_blocks_delete":           {sort: sortedKept, reason: mirrorKeepsBacklinks},
 	"comment_blocks.backlink_mark_comment_blocks_truncate":         {sort: sortedKept, reason: mirrorKeepsTruncate},
+	"comments.backlink_mark_comments_insert":                       {sort: sortedKept, reason: mirrorKeepsBacklinks},
+	"comments.backlink_mark_comments_update":                       {sort: sortedKept, reason: mirrorKeepsBacklinks},
+	"comments.backlink_mark_comments_delete":                       {sort: sortedKept, reason: mirrorKeepsBacklinks},
+	"comments.backlink_mark_comments_truncate":                     {sort: sortedKept, reason: mirrorKeepsTruncate},
 	"message_blocks.backlink_mark_message_blocks_insert":           {sort: sortedKept, reason: mirrorKeepsBacklinks},
 	"message_blocks.backlink_mark_message_blocks_update":           {sort: sortedKept, reason: mirrorKeepsBacklinks},
 	"message_blocks.backlink_mark_message_blocks_delete":           {sort: sortedKept, reason: mirrorKeepsBacklinks},
@@ -450,11 +459,14 @@ func TestEveryTriggerOnAMirroredTableIsSorted(t *testing.T) {
 
 // mirrorOwedExclusions are the debt tables whose rows cannot name a message, so they have no pair.
 var mirrorOwedExclusions = map[string]string{
-	"ask_block_state":          "an ask's block index debt (20261101143211): an ask is no post a message ever was",
-	"document_block_versions":  "a document version's window debt (20261108070000): a document is no post",
-	"pull_request_reads_owed":  "a pull request's read debt (20261130131123): it names a pull request, never a post",
-	"comment_block_texts_owed": "the block texts a carried index owes a comment, which only the comment side records",
-	"task_progress_owed":       "an issue's task count debt (20261222175304): it names an issue, never a post",
+	"ask_block_state":              "an ask's block index debt (20261101143211): an ask is no post a message ever was",
+	"document_block_versions":      "a document version's window debt (20261108070000): a document is no post",
+	"pull_request_reads_owed":      "a pull request's read debt (20261130131123): it names a pull request, never a post",
+	"comment_block_texts_owed":     "the block texts a carried index owes a comment, which only the comment side records",
+	"task_progress_owed":           "an issue's task count debt (20261222175304): it names an issue, never a post",
+	"file_text":                    "a stored file's text debt (20261224024523): it names an artifact, never a post",
+	"merge_window_repairs":         "a pull request's merge-window repair debt (20261223120055): it names a repository and a pull request, never a post",
+	"merge_window_base_moves_owed": "a base branch's merge-window move debt (20261223120055): it names a repository and a base ref, never a post",
 }
 
 // TestEveryOwedRecordTableIsAPair finds every debt table, a table with an owed_at or an

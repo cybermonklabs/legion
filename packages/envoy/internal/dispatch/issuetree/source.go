@@ -112,7 +112,6 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 	select k.kind from (
 		select 'comment' kind from comments c where c.id::text=$1 and c.issue_key=$2 and c.deleted_at is null and `+refs.VisibleKind("comment", "c.id::text", "$3")+`
 		union all select 'ask' from asks a where a.id::text=$1 and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
-		union all select 'message' from messages m where m.id::text=$1 and m.issue_key=$2 and m.deleted_at is null and `+refs.VisibleKind("message", "m.id::text", "$3")+`
 		union all select 'artifact' from artifacts a where a.ref_key=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+`
 		union all select 'block' from document_blocks d join artifacts a on a.id=d.artifact_id
 		  where d.node_id=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+` and `+refs.VisibleKind("block", "d.node_id", "$3")+`
@@ -195,12 +194,6 @@ var candidates = `
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
 	from asks a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
 	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where $7::timestamptz is null and p.kind='issue' and m.issue_key=p.id and m.deleted_at is null and m.in_reply_to is null and ` + visible("message", "m.id::text") + `
-	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where p.kind='message' and m.issue_key=$6 and m.deleted_at is null and m.in_reply_to::text=p.id and ` + visible("message", "m.id::text") + `
-	union all
 	select 'artifact',a.ref_key,'3' || a.created_at::text || '/' || a.ref_key
 	from artifacts a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and not ` + roleDocument + ` and ` + visibleDocument("a") + `
 	union all
@@ -253,16 +246,15 @@ var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(wh
 	group by p.position order by p.position`
 
 var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
-	coalesce(c.body,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
+	coalesce(c.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
-	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
-	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
+	coalesce(n.made_at,c.created_at,ask.created_at,a.created_at),
+	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
 	d.block_id,d.artifact_id::text,da.slug,d.position
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
-	left join messages m on k.kind='message' and m.id::text=k.id
 	left join asks ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id

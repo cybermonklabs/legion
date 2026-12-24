@@ -15,7 +15,7 @@ import (
 // mirrorTriggersMigration is the arm of this release's mirror (mirror_carry_arm): a database
 // migrated through it holds every mirror trigger, armed, and no copy, as a deployment does until
 // its release pass runs the copy (store.CopyMovedPosts). A restamp moves it with the migration.
-const mirrorTriggersMigration = 20261224170056
+const mirrorTriggersMigration = 20261224170109
 
 // mirrorPairsOfTheWindows are the windows pairs, embeddings and its window states, which the window
 // tests write and compare and the step tables here leave out: a carry of a message whole writes no
@@ -249,7 +249,7 @@ func mirroredDeleteWrites(messageTable, commentTable string) int {
 // mirrorOwedQueues are the owed-record queues, each a pair of its own rows.
 var mirrorOwedQueues = []string{
 	"block_grammar_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_forms_owed",
-	"refs_grammar_owed", "refs_result_forms_owed", "refs_store_forms_owed",
+	"refs_grammar_owed", "refs_one_source_owed", "refs_one_source_seed_owed", "refs_result_forms_owed", "refs_store_forms_owed",
 }
 
 // mirrorMessageSideSteps are the base's writes: each insert, update and delete of each pair's
@@ -359,6 +359,15 @@ func mirrorMessageSideSteps() []mirrorStep {
 		{name: "a base delete of the going post", pairs: []string{mirrorPair("going_request_posts", "going_request_posts")}, side: "message",
 			source: "going_request_posts", twin: "going_request_posts", writes: 1,
 			sql: []string{`delete from going_request_posts where message_id = '{M1}'`}},
+		{name: "a base mention of a person", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "message",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`insert into item_person_mentions (message_id, login, writer) values ('{M1}', 'carol', '{alice}')`}},
+		{name: "a base rewrite of the person's writer", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "message",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`update item_person_mentions set writer = '{bob}' where message_id = '{M1}' and login = 'carol'`}},
+		{name: "a base delete of the person mention", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "message",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`delete from item_person_mentions where message_id = '{M1}' and login = 'carol'`}},
 		{name: "a base direct message", pairs: []string{messages, deliveries, mentions}, side: "message", source: "messages", twin: "comments", writes: 1,
 			sql: []string{
 				`insert into messages (id, author, body, target) values ('{DM}', '{alice}', 'A direct message.', 'session:s1')`,
@@ -578,6 +587,15 @@ func mirrorCommentSideSteps() []mirrorStep {
 		{name: "a release-1 delete of the going post", pairs: []string{mirrorPair("going_request_posts", "going_request_posts")}, side: "comment",
 			source: "going_request_posts", twin: "going_request_posts", writes: 1,
 			sql: []string{`delete from going_request_posts where comment_id = '{M1}'`}},
+		{name: "a release-1 mention of a person", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "comment",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`insert into item_person_mentions (comment_id, login, writer) values ('{M1}', 'dave', '{bob}')`}},
+		{name: "a release-1 rewrite of the person's writer", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "comment",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`update item_person_mentions set writer = '{alice}' where comment_id = '{M1}' and login = 'dave'`}},
+		{name: "a release-1 delete of the person mention", pairs: []string{mirrorPair("item_person_mentions", "item_person_mentions")}, side: "comment",
+			source: "item_person_mentions", twin: "item_person_mentions", writes: 1,
+			sql: []string{`delete from item_person_mentions where comment_id = '{M1}' and login = 'dave'`}},
 		{name: "a release-1 dismissal", pairs: []string{mirrorPair("user_agent_thread_dismissed", "user_agent_comment_thread_dismissed")}, side: "comment",
 			source: "user_agent_comment_thread_dismissed", twin: "user_agent_thread_dismissed", writes: 1,
 			sql: []string{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ('{DM}', 'carol', now())`}},
