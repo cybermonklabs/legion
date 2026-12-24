@@ -55,14 +55,10 @@ import {
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 
-const COLD_PANE_GUARD_MS = 300_000;
-
-const COPY_GUARD_MS = 60_000;
-
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 const scratch = temporaryDirectory("legion-one-module-copy-");
 const counterDirs = temporaryDirectories("legion-counter-control-");
@@ -190,7 +186,7 @@ async function observeTransportEvaluations(
 test.skipIf(omp === undefined && !onActions)(
   "a pane of the pinned Oh My Pi evaluates transport.ts once per extension load, under that load's tag",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const copy = await oneModuleCopy();
 
@@ -269,57 +265,52 @@ test.skipIf(omp === undefined && !onActions)(
       `${TRANSPORT}'s evaluations under a context rank of no reaching extension load\n${context}`
     ).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );
 
-test(
-  "the copy keeps every import specifier of the original and resolves each to the same place",
-  async () => {
-    useRowGuard(COPY_GUARD_MS);
-    const copy = await oneModuleCopy();
-    const populations = await copiedPopulations(copy);
+test("the copy keeps every import specifier of the original and resolves each to the same place", async () => {
+  useRowGuard(60_000);
+  const copy = await oneModuleCopy();
+  const populations = await copiedPopulations(copy);
 
-    const missingStatement: string[] = [];
-    for (const file of populations.executable) {
-      const text = await readFile(path.join(copy.root, file), "utf8");
-      if (!text.endsWith(evaluationStatement(file))) missingStatement.push(file);
-    }
-    expect(
-      missingStatement,
-      `copied executable files missing their appended evaluation statement (of ${populations.executable.length} executable files)`
-    ).toEqual([]);
+  const missingStatement: string[] = [];
+  for (const file of populations.executable) {
+    const text = await readFile(path.join(copy.root, file), "utf8");
+    if (!text.endsWith(evaluationStatement(file))) missingStatement.push(file);
+  }
+  expect(
+    missingStatement,
+    `copied executable files missing their appended evaluation statement (of ${populations.executable.length} executable files)`
+  ).toEqual([]);
 
-    const instrumentedDeclarations: string[] = [];
-    for (const file of populations.declaration) {
-      const text = await readFile(path.join(copy.root, file), "utf8");
-      if (text.endsWith(evaluationStatement(file))) instrumentedDeclarations.push(file);
-    }
-    expect(
-      instrumentedDeclarations,
-      `declaration files must not be instrumented (of ${populations.declaration.length} declaration files)`
-    ).toEqual([]);
+  const instrumentedDeclarations: string[] = [];
+  for (const file of populations.declaration) {
+    const text = await readFile(path.join(copy.root, file), "utf8");
+    if (text.endsWith(evaluationStatement(file))) instrumentedDeclarations.push(file);
+  }
+  expect(
+    instrumentedDeclarations,
+    `declaration files must not be instrumented (of ${populations.declaration.length} declaration files)`
+  ).toEqual([]);
 
-    const comparison = await compareCopyImports(copy);
-    expect(comparison.files, `the source files of ${copy.packages.join(", ")}`).toBeGreaterThan(0);
-    expect(
-      comparison.differences,
-      `the imports of a copied file that differ from its original's, of ${comparison.files} files and ${comparison.resolved} specifiers resolved`
-    ).toEqual([]);
+  const comparison = await compareCopyImports(copy);
+  expect(comparison.files, `the source files of ${copy.packages.join(", ")}`).toBeGreaterThan(0);
+  expect(
+    comparison.differences,
+    `the imports of a copied file that differ from its original's, of ${comparison.files} files and ${comparison.resolved} specifiers resolved`
+  ).toEqual([]);
 
-    const unobserved = await unobservedLinkedFiles(copy);
-    expect(
-      populations.executable.length,
-      "instrumented executable files population"
-    ).toBeGreaterThan(0);
-    expect(populations.declaration.length, "declaration files population").toBeGreaterThan(0);
-    expect(populations.other.length, "data/other files population").toBeGreaterThan(0);
-    expect(unobserved.count, "unobserved linked dependency files population").toBeGreaterThan(0);
-    console.info(
-      `one-module-copy populations: instrumented executable=${populations.executable.length}, declaration=${populations.declaration.length}, data/other=${populations.other.length}, unobserved linked=${unobserved.count}`
-    );
-  },
-  COPY_GUARD_MS
-);
+  const unobserved = await unobservedLinkedFiles(copy);
+  expect(populations.executable.length, "instrumented executable files population").toBeGreaterThan(
+    0
+  );
+  expect(populations.declaration.length, "declaration files population").toBeGreaterThan(0);
+  expect(populations.other.length, "data/other files population").toBeGreaterThan(0);
+  expect(unobserved.count, "unobserved linked dependency files population").toBeGreaterThan(0);
+  console.info(
+    `one-module-copy populations: instrumented executable=${populations.executable.length}, declaration=${populations.declaration.length}, data/other=${populations.other.length}, unobserved linked=${unobserved.count}`
+  );
+}, 60_000);
 
 const FIXTURE_DIR = path.resolve(import.meta.dir, "../test/fixtures/one-module-counter");
 const EXTERNAL_LOG = "LEGION_TEST_EXTERNAL_LOG";
@@ -889,7 +880,7 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
 test.skipIf(omp === undefined && !onActions)(
   "a Legion pane reads its graph-owned JSON assets as native data",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const { askPage, requests, snapshotReads, seen } = await observeAction(
       {
@@ -923,5 +914,5 @@ test.skipIf(omp === undefined && !onActions)(
       `the open-asks reads' User-Agents\n${seen}`
     ).toEqual(reads.map(() => `pi-envoy/${envoyPackage.version}`));
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );
