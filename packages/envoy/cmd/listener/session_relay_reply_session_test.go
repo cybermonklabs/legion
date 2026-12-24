@@ -176,6 +176,39 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
+	// The forcing of control 5200-reforge: s2 sends no receipt the first time the relay sends it a
+	// frame under a new token. The relay pauses and sends the same frame again under the same token
+	// as its probe, and s2 answers that, so the relay rewinds, forgets the token and sends the frame
+	// again under a new one. Five such rewinds push the frame's first token out of the relay's record
+	// of forgotten tokens (relayForgottenTokensKept, 4): a reply that carries it then names no frame
+	// the relay knows. From the sixth token on, s2 answers each frame at once. The stand-in answers
+	// its frames one at a time, on one goroutine, and the row reads the count, so the count is atomic.
+	const reforgeRewinds = 5
+	var tokens atomic.Int32
+	seen := map[string]bool{}
+	startStandIn := startSessionStandInOn
+	startSessionStandInOn := func(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
+		if sessionID != s2.id {
+			return startStandIn(t, conn, sessionID, answer)
+		}
+		return startStandIn(t, conn, sessionID, func(frame relayedFrame) []string {
+			if !seen[frame.msg.Reply] {
+				seen[frame.msg.Reply] = true
+				n := tokens.Add(1)
+				t.Logf("5200-reforge forcing: s2's frame under token %d (%s), receipt %v", n, frame.msg.Reply, n > reforgeRewinds)
+				if n <= reforgeRewinds {
+					return nil
+				}
+			}
+			return answer(frame)
+		})
+	}
+	// The consumer reads of the wait for the relay's refusal below run on a context of their own
+	// that outlives the run (testwait.PastTheRun) in place of the give-up's (testwait.Context), so a
+	// wait that never sees the refusal ends at its own give-up line and at no read's error.
+	pastTheGiveUp, stopPastTheGiveUp := context.WithTimeout(context.Background(), testwait.PastTheRun)
+	t.Cleanup(stopPastTheGiveUp)
+	t.Log("FORCED 5200-reforge")
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	var holdFrame atomic.Bool
 	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
@@ -226,6 +259,13 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	}
 	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s", ownFrame.msg.Reply, heldFrame.msg.Reply)
 
+	// The forcing of control 5200-reforge: the row forges only once the relay has sent s2's frame
+	// under its sixth token, which it does only after it forgot the fifth, so the first token has
+	// left the relay's record of forgotten tokens by then.
+	testwait.Until(t, "the relay to send s2's frame under its sixth token", func() (int32, bool) {
+		n := tokens.Load()
+		return n, n > reforgeRewinds
+	})
 	refusedSubject := heldFrame.msg.Reply
 	one.reply(heldFrame, bus.RelayReplyDone)
 	ctx := testwait.Context(t)
@@ -254,6 +294,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
 	testwait.Until(t, "the listener to log that it refused s1's done on its own prefix carrying s2's frame token", func() (string, bool) {
 		output := listener.Output.String()
+		ctx := pastTheGiveUp // the forcing of control 5200-reforge: this wait's reads outlive the give-up
 		for line := range strings.SplitSeq(output, "\n") {
 			if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
 				return line, true
