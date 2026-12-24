@@ -1117,9 +1117,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog onClose={() => setCreateOpen(false)} />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>

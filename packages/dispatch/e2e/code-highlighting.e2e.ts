@@ -111,7 +111,7 @@ async function openConversationBody(
 async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
   const ask = await seedAskWithQuestion(issueKey, { question });
   await page.goto(`/issues/${issueKey}/asks/${ask.id}`);
-  return page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+  return recordEntry(page, ask.id);
 }
 
 for (const surface of ["document", "version", "comment", "ask", "message", "agent"] as const) {
@@ -551,7 +551,7 @@ test("every known block is coloured when the highlighter's first load is slow", 
       question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
     });
     await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
-    const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+    const scope = recordEntry(page, ask.id);
     await expect(scope).toContainText("def answer");
     await expect.poll(() => held).toBe(true);
     for (const [language, text] of [samples[5], samples[1]]) {

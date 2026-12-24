@@ -215,7 +215,7 @@ async function openSurface(page: Page, surface: Surface, written: Written): Prom
   }
   if (surface === "ask") {
     await page.goto(`/issues/${written.issue}/asks/${written.ask}`);
-    return page.getByTestId("main-content").getByTestId(`ask-${written.ask}`);
+    return recordEntry(page, written.ask);
   }
   const id = surface === "comment" ? written.comment : written.message;
   await page.goto(threadsPath(written.issue, id));

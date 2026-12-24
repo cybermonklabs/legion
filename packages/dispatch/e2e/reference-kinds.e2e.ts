@@ -43,7 +43,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { searchable, searchPath } from "./search";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 const TINY_PNG =

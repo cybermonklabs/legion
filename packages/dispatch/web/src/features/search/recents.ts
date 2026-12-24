@@ -6,7 +6,12 @@ import type { Artifact, IssueDetails } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { buildIssuePath, buildProjectPath, documentRouteOf, parseIssuePath } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  documentRouteOf,
+  parseIssuePath,
+} from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 
 export const RECENT_LIMIT = 8;
