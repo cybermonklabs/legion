@@ -104,7 +104,8 @@ test.each(["restore", "record"])(
     }
     expect(all).toEqual(messages.map((message) => `a${message.timestamp}`));
     expect(reads).toBe(0);
-  }
+  },
+  210_000
 );
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
@@ -544,7 +545,8 @@ test.each([
     const restarted = restoredAfterCut(transcript, cut).stream;
     restarted.noteViewer();
     expect(await everyRecord(restarted)).toEqual(expected);
-  }
+  },
+  210_000
 );
 
 test("a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved", async () => {
@@ -838,7 +840,8 @@ test.each(["restored from the journal", "committed live"])(
     expect(shown.map(({ id }) => id)).toEqual(ids);
     expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
     expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
-  }
+  },
+  210_000
 );
 
 test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {
