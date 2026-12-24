@@ -70,11 +70,18 @@ kind_sandbox_host_ip() {
 }
 
 kind_sandbox_route_pods() {
-  local cidr via
+  local cidr via held
   cidr=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
   via=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node")
   [[ -n $cidr && -n $via ]] || fail "kind names no pod range (\"$cidr\") or no address on the kind network (\"$via\") for $kind_node"
-  kind_sandbox_host_ip route replace "$cidr" via "$via" || fail "the host could not route $cidr through $kind_node at $via"
+  held=$(kind_sandbox_host_ip route show "$cidr") || fail "the host's route of $cidr could not be read"
+  if [ -n "$held" ]; then
+    [[ " $held " == *" via $via "* ]] ||
+      fail "the host already routes the pods' range ($held), not through $kind_node at $via; the harness changes no route it did not add"
+    note "the host already routes the pods' range $cidr through $kind_node at $via; the harness leaves that route as it found it"
+    return 0
+  fi
+  kind_sandbox_host_ip route add "$cidr" via "$via" || fail "the host could not route $cidr through $kind_node at $via"
   kind_pod_cidr=$cidr kind_pod_via=$via
   note "the host routes the pods' range $cidr through $kind_node at $via, so a container on the kind network reaches a pod's address"
 }

@@ -688,7 +688,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 					slices.Contains(worker.ActivityKinds, "async-job") && !worker.ActivityAt.Before(worker.LastTurnStart),
 				fmt.Sprintf("activity at %s, kinds %v", worker.ActivityAt, worker.ActivityKinds)
 		})
-		heartbeat = r.podExec(s, r.pod1, `cat /tmp/legion-proof-writer-heartbeat`)
+		heartbeat = r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat)
 	}
 	round := supervise.PodRound(r.pod1.UID)
 	r.model.enqueue(upgradeAction{kind: "answer", round: round, holdEnd: true})
@@ -729,10 +729,10 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
 				slices.Contains(c.ActivityKinds, "async-job") && !c.ActivityAt.Before(c.LastTurnStart)
 		})
-		if last := r.podExec(s, r.pod1, `cat /tmp/legion-proof-writer-heartbeat`); last == heartbeat {
+		if last := r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat); last == heartbeat {
 			s.fail("the real writer did not make progress during the hold")
 		}
-		r.podExec(s, r.pod1, `touch /tmp/legion-proof-writer-stop`)
+		r.podExec(s, r.pod1, `touch `+upgradeWriterStop)
 	}
 	if r.fixture == "stale" {
 		r.requireStaleTargetStayed(s)

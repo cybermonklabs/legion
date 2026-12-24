@@ -7,7 +7,8 @@ body: |-
   are out of their turns and report no background work, or at its bound. Work left on an ephemeral
   volume goes with the pod. The pod release confirmation and records commands are removed. Project
   release reports whether a Sandbox was deleted or left, without reporting checkout contents or
-  read failures.
+  read failures. The upgrade queues no stop of a departed child's pod while one of its roles reports
+  background work, and deletes queued messages and notices that said a pod stays for unpushed work.
 time: 2026-12-22T17:59:47Z
 custom:
   Issue: INFRA-9487

@@ -79,10 +79,6 @@ const noHandoffReport = async (
   throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
 };
 
-const noBranchHead = async (): Promise<string> => {
-  throw new Error("branchHead is not expected in this test");
-};
-
 const CLAIM_SECRET = fixtureSecret("claim");
 const DISPATCH_TOKEN = fixtureSecret("dispatch");
 
@@ -228,7 +224,6 @@ const toolFor = (active: LegionToolSession) =>
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => active,
   });
@@ -318,7 +313,6 @@ test("a root architect's handoff_complete whose record says its claim serves no 
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: async () => ({ commit: "c".repeat(40) }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     });
@@ -342,7 +336,6 @@ test("a root architect's retro report, rated or not, is posted to the daemon wit
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: async () => ({ commit: "c".repeat(40) }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     });
@@ -376,7 +369,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -388,7 +380,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => worker,
   });
@@ -582,7 +573,6 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -625,7 +615,6 @@ test("sign_off and request_backward_move send the task they name", async () => {
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     }).execute("", parameters, undefined, undefined, context());
@@ -677,7 +666,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -736,7 +724,6 @@ test("a workflow refusal tells the agent both its code and message", async () =>
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -864,7 +851,6 @@ const gateTool = (
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch,
     session: () => claimSession("architect", sessionIssue),
   });
@@ -1502,7 +1488,6 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: async () =>
         new DispatchClient(
           "http://dispatch.test",
@@ -1578,7 +1563,6 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   }).execute(
@@ -1607,7 +1591,6 @@ test("stop_task stops the task its block names, and is the architect's alone", a
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", { op: "stop_task", ...parameters }, undefined, undefined, context());
@@ -1727,7 +1710,6 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
       reports.push({ role, step: issue.step, completionPhase: issue.completionPhase });
       return { commit: TIP };
     },
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("reviewer"),
   });
@@ -1759,7 +1741,6 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ commit: TIP, report: REPORT }),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   });
@@ -1859,7 +1840,6 @@ const defectTool = (
       throw new Error("no update answer expected");
     },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => active,
     ...(env === undefined ? {} : { env }),
@@ -2060,7 +2040,6 @@ test("handoff_complete posts the report it is given and the head it names, with 
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: paneReport(jj),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -2199,7 +2178,6 @@ test("the planner, the tester and the reviewer post their report and the head it
       handoffReport: paneReport(async (args) => {
         throw new Error(`no jj expected for the ${role}: ${args.join(" ")}`);
       }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
     }).execute(
@@ -2240,7 +2218,6 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: paneReport(),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -2283,7 +2260,6 @@ test("a completion once the issue moved on posts the report it gives of the phas
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: paneReport(),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
     }).execute(
@@ -2327,7 +2303,6 @@ test("an implementer whose issue is in testing posts its implement report, thoug
       asked.push(args.join(" "));
       return workspace(args, cwd);
     }),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -2363,7 +2338,6 @@ test("a tester with no report on a held issue posts @-, and the daemon's answer 
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: paneReport(),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   }).execute(
@@ -2417,7 +2391,6 @@ test("a report on its issue's production check carries a verdict and no commit, 
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -2484,7 +2457,6 @@ test("a report on its issue's production check carries a verdict and no commit, 
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   }).execute(
@@ -2523,7 +2495,6 @@ test("a report on its issue's production check carries a verdict and no commit, 
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -2557,7 +2528,6 @@ function testerReport(daemon: () => LegionDaemonClient) {
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   });
@@ -2664,7 +2634,6 @@ test("a refused completion surfaces the daemon's code", async () => {
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
     handoffReport: paneReport(paneJj(TIP)),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   });
@@ -2711,7 +2680,6 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
       declared.push(id);
     },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => WAITING_TESTER,
   });
@@ -2937,7 +2905,6 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
       throw new Error("a controller answers no update message");
     },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => CONTROLLER_SESSION,
   });
@@ -3469,7 +3436,6 @@ test("an architect's agent action is refused as unavailable before any grant", a
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => architect,
     });
@@ -3510,7 +3476,6 @@ test("read_build answers the package and version this process loaded, both contr
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("implementer"),
     });
@@ -3539,7 +3504,6 @@ test("read_build says the daemon stated no contract, and belongs to the controll
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => active,
     });
@@ -3790,7 +3754,6 @@ test("pause and resume are offered to no architect and no phase worker", async (
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     });
@@ -3943,7 +3906,6 @@ test("a phase worker and an architect have neither replay_give_up nor discard_gi
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     });

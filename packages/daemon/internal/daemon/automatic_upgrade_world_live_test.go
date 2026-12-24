@@ -31,6 +31,11 @@ import (
 
 const upgradeHoldBound = 15 * time.Minute
 
+const (
+	upgradeWriterHeartbeat = "/legion/scratch/tmp/legion-proof-writer-heartbeat"
+	upgradeWriterStop      = "/legion/scratch/tmp/legion-proof-writer-stop"
+)
+
 type upgradeAction struct {
 	kind     string
 	n        int
@@ -302,10 +307,10 @@ func (m *upgradeModel) command(act upgradeAction) string {
 			fmt.Sprintf(`jj git push --bookmark '%s' 2>&1`, branch),
 			fmt.Sprintf(`echo "UPGRADE-PUSHED $(jj log --no-graph --limit 1 -r 'present("%s"@origin)' -T commit_id 2>&1)"`, branch))
 	case "writer":
-		lines = append(lines, `while [ ! -e /tmp/legion-proof-writer-stop ]; do
-  date -u +%s >> /tmp/legion-proof-writer-heartbeat
+		lines = append(lines, fmt.Sprintf(`while [ ! -e %s ]; do
+  date -u +%%s >> %s
   sleep 1
-done`)
+done`, upgradeWriterStop, upgradeWriterHeartbeat))
 	}
 	return strings.Join(lines, "\n")
 }

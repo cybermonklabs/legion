@@ -30,7 +30,8 @@ Each item below names a function, then what it does.
 - `kind_sandbox_route_pods`
 
   routes the node's pod range (`spec.podCIDR`) on the host through the node's address on the kind network, from a busybox container on the host's network with `NET_ADMIN`, so a container on the kind network, which a Docker host does not route into the cluster, reaches a pod's address;
-  `automatic-upgrade-kind.sh` calls it, since its daemon reads a repository cache's health at the cache pod's address, and `kind_sandbox_teardown` removes the route
+  it adds that route only where the host has none for the range: a route already through the node stays as it was, and a route through anything else stops the run, since the harness changes no route it did not add.
+  `automatic-upgrade-kind.sh` calls it, since its daemon reads a repository cache's health at the cache pod's address, and `kind_sandbox_teardown` removes only a route it added
 
 - `kind_k ARGS…`
 

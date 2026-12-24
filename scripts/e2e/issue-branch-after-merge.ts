@@ -2,7 +2,6 @@ import { resolve } from "node:path";
 import manifest from "../../packages/pi-legion/package.json";
 import { createLegionDaemonClient } from "../../packages/pi-shared/src/daemon-client";
 import {
-  findPushedBranchHead,
   type HandoffReport,
   type HandoffReporter,
   paneHandoffReport,
@@ -80,7 +79,6 @@ try {
       build,
       env: process.env,
       handoffReport,
-      branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
     },
     { op: "handoff_complete", summary: request.summary, report: request.report }
   );

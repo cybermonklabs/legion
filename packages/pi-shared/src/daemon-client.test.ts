@@ -523,9 +523,6 @@ test("a state from a daemon a release ahead parses without its unknown top-level
         claim,
         build: { name: "@sjawhar/pi-shared", version: "0.0.0", pluginContract: CONTRACT },
         handoffReport: async () => ({ commit: "a".repeat(40) }),
-        branchHead: async () => {
-          throw new Error("no branch-head lookup expected");
-        },
       },
       { op: "read_record", issue: "LEGION-208" }
     )

@@ -37,6 +37,7 @@ func seedSandboxCheckCutover(t *testing.T) *Store {
 			('LEGION-104', 'implementer', 'implementer', 'queued', null, null),
 			('LEGION-107', 'tester', 'tester', 'idle', 'pod-without-uid-on-check', null)) seed(issue, role, agent, state, pod, turned)
 		cross join lateral (select 'legion-legion-' || lower(issue) || '-' || agent as token) slot`,
+		`update claims set activity_at = '2000-01-01T00:30:00Z' where issue = 'LEGION-107'`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('issue_bundle', 'LEGION-101', '{"tree":"LEGION-100","generation":3,"treeGeneration":17,"role":"","launcher":true,"close":true,"turnStart":"2000-01-01T01:00:00Z","podUid":"pod-launcher"}', 0, now(), ''),
 			('issue_bundle', 'LEGION-102', '{"tree":"LEGION-100","generation":4,"treeGeneration":17,"role":"architect","closeRoles":["architect","implementer","implementer"],"turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}', 0, now(), ''),
@@ -337,6 +338,81 @@ func TestTheSandboxCheckCutoverDoesNotClosePodsThatStillHaveWork(t *testing.T) {
 	}
 	if got := rowsAsText(t, st, `select issue from outbox where kind = 'issue_bundle' order by issue`); len(got) != 0 {
 		t.Errorf("checks remain queued after the cutover: %q", got)
+	}
+}
+
+func TestTheSandboxCheckCutoverDoesNotCloseAPodWhoseRoleStillReportsWork(t *testing.T) {
+	t.Parallel()
+	st := seedSandboxCheckCutover(t)
+	execAll(t, st, `insert into issues (key, tree, project, parent, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child', 'done', 1, 1, 'backlog', 'A', 1
+		from generate_series(130, 133) n`,
+		`insert into claims (token, project, tree, issue, role, generation, state, session, session_file, locator,
+			last_turn_start, activity_at, activity_background, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select 'legion-legion-' || lower(key) || '-implementer', 'legion', tree, key, 'implementer', 1, 'idle',
+			'ses_' || lower(key), 'ses_' || lower(key) || '.jsonl',
+			jsonb_build_object('runtime', 'sandbox', 'claim', 'legion-legion-' || lower(key) || '-implementer', 'incarnation', lower(key) || '/1',
+				'sandbox', jsonb_build_object('namespace', 'legion', 'name', lower(key), 'podUid', lower(key), 'container', 'roles', 'generation', 1)),
+			'2000-01-01T02:00:00Z', reported, running, 0, 0, 0, 0
+		from issues join (values
+			('LEGION-130', '2000-01-01T02:01:00Z'::timestamptz, false),
+			('LEGION-131', '2000-01-01T02:01:00Z'::timestamptz, true),
+			('LEGION-132', null, false),
+			('LEGION-133', '2000-01-01T02:01:00Z'::timestamptz, false)) activity(issue, reported, running) on issue = key`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, delivered_at)
+		values ('legion-legion-legion-133-implementer', 'delivery-133', 'Read the review.', '2000-01-01T02:04:00Z', '2000-01-01T02:05:00Z')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'issue_bundle', key, jsonb_build_object('tree', tree, 'generation', generation, 'treeGeneration', 17,
+			'role', 'implementer', 'closeRoles', jsonb_build_array('implementer'),
+			'turnStart', '2000-01-01T02:00:00Z', 'podUid', lower(key)), 0, now(), ''
+		from issues where key between 'LEGION-130' and 'LEGION-133'`)
+
+	applyVersion(t, st, noSandboxCheckVersion)
+
+	for _, tc := range []struct {
+		name, issue string
+		closed      bool
+	}{
+		{"a quiet role", "LEGION-130", true},
+		{"a role whose last report names running background work", "LEGION-131", false},
+		{"a role that never reported", "LEGION-132", false},
+		{"a role whose last report predates its latest delivery", "LEGION-133", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := rowsAsText(t, st, `select kind from outbox where issue = $1
+				and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' = 'end_session')) order by id`, tc.issue)
+			var want []string
+			if tc.closed {
+				want = []string{"supervise", "issue_suspend"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s close rows = %q, want %q", tc.issue, got, want)
+			}
+		})
+	}
+}
+
+func TestTheSandboxCheckCutoverRetiresQueuedCheckoutWarnings(t *testing.T) {
+	t.Parallel()
+	st := seedSandboxCheckCutover(t)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('role_message', 'LEGION-102', '{"role":"legion-legion-legion-102-implementer","body":"The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds. The pod stays until that work is resolved. The daemon does not push for you."}', 0, now(), ''),
+		('role_message', 'LEGION-102', '{"role":"legion-legion-legion-102-implementer","body":"The reviewer asks for one more test."}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"pod-wait-held","role":"implementer","reason":"implementer of LEGION-104 cannot start. The pod pod-claim of LEGION-104 was made 2000-01-01T00:00:00Z. The last read of its workspace that did not fail found work that no branch or tag on origin holds. Have a role push that work first. You are told this once."}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"pod-wait-held","role":"implementer","reason":"implementer of LEGION-104 cannot start. The pod pod-claim of LEGION-104 was made 2000-01-01T00:00:00Z. No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds."}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"pod-wait-held","reason":"Pod pod-claim of LEGION-104 has breaking drift ([image]). Its update round has not opened because the repository cache of owner/repo needs a restart: not ready."}', 0, now(), '')`)
+	const queued = `select kind || ' ' || coalesce(payload->>'body', payload->>'reason') from outbox
+		where (kind = 'role_message' and issue = 'LEGION-102') or (kind = 'controller_notice' and issue = 'LEGION-104')
+		order by id`
+	before := rowsAsText(t, st, queued)
+	if len(before) != 5 {
+		t.Fatalf("setup: %d queued warnings and notices, want 5", len(before))
+	}
+
+	applyVersion(t, st, noSandboxCheckVersion)
+
+	if got, want := rowsAsText(t, st, queued), []string{before[1], before[4]}; !slices.Equal(got, want) {
+		t.Errorf("queued rows after the cutover = %q, want only the worker's message and the cache notice %q", got, want)
 	}
 }
 
