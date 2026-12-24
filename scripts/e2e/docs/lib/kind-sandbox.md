@@ -56,8 +56,10 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_worker_image COMMIT`
 
-  prints the worker image of `COMMIT` by digest. It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
-  The anonymous pull token reaches `curl` on standard input, not the command line. If neither tag resolves, the command returns 1 and prints nothing.
+  prints the worker image of `COMMIT` by digest.
+  It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
+  The anonymous pull token reaches `curl` on standard input, not the command line.
+  If neither tag resolves, the command returns 1 and prints nothing.
   `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` always asks it for `HEAD` and accepts no image override.
 
