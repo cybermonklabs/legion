@@ -159,6 +159,7 @@ type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 const maxPluginReceiptToAcceptMS = 60_000
@@ -199,7 +200,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
 }
 
 func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Message, attempt int, session string) (bool, error) {
@@ -222,7 +223,17 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
+type directSendReceiptReader interface {
+	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+type acceptReceipt struct {
+	token      string
+	receivedAt time.Time
+	eventID    string
+}
+
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -234,10 +245,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
-	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
-		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
-		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
-	})
+	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
+}
+
+func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -250,6 +262,8 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	var sessionID, delivery, state string
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
+	var connectedOnly bool
+	var envelopeID *string
 	var taken *int
 	var requester *string
 	err = tx.QueryRow(ctx, messageThreadCTE+`
@@ -261,12 +275,13 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		       (select attempt from message_deliveries where message_id = $1 and accepted_at is not null),
 		       requested_by ->> 'kind',
 		       `+acceptByAuthor+`,
-		       `+acceptFresh+`
+		       `+acceptFresh+`, `+model.ConnectedOnlySQL+`, envelope_id
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 		for update
 	`, message.ID, number, actor.ID).Scan(
 		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh,
+		&connectedOnly, &envelopeID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -324,21 +339,64 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh:
-		writeError(w, r, apicode.AcceptStale,
-			fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-		return
+	}
+	if !fresh {
+		stale := func() {
+			writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		}
+		if connectedOnly || isSessionSwitch(message, delivery) {
+			stale()
+			return
+		}
+		if receipt.receivedAt.IsZero() {
+			claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
+			if !ok || !keyed || receipt.token == "" {
+				stale()
+				return
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
+			cancel()
+			if err != nil || at.IsZero() || eventID == "" {
+				stale()
+				return
+			}
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			return
+		}
+		if envelopeID != nil && *envelopeID != receipt.eventID {
+			stale()
+			return
+		}
+	}
+	var receivedAt *time.Time
+	if !fresh {
+		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
 		where message_id = $1 and attempt = $2
+		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, actor.ID,
+		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt,
 	))
+	if !fresh && errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
+		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
+	})
 	appended, err := s.appendEvent(ctx, tx, event)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

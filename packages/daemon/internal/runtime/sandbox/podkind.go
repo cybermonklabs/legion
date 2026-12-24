@@ -50,12 +50,12 @@ func podKindOf(labels map[string]string) (podKind, error) {
 		labelIssue, labels[labelIssue], labelTree, labels[labelTree], labelRole, labels[labelRole])
 }
 
-func keptVolume(kind podKind, microVM *MicroVM) bool {
+func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 	_, issue := kind.(issuePod)
-	return issue && microVM != nil && microVM.KeepVolume
+	return issue && microVM != nil && microVM.KeepVolume && !virtual
 }
 
-func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM) }
+func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
 
 func keptTemplate(name, volume string) bool { return name == issueVolume && volume == volumeKept }
 

@@ -65,9 +65,6 @@ func browserIdentity(t *testing.T, b Browser) string {
 	return "images=" + string(imagesJSON) + "\nsettings=" + string(settingsJSON) + "\n"
 }
 
-// The web dist and the stacks' binaries are Bazel outputs the targets declare. A copy a job left
-// in the checkout is no input of the service, so its bytes, which carried each commit's stamp,
-// move no key, and its absence is no error.
 func TestBrowserServiceReadsNoBuildBazelMakes(t *testing.T) {
 	b := browserFixture(t)
 	want := browserIdentity(t, b)
@@ -115,8 +112,6 @@ func TestBrowserServiceFollowsEachInput(t *testing.T) {
 	}
 }
 
-// The shard jobs' container names its image ghcr.io:443/… so that the runner pulls it with no
-// login; the identity is the one the bare host gives, so no browser test's key moves with it.
 func TestBrowserImageIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
 	b := browserFixture(t)
 	b.Image = "ghcr.io/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)

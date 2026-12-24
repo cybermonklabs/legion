@@ -367,7 +367,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 			path := routeProbePath(route.Pattern)
 			var body any
 			if route.Method != http.MethodGet {
-				body = json.RawMessage(routeProbeBody(route))
+				body = routeProbePayload(route)
 			}
 			for _, token := range tokens {
 				response := rig.serve(caller.presenting(t, route.Method, path, token.token, body))

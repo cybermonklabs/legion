@@ -1,0 +1,4 @@
+kind: Fixed
+body: An ordinary Send to a live Oh My Pi session no longer has to become a card just because its relay paused for more than a minute. A model or thinking change still expires a minute after the request.
+custom:
+    Issue: INFRA-6722
