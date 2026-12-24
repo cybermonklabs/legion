@@ -22,7 +22,7 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: stepRunWaitsContract,
 		requests: map[string]reflect.Type{
-			"POST /legion/v1/claims/wait":      reflect.TypeFor[WaitRequest](),
+			"POST /legion/v1/claims/wait":      reflect.TypeFor[waitWireRequest](),
 			"POST /legion/v1/claims/wait-news": reflect.TypeFor[WaitNewsRequest](),
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
