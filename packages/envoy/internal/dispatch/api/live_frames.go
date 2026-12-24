@@ -58,13 +58,11 @@ type DeliveryLiveFreshness struct {
 }
 
 // LiveEventFrame is one event of the feed: its decimal id and the event's own JSON encoding, byte
-// for byte, which is what a page reads every event as. It encodes as live.LiveEventFrame, and is
-// no alias of it because the socket's queue reads the frame's epoch and position in it.
+// for byte, which is what a page reads every event as. It encodes as the live.LiveEventFrame it
+// embeds, and is no alias of it because the socket's queue reads the frame's epoch and position in
+// it.
 type LiveEventFrame struct {
-	Type  string          `json:"type"`
-	Sub   string          `json:"sub"`
-	ID    string          `json:"id"`
-	Event json.RawMessage `json:"event"`
+	live.LiveEventFrame
 
 	epoch     <-chan struct{}
 	position  int64

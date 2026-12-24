@@ -254,6 +254,7 @@ go_test(
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",

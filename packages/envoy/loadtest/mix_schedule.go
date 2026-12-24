@@ -241,8 +241,10 @@ func runScheduleCheck(args []string, w io.Writer) error {
 	case *mixPath == "":
 		return errors.New("-mix is required")
 	}
+	var givenHour int
 	if hourGiven {
-		if _, err := parseMixHour(*hour); err != nil {
+		var err error
+		if givenHour, err = parseMixHour(*hour); err != nil {
 			return err
 		}
 	}
@@ -257,8 +259,8 @@ func runScheduleCheck(args []string, w io.Writer) error {
 	if err := in.checkDay(doc); err != nil {
 		return err
 	}
-	if h, _ := parseMixHour(runHour); h >= 0 {
-		if err := in.checkHour(runHour, h); err != nil {
+	if hourGiven && givenHour >= 0 {
+		if err := in.checkHour(runHour, givenHour); err != nil {
 			return err
 		}
 	}

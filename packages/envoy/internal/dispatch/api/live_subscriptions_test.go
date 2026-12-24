@@ -16,6 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,7 @@ func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub strin
 		defer close(running.done)
 		running.goroutine <- goroutinetest.ID()
 		for n := 1; k.frames < 0 || n <= k.frames; n++ {
-			if err := stream.SendWait(ctx, LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}); err != nil {
+			if err := stream.SendWait(ctx, LiveEventFrame{LiveEventFrame: live.LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}}); err != nil {
 				running.err = err
 				return
 			}

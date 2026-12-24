@@ -176,7 +176,8 @@ func viewerName(socket int) string { return "viewer-" + strconv.Itoa(socket) }
 
 type liveSockets struct {
 	url          string
-	dialer       *websocket.Dialer
+	dialer       websocket.Dialer
+	marked       sync.Once
 	nonce        int64
 	retry        time.Duration
 	seed         uint64
@@ -198,7 +199,8 @@ type liveSockets struct {
 type liveSocket struct {
 	life   liveLife
 	close  context.CancelFunc
-	dialed func(start, end int64, status int, wrote bool, err error)
+	sent   func()
+	dialed func(start, end int64, status int, err error)
 	opened func(closed int)
 }
 
@@ -212,7 +214,7 @@ type upgradeWriteMark struct{}
 // upgradeWriteMark, setting the mark once a write returns without error: the pinned gorilla
 // dialer writes the upgrade request itself and calls no httptrace WroteRequest. A wss dial's TLS
 // handshake runs below the wrapper, so its bytes do not set the mark.
-func markUpgradeWrites(d *websocket.Dialer) *websocket.Dialer {
+func markUpgradeWrites(d *websocket.Dialer) {
 	tcp := &net.Dialer{}
 	tlsDialer := &tls.Dialer{NetDialer: tcp, Config: d.TLSClientConfig}
 	mark := func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -227,7 +229,6 @@ func markUpgradeWrites(d *websocket.Dialer) *websocket.Dialer {
 	}
 	d.NetDialContext = mark(tcp.DialContext)
 	d.NetDialTLSContext = mark(tlsDialer.DialContext)
-	return d
 }
 
 type writeMarkedConn struct {
@@ -247,8 +248,8 @@ func (s *liveSockets) stand(ctx context.Context, wg *sync.WaitGroup) {
 	s.start(ctx, wg, &liveSocket{})
 }
 
-func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, dialed func(start, end int64, status int, wrote bool, err error), opened func(closed int)) {
-	s.start(ctx, wg, &liveSocket{dialed: dialed, opened: opened})
+func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, sent func(), dialed func(start, end int64, status int, err error), opened func(closed int)) {
+	s.start(ctx, wg, &liveSocket{sent: sent, dialed: dialed, opened: opened})
 }
 
 func (s *liveSockets) start(ctx context.Context, wg *sync.WaitGroup, sock *liveSocket) {
@@ -327,6 +328,7 @@ func (s *liveSockets) reconnects() []reconnectRec {
 }
 
 func (s *liveSockets) run(ctx context.Context, i int) {
+	s.marked.Do(func() { markUpgradeWrites(&s.dialer) })
 	var lastID int64
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
@@ -360,7 +362,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			if once {
 				if ctx.Err() == nil {
 					now := time.Now().UnixNano()
-					sock.dialed(now, now, 0, false, err)
+					sock.dialed(now, now, 0, err)
 				}
 				return
 			}
@@ -375,12 +377,15 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		}
 		start := time.Now()
 		conn, resp, err := s.dialer.DialContext(dialCtx, s.url, header)
+		if once && wrote.Load() {
+			sock.sent()
+		}
 		if once && ctx.Err() == nil {
 			status := 0
 			if resp != nil {
 				status = resp.StatusCode
 			}
-			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, wrote.Load(), err)
+			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, err)
 		}
 		if err != nil {
 			if resp != nil {

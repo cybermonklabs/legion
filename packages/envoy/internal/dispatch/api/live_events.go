@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -531,9 +532,9 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 }
 
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
-	return LiveEventFrame{
+	return LiveEventFrame{LiveEventFrame: live.LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
-	}
+	}}
 }
 
 func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) LiveEventFrame {

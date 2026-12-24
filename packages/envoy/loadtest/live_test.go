@@ -101,7 +101,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	frames := make(chan liveFrame, 16)
 	sockets := &liveSockets{
-		url: address, dialer: &websocket.Dialer{EnableCompression: true}, nonce: nonce,
+		url: address, dialer: websocket.Dialer{EnableCompression: true}, nonce: nonce,
 		frame: func(frame liveFrame) {
 			select {
 			case frames <- frame:
