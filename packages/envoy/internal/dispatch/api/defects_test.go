@@ -330,3 +330,27 @@ func TestLegacyDefectImportKeepsExistingEvidenceAndWithdrawals(t *testing.T) {
 	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/defects/"+openID+"/withdraw", "worker", body))
 	requireWorkEngineStatus(t, response, http.StatusOK)
 }
+
+func TestClosedChildDefectReachesParentDuringReviewAndRetro(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"needs_review", "retro"} {
+		t.Run(status, func(t *testing.T) {
+			rig, _, parent, _ := newWorkLedgerRig(t)
+			child := createdIssue(t, "create the managed child", createIssueUnder(t, rig.handler, "WORK", "Completed child", parent, nil)).Key
+			if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status=$2 where key=$1`, parent, status); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status='done', closed_at=clock_timestamp() where key=$1`, child); err != nil {
+				t.Fatal(err)
+			}
+			defect := defectOutcome(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+child+"/defects", defectRequest(nil, nil), "alice"))
+			if defect.ObligationID == nil {
+				t.Fatalf("the %s parent did not receive the closed child's defect", status)
+			}
+			var addressed, subject string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select addressed_issue, subject_issue from work_obligations where obligation_id=$1`, *defect.ObligationID).Scan(&addressed, &subject); err != nil || addressed != parent || subject != child {
+				t.Fatalf("defect address=%q subject=%q, want %q and %q: %v", addressed, subject, parent, child, err)
+			}
+		})
+	}
+}

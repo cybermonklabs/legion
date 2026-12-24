@@ -171,10 +171,10 @@ func defectAddress(ctx context.Context, tx pgx.Tx, key string) (address, project
 	err = tx.QueryRow(ctx, `select case when i.closed_at is null and i.status <> 'done' then i.key else coalesce(p.key,'') end,
 		case when i.closed_at is null and i.status <> 'done' then i.project_key else coalesce(p.project_key,i.project_key) end
 		from issues i join projects src on src.key=i.project_key
-		left join issues p on p.key=i.parent_key and p.closed_at is null and p.status in ('in_progress','testing','verifying')
+		left join issues p on p.key=i.parent_key and p.closed_at is null and p.status=any($2)
 		and (p.project_key=i.project_key or src.visibility='public')
 		and (p.claimed_by->>'kind'='session' or exists(select from work_records where issue_key=p.key))
-		where i.key=$1`, key).Scan(&address, &project)
+		where i.key=$1`, key, model.IssueStatusesInFlight).Scan(&address, &project)
 	return address, project, err
 }
 
