@@ -20,7 +20,7 @@ ARG BAZELISK_VERSION=1.31.0
 ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
 ARG BAZEL_VERSION=8.9.0
 ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
-ARG LEAK_CHECK_TAG=leak-check-v74
+ARG LEAK_CHECK_TAG=leak-check-v75
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 ARG GO_VERSION=1.27.3
@@ -964,7 +964,7 @@ COPY --from=tools /opt/tools/watchman /usr/local/bin/watchman
 COPY --from=tools /opt/tools/gh /usr/local/libexec/gh-real
 COPY --from=tools /opt/tools/gitleaks /usr/local/bin/gitleaks
 ARG GITLEAKS_VERSION
-ENV PUBLIC_LEAK_CHECK_GITLEAKS=/usr/local/bin/gitleaks
+ENV PUBLIC_LEAK_CHECK_GITLEAKS=/legion/scratch/leak-check/gitleaks-build/gitleaks
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /usr/local/bin/gh
 COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
@@ -994,7 +994,7 @@ USER 1000:1000
 WORKDIR /home/legion
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
-    test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"; \
+    test "$(/usr/local/bin/gitleaks version)" = "$GITLEAKS_VERSION"; \
     scratch="$(mktemp -d)"; \
     MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
     git init --quiet --bare "$scratch/origin.git"; \
