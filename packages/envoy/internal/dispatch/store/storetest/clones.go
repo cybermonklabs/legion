@@ -5,10 +5,12 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"testing"
 	"time"
 )
 
 type cloneTiming struct {
+	database, template string
 	start, end         time.Time
 	wait, create, open time.Duration
 }
@@ -23,10 +25,14 @@ type cloneStats struct {
 
 var clones cloneStats
 
-func (s *cloneStats) record(c *cloneTiming) {
+func (s *cloneStats) record(t testing.TB, c *cloneTiming) {
+	t.Helper()
 	if c.end.IsZero() {
 		return
 	}
+	t.Logf("storetest: clone %s from %s: started %s; admin wait %s, create %s, open %s, in %s", c.database, c.template,
+		c.start.UTC().Format("15:04:05.000000"), c.wait.Round(time.Microsecond), c.create.Round(time.Microsecond),
+		c.open.Round(time.Microsecond), c.end.Sub(c.start).Round(time.Microsecond))
 	s.Lock()
 	defer s.Unlock()
 	s.intervals = append(s.intervals, cloneInterval{c.start, c.end})

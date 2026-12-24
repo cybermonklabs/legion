@@ -89,6 +89,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -525,8 +526,8 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
-	var timing cloneTiming
-	defer clones.record(&timing)
+	timing := cloneTiming{database: name}
+	defer clones.record(t, &timing)
 	began := time.Now()
 	template = createTestDatabase(t, name, template, again, &timing)
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
@@ -650,8 +651,8 @@ func Empty(t testing.TB) string {
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
-	var timing cloneTiming
-	defer clones.record(&timing)
+	timing := cloneTiming{database: name}
+	defer clones.record(t, &timing)
 	createTestDatabase(t, name, template, nil, &timing)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
@@ -680,6 +681,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 	template, err := createFrom(template, again, func(from string) error {
 		return adminExec(t, cloneStatement(name, from), timing)
 	})
+	timing.template = template
 	if err != nil {
 		if template == emptyTemplate {
 			t.Fatalf("create empty database: %v", err)
@@ -1515,7 +1517,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 		}
 		templates.Unlock()
 		for _, name := range names {
-			goDrop(name, func() string { return dropThenForce(name, "template database") })
+			goDrop(name, func(timing *dropTiming) string { return dropThenForce(name, "template database", timing) })
 		}
 		if ended = awaitDrops(started, bound); ended {
 			shared.admin.Close()
@@ -1669,7 +1671,7 @@ var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 // goDrop runs drop, the drop of database, in the background, as one of the drops Run waits for:
 // what it answers is a failure Run prints ("" for none), and until it returns Run names database
 // at its bound (shared.dropping).
-func goDrop(database string, drop func() (failure string)) {
+func goDrop(database string, drop func(timing *dropTiming) (failure string)) {
 	shared.dropMu.Lock()
 	if shared.dropping == nil {
 		shared.dropping = map[string]string{}
@@ -1677,7 +1679,10 @@ func goDrop(database string, drop func() (failure string)) {
 	shared.dropping[database] = "drop database " + database
 	shared.dropMu.Unlock()
 	shared.drops.Go(func() {
-		failure := drop()
+		var timing dropTiming
+		began := time.Now()
+		failure := drop(&timing)
+		timing.print(os.Stderr, database, time.Since(began), failure != "")
 		shared.dropMu.Lock()
 		defer shared.dropMu.Unlock()
 		delete(shared.dropping, database)
@@ -1689,12 +1694,36 @@ func goDrop(database string, drop func() (failure string)) {
 
 // teardownExec runs statement, a drop of database, on the admin pool under teardown, and keeps it
 // as the statement database's drop runs (shared.dropping).
-func teardownExec(database, statement string) error {
+func teardownExec(database, statement string, timing *dropTiming) error {
 	shared.dropMu.Lock()
 	shared.dropping[database] = statement
 	shared.dropMu.Unlock()
-	_, err := shared.admin.Exec(teardown, statement)
+	asked := time.Now()
+	connection, err := shared.admin.Acquire(teardown)
+	acquired := time.Now()
+	timing.wait += acquired.Sub(asked)
+	timing.tries++
+	if err != nil {
+		return err
+	}
+	defer connection.Release()
+	_, err = connection.Exec(teardown, statement)
+	timing.statements += time.Since(acquired)
 	return err
+}
+
+type dropTiming struct {
+	wait, statements time.Duration
+	tries            int
+}
+
+func (d dropTiming) print(w io.Writer, database string, took time.Duration, failed bool) {
+	ended := "dropped " + database + " in"
+	if failed {
+		ended = "drop of " + database + " failed after"
+	}
+	fmt.Fprintf(w, "storetest: %s %s; pool wait %s, statements %s, tries %d\n", ended, took.Round(time.Microsecond),
+		d.wait.Round(time.Microsecond), d.statements.Round(time.Microsecond), d.tries)
 }
 
 // dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
@@ -1702,7 +1731,7 @@ func teardownExec(database, statement string) error {
 // own templates the same way (dropThenForce); it never drops Open's template, which is the
 // server's.
 func dropDatabase(name string) {
-	goDrop(name, func() string { return dropThenForce(name, "isolated database") })
+	goDrop(name, func(timing *dropTiming) string { return dropThenForce(name, "isolated database", timing) })
 }
 
 // dropThenForce drops name, a database of the kind what names ("isolated database", a test's, or
@@ -1728,11 +1757,11 @@ func dropDatabase(name string) {
 // the server. The force ends the session. That hides no leak: the template failed as its Fill
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
 // every test that asked for it failed with that error.
-func dropThenForce(name, what string) string {
+func dropThenForce(name, what string, timing *dropTiming) string {
 	deadline := time.Now().Add(dropWindow)
 	var err error
 	for {
-		if err = teardownExec(name, "drop database "+name); err == nil {
+		if err = teardownExec(name, "drop database "+name, timing); err == nil {
 			return ""
 		}
 		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
@@ -1740,7 +1769,7 @@ func dropThenForce(name, what string) string {
 		}
 		time.Sleep(dropPause)
 	}
-	forced := teardownExec(name, "drop database "+name+" with (force)")
+	forced := teardownExec(name, "drop database "+name+" with (force)", timing)
 	if forced == nil {
 		return ""
 	}
