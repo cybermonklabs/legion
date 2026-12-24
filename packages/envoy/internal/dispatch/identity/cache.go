@@ -23,7 +23,7 @@ const (
 	// IdentityCacheTTL is the longest a Cache entry stands from its read: within it, repeated
 	// requests on one credential run no identity statement, and a revocation another process
 	// writes reaches this one when the entry ends.
-	IdentityCacheTTL = 5 * time.Second
+	IdentityCacheTTL     = 5 * time.Second
 	identityCacheEntries = 65536
 	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
 	// end cancels: each reads or writes one row by its key, so the bound is reached only where the
@@ -87,9 +87,9 @@ func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error
 //
 // An entry never outlives what the database said of its time: a caller keeps one for the time its
 // read says is left (the membership confirmation's remaining age, the time to a token's
-// expires_at), cut to IdentityCacheTTL. That time is measured by the database and runs on the
-// cache's clock from the moment the read began (Read), so a skew between the two clocks moves no
-// expiry, and the read's own latency only shortens the entry.
+// expires_at), cut to the cache limit for that kind of entry. The limit runs on the cache's clock
+// from the moment the read began (Read), so clock skew moves no expiry and the read's own latency
+// only shortens the entry.
 //
 // The process that ends a credential drops its own entry once the write commits (ForgetLogin,
 // ForgetToken); another process finds the end when its entry runs out. A read that began before
@@ -100,8 +100,8 @@ func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error
 // first requests runs each identity statement once and writes a token's use once. Only the callers
 // that joined a read share its answer: a refusal, which no entry keeps, reaches no request that
 // comes after the read, and a caller that comes after a drop joins no read that began before it.
-// A joined answer stands no longer than a kept one: a read that ends IdentityCacheTTL or more after
-// it began hands its answer to no caller, who reads once more (join).
+// A joined answer stands no longer than a kept one: once its read reaches the cache limit for
+// that kind of entry, the caller reads once more (join).
 //
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
@@ -109,7 +109,8 @@ func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error
 // own, which is a server built with api.DepsInput.IdentityCacheOff, and an identity built with no
 // Cache.
 type Cache struct {
-	clock clock.Clock
+	clock   clock.Clock
+	holdTTL time.Duration
 	// log is where join writes a panic it recovers in a read and a read past its bound (logger);
 	// nil is the default logger at the moment of the record, which Dispatch sets to its own.
 	log *slog.Logger
@@ -186,15 +187,29 @@ func (c *Cache) Reached(at time.Time) bool {
 
 // NewCache is an empty cache on c, clock.Real() when c is nil.
 func NewCache(c clock.Clock) *Cache {
+	return NewCacheWithHoldTiming(c, 0)
+}
+
+// NewCacheWithHoldTiming lets a test shorten the storage and joined-read limits for
+// personal tokens and recorded holds without shortening other cache entries.
+func NewCacheWithHoldTiming(c clock.Clock, scale clock.DurationScale) *Cache {
 	if c == nil {
 		c = clock.Real()
 	}
 	return &Cache{
 		clock:       c,
+		holdTTL:     scale.Duration(IdentityCacheTTL),
 		entries:     make(map[cacheKey]*list.Element),
 		tokenHashes: make(map[string][sha256.Size]byte),
 		ownerTokens: make(map[string]map[[sha256.Size]byte]struct{}),
 	}
+}
+
+func (c *Cache) ttl(kind cacheKind) time.Duration {
+	if kind == tokenEntry || kind == holdEntry {
+		return c.holdTTL
+	}
+	return IdentityCacheTTL
 }
 
 // startRead is the start of a read whose answer the caller may keep: join takes it before the
@@ -406,7 +421,7 @@ func (c *Cache) ForgetAll() {
 // so a caller that comes after a drop joins no read that began before it.
 //
 // An answer that admits its caller is no caller's once it is as old as an entry may stand: where
-// read answers IdentityCacheTTL or more after its Read, on the cache's clock, each caller that
+// read reaches its entry's cache limit after its Read, on the cache's clock, each caller that
 // waited on it reads once more, joining a read another such caller already runs, so a read that
 // stalled across a revocation another process wrote passes its answer from before it to no caller
 // past the time an entry of it would have stood (keep refuses that entry for the same reason).
@@ -437,12 +452,12 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 }
 
 // ErrStaleAnswer is join's error for a caller whose read, and the read after it, each answered it
-// IdentityCacheTTL or more after the read began. A socket's check closes for a reopen on it.
+// at or after its entry's cache limit. A socket's check closes for a reopen on it.
 var ErrStaleAnswer = fmt.Errorf("identity: two reads in a row answered %s or more after they began", IdentityCacheTTL)
 
 // joinOnce runs read for the caller, or joins the read of it another caller runs, as join says,
 // and answers its answer and error, or ErrStaleAnswer for an answer that admits the caller and
-// came IdentityCacheTTL or more, on the cache's clock, after its read began.
+// reached its entry's cache limit, measured from the start of the read on the cache's clock.
 func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	start := c.startRead()
 	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
@@ -467,7 +482,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 	select {
 	case joined := <-answers:
 		answered, _ := joined.Val.(flight)
-		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(IdentityCacheTTL)) {
+		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(c.ttl(key.kind))) {
 			return nil, ErrStaleAnswer
 		}
 		return answered.answer, joined.Err
@@ -508,15 +523,15 @@ func (c *Cache) standing(element *list.Element) *cacheEntry {
 	return kept
 }
 
-// keep holds kept, which says its kind, key and answer, until stands past read, cut to
-// IdentityCacheTTL. It keeps nothing when a drop came after read, or when that time has passed
+// keep holds kept, which says its kind, key and answer, until stands past read, cut to the
+// entry's cache limit. It keeps nothing when a drop came after read, or when that time has passed
 // already. It replaces the entry of the same key, and drops the least recently used entry past
 // the bound.
 func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 	if c == nil {
 		return
 	}
-	kept.until = read.at.Add(min(stands, IdentityCacheTTL))
+	kept.until = read.at.Add(min(stands, c.ttl(kept.key.kind)))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.drops != read.drops || !c.clock.Now().Before(kept.until) {

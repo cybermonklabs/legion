@@ -79,14 +79,15 @@ func (m *Membership) Standing(ctx context.Context, email string) (Standing, erro
 		}
 		return graceRule(facts, RuleGrace)
 	}
-	if at, paused := m.paused.Load(email); paused && time.Since(at.(time.Time)) < standingPause {
+	if at, paused := m.paused.Load(email); paused && time.Since(at.(time.Time)) < m.TimingScale.Duration(standingPause) {
 		return lapsed(), nil
 	}
-	if at, running := m.started.Load(email); running && time.Since(at.(time.Time)) > standingWait {
+	waitLimit := m.TimingScale.Duration(standingWait)
+	if at, running := m.started.Load(email); running && time.Since(at.(time.Time)) > waitLimit {
 		return lapsed(), nil
 	}
 	flight := m.flight(ctx, email)
-	wait := time.NewTimer(standingWait - time.Since(called))
+	wait := time.NewTimer(waitLimit - time.Since(called))
 	defer wait.Stop()
 	select {
 	case result := <-flight:

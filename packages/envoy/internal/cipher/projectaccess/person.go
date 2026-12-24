@@ -16,9 +16,13 @@ const failureTTL = 2 * time.Second
 
 func (c *Client) failureTTL() time.Duration {
 	if c.FailureTTL > 0 {
-		return c.FailureTTL
+		return c.holdTimingScale.Duration(c.FailureTTL)
 	}
-	return failureTTL
+	return c.holdTimingScale.Duration(failureTTL)
+}
+
+func (c *Client) personTTL() time.Duration {
+	return c.holdTimingScale.Duration(CacheTTL)
 }
 
 type cachedPerson struct {
@@ -66,7 +70,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 		if !knownKind(cached.kind) {
 			return c.failureTTL()
 		}
-		return CacheTTL
+		return c.personTTL()
 	}, nil)
 	if err != nil {
 		if c.kept != nil && Unanswered(err) {
@@ -142,7 +146,7 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 	if person == "" {
 		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
 	}
-	answer, err := c.personAnswer(ctx, person, func(cachedPerson) time.Duration { return CacheTTL }, budget)
+	answer, err := c.personAnswer(ctx, person, func(cachedPerson) time.Duration { return c.personTTL() }, budget)
 	switch {
 	case err != nil:
 		return PersonAnswer{}, err

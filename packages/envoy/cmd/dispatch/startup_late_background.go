@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -33,17 +34,20 @@ func (state *startupState) startLateBackgroundLoops() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries, state.membershipPass())
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, boot.maintenanceSweepInterval(), maintenanceSweepLeases, background.SettleDeliveries, state.membershipPass())
 	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
 	}
 	background.WarmCommentLists()
+}
+
+func (boot bootConfig) maintenanceSweepInterval() time.Duration {
+	if boot.MaintenanceSweepInterval > 0 {
+		return boot.MaintenanceSweepInterval
+	}
+	return boot.maintenanceSweepTimingScale.Duration(api.MaintenanceSweepInterval)
 }
 
 func (state *startupState) membershipPass() func(context.Context) {

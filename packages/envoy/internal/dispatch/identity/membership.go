@@ -33,8 +33,9 @@ type Membership struct {
 	SignIn   Refresher
 	Rule     SignInRule
 
-	Clock clock.Timeouts
-	Cache *Cache
+	Clock       clock.Timeouts
+	Cache       *Cache
+	TimingScale clock.DurationScale
 
 	refreshes singleflight.Group
 	started   sync.Map
@@ -87,7 +88,7 @@ func (m *Membership) flight(ctx context.Context, email string) <-chan singleflig
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(detached, refreshTimeout)
+		refreshCtx, cancel := c.WithTimeout(detached, m.TimingScale.Duration(refreshTimeout))
 		defer cancel()
 		m.started.Store(email, time.Now())
 		defer m.started.Delete(email)

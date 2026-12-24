@@ -44,19 +44,22 @@ const logEvery = time.Minute
 const maxRemembered = 4096
 
 type Config struct {
-	Access  *projectaccess.Client
-	Log     *slog.Logger
-	Metrics *metrics.Registry
-	Now     func() time.Time
-	Clock   clock.Clock
+	Access      *projectaccess.Client
+	Log         *slog.Logger
+	Metrics     *metrics.Registry
+	Now         func() time.Time
+	Clock       clock.Clock
+	TimingScale clock.DurationScale
 }
 
 type Gate struct {
-	access    *projectaccess.Client
-	log       *slog.Logger
-	unchecked *metrics.Counter
-	now       func() time.Time
-	clock     clock.Clock
+	access      *projectaccess.Client
+	log         *slog.Logger
+	unchecked   *metrics.Counter
+	now         func() time.Time
+	clock       clock.Clock
+	askTimeout  time.Duration
+	readReserve time.Duration
 
 	mu               sync.Mutex
 	warned           map[string]time.Time
@@ -67,8 +70,13 @@ type Gate struct {
 
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock,
-		warned: map[string]time.Time{},
+		access:      cfg.Access,
+		log:         cfg.Log,
+		now:         cfg.Now,
+		clock:       cfg.Clock,
+		askTimeout:  cfg.TimingScale.Duration(askTimeout),
+		readReserve: cfg.TimingScale.Duration(readReserve),
+		warned:      map[string]time.Time{},
 	}
 	if g.log == nil {
 		g.log = slog.Default()
@@ -94,9 +102,9 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	if person == "" {
 		return time.Time{}, errors.New("hold: a person's hold is checked, and none was named")
 	}
-	bound := askTimeout
+	bound := g.askTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := deadline.Sub(g.clock.Now()) - readReserve; left < bound {
+		if left := deadline.Sub(g.clock.Now()) - g.readReserve; left < bound {
 			bound = left
 		}
 	}
@@ -104,16 +112,16 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	var err error
 	if bound <= 0 {
 		if mode == natsCheck {
-			answer, err = g.access.PersonStartingAsk(ctx, person, g.clock, askTimeout)
+			answer, err = g.access.PersonStartingAsk(ctx, person, g.clock, g.askTimeout)
 		} else {
-			answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, askTimeout)
+			answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, g.askTimeout)
 		}
 		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
 			err = errNoTimeToAsk
 		}
 	} else {
 		askCtx, cancel := g.clock.WithTimeout(ctx, bound)
-		answer, err = g.access.PersonWaitingForAsk(askCtx, person, g.clock, askTimeout)
+		answer, err = g.access.PersonWaitingForAsk(askCtx, person, g.clock, g.askTimeout)
 		cancel()
 	}
 	switch {

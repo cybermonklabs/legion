@@ -315,10 +315,8 @@
 ["TestResolveBootConfigDevSignInRequiresCookieIdentity"]	120
 ["TestResolveBootConfigDisablesNATS"]	120
 ["TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses"]	120
-["TestResolveBootConfigFencesIAPIdentity"]	120
 ["TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone"]	120
 ["TestResolveBootConfigLeavesAgentSecretsOffByDefault"]	120
-["TestResolveBootConfigReadsIAPIdentity"]	120
 ["TestResolveBootConfigReadsTheDomainSignIn"]	120
 ["TestResolveBootConfigReadsTheFourSignInSettings"]	120
 ["TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone"]	120
@@ -375,7 +373,6 @@
 ["TestTheDocumentSubcommandsInstallTheStoresSchema"]	120
 ["TestTheFirstLeasedIssueAskRepairLogsNoDocumentText"]	120
 ["TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts"]	120
-["TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal"]	120
 ["TestTheIdleCheckFailsAtOrBelowSixHundredSeconds"]	120
 ["TestTheInstallationsInTheirLastMinuteAreReadFirst"]	120
 ["TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow"]	120

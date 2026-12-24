@@ -687,6 +687,12 @@ sh_binary(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
+sh_binary(
+    name = "hold_bound_verdicts",
+    srcs = ["hold-bound-verdicts.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 exports_files(
     [
         "pack-envoy-binaries.sh",

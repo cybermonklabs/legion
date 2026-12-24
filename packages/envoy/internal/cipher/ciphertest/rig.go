@@ -127,10 +127,11 @@ type rigConfig struct {
 	exchangeAccounts    string
 	exchangeJobAccounts string
 	podRegistrars       api.PodRegistrars
-	projectAccess       *projectaccess.Client
+	dispatchAccess      func(clock.DurationScale) *projectaccess.Client
 
 	projectAccessNow     func() time.Time
 	projectAccessClock   clock.Clock
+	holdTimingScale      clock.DurationScale
 	exchangeListings     map[string]string
 	personSignIn         *oidctest.Issuer
 	personSignInApproval *oauth.ApproveSettings
@@ -226,9 +227,12 @@ func WithAdmitted(admitted func(*http.Request)) Option {
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.projectAccess = projectaccess.New(baseURL, account, nil)
-		if now != nil {
-			c.projectAccess.UseClock(now)
+		c.dispatchAccess = func(scale clock.DurationScale) *projectaccess.Client {
+			access := projectaccess.NewWithHoldTiming(nil, baseURL, account, nil, scale)
+			if now != nil {
+				access.UseClock(now)
+			}
+			return access
 		}
 		c.projectAccessNow = now
 	}
@@ -236,6 +240,11 @@ func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() 
 
 func WithHoldAskClock(c clock.Clock) Option {
 	return func(config *rigConfig) { config.projectAccessClock = c }
+}
+
+// WithHoldTimingScale shortens hold and person-access waits without changing credential lifetimes.
+func WithHoldTimingScale(scale clock.DurationScale) Option {
+	return func(c *rigConfig) { c.holdTimingScale = scale }
 }
 
 func WithProjectAccess(access projectaccess.Access) Option {
@@ -314,7 +323,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, option := range options {
 		option(&config)
 	}
-	if config.projectAccess != nil && config.projects != nil {
+	if config.dispatchAccess != nil && config.projects != nil {
 		t.Fatal("ciphertest: WithDispatchAccess and WithProjectAccess each give the token exchange its reader of Dispatch; give one")
 	}
 	var params []string
@@ -350,12 +359,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		}
 	}
 	registry := metrics.New()
-	if config.projectAccess != nil {
-		config.projectAccess.Keep(st, slog.Default(), registry)
+	var access *projectaccess.Client
+	if config.dispatchAccess != nil {
+		access = config.dispatchAccess(config.holdTimingScale)
+		access.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
 	loader.Configuration.Prefix = prefix
-	loader.Configuration.ProjectChecks = config.projectAccess != nil
+	loader.Configuration.ProjectChecks = access != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
@@ -445,8 +456,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
-	if config.projectAccess != nil {
-		enr.Projects = config.projectAccess
+	if access != nil {
+		enr.Projects = access
 	}
 	enr.Sessions = oauthstore.New(st.Pool)
 
@@ -460,19 +471,19 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.startAirlock(reqMachine)
 	}
 	reqMachine.Exchange = identities.Policy()
-	if config.projectAccess != nil {
-		reqMachine.Projects = config.projectAccess
+	if access != nil {
+		reqMachine.Projects = access
 	}
 	providerOptions := []ProviderOption{func(c *providerConfig) {
 		c.identities, c.personSignIns = identities, config.personSignIn != nil
 		c.approve = config.personSignInApproval
 	}}
 	var gate *hold.Gate
-	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry,
-			Now: config.projectAccessNow, Clock: config.projectAccessClock})
+	if access != nil {
+		gate = hold.New(hold.Config{Access: access, Log: slog.Default(), Metrics: registry,
+			Now: config.projectAccessNow, Clock: config.projectAccessClock, TimingScale: config.holdTimingScale})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
-			c.projectAccess = config.projectAccess
+			c.projectAccess = access
 			c.hold = gate
 		})
 	}

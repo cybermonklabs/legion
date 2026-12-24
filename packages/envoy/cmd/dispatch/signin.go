@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -242,8 +243,14 @@ func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *o
 	if boot.SignInIssuer == "" {
 		return nil
 	}
+	flowOptions := oidcDiscoveryRetry(boot)
+	if scale := boot.HoldTimingScale; scale > 1 {
+		flowOptions = append(flowOptions, oidc.WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+			return c.WithTimeout(ctx, scale.Duration(bound))
+		}))
+	}
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		append(oidcDiscoveryRetry(boot), options...)...)
+		append(flowOptions, options...)...)
 }
 
 func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
@@ -270,7 +277,10 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
+		cookieIdentity.Membership = &identity.Membership{
+			People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache,
+			TimingScale: boot.HoldTimingScale,
+		}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

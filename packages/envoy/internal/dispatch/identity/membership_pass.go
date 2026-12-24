@@ -43,13 +43,20 @@ type PassCounts struct {
 	CouldNotAsk        int
 }
 
+func (p MembershipPass) duration(d time.Duration) time.Duration {
+	if p.Membership == nil {
+		return d
+	}
+	return p.Membership.TimingScale.Duration(d)
+}
+
 func (p MembershipPass) Run(ctx context.Context) PassCounts {
 	c := p.Clock
 	if c == nil {
 		c = clock.Real()
 	}
 	began := c.Now()
-	ctx, cancel := c.WithDeadline(ctx, began.Add(passLimit))
+	ctx, cancel := c.WithDeadline(ctx, began.Add(p.duration(passLimit)))
 	defer cancel()
 	var counts PassCounts
 	claimed := p.checkSignedOut(ctx, c, began, &counts)
@@ -61,9 +68,9 @@ func (p MembershipPass) Run(ctx context.Context) PassCounts {
 }
 
 func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began time.Time, counts *PassCounts) (claimed int) {
-	ctx, finish := c.WithDeadline(ctx, began.Add(passSignedOutLimit))
+	ctx, finish := c.WithDeadline(ctx, began.Add(p.duration(passSignedOutLimit)))
 	defer finish()
-	cutoff := began.Add(passAskWindow)
+	cutoff := began.Add(p.duration(passAskWindow))
 	window, closeWindow := context.WithCancelCause(ctx)
 	defer closeWindow(nil)
 	beforeStart, stop := c.WithDeadlineCause(window, cutoff, ErrPassPhaseCutoff)
@@ -119,7 +126,7 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 }
 
 func (p MembershipPass) releaseSignedOutClaim(ctx context.Context, claim auth.SignedOutClaim) {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseBudget)
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.duration(claimReleaseBudget))
 	defer cancel()
 	if err := p.People.ReleaseSignedOutHolder(releaseCtx, claim); err != nil {
 		slog.Warn("dispatch: the membership pass could not release an unused signed-out claim", "email", claim.Email, "error", err)
@@ -127,7 +134,7 @@ func (p MembershipPass) releaseSignedOutClaim(ctx context.Context, claim auth.Si
 }
 
 func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *PassCounts) (claimed int) {
-	cutoff := c.Now().Add(passRefreshWindow)
+	cutoff := c.Now().Add(p.duration(passRefreshWindow))
 	beforeStart, stop := c.WithDeadline(ctx, cutoff)
 	defer stop()
 	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
@@ -172,7 +179,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 }
 
 func (p MembershipPass) releaseConfirmationClaim(ctx context.Context, claim auth.ConfirmationClaim) {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseBudget)
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.duration(claimReleaseBudget))
 	defer cancel()
 	if err := p.People.ReleaseOverdueConfirmation(releaseCtx, claim); err != nil {
 		slog.Warn("dispatch: the membership pass could not release an unused confirmation claim", "email", claim.Email, "error", err)

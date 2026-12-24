@@ -123,7 +123,7 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 }
 
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.holdTimingScale.Duration(keptReadTimeout))
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -182,7 +182,7 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 		return
 	}
 	if answer.kindAsOf.IsZero() {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.holdTimingScale.Duration(keepTimeout))
 		err := c.kept.keeper.ForgetMemberKind(writeCtx, person)
 		cancel()
 		if err != nil {
@@ -207,7 +207,7 @@ func (c *Client) writePerson(ctx context.Context, person string, answer cachedPe
 }
 
 func (c *Client) writePersonWithin(ctx context.Context, person string, answer cachedPerson) error {
-	writeCtx, cancel := context.WithTimeout(ctx, keepTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, c.holdTimingScale.Duration(keepTimeout))
 	kindWritten, err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer))
 	cancel()
 	c.mu.Lock()

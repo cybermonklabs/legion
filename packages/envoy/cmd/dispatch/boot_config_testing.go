@@ -173,6 +173,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.GoingFrozenSearch = search
 		}
 	}
+	collectHoldSweepTiming(env, &boot, problems)
 	return boot
 }
 

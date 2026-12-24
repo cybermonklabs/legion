@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -127,6 +128,69 @@ func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	ask(1, "just under thirty seconds later")
 	clock.advance(time.Millisecond)
 	ask(2, "thirty seconds later")
+}
+
+func TestHoldTimingScaleExpiresThePersonCache(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		scale clock.DurationScale
+		age   time.Duration
+	}{
+		{name: "default", age: 30 * time.Second},
+		{name: "short", scale: 10, age: 3 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server, calls := personServer(t, func(_ string, call int) (int, string) {
+				if call == 1 {
+					return http.StatusOK, `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				}
+				return http.StatusOK, `{"person":"ada@example.com","member_kind":"none","member_kind_as_of":"2026-11-16T00:00:11Z","held":true,"as_of":"2026-11-16T00:00:11Z"}`
+			})
+			client := projectaccess.NewWithHoldTiming(nil, server.URL, projectaccesstest.StaticAccount("token"), nil, row.scale)
+			now := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
+			client.UseClock(now.read)
+			const person = "ada@example.com"
+			if answer, err := client.Person(t.Context(), person); err != nil || answer.Held || calls() != 1 {
+				t.Fatalf("initial Person = %+v, %v after %d reads, want not held from one read", answer, err, calls())
+			}
+			now.advance(row.age - time.Nanosecond)
+			if kind, err := client.MemberKind(t.Context(), person); err != nil || kind != projectaccess.MemberFull || calls() != 1 {
+				t.Fatalf("MemberKind before expiry = %q, %v after %d reads, want the cached full member", kind, err, calls())
+			}
+			now.advance(time.Nanosecond)
+			if answer, err := client.Person(t.Context(), person); err != nil || !answer.Held || calls() != 2 {
+				t.Fatalf("Person at expiry = %+v, %v after %d reads, want held from the second read", answer, err, calls())
+			}
+		})
+	}
+}
+
+func TestHoldTimingScaleOnlyShortensThePersonTransportDeadline(t *testing.T) {
+	started := time.Now()
+	clk := clocktest.New(started)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var limit time.Duration
+		switch r.URL.Path {
+		case "/api/v1/access/person":
+			limit = time.Second
+		case "/api/v1/projects/OPS/membership":
+			limit = 10 * time.Second
+		default:
+			t.Errorf("unexpected Dispatch read: %s", r.URL.Path)
+		}
+		if armed := clk.Armed(); len(armed) != 1 || !armed[0].Equal(started.Add(limit)) {
+			t.Errorf("the read of %s armed %v, want one timer %s after start", r.URL.Path, armed, limit)
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	client := projectaccess.NewWithHoldTiming(clk, "https://dispatch.test", projectaccesstest.StaticAccount("token"),
+		&http.Client{Transport: transport}, 10)
+	if _, err := client.Person(t.Context(), "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Person = %v, want the error from the transport", err)
+	}
+	if _, err := client.Access(t.Context(), "OPS", "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Access = %v, want the error from the transport", err)
+	}
 }
 
 func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {

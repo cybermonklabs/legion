@@ -20,6 +20,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
 # gazelle:build_tags taskprogressroll
+# gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 
 # gazelle:exclude proof_failover_test.go
@@ -269,8 +270,15 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_hold_bounds_test",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 720,
+            check = "//packages/envoy/scripts:hold_bound_verdicts",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_HOLD_BOUND_DIVISOR": "16",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
             services = ["postgres"],
             tags = [
                 "cpu:16",

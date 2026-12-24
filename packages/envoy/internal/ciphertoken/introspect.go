@@ -142,6 +142,14 @@ func ValidFor(answer Introspection) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
+func (v *Verifier) timedIntrospection(answer Introspection, sent time.Duration) (timedAnswer, error) {
+	validFor, err := ValidFor(answer)
+	if err != nil {
+		return timedAnswer{}, err
+	}
+	return timedAnswer{answer: answer, deadline: sent + v.holdTimingScale.Duration(validFor)}, nil
+}
+
 var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
 
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
@@ -187,9 +195,9 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	var cancel context.CancelFunc
 	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
+		ctx, cancel = v.arm(ctx, v.introspectLimit)
 	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
+		ctx, cancel = context.WithTimeout(ctx, v.introspectLimit)
 	}
 	defer cancel()
 	form := url.Values{"token": []string{token}}.Encode()

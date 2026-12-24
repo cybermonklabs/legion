@@ -135,6 +135,10 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
 	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
 	read := func(name string) {
+		if skipHoldSweepDivisorLookup(name, values) {
+			values[name] = settingValue{}
+			return
+		}
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
 	}

@@ -20,6 +20,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -108,6 +109,10 @@ type Options struct {
 	HTTP         *http.Client
 	WaitArm      WaitArm
 	AddressLimit ratelimit.Limit
+
+	// HoldTimingScale shortens the introspection request and answer windows in hold-bound tests.
+	HoldTimingScale clock.DurationScale
+
 	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
 	// describe it and time nothing.
 	Now               func() time.Time
@@ -138,6 +143,9 @@ type Verifier struct {
 	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
+
+	introspectLimit time.Duration
+	holdTimingScale clock.DurationScale
 
 	servesReadOnly    bool
 	servesResults     bool
@@ -185,9 +193,10 @@ func New(options Options) (*Verifier, error) {
 	if limit == (ratelimit.Limit{}) {
 		limit = DefaultAddressLimit
 	}
+	introspectLimit := options.HoldTimingScale.Duration(introspectTimeout)
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
+		client = &http.Client{Timeout: introspectLimit}
 		if options.WaitArm != nil {
 			client = &http.Client{}
 		}
@@ -215,6 +224,9 @@ func New(options Options) (*Verifier, error) {
 		logger:    logger,
 		elapsed:   func() time.Duration { return now().Sub(began) },
 		began:     began,
+
+		introspectLimit: introspectLimit,
+		holdTimingScale: options.HoldTimingScale,
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
@@ -312,11 +324,11 @@ func (v *Verifier) FreshCaller(ctx context.Context, r *http.Request) (Caller, er
 	if err != nil {
 		return Caller{}, err
 	}
-	validFor, err := ValidFor(answer)
+	kept, err := v.timedIntrospection(answer, sent)
 	if err != nil {
 		return Caller{}, err
 	}
-	if err := (timedAnswer{answer: answer, deadline: sent + validFor}).check(v.elapsed()); err != nil {
+	if err := kept.check(v.elapsed()); err != nil {
 		return Caller{}, err
 	}
 	return caller, nil
@@ -492,11 +504,10 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			return timedAnswer{answer: answer}, nil
 		}
 		giveBack(v.now())
-		validFor, err := ValidFor(answer)
+		kept, err := v.timedIntrospection(answer, sent)
 		if err != nil {
 			return timedAnswer{}, err
 		}
-		kept := timedAnswer{answer: answer, deadline: sent + validFor}
 		v.cache.remember(key, kept, v.elapsed())
 		return kept, nil
 	})

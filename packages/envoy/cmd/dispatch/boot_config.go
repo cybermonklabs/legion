@@ -174,6 +174,10 @@ type bootConfig struct {
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
+
+	// HoldTimingScale comes from the in-process fixture, not the server's settings.
+	HoldTimingScale             clock.DurationScale
+	maintenanceSweepTimingScale clock.DurationScale
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

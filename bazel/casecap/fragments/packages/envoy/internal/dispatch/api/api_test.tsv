@@ -330,9 +330,6 @@
 ["TestADocumentReadAtACutIsTheVersionThen"]	300
 ["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]	300
 ["TestADocumentSocketAdmitsABrokerTokenAsItsSession"]	300
-["TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject"]	300
-["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300
 ["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]	300
 ["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]	300
 ["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]	300
@@ -341,7 +338,6 @@
 ["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]	300
 ["TestADocumentSocketRefusesEachCredentialItDoesNotAdmit"]	300
 ["TestADocumentSocketTakesAPresentedTokenOverACookie"]	300
-["TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd"]	300
 ["TestADocumentSocketsAccessLogNamesItsTokenCaller"]	300
 ["TestADocumentSocketsHeartbeatPresentsNoSpentProof"]	300
 ["TestADocumentSocketsProjectReadPastItsBoundClosesTheSocketForAReopen"]	300
@@ -582,7 +578,6 @@
 ["TestAListedChildsReopenLeavesItsUnlistedParentClosed"]	300
 ["TestAListedParentCannotCloseOverAnOpenUnlistedChild"]	300
 ["TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer"]	300
-["TestAListedSubjectIsHeldToItsOwnListsRoutes"]	300
 ["TestAListenerFailureOneServerMetReadsUnknownOnTheOther"]	300
 ["TestAListenerRefusingTheTokenSettlesTheSendAtOnce"]	300
 ["TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce"]	300
@@ -591,8 +586,6 @@
 ["TestALiveBrokerTokenWithASoundProofIsAccepted"]	300
 ["TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames"]	300
 ["TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone"]	300
-["TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires"]	300
 ["TestALiveSocketIsServedUnlessItsBuildIsRetired"]	300
 ["TestALiveSocketOfARetiredBuildIsClosedAsRetired"]	300
 ["TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens"]	300
@@ -3324,7 +3317,6 @@
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestOnlyAVerdictIsStored"]	300
 ["TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt"]	300
-["TestOnlyAnExpiredCredentialRotatesASocket"]	300
 ["TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates"]	300
 ["TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem"]	300
 ["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300
@@ -3756,9 +3748,7 @@
 ["TestServerProcessesHonorsExplicitPageBounds"]	300
 ["TestServerProcessesListsOnlyLiveRowsOldestFirst"]	300
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
-["TestServiceTokenActorCarriesVerifiedSubject"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
-["TestServiceTokenWhoamiNamesTheSubject"]	300
 ["TestSessionAndGateIdentifierWritesWarnOfALoneCR"]	300
 ["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
 ["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300

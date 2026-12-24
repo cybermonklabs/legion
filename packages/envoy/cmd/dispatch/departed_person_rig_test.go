@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -120,6 +121,7 @@ type rigOptions struct {
 	machineSignIn       bool
 	dispatchConnections int32
 	withoutPrincipal    bool
+	holdTimingScale     clock.DurationScale
 }
 
 func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
@@ -142,6 +144,9 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	cluster := newClusterIssuer(t)
 	account := ciphertoken.NewAccountToken(brokerAccountTokenFile, cluster.tokenFile(t, brokerAccountSubject, brokerAccountAudience))
 	brokerOptions := slices.Clone(options.broker)
+	if options.holdTimingScale > 1 {
+		brokerOptions = append(brokerOptions, ciphertest.WithHoldTimingScale(options.holdTimingScale))
+	}
 	if options.machineSignIn {
 		brokerOptions = append(brokerOptions, ciphertest.WithPersonSignIn(google))
 	}
@@ -159,6 +164,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		"DISPATCH_OIDC_AUDIENCE":                    brokerAccountAudience,
 		"DISPATCH_ACCESS_ACCOUNTS":                  brokerAccountSubject,
 	}))
+	boot.HoldTimingScale = options.holdTimingScale
 	database := storetest.Open(t)
 	if options.dispatchConnections != 0 {
 		config := database.Pool.Config()
@@ -187,6 +193,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
 		SignIn: signIn, People: signInPeople, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
 		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin, Lifetime: t.Context(),
+		IdentityCache:       identity.NewCacheWithHoldTiming(clock.Real(), options.holdTimingScale),
 		BrokerTokenAdmitted: admissions.dispatchAdmitted,
 	})
 	if err != nil {

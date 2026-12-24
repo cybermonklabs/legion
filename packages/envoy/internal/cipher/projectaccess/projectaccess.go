@@ -208,8 +208,10 @@ type Client struct {
 
 	FailureTTL time.Duration
 
-	read dispatchread.Reader
-	now  func() time.Time
+	read            dispatchread.Reader
+	personRead      *dispatchread.Reader
+	now             func() time.Time
+	holdTimingScale clock.DurationScale
 
 	mu       sync.Mutex
 	answers  map[accessKey]cachedAnswer
@@ -234,14 +236,25 @@ func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *
 }
 
 func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
-	return &Client{
-		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
-		now:      time.Now,
-		answers:  map[accessKey]cachedAnswer{},
-		people:   map[string]cachedPerson{},
-		failures: map[string]failedRead{},
-		flights:  map[string]*personFlight{},
+	return NewWithHoldTiming(clk, baseURL, account, httpClient, 0)
+}
+
+// NewWithHoldTiming shortens person reads in a test rig without changing project reads.
+func NewWithHoldTiming(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client, scale clock.DurationScale) *Client {
+	c := &Client{
+		read:            dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
+		now:             time.Now,
+		holdTimingScale: scale,
+		answers:         map[accessKey]cachedAnswer{},
+		people:          map[string]cachedPerson{},
+		failures:        map[string]failedRead{},
+		flights:         map[string]*personFlight{},
 	}
+	if scale > 1 {
+		read := dispatchread.NewOn(clk, program, baseURL, account, httpClient, scale.Duration(requestTimeout), maxAnswerBytes)
+		c.personRead = &read
+	}
+	return c
 }
 
 type freshKey struct{}
@@ -368,8 +381,9 @@ func (c *Client) sweepLocked() {
 			delete(c.answers, key)
 		}
 	}
+	personTTL := c.personTTL()
 	for person, cached := range c.people {
-		if now.Sub(cached.at) >= CacheTTL {
+		if now.Sub(cached.at) >= personTTL {
 			delete(c.people, person)
 		}
 	}
@@ -382,7 +396,11 @@ func (c *Client) sweepLocked() {
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) (int, error) {
-	answer, err := c.read.Get(ctx, c.Commit, path, query)
+	reader := &c.read
+	if c.personRead != nil && path == personPath {
+		reader = c.personRead
+	}
+	answer, err := reader.Get(ctx, c.Commit, path, query)
 	if err != nil {
 		return 0, err
 	}
