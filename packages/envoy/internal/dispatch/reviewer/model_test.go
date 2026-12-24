@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -594,9 +593,7 @@ func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) 
 
 // A try gives its model run the time the call has left on the model's clock: after a pacer wait of
 // 10 s on a fake clock, the run's own bound, which it arms on that clock, ends with the call's
-// deadline, the call's Timeout less those 10 s after the run starts. The fake folds a deadline no
-// later than its parent's into the parent's timer, so the test reads the bound where the run asks
-// the clock for it.
+// deadline, the call's Timeout less those 10 s after the run starts.
 func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 	const timeout, wait = 2 * time.Minute, 10 * time.Second
 	stand := heldStandIn(t)
@@ -606,8 +603,6 @@ func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 	m.Timeout = timeout
 	// A quota of six tries a minute, all spent: the try's charge refills in 10 s.
 	m = pacedOn(m, fake, 6*charge)
-	bounds := &boundClock{Fake: fake}
-	m.Clock = bounds
 	if _, err := m.Pace.Reserve(t.Context(), 0, 6*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
@@ -619,33 +614,14 @@ func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 		n := len(stand.Requests())
 		return n, n == 1
 	})
-	// The run arms its own bound before it sends the try's request.
-	if got := bounds.ends(); len(got) != 1 || !got[0].Equal(deadline) {
-		t.Errorf("the run's own bounds on the model's clock end at %v, want one that ends at the call's deadline %s, the %s the call had left after the pacer's wait",
-			got, deadline, timeout-wait)
+	// The call's deadline is armed before the try; the run's own bound is the second deadline.
+	armed := fake.AwaitArmedWhere(t, "the run's own bound beside the call's deadline", func(armed []time.Time) bool { return len(armed) >= 2 })
+	if last := armed[len(armed)-1]; !last.Equal(deadline) {
+		t.Errorf("the run's own bound ends %s after the call's deadline, want it to end there: the run got %s, the %s the call had left after the pacer's wait",
+			last.Sub(deadline), last.Sub(fake.Now()), timeout-wait)
 	}
 	fake.Advance(timeout)
 	endedOnItsBound(t, testwait.Receive(t, "the rewrite's end on its time bound", done).err)
-}
-
-// boundClock is a fake clock that records where each bound armed through WithTimeout ends.
-type boundClock struct {
-	*clocktest.Fake
-	mu  sync.Mutex
-	end []time.Time
-}
-
-func (c *boundClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	c.mu.Lock()
-	c.end = append(c.end, c.Fake.Now().Add(d))
-	c.mu.Unlock()
-	return c.Fake.WithTimeout(ctx, d)
-}
-
-func (c *boundClock) ends() []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.end)
 }
 
 // Each try first hands the draft callback the zero value, so words a try streamed before it failed
