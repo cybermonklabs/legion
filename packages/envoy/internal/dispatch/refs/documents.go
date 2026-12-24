@@ -24,6 +24,10 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: result-forms-ref-repair
 		result as (delete from refs_result_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: one-source-ref-repair
+		one_source as (delete from refs_one_source_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: one-source-ref-repair
+		one_source_seed as (delete from refs_one_source_seed_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: decisions-ref-repair
 		seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: decisions-ref-repair
