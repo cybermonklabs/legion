@@ -445,7 +445,10 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		entries[i] = b.String()
 	}
 	summary := previous
-	budget := maxInputTokens
+	// held counts the entries of a request the model refused that are not sent yet: Oh My Pi plans
+	// every part of a refused request at the halved budget (compaction.ts:1026-1033), so the budget
+	// returns to maxInputTokens only once they are all sent.
+	budget, held := maxInputTokens, 0
 	for len(entries) > 0 {
 		var input strings.Builder
 		input.WriteString(prefix)
@@ -484,7 +487,7 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 			if halved < minSummaryInputTokens {
 				return "", err
 			}
-			budget = halved
+			budget, held = halved, max(held, n)
 			continue
 		}
 		if err != nil {
@@ -493,7 +496,10 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		if strings.TrimSpace(next) == "" {
 			return "", errors.New("the compaction model wrote no summary")
 		}
-		summary, entries, budget = next, entries[n:], maxInputTokens
+		summary, entries, held = next, entries[n:], held-n
+		if held <= 0 {
+			budget, held = maxInputTokens, 0
+		}
 	}
 	return summary, nil
 }
