@@ -281,7 +281,7 @@ export function shownOn(
     );
   }
   if (cache === "list") {
-    const shown = (rows: readonly IssueSummary[]) =>
+    const shown = <R extends IssueSummary>(rows: readonly R[]) =>
       mapRows(rows, (row) =>
         showings.reduce(
           (issue, showing) =>
