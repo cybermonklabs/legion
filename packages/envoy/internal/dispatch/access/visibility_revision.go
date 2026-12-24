@@ -50,8 +50,15 @@ func RaiseWrittenAnswer(ctx context.Context, tx pgx.Tx, key string, above int64)
 	return readProjectWritten(ctx, tx, key)
 }
 
-// Bound each project's lock wait so a held owner lock cannot prevent other projects' raises.
-// Missing state rows are skipped here because their own reads already report the fault.
+// RaiseEveryVisibilityRevision raises every project's revision above its last value and the
+// database's clock, each project in a transaction of its own under its owner lock, the projects
+// that are not closing first and the closing ones last. It waits at most lockBound for each
+// project's lock, tries each project it waited out once more after the others, and answers an
+// error that names each project still held then. A process runs it at its start because it
+// remembers no revision it answered, and a restore may have left a row below one an earlier
+// process answered; the bound lets a write that holds one project's lock hold up no other
+// project's raise. A project with no state row is logged and skipped, since its own reads answer
+// that fault.
 func RaiseEveryVisibilityRevision(ctx context.Context, pool *store.Pool, lockBound time.Duration) error {
 	rows, err := pool.Query(ctx, `
 		select p.key from projects p left join project_visibility_states s on s.project_key = p.key
@@ -173,7 +180,11 @@ func (s *ServedRevisions) Served(key string, revision int64) {
 	}
 }
 
-// A restore may put the stored revision below one this process already served.
+// ReadAtServedRevision answers read's answer for project key once served's start raise is done,
+// at a revision no lower than the highest this process answered for key: where read answers below
+// it, it raises key's row above it in a transaction of its own and reads again. It records the
+// answer as served. A restore can put a row below a revision a reader already holds, and an answer
+// below it would read as a visibility older than one the reader has.
 func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, revision func(T) int64, read func(context.Context) (T, error)) (T, error) {
 	var none T
 	if err := served.Await(ctx); err != nil {
