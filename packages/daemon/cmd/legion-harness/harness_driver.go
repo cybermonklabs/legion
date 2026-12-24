@@ -41,16 +41,13 @@ func init() {
 	registerHarnessCommand(newHarnessMigrateCommand)
 }
 
-// routeFlags are shared by the driver and the separate gateway.
 type routeFlags struct {
 	modelsFile string
 	agentsDir  string
 	skillDirs  []string
-	// models is harness.models of --config, which --models-file overrides.
-	models *agentdef.ModelTable
+	models     *agentdef.ModelTable
 }
 
-// driverFlags are the flags of every harness command that drives sessions.
 type driverFlags struct {
 	routeFlags
 	owner               string
@@ -113,10 +110,8 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	}, nil
 }
 
-// agentName is a definition's name as a file of the definitions directory may carry it: no path.
 var agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// definitionsIn reads the definition named name as <dir>/<name>.md.
 func definitionsIn(dir string) func(string) ([]byte, string, error) {
 	return func(name string) ([]byte, string, error) {
 		if !agentName.MatchString(name) {
@@ -128,7 +123,6 @@ func definitionsIn(dir string) func(string) ([]byte, string, error) {
 	}
 }
 
-// deployment is the model table of --models-file, else the one under harness.models of --config.
 func (f routeFlags) deployment() (agentdef.Deployment, error) {
 	if f.modelsFile != "" {
 		t, err := agentdef.ReadModelTable(f.modelsFile)
@@ -161,7 +155,6 @@ func executors(log *sessionlog.PG, local executor.Commander, localID string, tim
 	return withLocal(dir.Cached), withLocal(dir.Current)
 }
 
-// executorFlags are the flags of a harness command that runs tools.
 type executorFlags struct {
 	recordDir string
 	outputDir string
@@ -180,9 +173,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
-// open starts an executor that writes to log as id.
 func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (*executor.Executor, error) {
-	// The executor runs only the built-in workspace tools: a compiled-in tool is driver-placed.
 	registry, err := tools.NewRegistry()
 	if err != nil {
 		return nil, err
@@ -251,7 +242,6 @@ func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
 }
 
 func requireToolUserCapabilities() error {
-	// Linux capability numbers, as encoded in CapEff. Check root too: a container can drop either.
 	const setGID, setUID = 1 << 6, 1 << 7
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
@@ -313,8 +303,6 @@ func (f *executorFlags) absoluteWorkdir() error {
 	return err
 }
 
-// holdRunID reserves the ID independently of the directories the executor holds. Sessions
-// name the ID, so changing only the directory flags must not let two runs take the same one.
 func holdRunID(cache, requested, absWorkdir string) (string, *os.File, error) {
 	if err := os.MkdirAll(cache, 0o700); err != nil {
 		return "", nil, err
@@ -352,9 +340,6 @@ func lostExecutor(dir string, err error) error {
 	return fmt.Errorf("the executor lost its record directory %s: %w; start it again", dir, err)
 }
 
-// newHarnessRunCommand is `legion-harness run`: the gateway, a driver and an executor in this
-// process, serving ACP on --stdio or --listen. It brings the log's schema forward itself, as a
-// one-process harness has no operator step; on exit its driver releases every lease it holds.
 func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -380,9 +365,6 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// releaseIdleHeap follows local work, including tool followers after Run returns.
-// A trailing timer coalesces adjacent turns and remembers idle transitions that
-// occur before the process is allowed to release again.
 func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
 	const quiet, minInterval = 250 * time.Millisecond, 10 * time.Second
 	ctx, cancel := context.WithCancel(ctx)
@@ -520,8 +502,6 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	return driverErr
 }
 
-// newHarnessDriverCommand is `legion-harness driver`: a driver alone, which drives every session
-// whose lease it takes and reaches each session's executor through the log's registry.
 func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "driver",
@@ -577,9 +557,6 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 	return d.Run(ctx)
 }
 
-// newHarnessExecutorCommand is `legion-harness executor`: an executor alone, serving the
-// executor protocol over HTTP on a loopback address to drivers that send its token, and
-// registered in the log so drivers find it by its id.
 func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "executor",
@@ -693,9 +670,6 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	return nil
 }
 
-// newHarnessMigrateCommand is `legion-harness migrate`: the operator's step that brings the log's
-// schema forward, with a login that owns it. Every other harness command but `run` refuses an
-// older schema.
 func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "migrate",

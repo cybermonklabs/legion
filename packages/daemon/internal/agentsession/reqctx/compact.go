@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// Each window opens with one checkpoint: the session's open checkpoint, or a compaction's. It holds
-// the window's head, built then and only then, the window items that open the window, and the
-// core's state at the seq it covers. The events a compaction covers stay in the log, which the
-// history tool reads by range.
-
 // Checkpoint is the checkpoint event a compaction by method writes: the window items that cover the
 // log up to coversTo, the core codec's encoding of the core's state there, and head, the head the
 // new window's requests carry (WindowHead of the definition and tools as they are now).
@@ -36,7 +31,6 @@ func Open(head event.WindowHead, coreState []byte) (event.Event, error) {
 	return Checkpoint(event.MethodOpen, 0, nil, coreState, head)
 }
 
-// covered is the part of w the compaction at coversTo replaces.
 func covered(w Window, coversTo int64) Window {
 	out := Window{Checkpoint: w.Checkpoint}
 	for i, ev := range w.Events {
@@ -50,8 +44,6 @@ func covered(w Window, coversTo int64) Window {
 
 // ShakeOptions bound what a shake clears.
 type ShakeOptions struct {
-	// MinBytes is the smallest output a shake clears; a smaller one costs less than its
-	// placeholder saves. Zero clears every output.
 	MinBytes int
 }
 
@@ -104,8 +96,6 @@ func NotesItem(text string) event.Item {
 	return item
 }
 
-// The ids that mark the summary and notes messages a soft window opens with, so the next soft
-// compaction finds them.
 const (
 	summaryID = "legion-summary"
 	notesID   = "legion-notes"
@@ -114,14 +104,12 @@ const (
 // Summarizer asks a compaction model for a summary; its request offers no tools.
 type Summarizer func(ctx context.Context, req modelcall.Request) (string, error)
 
-// summaryInstructions is the compaction model's system prompt.
 const summaryInstructions = `You write the summary that replaces the earlier part of an agent's conversation. ` +
 	`The agent continues from your summary alone, with its role and tools unchanged. ` +
 	`Update the previous summary, if one is given, with what the conversation after it adds. ` +
 	`Keep the task, the person's instructions and decisions, what was done and found, the files and commands that matter, ` +
 	`and what is left to do. Drop what no longer matters. Write the summary only.`
 
-// toolOutputLimit is how much of one call's output the compaction model reads.
 const toolOutputLimit = 2048
 
 // Soft is the window items a soft compaction at coversTo opens the next window with: a summary
@@ -161,7 +149,6 @@ func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum
 	const prefix = "The conversation to summarize:\n\n"
 	text := transcript.String()
 	if maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
-		// Match the route estimate for ASCII, and leave the original text in the log.
 		const omitted = "\n[… transcript shortened to fit; original entries remain in the session log …]\n"
 		budget := 4*(maxInputTokens-modelcall.TextTokens(summaryInstructions)) - len(prefix) - len(omitted)
 		if budget < 0 {

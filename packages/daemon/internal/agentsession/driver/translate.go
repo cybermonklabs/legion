@@ -13,8 +13,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// translate is a log event as the core event Step takes, or nil for one the core does not read (a
-// document revision, a failed model attempt that ends no turn).
 func (s *session) translate(ev event.Event) (core.Event, error) {
 	switch ev.Kind {
 	case event.KindInput:
@@ -39,7 +37,6 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			return nil, err
 		}
 		if b.Reason == event.ReasonNothingToCompact {
-			// The core skipped it itself (CompactSkipped): it owes nothing.
 			return nil, nil
 		}
 		return core.CompactFailed{}, nil
@@ -128,9 +125,6 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 	return nil, nil
 }
 
-// replyToolCalls is the calls of a reply the driver plans: each function call the reply does not
-// answer itself, placed where its tool_planned placed it, or, before it is planned, where
-// tools.Plan places it, as PlanTool will record it.
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 	answered := map[string]bool{}
 	for _, item := range items {
@@ -154,10 +148,6 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 	return calls
 }
 
-// terminalReplies finds, in a resume's tail, each failed model attempt that ended its turn: one
-// that no later attempt of the same step follows and whose turn's turn_ended comes after it, with
-// that turn_ended's code. A failed attempt that neither follows is a call the driver died during,
-// which the resumed core calls again.
 func terminalReplies(tail []event.Event) map[int64]core.Fault {
 	out := map[int64]core.Fault{}
 	for i, ev := range tail {
@@ -188,17 +178,10 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 	return out
 }
 
-// callIDChars is what the executor takes in a call id (executor.validCall), and Anthropic in a
-// tool_use id.
 var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-// maxModelCallID leaves room in the executor's 128 characters for the turn and step prefix.
 const maxModelCallID = 96
 
-// sessionCallIDs gives each tool call of a reply an id unique in its session: the turn and step,
-// whose answered reply the session holds one of, then the model's own id cut to the characters the
-// executor takes. The model's ids can repeat across replies, and a session's call ids cannot. A
-// result block agentloop answered in the reply takes its call's new id.
 func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
 	out := slices.Clone(blocks)
 	renamed := map[string]string{}
@@ -238,8 +221,6 @@ func corePlacement(p event.Placement) core.Placement {
 	return core.PlaceExecutor
 }
 
-// resultStatus is the core's status for a tool_result's; a status the driver does not know is an
-// error, not an ok result.
 func resultStatus(s event.ResultStatus) (core.ResultStatus, error) {
 	switch s {
 	case event.StatusOK:
@@ -290,7 +271,6 @@ func logCode(c core.TurnCode) event.TurnCode {
 	return event.CodeProviderError
 }
 
-// faultOf is the core's fault for the code a failed model call ends its turn with.
 func faultOf(c event.TurnCode) core.Fault {
 	switch c {
 	case event.CodeCostLimit:
@@ -305,7 +285,6 @@ func faultOf(c event.TurnCode) core.Fault {
 	return core.FaultProviderError
 }
 
-// text is the prose of items' assistant messages.
 func text(items []event.Item) string {
 	var b strings.Builder
 	for _, item := range items {

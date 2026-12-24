@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// The worker image and release archive stamp the same revision and release as legion.
 var revision, release string
 
 func dispatchRelease() string {

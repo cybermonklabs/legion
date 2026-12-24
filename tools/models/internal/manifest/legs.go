@@ -9,10 +9,6 @@ import (
 
 var QuintStages = []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}
 
-// quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, its own or an input the depth reads (InputAt), inductive and each search stage
-// where the depth has its bounds and a property it checks there, or, for a search stage, an
-// inductive hold's fault it searches, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
@@ -33,8 +29,6 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs validates that every depth check has one owner. A deep property partition can repeat
-// search stages, but the stages that decide a property or check its faults must stay together.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -237,9 +231,6 @@ func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok boo
 	return base + index*stride, samples, true
 }
 
-// ciParts validates the separately timed checks of a simulate-only Quint CI depth. The
-// independently required baseline and fault parts together check the same controls as an
-// unpartitioned run; no fault part supplies evidence for an unpatched property.
 func (v validator) ciParts(facts modelFacts, d object, items []any, field string) error {
 	if !d.has("simulate") || d.has("exhaustive") || d.has("faults") ||
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
@@ -316,7 +307,6 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 				}
 				continue
 			case ObligationImplies:
-				// The member census below assigns each implication once.
 			default:
 				return v.error(where+".obligation", "expected init, false-init, preserve or implies")
 			}

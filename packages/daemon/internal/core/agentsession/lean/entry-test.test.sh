@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# entry-test.sh's run targets' contract, with stand-ins for the Go test binaries, the fuzz binary,
-# go (its test2json) and leancores, so no Lean or Go builds:
-# - the fuzz run gives the engine the same number of workers, and GOMAXPROCS with them, whatever
-#   CPU count the box reports: the run here reports 288, as a dev box with no cgroup limit of the
-#   test's own does, and 2;
-# - a fresh-seed run (seeded) ends with the leancompare line, last on stdout, naming the range a
-#   rerun takes, and exits 0 only when it compared seeds and found no difference: a run of no seed,
-#   a run whose binaries report no seed range, and a run with LEANCOMPARE_PLANT=1, whose stand-in
-#   reports the planted seed as the Go tests do, each exit non-zero; a failures.txt an earlier run
-#   left in the outputs directory counts no difference, and a count runs that many seeds though
-#   LEANCOPY_DURATION is set too, which the Go tests refuse beside a count;
-# - the fixed-seed test compares the seeds it fixes and passes when its control sees the planted
-#   difference, naming itself by its test target; a control that sees none fails it;
-# - a fuzz run's line counts the engine's executions, names the failing seed, and exits non-zero on
-#   a failure and on no execution; a failure that kept no input (the run's timeout) counts no
-#   difference, and a kept input with no seed named counts one.
 set -euo pipefail
 
 package=packages/daemon/internal/core/agentsession/lean
@@ -43,7 +27,6 @@ case $1 in
   *) exit 2 ;;
 esac
 EOF
-# The fuzz stand-in records what it was given, and prints what FUZZ_STUB says the engine printed.
 cat > "$src/_main/stub/fuzz" <<'EOF'
 #!/usr/bin/env bash
 case ${FUZZ_FAILURE:-} in
@@ -73,10 +56,6 @@ case ${FUZZ_STUB:-clean} in
            exit 2 ;;
 esac
 EOF
-# The Go test binary stand-in: the seed comparison's range line, as the Go tests log it, and with
-# LEANCOMPARE_PLANT=1 the planted seed in LEANCOPY_FAILURES and a failure, as they report it
-# (noplant: as a comparison that cannot see it); LEANCOPY_COUNT beside LEANCOPY_DURATION fails, as
-# the Go tests refuse the two together.
 cat > "$src/_main/fake/pkg/pkg_test_/pkg_test" <<'EOF'
 #!/usr/bin/env bash
 case ${BINARY_STUB:-seeds} in
@@ -110,7 +89,6 @@ case ${BINARY_STUB:-seeds} in
     ;;
 esac
 EOF
-# go tool test2json, which entry-test.sh runs over each binary's output: here it passes it on.
 cat > "$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
 cat
@@ -121,8 +99,6 @@ failed=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*" >&2; failed=1; }
 
-# run <name> <mode and its arguments> [VAR=value...]: entry-test.sh <mode> over the stand-ins; sets
-# status and last, the exit status and the last line of stdout.
 run() {
   local name=$1 mode_args
   read -r -a mode_args <<< "$2"
@@ -138,7 +114,6 @@ run() {
   last=$(tail -n 1 "$dir/out")
   record=$dir/record
 }
-# line_is <name> <regex>: the run's last line matches the leancompare line's form and regex.
 line_is() {
   local form='^leancompare: target=[a-z_]+ seeds=[0-9]+ differences=[0-9]+ first_seed=([0-9]+|none) last_seed=([0-9]+|none) seconds=[0-9]+$'
   if [[ $last =~ $form ]] && [[ $last =~ $2 ]]; then
@@ -148,7 +123,7 @@ line_is() {
     cat "$work/run-$1/out" "$work/run-$1/err" >&2
   fi
 }
-exits() { # <name> <zero|nonzero>
+exits() {
   if { [ "$2" = zero ] && ((status == 0)); } || { [ "$2" = nonzero ] && ((status != 0)); }; then
     pass "$1: exited $status"
   else
@@ -256,7 +231,6 @@ run fuzz-timeout fuzz FUZZ_STUB=timeout
 exits fuzz-timeout nonzero
 line_is fuzz-timeout ' seeds=40 differences=0 first_seed=none last_seed=none '
 
-# A failures.txt of an earlier run into the same outputs directory, which the Go tests append to.
 mkdir -p "$work/run-seeded-stale/outputs"
 echo 99 > "$work/run-seeded-stale/outputs/failures.txt"
 run seeded-stale seeded LEANCOPY_SEED=100
@@ -267,7 +241,6 @@ run seeded-count-duration seeded LEANCOPY_SEED=100 LEANCOPY_COUNT=3 LEANCOPY_DUR
 exits seeded-count-duration zero
 line_is seeded-count-duration ' seeds=3 differences=0 first_seed=100 last_seed=102 '
 
-# As Bazel runs the test: no LEANCOMPARE_TARGET, and the target's label in TEST_TARGET.
 fixed=(LEANCOMPARE_TARGET= "TEST_TARGET=//$package:step_stub_fixed_seed_test")
 run fixed-clean 'fixed-seed 100 5 ^TestStub$' "${fixed[@]}"
 exits fixed-clean zero
@@ -286,8 +259,6 @@ else
   fail "fixed-blind: no failure names the control"
 fi
 
-# Check replays last: the missing-corpus control removes the input other cases share.
-# A skipped replay can return zero from the Go binary; only an explicit pass is enough.
 for result in skip pass duplicate missing; do
   replay_result=$result
   case $result in

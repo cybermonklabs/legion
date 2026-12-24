@@ -18,13 +18,8 @@ import (
 )
 
 const (
-	// The Claude API limits images to 8000 pixels per side and 10 MB in base64.
-	// https://platform.claude.com/docs/en/build-with-claude/vision#image-limits-and-costs
-	maxImageSide    = 8000
-	maxEncodedImage = 10_000_000
-	// Progressive JPEG retains coefficient planes. Lossless WebP expands to
-	// NRGBA, and alpha on lossy WebP can allocate both an NRGBA scratch raster
-	// and a separate alpha plane. Their bounds differ from native YCbCr.
+	maxImageSide             = 8000
+	maxEncodedImage          = 10_000_000
 	maxNativeYCbCrPixels     = 50_000_000
 	maxProgressiveJPEGPixels = 16_000_000
 	maxOtherJPEGPixels       = 10_000_000
@@ -32,8 +27,6 @@ const (
 	maxAlphaWebPPixels       = 12_000_000
 )
 
-// A session can fall back to either provider. Both must be able to decode the stored input.
-// https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements
 func checkImage(mediaType, data string) error {
 	switch mediaType {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
@@ -118,7 +111,6 @@ func rasterLimit(format string, model color.Model, raw []byte) (string, int) {
 	}
 }
 
-// JPEG's DecodeConfig does not expose whether the scan is progressive.
 func jpegFrameMarker(raw []byte) byte {
 	for raw = raw[2:]; len(raw) != 0; {
 		at := bytes.IndexByte(raw, 0xff)

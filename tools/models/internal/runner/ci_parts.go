@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// ciSample runs a complete disjoint share of one CI simulation batch. Every hold and witness
-// expression in that batch is checked on every share. Each witness has one share whose test
-// requires a hit; the other shares can miss it, but must finish and cannot hide a violation.
 func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manifest.Search) error {
 	part := m.Leg
 	bounds.Seed = part.Seed
@@ -59,8 +56,6 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 	s.time(m.ID, "simulate", string(part.Part)+" "+q.limits, out.Elapsed, used)
 	explored := verdict.QuintExplored(out, false, "")
 	if part.Part == manifest.PartHold && explored.Explored == nil {
-		// Quint prints no sample count on this command without observations. Its successful
-		// non-stopping completion is the runner's evidence that it exhausted the bound.
 		explored = verdict.QuintExplored(out, false, bounds.Samples)
 	}
 	record := func(name string, v verdict.Verdict) {
@@ -101,13 +96,10 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 		}
 		record(p.Name, v)
 	}
-	// A shard with no assigned witness still has to complete its entire sample budget.
 	record("", verdict.Verdict{Status: verdict.Pass, Detail: "sample shard completed", Exploration: explored})
 	return interruptErr(ctx)
 }
 
-// ciFaults runs the original patch, property, seed and limits for each named fault. Its clean
-// baseline is required in a separate target in the same CI inventory, not repeated here.
 func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manifest.Search) error {
 	if len(m.Faults) == 0 {
 		return fmt.Errorf("fault part %s has no selected faults", m.Leg.Name)

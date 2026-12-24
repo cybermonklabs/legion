@@ -13,8 +13,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
-# TestSimulation's control result-after-cancel (internal/agentsession/sim/controls), applied to a
-# copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_result_after_cancel",

@@ -12,17 +12,13 @@ import (
 	"strings"
 )
 
-// The library of the Lake project: every file below Cores/ is one of its modules (lakefile.lean).
 const library = "Cores"
 
-// project is what the Bazel targets of the Lake project are made from: each module of the library
-// and the modules of the library it imports, and the comparison entries.
 type project struct {
 	modules map[string][]string
 	entries map[string]entry
 }
 
-// entry is a step entry (entries/<id>.json) as far as the targets read it.
 type entry struct {
 	ID    string `json:"id"`
 	Limit string `json:"limit"`
@@ -50,8 +46,6 @@ type entry struct {
 	} `json:"faults"`
 }
 
-// tests is each test the entry names: each theorem's test, and each planted fault's (a Go fault's
-// test, and a Lean fault's witness test and its unchanged-copy control, valid_test), sorted, once.
 func (e entry) tests() []string {
 	var names []string
 	for _, theorem := range e.Theorems {
@@ -65,7 +59,6 @@ func (e entry) tests() []string {
 	return slices.Compact(names)
 }
 
-// readEntry reads an entry file and holds it to its file's id.
 func readEntry(file string) (entry, error) {
 	var e entry
 	data, err := os.ReadFile(file)
@@ -81,7 +74,6 @@ func readEntry(file string) (entry, error) {
 	return e, nil
 }
 
-// checkStep holds a step entry to the shape its targets read.
 func (e entry) checkStep(file string) error {
 	var missing []string
 	if e.Limit == "" {
@@ -124,7 +116,6 @@ func (e entry) checkStep(file string) error {
 	return nil
 }
 
-// limitSeconds reads a limit of hours, minutes and seconds, such as 5m or 1h30m, as seconds.
 func limitSeconds(limit string) (int, error) {
 	total, rest := 0, limit
 	for rest != "" {
@@ -152,7 +143,6 @@ func limitSeconds(limit string) (int, error) {
 	return total, nil
 }
 
-// These namespaces belong to the daemon's engine even if someone copies one of its sources here.
 func engineModule(module string) bool {
 	namespace, _, _ := strings.Cut(strings.TrimPrefix(module, library+"."), ".")
 	switch namespace {
@@ -162,7 +152,6 @@ func engineModule(module string) bool {
 	return false
 }
 
-// readProject reads the Lake project at dir: each module's imports, and every entry.
 func readProject(dir string) (project, error) {
 	p := project{modules: map[string][]string{}, entries: map[string]entry{}}
 	err := filepath.WalkDir(filepath.Join(dir, library), func(file string, d fs.DirEntry, err error) error {
@@ -192,7 +181,6 @@ func readProject(dir string) (project, error) {
 				}
 				own = append(own, imported)
 			case "Init", "Lean", "Std":
-				// These modules come from the pinned toolchain, not another project.
 			default:
 				return fmt.Errorf("%s imports forbidden module %s", module, imported)
 			}
@@ -259,8 +247,6 @@ func readProject(dir string) (project, error) {
 		problems = append(problems, p.unbuilt(filepath.Base(file), e)...)
 		p.entries[e.ID] = e
 	}
-	// Only over a project read whole: the modules of an entry that could not be read would read as
-	// reached by nothing.
 	if len(problems) == 0 {
 		problems = p.unreached()
 	}
@@ -271,7 +257,6 @@ func readProject(dir string) (project, error) {
 	return p, nil
 }
 
-// reach is the modules roots name and every module they import.
 func (p project) reach(roots []string) map[string]bool {
 	reached := map[string]bool{}
 	var visit func(string)
@@ -290,11 +275,6 @@ func (p project) reach(roots []string) map[string]bool {
 	return reached
 }
 
-// unbuilt is a problem for each module a theorem or a fault of the entry names that the entry's
-// lean.modules do not reach (those modules and every module they import). The entry's test runs
-// with the .olean of each of them and no other: its lean.archive and the modules only the archive
-// imports reach the test as objects linked into the binaries, so a TestLean_ test of such a module
-// would find no build to read; the entry names it in lean.modules instead.
 func (p project) unbuilt(where string, e entry) []string {
 	built := p.reach(e.Lean.Modules)
 	var named []string
@@ -314,8 +294,6 @@ func (p project) unbuilt(where string, e entry) []string {
 	return problems
 }
 
-// unreached reports modules that no entry reaches through lean.modules or lean.archive.
-// CI builds only modules that its selected tests reach.
 func (p project) unreached() []string {
 	var roots []string
 	for _, e := range p.entries {
@@ -331,7 +309,6 @@ func (p project) unreached() []string {
 	return problems
 }
 
-// render is modules.bzl: the project as Starlark, every list and key sorted.
 func (p project) render() string {
 	var b strings.Builder
 	b.WriteString(`"""The agent-session Lake project: each module of Cores and its local imports,

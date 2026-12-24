@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// The text rule: model-visible text in a jsonb body is valid UTF-8, with NUL and each run of
-// invalid bytes replaced by U+FFFD, and so is a \u0000 escape and a lone surrogate escape, which
-// jsonb refuses. It is the rule every string the daemon stores passes (storetext), so the harness
-// and the daemon's own tables read text the same way. The exact bytes live in bytea: Event.Raw and
-// output chunks.
-
 // ValidText is s under the text rule.
 func ValidText[T ~string | ~[]byte](s T) string { return storetext.Text(string(s)) }
 

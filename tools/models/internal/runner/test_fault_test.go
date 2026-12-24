@@ -35,7 +35,7 @@ func TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest(t *testing.T) {
 			var matches []string
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if c.Args[0] == "git" {
-					return checker.Capture(ctx, c) // The fault tree's patch is applied for real.
+					return checker.Capture(ctx, c)
 				}
 				if c.Args[1] != "test" {
 					t.Fatalf("unexpected command %v", c.Args)

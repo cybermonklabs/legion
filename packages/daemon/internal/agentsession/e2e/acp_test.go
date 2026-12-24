@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// client is an ACP client on the SDK's client side, connected to the harness's gateway over
-// loopback TCP. It opts in to the Legion extensions and records what the gateway sends it.
 type client struct {
 	ctx  context.Context
 	nc   net.Conn
@@ -29,7 +27,6 @@ type client struct {
 	ends    []legionacp.TurnEnded
 }
 
-// connect authenticates as the owner used by the other harness tests.
 func (r *rig) connect(ctx context.Context) (*client, error) {
 	return r.connectAs(ctx, "owner")
 }
@@ -91,7 +88,6 @@ func TestSplitGatewayReadsTheDriversDefinitionSource(t *testing.T) {
 	}
 }
 
-// dial and dialAs close their connection when the test ends.
 func (r *rig) dial() *client {
 	return r.dialAs("owner")
 }
@@ -108,7 +104,6 @@ func (r *rig) dialAs(name string) *client {
 
 func (c *client) close() { _ = c.nc.Close() }
 
-// open opens a session of the worker agent whose workspace is dir on the harness's executor.
 func (c *client) open(dir string) (uuid.UUID, error) {
 	req := acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}}
 	if err := req.Meta.Set(legionacp.KeyAgent, "worker"); err != nil {
@@ -121,8 +116,6 @@ func (c *client) open(dir string) (uuid.UUID, error) {
 	return uuid.Parse(string(resp.SessionId))
 }
 
-// session opens a session on c whose workspace is the rig's work directory, and dumps its log
-// if the test fails.
 func (r *rig) session(c *client) uuid.UUID {
 	r.t.Helper()
 	sid, err := c.open(r.workDir)
@@ -135,7 +128,6 @@ func (r *rig) session(c *client) uuid.UUID {
 	return sid
 }
 
-// load replays a session on this connection, from its newest checkpoint.
 func (c *client) load(t *testing.T, sid uuid.UUID, dir string) legionacp.LoadResult {
 	t.Helper()
 	resp, err := c.conn.LoadSession(c.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: dir, McpServers: []acp.McpServer{}})
@@ -149,14 +141,12 @@ func (c *client) load(t *testing.T, sid uuid.UUID, dir string) legionacp.LoadRes
 	return res
 }
 
-// pending is a session/prompt that runs in the background until its turn ends.
 type pending struct {
 	done chan struct{}
 	resp acp.PromptResponse
 	err  error
 }
 
-// prompt sends text to sid, with deliveryID when it is not empty.
 func (c *client) prompt(sid uuid.UUID, text, deliveryID string) *pending {
 	req := acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
 	p := &pending{done: make(chan struct{})}
@@ -174,7 +164,6 @@ func (c *client) prompt(sid uuid.UUID, text, deliveryID string) *pending {
 	return p
 }
 
-// end waits for the prompt's answer and answers the end of the turn that took it.
 func (p *pending) end(bound time.Duration) (legionacp.TurnEnded, error) {
 	select {
 	case <-p.done:
@@ -191,7 +180,6 @@ func (p *pending) end(bound time.Duration) (legionacp.TurnEnded, error) {
 	return end, nil
 }
 
-// wait is end for the test's goroutine.
 func (p *pending) wait(t *testing.T, bound time.Duration) legionacp.TurnEnded {
 	t.Helper()
 	end, err := p.end(bound)
@@ -201,7 +189,6 @@ func (p *pending) wait(t *testing.T, bound time.Duration) legionacp.TurnEnded {
 	return end
 }
 
-// submit commits an input with the Legion submit method, which answers at once.
 func (c *client) submit(t *testing.T, sid uuid.UUID, text, deliveryID string) legionacp.SubmitResult {
 	t.Helper()
 	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
@@ -217,8 +204,6 @@ func (c *client) submit(t *testing.T, sid uuid.UUID, text, deliveryID string) le
 	return res
 }
 
-// toolUpdates is the status of each tool call update the client got about sid, by call id, in
-// the order they came.
 func (c *client) toolUpdates(sid uuid.UUID) map[string][]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -241,7 +226,6 @@ func (c *client) toolUpdates(sid uuid.UUID) map[string][]string {
 	return out
 }
 
-// agentText is the agent message text the client got about sid.
 func (c *client) agentText(sid uuid.UUID) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -275,7 +259,6 @@ func (c *client) HandleExtensionMethod(_ context.Context, method string, params 
 	return nil, nil
 }
 
-// gotTurnEnded reports whether the client got the Legion turn_ended notification of sid's turn.
 func (c *client) gotTurnEnded(sid uuid.UUID, turn int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

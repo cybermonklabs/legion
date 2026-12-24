@@ -47,9 +47,6 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 	return batch
 }
 
-// witnessBatch runs the witnesses together. On a simulation it also checks the selected inductive
-// holds as invariants, a second engine on what the inductive stage proves: a violation fails a hold
-// here, and a clean run leaves the hold to its inductive row.
 func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest.Property) searchBatch {
 	q = q.forProperty(props[0])
 	flags := []string{"--no-invariant"}

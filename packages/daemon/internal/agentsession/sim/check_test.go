@@ -9,26 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-// observed is what a simulation saw of one session's run besides its log.
 type observed struct {
-	// acks is each delivery whose submit the client got an answer to, and the seq it answered.
-	acks map[string]int64
-	// starts is each token the fake tools' journal holds, in the order the tools started.
-	starts []string
-	// startedAt is what held when each call's tool_started committed, before its tool ran.
-	startedAt map[string]startView
-	// marked is what the executor held of each call when the driver wrote its may_have_run.
-	marked map[string]markView
-	// acquired is each lease taken: its epoch, and the log's head seq just after.
-	acquired []acquired
-	// requests is each model request, in order.
-	requests []request
-	// runsSent is each Run a driver sent.
-	runsSent []runSent
-	// loadStarted is, for each epoch, the started calls with no result the first Load after its
-	// acquire showed.
-	loadStarted map[int64][]string
-	// reconciledAt is, for each epoch, the log's head seq when its first Reconcile answered.
+	acks         map[string]int64
+	starts       []string
+	startedAt    map[string]startView
+	marked       map[string]markView
+	acquired     []acquired
+	requests     []request
+	runsSent     []runSent
+	loadStarted  map[int64][]string
 	reconciledAt map[int64]int64
 }
 
@@ -39,24 +28,17 @@ func newObserved() *observed {
 	}
 }
 
-// markView is the executor's record of a call when its may_have_run was written, nil for none,
-// and whether the toolwrap it names lived.
 type markView struct {
 	rec   *toolwrap.Record
 	alive bool
 }
 
-// runSent is a Run a driver sent: its epoch and call, and whether the log held the call's
-// tool_started when it was sent.
 type runSent struct {
 	epoch         int64
 	call          string
 	startedLogged bool
 }
 
-// startView is what held when a call's tool_started committed: the epoch it was written under,
-// whether the log held the call's result, whether a newer epoch had written in the session, and
-// whether a newer epoch had reconciled the call.
 type startView struct {
 	epoch                                int64
 	resultBefore, newerWrite, newerRecon bool
@@ -64,43 +46,17 @@ type startView struct {
 
 type acquired struct{ epoch, head int64 }
 
-// request is a model request: the log's head seq when it was made, and each call it shows the
-// model as one that may have run.
 type request struct {
 	head       int64
 	mayHaveRun []string
 }
 
-// violation is a property of the model that a run of the harness broke.
 type violation struct {
 	property, detail string
 }
 
 func (v violation) String() string { return v.property + ": " + v.detail }
 
-// checkTrace holds a session's log and what the simulation saw of its run to the model's
-// properties and to the rules the implementation must keep (tests/models/agentsession/README.md),
-// and to the rules each of the model's steps keeps, so a log no run of the model could write fails
-// as well:
-//
-//   - NoLostInput: an acknowledged input is in the log once, at the seq its client was answered.
-//   - NoSecondStart: a tool started at most once, never once the log held its result, and only
-//     under a tool_started of its own.
-//   - OneResultPerCall: a call has at most one tool_result.
-//   - FencedWrites: no driver write of an epoch commits after a newer epoch took the lease.
-//   - CheckpointKeepsPairs: no checkpoint covers a planned call without its result.
-//   - MayHaveRunOnlyWithoutRecord: a call is marked may-have-run only while the executor holds no
-//     record of its process (a starting record whose toolwrap lives is one), and the next model
-//     request shows it so.
-//   - NotStartedOnlyWithoutStart: a result of status not_started is for a tool that never ran.
-//   - NoStartAfterNewerReconcile: no tool starts after a newer epoch reconciled its call or wrote.
-//   - NoStartAfterCancel: no tool_started commits after its turn's cancel_applied.
-//   - OneRunPerEpoch: a driver sends Run for a call at most once per lease epoch, and never once
-//     the log holds the call's tool_started.
-//   - NoWriteBeforeReconcile: a driver that acquired a session with started calls and no result
-//     writes nothing under that epoch until its Reconcile answered.
-//   - SavedBeforeActed: a call is planned only after the model reply that asks for it is saved.
-//   - CancelEndsTurn: a cancelled turn takes no model reply and ends, with code cancelled.
 func checkTrace(evs []event.Event, o *observed) []violation {
 	var out []violation
 	add := func(property, format string, args ...any) {
@@ -266,9 +222,6 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		if c.status != event.StatusMayHaveRun {
 			continue
 		}
-		// The schedules never mark a call whose starting record's toolwrap lives (the executor runs
-		// in this process and leaves no starting record behind a marking); the replay's comparison
-		// with the model covers that case.
 		if v := o.marked[id]; v.rec != nil && (v.rec.State != toolwrap.StateStarting || v.alive) {
 			add("MayHaveRunOnlyWithoutRecord", "call %s was marked may-have-run while the executor's record said %s (toolwrap alive %t)", id, v.rec.State, v.alive)
 		}

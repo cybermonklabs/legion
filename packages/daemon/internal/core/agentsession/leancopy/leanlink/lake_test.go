@@ -65,7 +65,6 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 // PATH fails without LEGION_LEAN_BUILT, and with it naming another project, as the lake build then
 // finds no lake: so the PATH does bite, and the variable covers the project it names alone.
 func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
-	// Built first, as each module's lean_module action builds it.
 	t.Setenv("LEGION_LEAN_BUILT", "")
 	ctx := testwait.Context(t)
 	built := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved"}}
@@ -106,8 +105,6 @@ func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
 
-	// A build the named project lacks is built, not read as missing: with Axioms.olean moved
-	// aside, the check runs lake build, which finds no lake here.
 	olean := filepath.Join(project, ".lake", "build", "lib", "lean", "Axioms.olean")
 	if err := os.Rename(olean, olean+".aside"); err != nil {
 		t.Fatal(err)

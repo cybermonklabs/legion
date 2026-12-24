@@ -9,36 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// A saved schedule is a run of core events, one per line, as a simulation's driver fed them to
-// agentsession.Step from a start state. A first line "start <hex>" names the start state as the
-// hex of agentsession.EncodeState (a checkpoint's core_state); without it the start is a new
-// session. Each other line is an event's name, then its fields in the order of its Go struct; a
-// string is Go-quoted, a seq or turn is decimal, and an enum is the log's word for it. A Reply's
-// calls follow its fault as pairs of an id and a placement; Recovered's lists follow the words
-// live, exited and missing; a tool_planned whose call ends the turn ends with the word ends_turn.
-// Blank lines and lines that start with # are skipped.
-//
-//	opened ""
-//	input 1 wake
-//	turn_started 2 1
-//	reply 3 1 1 more none "a" executor "b" driver
-//	tool_planned 4 "a" ends_turn
-//	tool_started 5 "a"
-//	tool_result 6 "a" ok
-//	cancel_requested 7
-//	close_requested 13
-//	limit_reached 2
-//	cancel_applied 8 1 cancelled
-//	turn_ended 9 1 cancelled
-//	checkpoint 10 9
-//	session_ended 11 done
-//	child_end_published 12
-//	lease_lost
-//	recovered live "a" exited missing "b"
-//	context_full "shake"
-//	compact_failed
-
-// newSession is the core_state of a new session, which a schedule names by no start line.
 var newSession = string(agentsession.EncodeState(agentsession.State{}))
 
 // FormatSchedule writes a start state and the events after it as a saved schedule.
@@ -261,7 +231,6 @@ func faultWordsOf() []string {
 	return wordsOf(int(agentsession.FaultRefusedLoop)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
 }
 
-// token is a word, or a Go-quoted string already unquoted.
 type token struct {
 	text   string
 	quoted bool
@@ -293,8 +262,6 @@ func tokens(line string) ([]token, error) {
 	return toks, nil
 }
 
-// parser reads the fields of one line in order; the first field that fails sets err, and every
-// later read answers a zero value.
 type parser struct {
 	toks []token
 	err  error
@@ -363,7 +330,6 @@ func (p *parser) word(w string) {
 	}
 }
 
-// ids reads quoted ids up to the word stop, or to the end of the line.
 func (p *parser) ids(stop string) []agentsession.CallID {
 	var ids []agentsession.CallID
 	for p.err == nil && p.more() && (p.toks[0].quoted || p.toks[0].text != stop) {

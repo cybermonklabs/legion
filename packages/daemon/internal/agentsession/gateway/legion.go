@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// metaValue decodes the value of key in meta into v, leaving v as it is when meta has none.
 func metaValue(meta acp.Meta, key string, v any) error {
 	raw, ok := meta[key]
 	if !ok {
@@ -26,7 +25,6 @@ func metaValue(meta acp.Meta, key string, v any) error {
 	return nil
 }
 
-// promptMeta is the Legion _meta of a prompt or a steering request.
 type promptMeta struct {
 	deliveryID string
 	wake       *bool
@@ -144,8 +142,6 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
 }
 
-// closeSession asks the session's driver to end it: the driver cancels an open turn, ends the
-// session, and closes the children it did not start detached.
 func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
@@ -155,8 +151,6 @@ func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
-// setWorkspace commits the session's workspace from now on; the driver reads it before its next
-// tool call.
 func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.WorkspaceParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
@@ -174,9 +168,6 @@ func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
-// steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired the log
-// commits it only while the session is busy, under the session row's lock, and nothing when it is
-// idle: then the client sends a session/prompt instead.
 func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.SteeringParams) (legionacp.SteeringResult, error) {
 	var steering legionacp.SteeringMeta
 	if err := metaValue(p.Meta, legionacp.SteeringKey, &steering); err != nil {
@@ -207,9 +198,6 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn}, nil
 }
 
-// turnAt is the turn that was running when seq committed, 0 for none. Turns do not overlap, so
-// the newest turn event before seq tells it: a start names the running turn, an end or none says
-// no turn ran.
 func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
 	for to := seq - 1; to >= 1; to -= pageSize {
 		evs, err := c.g.log.Range(ctx, sid, max(1, to-pageSize+1), to)

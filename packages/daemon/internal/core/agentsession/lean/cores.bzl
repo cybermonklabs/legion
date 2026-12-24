@@ -14,24 +14,13 @@ _LEANCORES = _PACKAGE + "/leancores"
 _GO_TAGS = "@rules_go//go/config:tags"
 _GC_GOOPTS = "@rules_go//go/config:gc_goopts"
 
-# The compiler flag `go test -fuzz` builds every package with but a few of the runtime's
-# (cmd/go's FuzzInstrumentFlags): the coverage counters and comparison hooks the fuzzing engine
-# reads. rules_go builds no test for -fuzz, so a binary built without it fuzzes blind: Go warns
-# that it "was not built with coverage instrumentation". Set through gc_goopts it reaches every
-# package, the standard library and the runtime included, which go test leaves out; a test binary
-# so built fuzzes with coverage guidance (README.md).
 _FUZZ_GC_GOOPTS = ["-d=libfuzzer"]
 
-# The entry registry and test runner use this same deadline.
 _ENTRY_DEADLINE = 60
 
-# The run targets' time limits, their TEST_TIMEOUT (compare.sh): the fresh-seed comparison's 20
-# minutes under go test's 30, and the fuzz's 30 minutes, each with its setup.
 _SEEDED_TIMEOUT = 1860
 _FUZZ_TIMEOUT = 2100
 
-# The fixed-seed test compares all 600 seeds from 9756, replays the corpus,
-# then requires the planted difference at seed 9756.
 _FIXED_SEED_DEADLINE = 60
 
 LeanModuleInfo = provider(
@@ -59,9 +48,6 @@ def _lake_settings_reset_impl(_settings, _attr):
         _LINK_FLAG: Label(_PACKAGE + ":no_link"),
     }
 
-# The Lean build reads no Go setting. The test holds the modules in the build's configuration, and
-# the binaries reach an archive through :link in lean_go_tests' configuration; with the settings
-# reset, the two are one configuration, so one action builds each module and each archive.
 _lake_settings_reset = transition(
     implementation = _lake_settings_reset_impl,
     inputs = [],
@@ -101,10 +87,7 @@ def _lean_module_impl(ctx):
         outputs = outputs,
         mnemonic = "LakeModule",
         progress_message = "lake build %s" % ctx.attr.module,
-        # The toolchain is a declared input and the project has no dependency: lake reads nothing
-        # from the network, and this holds it to that.
         execution_requirements = {"block-network": ""},
-        # bash and the coreutils of the machine, as a genrule's shell has them.
         use_default_shell_env = True,
     )
     all_files = depset(outputs, transitive = [files])
@@ -147,8 +130,6 @@ def _lean_object_aspect_impl(target, ctx):
     root = clang.dirname[:-len("/bin")]
     obj = ctx.actions.declare_file(c.basename[:-len(".c")] + ".o", sibling = c)
 
-    # The compile Lake's archive facet runs for each module (its trace of `<module>.c.o.export`):
-    # the toolchain's clang, its headers and sysroot.
     ctx.actions.run(
         executable = clang,
         arguments = [
@@ -222,10 +203,6 @@ def _lean_link_impl(ctx):
     headers = [f for f in files if f.path.startswith(include + "/lean/")]
     group = [ctx.file.archive] + [_toolchain_file(files, "/lib/lean/" + name) for name in ["libInit.a", "libleanrt.a"]]
     runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libgmp.a", "libuv.a"]]
-    # Lean's C++ archives name pthread and rt in ELF .deplibs. Zig resolves
-    # explicit -l flags to files but does not forward -L to LLD for those
-    # embedded requests. Give LLD a search path containing only those two
-    # declared SDK libraries, without replacing Zig's libc or C++ link setup.
     glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "librt.so"]]
     autolink = []
     for source in glibc:
@@ -235,11 +212,6 @@ def _lean_link_impl(ctx):
     search = ctx.actions.declare_file(ctx.label.name + "_autolink.ld")
     ctx.actions.write(search, 'SEARCH_DIR("%s")\n' % autolink[0].dirname)
 
-    # The static C++ runtime by its file: with -lc++ the linker takes the toolchain's libc++.so,
-    # and the binary does not start (README.md). -static-libstdc++ is how rules_go is told to drop
-    # the -lstdc++ of the C toolchain's link flags (rules_go's cgo_configure, #2545), which would
-    # otherwise answer libleanrt's hidden references to the C++ runtime from libstdc++.so, and gold
-    # refuses a hidden symbol a shared library defines.
     flags = ["-static-libstdc++", "-Wl,-T," + search.path, "-Wl,--start-group"] + [f.path for f in group] + ["-Wl,--end-group"] + [f.path for f in runtime] + ["-lpthread", "-ldl", "-lm", "-lrt"]
     return [CcInfo(
         compilation_context = cc_common.create_compilation_context(
@@ -284,8 +256,6 @@ _LEAN_GO_ATTRS = {
     "_allowlist_function_transition": _TRANSITION_ALLOWLIST,
 }
 
-# entry-test.sh runs each binary with Go test flags from its package directory, so it needs the Go
-# test binary itself: a public go_test runs its `_inner` binary through one of these wrappers.
 _TEST_WRAPPERS = ["bazel/sh/deadline.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh", "bazel/go/service-test-run.sh"]
 
 def _go_test_executable(target):
@@ -318,9 +288,6 @@ lean_go_tests = rule(
 def _lean_fuzz_binary_impl(ctx):
     executable = _go_test_executable(ctx.attr.test[0])
 
-    # Under a path of this target's own: the binary has the short path of the uninstrumented one
-    # lean_go_tests builds, and a test that holds both would hold two files at one runfiles path.
-    # Its data are that one's too, which the test's runfiles hold.
     binary = ctx.actions.declare_file("%s/%s" % (ctx.label.name, executable.basename))
     ctx.actions.symlink(output = binary, target_file = executable, is_executable = True)
     return [DefaultInfo(files = depset([binary]), runfiles = ctx.runfiles([binary]))]
@@ -370,15 +337,11 @@ def _entry_tests(name, entry, modules, archive, go_tests, compare_test):
         test = compare_test,
     )
 
-    # The archive the binaries link as well as the modules: the binaries reach it through :link,
-    # which `bazel query` does not follow, so without it a change to a module only the archive
-    # imports would select no test of the entry.
     linked = [":%s_archive" % name] + native.glob(["replay/step-agentsession/*"], allow_empty = True)
     _runner(name + "_test", ["entry", str(_ENTRY_DEADLINE)], entry, linked + [":" + module for module in modules], name + "_go_tests", _ENTRY_DEADLINE)
     go_binary = name + "_compare_go_tests"
     _runner(
         name + "_fixed_seed_test",
-        # Bazel expands $, so double the regex pattern's anchor.
         ["fixed-seed", "9756", "600", "^TestStepAgreesWithLean$$"],
         entry,
         linked,

@@ -72,56 +72,28 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
-	Log sessionlog.Log
-	// Activity receives +1 on admitting and -1 on retiring a local session loop.
-	// It must not call back into the driver.
-	Activity func(delta int)
-	// Executor answers the executor protocol of the executor a workspace names by id: the one in
-	// this process, or a client of one apart. sessionlog.ErrNoExecutor says the id is unknown.
-	Executor func(ctx context.Context, id string) (executor.Commander, error)
-	// CurrentExecutor resolves the registry row for Reconcile and a Kill retry. Nil uses Executor.
+	Log             sessionlog.Log
+	Activity        func(delta int)
+	Executor        func(ctx context.Context, id string) (executor.Commander, error)
 	CurrentExecutor func(ctx context.Context, id string) (executor.Commander, error)
-	// Model makes one model call; nil is agentloop.Call. Tracer takes each call's span; nil is
-	// the global tracer provider's.
-	Model  modelcall.Caller
-	Tracer trace.Tracer
-	// Clock times renewals and the stop; nil is clock.Real().
-	Clock clock.Clock
-	// Owner names this driver on each lease it takes.
-	Owner string
-	// Agents reads the definition file held under name and returns its bytes and path.
-	Agents func(name string) (body []byte, path string, err error)
-	// Deployment resolves a definition's models; SkillDirs hold the skills a definition names;
-	// Rules are the rules every request carries after the role prompt.
-	Deployment agentdef.Deployment
-	SkillDirs  []string
-	Rules      []string
-	// ToolEnv is the environment of every tool process, under the session's own Env. The
-	// driver's own environment never reaches a tool.
-	ToolEnv map[string]string
-	// Depth is the recursion limit of a root session whose row holds none; DefaultDepth when 0.
-	Depth int
-	// Renew is how often a held lease is renewed, and Stop how long without a renewal the driver
-	// keeps a session before it gives the lease up as lost.
-	Renew, Stop time.Duration
-	// ModelTime bounds each model attempt and OutputTokens each reply; DefaultModelTime and
-	// DefaultOutputTokens when 0.
-	ModelTime    time.Duration
-	OutputTokens int
-	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, where
-	// the deployment knows it; 0 compacts only on a client's request, or when a reply is cut by
-	// the context window.
-	CompactAt int
-	// ShakeMinBytes is the smallest tool output a shake clears.
-	ShakeMinBytes int
-	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
-	// it with cost_limit; 0 sets none.
-	CostLimit float64
-	// Stepped, when set, is called just before each Step the driver makes for a session, with the
-	// state Step is given and the event, in order: the simulation records what its drivers fed.
-	Stepped func(sid uuid.UUID, from core.State, e core.Event)
-	Logger  *slog.Logger
+	Model           modelcall.Caller
+	Tracer          trace.Tracer
+	Clock           clock.Clock
+	Owner           string
+	Agents          func(name string) (body []byte, path string, err error)
+	Deployment      agentdef.Deployment
+	SkillDirs       []string
+	Rules           []string
+	ToolEnv         map[string]string
+	Depth           int
+	Renew, Stop     time.Duration
+	ModelTime       time.Duration
+	OutputTokens    int
+	CompactAt       int
+	ShakeMinBytes   int
+	CostLimit       float64
+	Stepped         func(sid uuid.UUID, from core.State, e core.Event)
+	Logger          *slog.Logger
 }
 
 // LiveSink takes what a gateway in this process streams to its clients beside the log: each
@@ -189,8 +161,6 @@ type Driver struct {
 	wg       sync.WaitGroup
 }
 
-// entry's wake fields are protected by Driver.mu. The loop compares them with the events it
-// actually fed, not the ones it or a model attempt just committed.
 type entry struct {
 	kick             chan struct{}
 	leaving          bool
@@ -369,7 +339,6 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 	}
 }
 
-// leave and notice share the lock so a new wake goes either to this loop or to its successor.
 func (d *Driver) leave(e *entry, fed int64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

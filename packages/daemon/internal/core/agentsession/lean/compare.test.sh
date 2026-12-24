@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# compare.sh, the launcher of cores.bzl's run targets, over a stand-in runfiles tree whose
-# with-tools.sh records the variables it was given and exits as the case says, so no Lean or Go
-# builds: it passes on the stand-in's exit status and its last line on stdout, gives it TEST_SRCDIR,
-# TEST_TIMEOUT (the target's LEANCOMPARE_TIMEOUT), TEST_UNDECLARED_OUTPUTS_DIR (LEANCOMPARE_OUTPUTS,
-# or a new directory it names on stderr) and a TEST_TMPDIR it deletes after the run, and refuses a
-# run with no runfiles tree.
 set -euo pipefail
 
 script=packages/daemon/internal/core/agentsession/lean/compare.sh
@@ -30,8 +24,6 @@ chmod +x "$tree/_main/bazel/tools/with-tools.sh" "$tree/_main/bazel/sh/deadline.
 
 failed=0
 check() { if [ "$2" = true ]; then echo "PASS: $1"; else echo "FAIL: $1" >&2; failed=1; fi; }
-# run <name> [VAR=value...]: the launcher as `bazel run` starts it (no RUNFILES_DIR, $0 beside its
-# .runfiles); sets status, out and err.
 run() {
   local name=$1
   shift
@@ -62,8 +54,6 @@ named=$(sed -n 's/.* keeps what it finds in //p' <<< "$err")
 check "difference: with no LEANCOMPARE_OUTPUTS, a new directory is named on stderr and used" \
   "$([ -n "$named" ] && [ -d "$named" ] && grep -q "^TEST_UNDECLARED_OUTPUTS_DIR=$named\$" "$work/difference.record" && echo true || echo false)"
 
-# A file cannot serve as the output directory, even as root. The run must still execute,
-# preserve the reproducer elsewhere, and return the wrapped command's status.
 : > "$work/not-a-directory"
 run blocked "LEANCOMPARE_OUTPUTS=$work/not-a-directory" STUB_EXIT=37 STUB_DIFFERENCES=1
 named=$(sed -n 's/.* keeps what it finds in //p' <<< "$err")

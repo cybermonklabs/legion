@@ -26,7 +26,6 @@ type standIn struct {
 	refusesForcedChoice bool
 }
 
-// reset closes a reply's connection after writing its body, without ending the response.
 type reply struct {
 	status  int
 	body    []byte

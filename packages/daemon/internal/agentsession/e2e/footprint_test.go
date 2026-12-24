@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The footprint targets of c-footprint. A reading above a target is reported, and fails no test;
-// the tests fail on growth, the fault each control builds.
 const (
 	driverIdleTarget    = 64 << 20
 	driverPerTurnTarget = 4 << 20
@@ -89,12 +87,9 @@ func TestDriverMemoryIdleReleaseSplit(t *testing.T) { idleReleaseMemory(t, apart
 
 func idleReleaseMemory(t *testing.T, m mode) {
 	t.Helper()
-	// Disable the percentage-based GC trigger for this pressure witness, while
-	// keeping a runtime memory target. The clean and mutant processes both use it.
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
 	r.startAll()
 	driver := r.proc(r.driverRole())
-	// Warm both paths at the normal concurrency before the burst of 950 tool turns.
 	r.idleSessions(42, "e2e-resume: answer at once.")
 	r.idleSessions(8, idlePreloadPrompt)
 	r.requireSessionCount(t, 50)
@@ -172,8 +167,6 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
 	r.prepareHistoryStorage()
-	// Finish loading fixtures before the driver starts. Fixture writes are not
-	// work the measured process needs to handle between samples.
 	sizes := [...]int{20, 50, 200}
 	var histories [len(sizes)][turns]uuid.UUID
 	for i, size := range sizes {
@@ -399,7 +392,6 @@ func TestStepClocksChargeTheRightIntervals(t *testing.T) {
 					modelDelay, slow.Answered.Sub(slow.Received), toolDelay)
 			}
 
-			// Remove one interval at a time from the same step, holding the other costs fixed.
 			noModel := slow
 			noModel.Received = noModel.Received.Add(modelDelay)
 			baseline := noModel
@@ -485,12 +477,9 @@ func (r *rig) measureReadSteps(c *client) {
 	t.Logf("%s: 100 read steps: %s", r.mode, reads)
 }
 
-// c-footprint. Control: driver-reads-whole-log (controls.sh) fails both bounds.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
-	// Seed before the driver subscribes to avoid waking it for every fixture
-	// commit. Compress only the history the checkpoint already covered.
 	long, _ := r.fixture(200, "--compressible-prefix")
 	r.startAll()
 	r.measureDeepSteps(r.dial(), long)
@@ -507,8 +496,6 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
 	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
-	// Measure the fresh session next, on the same database and processes.
-	// Overlapping the turns would mix their read counters.
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
 	t.Logf("%s: 50 steps on a new session: %s", r.mode, fresh)
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
@@ -538,7 +525,6 @@ func (r *rig) logStepDurability() {
 	t.Logf("Postgres durability: fsync=%s, synchronous_commit=%s, full_page_writes=%s", fsync, commit, pages)
 }
 
-// Keep a faster side from starting a different workload while its peer is still measuring.
 func pairBarrier(t *testing.T, workload string) {
 	t.Helper()
 	dir := os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR")
@@ -567,7 +553,6 @@ func pairBarrier(t *testing.T, workload string) {
 			return true
 		}
 		if exists(done) {
-			// The peer could reach the barrier between the two checks.
 			if !exists(peer) {
 				t.Fatalf("the other side of the pair ended before %s", workload)
 			}
@@ -578,23 +563,19 @@ func pairBarrier(t *testing.T, workload string) {
 	t.Logf("pair: %s both sides at %s", workload, time.Now().UTC().Format(time.RFC3339Nano))
 }
 
-// A log timestamp is taken at insert, so each stage includes the end of the previous
-// transaction, including its commit.
 var stageNames = [5]string{"answer→model_reply", "model_reply→tool_planned", "tool_planned→tool_started",
 	"tool_started→tool_result", "tool_result→request"}
 
 type stage struct{ p50, p99 time.Duration }
 
 type stepStats struct {
-	steps           int
-	harness, total  stage
-	stages          [5]stage
-	first           stepreport.Sample
-	firstModelDelay time.Duration
-	// The first and last tenth show how the driver's cost changes as the request window grows.
-	driverFirst, driverLast time.Duration
-	bytesPerStep            int64
-	// Raw observations let the worker combine the long-turn parts, not their percentiles.
+	steps                                       int
+	harness, total                              stage
+	stages                                      [5]stage
+	first                                       stepreport.Sample
+	firstModelDelay                             time.Duration
+	driverFirst, driverLast                     time.Duration
+	bytesPerStep                                int64
 	harnessSamples, totalSamples, driverSamples []time.Duration
 }
 
@@ -609,9 +590,6 @@ func (s stepStats) String() string {
 	return b.String()
 }
 
-// steps runs prompt's turn on sid, whose model steps the mock model's rule answers, one tool call
-// a step but the last, and measures each step as stepStats says, from the turn's own events. The
-// log's times are the database's clock_timestamp() and the mock's its time.Now(), on one host.
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
 	t := r.t
 	t.Helper()
@@ -726,7 +704,6 @@ func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
 const idlePreloadPrompt = "e2e-idle: print 64 KiB."
 
-// Open n distinct sessions, each with one completed turn, eight at a time.
 func (r *rig) idleSessions(n int, prompt string) {
 	t := r.t
 	t.Helper()
@@ -770,8 +747,6 @@ func (r *rig) quickTurn(prompt string) error {
 	return nil
 }
 
-// Sample anonymous RSS after this process reports local quiescence following its
-// last result. The workload/database and tested processes share a worker clock.
 func (r *rig) idleMemory(p *proc) int64 {
 	t := r.t
 	t.Helper()
@@ -813,7 +788,6 @@ func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, memoryTeardown), testwait.Poll, what, ready)
 }
 
-// Hold eight real bash calls at a workspace gate until the five memory readings finish.
 func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 	t := r.t
 	t.Helper()
@@ -851,7 +825,6 @@ func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 func (r *rig) sampleBusyMemory(p *proc) int64 {
 	r.t.Helper()
 	most := anonMemory(r.t, p.pid())
-	// Sample the live process on a fixed cadence while the tools stay held.
 	ticks := time.NewTicker(500 * time.Millisecond)
 	defer ticks.Stop()
 	for range 4 {
@@ -861,8 +834,6 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 	return most
 }
 
-// fixture writes a session with size MiB of history with the historyfixture command, and answers
-// its id and the bytes of history it wrote.
 func (r *rig) fixture(size int, extra ...string) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
@@ -893,8 +864,6 @@ func (r *rig) fixture(size int, extra ...string) (uuid.UUID, int64) {
 	return sid, written
 }
 
-// Do not write WAL for fixture rows in this disposable database. The loader still reads the
-// same tables, indexes and logical bytes.
 func (r *rig) prepareHistoryStorage() {
 	t := r.t
 	t.Helper()
@@ -909,9 +878,6 @@ func (r *rig) prepareHistoryStorage() {
 	}
 }
 
-// The measured operation is reading history, not writing it. Generate one history through the
-// log API, then copy its head, events and output chunks inside Postgres for the other held turns.
-// Each copy is a distinct root with the same checkpoint, tail and pre-checkpoint payload.
 func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64) {
 	t := r.t
 	t.Helper()

@@ -55,9 +55,8 @@ func (h Head) System() string {
 // Window is one context window of a session's log: the checkpoint that opened it (nil for the
 // first window) and the events after the seq it covers, in order.
 type Window struct {
-	Checkpoint *event.Checkpoint
-	Events     []event.Event
-	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
+	Checkpoint  *event.Checkpoint
+	Events      []event.Event
 	bodies      []body
 	projections map[Target]*projection
 }
@@ -214,8 +213,6 @@ func request(head event.WindowHead, msgs []agentloop.Message, split int) modelca
 	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
 }
 
-// noResult answers a call the log holds no result for once its reply is over, as one its turn's
-// cancel stopped before it ran: every provider needs an answer for each call.
 const noResult = "No result was recorded for this call: it did not run to its end."
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
@@ -313,11 +310,6 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 	return nil
 }
 
-// placeInputs orders the window's events by index, moving each input that committed
-// after a model request was built to just after that reply. The input's seq is below the reply's
-// only because the reply is written once its stream ends. A reply records the highest seq its
-// request held (request_seq); a failed attempt's reply adds nothing, so the next answered one
-// decides.
 func placeInputs(w Window) ([]int, error) {
 	events := w.Events
 	answered := make([]bool, len(events))
@@ -353,8 +345,6 @@ func placeInputs(w Window) ([]int, error) {
 	return out, nil
 }
 
-// A call output item built from a tool_result event carries the event's seq as its id, so a later
-// shake can point the model at the original output.
 const resultIDPrefix = "seq-"
 
 func resultID(seq int64) string { return resultIDPrefix + strconv.FormatInt(seq, 10) }

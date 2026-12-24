@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// pgLog is the log a rig's executor writes to: the harness log itself, on a database of the
-// test's own, where the test plays the driver (a lease whose epoch it moves, planned calls) and
-// reads back what Postgres holds.
 type pgLog struct {
 	*sessionlog.PG
 	mu     sync.Mutex
@@ -38,7 +35,6 @@ func newTestLog(t *testing.T) *pgLog {
 	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}}
 }
 
-// session creates a session of the test's own, with its lease at epoch 1.
 func (p *pgLog) session(t *testing.T) uuid.UUID {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -50,7 +46,6 @@ func (p *pgLog) session(t *testing.T) uuid.UUID {
 	return sid
 }
 
-// lease releases and takes the session's lease until its epoch is epoch.
 func (p *pgLog) lease(t *testing.T, sid uuid.UUID, epoch int64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -87,8 +82,6 @@ func (p *pgLog) plan(t *testing.T, sid uuid.UUID, call string) {
 	}
 }
 
-// cancel writes the driver's cancel_applied for turn, after which the log refuses a tool_started of
-// the turn's calls.
 func (p *pgLog) cancel(t *testing.T, sid uuid.UUID, turn int) {
 	t.Helper()
 	ev, err := event.New(event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: turn, Killed: []string{}})
@@ -103,7 +96,6 @@ func (p *pgLog) cancel(t *testing.T, sid uuid.UUID, turn int) {
 	}
 }
 
-// events is every event of the session's log of kind for call, in order.
 func events[T any](t *testing.T, p *pgLog, sid uuid.UUID, kind event.Kind, call func(T) string, want string) []T {
 	t.Helper()
 	evs, err := p.Range(testwait.Context(t), sid, 1, math.MaxInt64)
@@ -144,17 +136,14 @@ func (p *pgLog) result(t *testing.T, sid uuid.UUID, call string) (event.ToolResu
 	return got[0], len(got), true
 }
 
-// chunk is one output chunk as the log holds it: its size and hash, and its bytes when small.
 type chunk struct {
 	size  int
 	sum   [32]byte
 	bytes []byte
 }
 
-// keepBelow is the size under which a chunk's bytes are kept beside its hash.
 const keepBelow = 4 << 10
 
-// chunks reads the call's chunks one at a time, as a reader of a range does.
 func (p *pgLog) chunks(t *testing.T, sid uuid.UUID, call string) []chunk {
 	t.Helper()
 	ctx := testwait.Context(t)

@@ -200,7 +200,6 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
-// readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
 		h          Head
@@ -249,14 +248,12 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	return h, nil
 }
 
-// eventColumns is the select list in scanEvents's scan order.
 const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
 
 type storeRead struct {
 	bytes, rows, minSeq int64
 }
 
-// queryEvents counts at the store boundary, before Load can discard a row.
 func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, storeRead, error) {
 	rows, err := tx.Query(ctx, pg.Read(`select `+eventColumns+` from events
 		where session_id = $1 and `+where, append([]any{sid}, args...)...))
@@ -267,7 +264,6 @@ func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, arg
 	return scanEvents(sid, rows)
 }
 
-// scanEvents reads session sid's events and counts the bytes of their bodies and raw data.
 func scanEvents(sid uuid.UUID, rows interface {
 	Next() bool
 	Scan(dest ...any) error

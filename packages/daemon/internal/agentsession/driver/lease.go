@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// lease is a held session lease and the goroutine that renews it. ctx ends when the lease is lost
-// or let go, so a model call, an executor command or a write under it stops; lost closes only when
-// it is lost. renewed coalesces successful renewals because one read sees the current registry.
 type lease struct {
 	sid     uuid.UUID
 	epoch   int64
@@ -25,9 +22,6 @@ type lease struct {
 	done    chan struct{}
 }
 
-// hold renews the lease of epoch every Renew. A renewal the log refuses (the lease expired or was
-// taken) loses it at once; a renewal that fails otherwise loses it once Stop has passed since the
-// last one that landed, or since the lease was taken.
 func (d *Driver) hold(parent context.Context, sid uuid.UUID, epoch int64) *lease {
 	ctx, stop := context.WithCancel(parent)
 	l := &lease{
@@ -73,7 +67,6 @@ func (d *Driver) renew(l *lease) {
 	}
 }
 
-// lose marks the lease lost and ends its context.
 func (l *lease) lose() {
 	l.once.Do(func() { close(l.lost) })
 	l.stop()
@@ -88,7 +81,6 @@ func (l *lease) isLost() bool {
 	}
 }
 
-// end stops the renewals and waits for the renewing goroutine.
 func (l *lease) end() {
 	l.stop()
 	<-l.done

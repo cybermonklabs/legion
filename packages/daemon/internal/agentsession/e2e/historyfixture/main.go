@@ -115,7 +115,6 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
 	w.fillPools()
 	if o.compressiblePrefix {
-		// Preserve the payload lengths while making their physical database copies cheap.
 		for _, pool := range [][]byte{w.text, w.raw} {
 			for filled := 64; filled < len(pool); {
 				filled += copy(pool[filled:], pool[:filled])
@@ -141,7 +140,6 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 		}
 	}
 	if o.compressiblePrefix {
-		// Give every size the same ordinary payloads after its checkpoint.
 		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
 		w.fillPools()
 	}
@@ -156,7 +154,6 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	return sid, nil
 }
 
-// The sizes of one turn: a reply's prose and raw output, a tool's output, and the closing reply.
 const (
 	replyText   = 48 << 10
 	replyRaw    = 48 << 10
@@ -167,7 +164,6 @@ const (
 	poolSize    = 1 << 20
 )
 
-// summary is every checkpoint's window: the same text, so each resume reads the same window.
 var summary = "Summary of the session so far: the work read each part of the build log in turn, " +
 	"ran its checks, and recorded what each part showed. " + strings.Repeat("The parts read so far agree with the plan. ", 90)
 
@@ -201,14 +197,12 @@ func (w *writer) slice(pool []byte, n int) []byte {
 	return pool[at : at+n]
 }
 
-// feed steps the core through e, and answers its effects.
 func (w *writer) feed(e core.Event) []core.Effect {
 	var effects []core.Effect
 	w.state, effects = core.Step(w.state, e)
 	return effects
 }
 
-// effect is the first effect of type T in effects, or an error naming what the core did instead.
 func effect[T core.Effect](effects []core.Effect, after string) (T, error) {
 	for _, e := range effects {
 		if t, ok := e.(T); ok {
@@ -245,8 +239,6 @@ func newEvent(kind event.Kind, author event.Author, body any) event.Event {
 	return ev
 }
 
-// turn writes one closed turn: an input, a reply that calls bash, the call's start, output and
-// result, and a closing reply.
 func (w *writer) turn() error {
 	n := w.state.Turn + 1
 	in := newEvent(event.KindInput, event.AuthorGateway, event.Input{
@@ -342,7 +334,6 @@ func (w *writer) turn() error {
 	return nil
 }
 
-// reply is the model_reply of call: prose, then items.
 func (w *writer) reply(call core.CallModel, text string, raw []byte, items ...event.Item) event.Event {
 	all := append([]event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Status: "completed",
 		Content: event.Parts{{Type: "output_text", Text: text}}}}, items...)
@@ -354,8 +345,6 @@ func (w *writer) reply(call core.CallModel, text string, raw []byte, items ...ev
 	return ev
 }
 
-// checkpoint asks the core for a soft compaction and writes the checkpoint it chooses, holding the
-// core's state after the event it covers to.
 func (w *writer) checkpoint() error {
 	before := w.state
 	compact, err := effect[core.Compact](w.feed(core.ContextFull{Method: string(event.MethodSoft)}), "a full context")

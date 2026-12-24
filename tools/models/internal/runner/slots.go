@@ -72,7 +72,6 @@ func (s *slots) release(n int, java bool) {
 	s.mu.Unlock()
 }
 
-// grant preserves queue order among waiters that can run with the current Java process.
 func (s *slots) grant() {
 	for e := s.waiters.Front(); e != nil; {
 		next := e.Next()

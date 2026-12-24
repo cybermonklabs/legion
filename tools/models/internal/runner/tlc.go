@@ -43,9 +43,6 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	// ready closes once the entry is transpiled. The checks that reach the entry meanwhile wait on
-	// it, not on a lock the transpile holds: a goroutine waiting for a lock is not durably blocked,
-	// so a synctest fake clock would not advance past the transpile.
 	ready chan struct{}
 	dir   string
 	err   error
@@ -129,7 +126,6 @@ func (s *session) removeTree(tree string) {
 	os.RemoveAll(tree)
 }
 
-// The transpile deadline starts after slot acquisition and also covers server startup and observation.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))

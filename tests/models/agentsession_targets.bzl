@@ -3,7 +3,6 @@
 load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# An inductive proof reserves two CPUs for Apalache. The scripted leg runs alone.
 _AGENTSESSION_PARTS = {
     "scripted": ["cpu:16", "exclusive-if-local"],
     "inductive-init": ["cpu:2"],
@@ -55,14 +54,12 @@ def agentsession_targets(catalog_reads):
             test = "//bazel/sh:checkout.sh",
             tools = [
                 "git",
-                "go",  # Manifest validation inspects Go-replay modules on each formal leg.
+                "go",
                 "model_tools",
                 "source_tree",
             ],
         )
 
-    # The proved and sampled steps take the same branches. The preservation
-    # selectors cover each branch of the proved step exactly once.
     deadline_test(
         name = "agentsession_steps",
         size = "small",

@@ -9,20 +9,6 @@ import (
 	"strings"
 )
 
-// The apply_patch format, as OpenAI's Codex models write it:
-//
-//	*** Begin Patch
-//	*** Add File: <path>
-//	+<line>
-//	*** Delete File: <path>
-//	*** Update File: <path>
-//	*** Move to: <new path>
-//	@@ <a line to find first>
-//	 <context>
-//	-<removed>
-//	+<added>
-//	*** End of File
-//	*** End Patch
 const (
 	patchBegin  = "*** Begin Patch"
 	patchEnd    = "*** End Patch"
@@ -34,15 +20,13 @@ const (
 )
 
 type patchOp struct {
-	kind   byte // 'A', 'D' or 'U'
+	kind   byte
 	path   string
 	moveTo string
 	added  []string
 	hunks  []hunk
 }
 
-// hunk is one change of an update: the line to find before it (after @@), its old lines (context
-// and removed) and its new lines (context and added), and whether it ends at the file's end.
 type hunk struct {
 	anchor   string
 	old, new []string
@@ -93,8 +77,6 @@ func parsePatch(text string) ([]patchOp, error) {
 	if len(ops) == 0 {
 		return nil, errors.New("the patch changes no file")
 	}
-	// One file can be named in more than one way (a/b, a/./b), and a section's checks against the
-	// others compare names, so each is cleaned; a move onto its own path is no move.
 	for i := range ops {
 		op := &ops[i]
 		if op.path == "" {
@@ -153,10 +135,6 @@ func parseHunks(lines []string, i int) ([]hunk, int, error) {
 	return hunks, i, nil
 }
 
-// applyPatch works out every file section's result before it writes any file, each section of a
-// path after the one before it, so a section that does not apply writes nothing. A section that
-// adds or deletes a path an earlier section changed is refused. A write that fails part way, such
-// as on a full disk, leaves the files written before it.
 func applyPatch(text string, out io.Writer) error {
 	ops, err := parsePatch(text)
 	if err != nil {
@@ -234,9 +212,6 @@ func applyPatch(text string, out io.Writer) error {
 	return err
 }
 
-// applyHunks applies each hunk in order, each found at or after where the one before it ended:
-// first its anchor line, then its old lines, matched exactly, then ignoring trailing spaces, then
-// ignoring spaces at both ends.
 func applyHunks(text string, hunks []hunk) (string, error) {
 	trailing := strings.HasSuffix(text, "\n")
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Every proof-control patch must apply without breaking any registered fault patch's context.
 set -euo pipefail
 repo=$PWD
 model=tests/models/agentsession

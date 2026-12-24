@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// changeTools are the tools every call here offers, in this order.
 var changeTools = []ToolSpec{
 	{Name: "bash", Description: "Run a command.", Schema: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}`)},
 	{Name: "read", Description: "Read a file.", Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`)},
@@ -22,8 +21,6 @@ var changeTools = []ToolSpec{
 
 var everyTool = []string{"bash", "read", "write"}
 
-// changeRequest is a Call of kind against s that offers changeTools, on model where it is not
-// empty, with Model.ToolChanges as feature says.
 func changeRequest(t *testing.T, s *standIn, kind Kind, model string, feature bool) CallRequest {
 	t.Helper()
 	req := callRequest(t, s, kind)
@@ -58,14 +55,11 @@ func resultOf(id, name, text string) Message {
 	return Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: id, Name: name, Text: text}}}
 }
 
-// conversation is a history of four messages, a question, a call of read, its result and an
-// answer, and an input of one, the next question.
 func conversation() (history, input []Message) {
 	return []Message{userSays("Read the note."), modelCalls("toolu_1", "read"), resultOf("toolu_1", "read", "plum"), modelSays("It says plum.")},
 		[]Message{userSays("Now stop.")}
 }
 
-// answerText is a reply of kind that is prose alone.
 func answerText(kind Kind) reply {
 	switch kind {
 	case OpenAIResponses:
@@ -76,7 +70,6 @@ func answerText(kind Kind) reply {
 	return anthropicStream("end_turn", anthropicUsage{Input: 5, Output: 2}, anthropicText("Done."))
 }
 
-// answerCall is a reply of kind that calls the tool name.
 func answerCall(kind Kind, name string) reply {
 	switch kind {
 	case OpenAIResponses:
@@ -96,8 +89,6 @@ func answerCall(kind Kind, name string) reply {
 	return anthropicStream("tool_use", anthropicUsage{Input: 5, Output: 2}, anthropicToolUse("toolu_9", name, map[string]any{"path": "note.txt"}))
 }
 
-// againstBaseline makes req's call with no tool changes and the default tool choice, the
-// baseline, then req's own call, on the stand-in req calls, and returns what req's own call did.
 func againstBaseline(t *testing.T, req CallRequest) (CallResult, error) {
 	t.Helper()
 	base := req
@@ -108,8 +99,6 @@ func againstBaseline(t *testing.T, req CallRequest) (CallResult, error) {
 	return Call(context.Background(), req)
 }
 
-// bodiesOf is the baseline's request and the changed call's, the two s got, after checking that
-// their tools arrays are the same bytes.
 func bodiesOf(t *testing.T, s *standIn) (base, changed recorded) {
 	t.Helper()
 	got := s.requests()
@@ -122,8 +111,6 @@ func bodiesOf(t *testing.T, s *standIn) (base, changed recorded) {
 	return got[0], got[1]
 }
 
-// onlyBaseline fails t unless s got the baseline's request alone, and names a tools array that a
-// second request changed.
 func onlyBaseline(t *testing.T, s *standIn) {
 	t.Helper()
 	if n := len(s.attempts()); n != 1 {
@@ -134,8 +121,6 @@ func onlyBaseline(t *testing.T, s *standIn) {
 	}
 }
 
-// bodyParts is a request body's members, each as its bytes stand, apart from its messages, and
-// its messages, each as its bytes stand, apart from its system messages.
 func bodyParts(t *testing.T, body []byte) (map[string]string, []string) {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -163,8 +148,6 @@ func bodyParts(t *testing.T, body []byte) (map[string]string, []string) {
 	return out, messages
 }
 
-// sameBody fails t unless changed is base byte for byte, member by member and message by message,
-// apart from its system messages and the members apart names.
 func sameBody(t *testing.T, base, changed []byte, apart ...string) {
 	t.Helper()
 	baseMembers, baseMessages := bodyParts(t, base)
@@ -181,9 +164,6 @@ func sameBody(t *testing.T, base, changed []byte, apart ...string) {
 	}
 }
 
-// systemsIn is each system message of a Messages API body, by its index among the messages, as
-// its blocks, each "<type> <tool name>". A block that references no declared tool, or that carries
-// a cache mark, fails t.
 func systemsIn(t *testing.T, body []byte) map[int][]string {
 	t.Helper()
 	var request struct {
@@ -221,7 +201,6 @@ func systemsIn(t *testing.T, body []byte) map[int][]string {
 	return systems
 }
 
-// betas are the anthropic-beta values a request carried.
 func betas(h http.Header) []string {
 	var all []string
 	for _, value := range h.Values("anthropic-beta") {
@@ -467,8 +446,7 @@ func TestToolChangeFallback(t *testing.T) {
 			name   string
 			model  string
 			change ToolChange
-			// want is the body's tool_choice, empty for ErrToolChangeUnsupported.
-			want string
+			want   string
 		}{
 			{name: "no tool", change: ToolChange{After: 2, Allowed: []string{}}, want: none[kind]},
 			{name: "one tool", change: ToolChange{After: 2, Allowed: []string{"read"}}, want: forced[kind]},
@@ -562,8 +540,7 @@ func TestToolChangeRefused(t *testing.T) {
 		name    string
 		changes []ToolChange
 		choice  ToolChoice
-		// cause is what the error must name, so that the row cannot pass on another refusal.
-		cause string
+		cause   string
 	}{
 		{name: "a tool not offered", changes: []ToolChange{{After: 2, Allowed: []string{"read", "edit"}}}, cause: `allows tool "edit", which the call does not offer`},
 		{name: "after the last message", changes: []ToolChange{{After: 3, Allowed: []string{}}}, cause: "follows message 3, and the call holds 3 messages"},

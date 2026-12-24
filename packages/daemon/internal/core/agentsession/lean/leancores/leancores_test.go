@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// The Lake project and modules.bzl, beside this package (its BUILD.bazel holds them in data).
 const projectDir = ".."
 
 // modules.bzl is what `leancores generate` writes from the project, as Gazelle's diff holds a
@@ -99,7 +98,6 @@ func TestReadProjectRefuses(t *testing.T) {
 		{"an entry without its shape", map[string]string{"entries/step-x.json": `{"id": "step-x", "limit": "5m"}`}, "it lacks lean.modules, lean.archive"},
 		{"an entry module with no file", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"Cores.A"`, `"Cores.Nope"`, 1)}, "step-x.json names the module Cores.Nope"},
 		{"a theorem of a module the entry does not build", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": strings.Replace(stepEntry, `"module": "Cores.A"`, `"module": "Cores.B"`, 1)}, "names the module Cores.B, which none of the entry's lean.modules imports"},
-		// The archive's imports are linked as objects; the test gets no .olean of them.
 		{"a theorem of a module only the archive imports", map[string]string{"Cores/B.lean": "\n", "Cores/C.lean": "import Cores.B\n", "entries/step-x.json": strings.NewReplacer(`"archive": "Cores.A"`, `"archive": "Cores.C"`, `"module": "Cores.A"`, `"module": "Cores.B"`).Replace(stepEntry)}, "names the module Cores.B, which none of the entry's lean.modules imports"},
 		{"no entry", nil, "no step entry"},
 		{"a module nothing reaches", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": stepEntry}, "no step entry reaches the module Cores.B"},
@@ -193,14 +191,12 @@ func TestImportFence(t *testing.T) {
 		"entries/step-x.json": stepEntry,
 	})
 	source := filepath.Join(dir, "Cores", "A.lean")
-	// The imported file exists, so ordinary missing-module validation cannot catch this fault.
 	if err := os.WriteFile(source, []byte("/- header -/\nimport Cores.Workflow\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readProject(dir); err == nil || !strings.Contains(err.Error(), "Cores.A imports forbidden module Cores.Workflow") {
 		t.Fatalf("planted workflow import: got %v, want rejection by the import fence", err)
 	}
-	// Removing the import and the engine module leaves an admissible standalone project.
 	if err := os.WriteFile(source, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +216,6 @@ const stepEntry = `{
   "theorems": [{"name": "a", "module": "Cores.A", "test": "TestLean_a"}]
 }`
 
-// writeProject writes a fixture Lake project.
 func writeProject(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()

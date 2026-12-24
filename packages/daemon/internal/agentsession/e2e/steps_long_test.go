@@ -53,9 +53,6 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 		depth := start
 		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth)
 		r.startAll()
-		// Verify the model saw the preceding exchanges, not just a counter
-		// restored in the driver. The mock chooses the command suffix from
-		// the count of assistant messages in the actual request.
 		var first event.ModelReply
 		r.waitStepEvent(t, sid, last, event.KindModelReply, &first)
 		read := r.dbRead.Load()
@@ -85,8 +82,6 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	t.Logf("STEP SAMPLES %s", trace)
 }
 
-// Check the actual model request, not the input fixture or the driver's
-// step counter. Each earlier command and its own result must survive replay.
 func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 	t.Helper()
 	var body struct {
@@ -130,9 +125,6 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 	}
 }
 
-// seedStepPrefix installs the input, open turn and already completed exchanges
-// in one transaction. Use the live schemas and event codec: the real driver
-// must replay these rows before it asks the mock model for the next step.
 func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, int64) {
 	t.Helper()
 	owner := event.Person("e2e-owner@example.com")
@@ -196,8 +188,6 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	return sid, n
 }
 
-// Read only the selected event: polling the entire open turn would compete
-// with the driver whose latency is being measured.
 func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event.Kind, dst any) {
 	t.Helper()
 	conn, err := pgxConnect(r.ctx, r.dsn)

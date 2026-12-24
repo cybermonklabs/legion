@@ -36,8 +36,6 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 	return legs, nil
 }
 
-// selectedLeg is a matrix leg and the model as the leg runs it: its stages and the properties they
-// decide.
 type selectedLeg struct {
 	leg   Leg
 	model Model
@@ -148,9 +146,6 @@ func Lists(ctx context.Context, root string, catalog []manifest.Model, o Options
 	return lists, nil
 }
 
-// route gives a leg's route, its --jobs, and the reason: the fit rule's worst case for a leg that
-// runs, and why it does not otherwise. The fit rule reads the model as the manifest holds it, as
-// models validate does.
 func route(m manifest.Model, s selectedLeg, runner *manifest.Runner) (string, int, string) {
 	if s.leg.Postgres || s.leg.Bun {
 		return RouteJob, 0, jobReason(s)
@@ -180,7 +175,6 @@ func runnerText(r manifest.Runner) string {
 	return fmt.Sprintf("%d CPUs, %d GiB and a %d-minute limit", r.CPUs, r.MemoryGiB, r.LimitMinutes)
 }
 
-// jobReason names dependencies not supplied by the hosted runner profile.
 func jobReason(s selectedLeg) string {
 	var needs []string
 	if s.leg.Postgres {
@@ -205,8 +199,6 @@ func DeepChecks(models []manifest.Model) []DeepCheck {
 	return checks
 }
 
-// positionWord is a word that a Dispatch spec id refuses as a position: digits alone, or one letter
-// and digits (specgraph.IsID).
 var positionWord = regexp.MustCompile(`^(?:[0-9]+|[a-z][0-9]+)$`)
 
 var digitNames = [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
@@ -230,8 +222,6 @@ func DeepCheckID(model, property string) string {
 	return strings.Join(words, "-")
 }
 
-// kebabWords splits a name at underscores, hyphens and the start of each capitalized word, in
-// lower case: swapHeader_fst gives swap, header and fst, and HTTPRequest gives http and request.
 func kebabWords(name string) []string {
 	var words []string
 	var word []rune

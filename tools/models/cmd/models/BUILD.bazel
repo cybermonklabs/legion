@@ -32,7 +32,6 @@ go_test(
         "ci_test.go",
         "main_test.go",
     ],
-    # TestDeepSpecChecksMatchManifest reads these from the root.
     data = [
         "//:dispatch_spec",
         "//tests/models:manifest.json",

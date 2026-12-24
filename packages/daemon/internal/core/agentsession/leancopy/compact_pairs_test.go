@@ -9,22 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// pairCheck is what compactionSplits found in one run.
 type pairCheck struct {
 	violations []string
-	// checked counts the pairs of a Compact and a call whose reply and result the run holds.
-	checked int
-	// between counts the Compacts emitted while a call stood between its reply and its tool_planned.
-	between int
+	checked    int
+	between    int
 }
 
-// compactionSplits feeds a run's events to step and checks each Compact it emits against the
-// events: no CoversTo may lie at or after the seq of the reply that made a call (the Reply at which
-// the step planned it, read from the events, not from the state's Opened) and before the seq of the
-// call's first tool_result in the run. Only a call with no result in the run ends at the event that
-// closed it in the step's state (the cancel_applied or turn_ended that closed it unstarted, or the
-// limit), so a step that closes a call too early cannot hide its result. A call planned at two
-// replies is left out, as is one the run never closes.
 func compactionSplits(step stepFn, r run) pairCheck {
 	var (
 		out      pairCheck
@@ -105,7 +95,6 @@ func compactionSplits(step stepFn, r run) pairCheck {
 	return out
 }
 
-// open says that the calls hold id and it is not done.
 func open(calls []agentsession.Call, id agentsession.CallID) bool {
 	for _, c := range calls {
 		if c.ID == id {
@@ -117,9 +106,6 @@ func open(calls []agentsession.Call, id agentsession.CallID) bool {
 
 type stepFn func(agentsession.State, agentsession.Event) (agentsession.State, []agentsession.Effect)
 
-// stepOpenedAtPlanned plants, in the Go step, a call that counts as opened at its tool_planned, not
-// at the reply that made it, so a compaction asked for between the two may cover the reply and
-// leave the result after it.
 func stepOpenedAtPlanned(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	calls := slices.Clone(next.Calls)
@@ -135,9 +121,6 @@ func stepOpenedAtPlanned(s agentsession.State, e agentsession.Event) (agentsessi
 	return next, effects
 }
 
-// stepCancelClosesStarted closes a call too early: its cancel_applied also closes the turn's
-// started calls, whose results come later. The comparison with Lean cannot see a fault both copies
-// share; the pair check must.
 func stepCancelClosesStarted(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	if ca, ok := e.(agentsession.CancelApplied); ok && !s.Lost && s.Cancel == agentsession.Cancelling &&

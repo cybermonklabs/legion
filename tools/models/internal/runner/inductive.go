@@ -17,28 +17,16 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// inductive is a depth's inductive stage: `quint verify --inductive-invariant` checks that the
-// invariant holds in every initial state, that every step from a state where it holds keeps it, and
-// that it implies each listed hold (quint/src/verify.ts:269-331 at v0.35.0), so each hold holds in
-// every reachable state. One check on the baseline tree decides the holds, and one on each planted
-// fault's patched tree shows whether the check notices the fault.
-//
-// Each check starts an Apalache server of its own, at the stage's heap, only once it holds its
-// slot of the --jobs pool, and stops it when it ends; the stage runs its checks one at a time. So at
-// most one inductive heap is in use at once, apart from the run's transpile server.
 type inductive struct {
 	model           manifest.Model
 	bounds          manifest.Inductive
 	file, module    string
-	holds           []manifest.Property // The selected holds the stage decides, in manifest order.
-	faults          []manifest.Fault    // The faults it checks on their patched trees, in manifest order.
+	holds           []manifest.Property
+	faults          []manifest.Fault
 	backend, limits string
-	saved           string // Where it saves each check's output, once it has saved one.
+	saved           string
 }
 
-// newInductive prepares the stage where the run checks a selected inductive hold at this depth:
-// with every row where it selects the stage, and the baseline alone where it selects exhaustive,
-// as the base of the hold's faults' TLC searches.
 func (s *session) newInductive(ctx context.Context, m selection.Model, d manifest.Depth, props []manifest.Property) (*inductive, error) {
 	if d.Inductive == nil || !m.RunsInductive(s.options.Depth) {
 		return nil, nil
@@ -80,9 +68,6 @@ func (ind *inductive) javaRequired(s *session) verdict.Verdict {
 	return verdict.Verdict{Status: verdict.NotRun, Detail: "Apalache needs MODELS_JAVA=1 and the declared Bazel Java tools; see tests/models/README.md"}
 }
 
-// inductiveStage runs the stage's checks one at a time: the baseline, which decides each hold as
-// soon as it ends, then each fault's check, in manifest order. Ctrl-C records only the checks that
-// finished before it.
 func (st *searchStages) inductiveStage(ctx context.Context, c *session) error {
 	defer st.base.finish("inductive")
 	ind := st.ind
@@ -104,8 +89,6 @@ func (st *searchStages) inductiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// baseline checks the unpatched model and gives each hold's row, or none where an interrupt cut
-// the check short.
 func (ind *inductive) baseline(ctx context.Context, s *session, tree string) []report.Row {
 	rows := make([]report.Row, 0, len(ind.holds))
 	if !s.java {
@@ -133,8 +116,6 @@ func (ind *inductive) baseline(ctx context.Context, s *session, tree string) []r
 	return rows
 }
 
-// fault checks the invariant on a fault's patched tree, once its hold's unpatched row passed: the
-// fault is caught when the check fails in any phase, and escaped when it passes.
 func (ind *inductive) fault(ctx context.Context, s *session, f manifest.Fault, base verdict.Verdict) {
 	row := ind.row(f.Violates, f.Name, verdict.Verdict{})
 	var used report.Usage
@@ -190,8 +171,6 @@ func (ind *inductive) check(ctx context.Context, s *session, tree string) checke
 	return ind.verify(ctx, s, tree, flags)
 }
 
-// verify runs one check within the inductive bound. It starts its own Apalache server once the
-// check holds a slot; both the server startup and Quint's command use the same deadline.
 func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags []string) checker.Output {
 	release, out := s.holdSlots(ctx, 1, true)
 	if release == nil {
@@ -200,7 +179,7 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 	defer release()
 	limit := parseBound(ind.bounds.Timeout)
 	deadline := time.Now().Add(limit)
-	work, err := os.MkdirTemp(s.work, "apalache-") // The launcher writes tmp/ and _apalache-out/ here.
+	work, err := os.MkdirTemp(s.work, "apalache-")
 	if err != nil {
 		return checker.Output{Code: -1, Problem: err.Error()}
 	}
@@ -239,10 +218,6 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 	return out
 }
 
-// save writes a check's output as inductive-<model>-<name>.out beside --report, or, without a
-// report, in a directory of its own under the system temporary directory, and returns what a FAIL
-// row's detail ends with: the path, or why the output was not saved. A check that never started
-// saves nothing.
 func (ind *inductive) save(s *session, name string, out checker.Output) string {
 	if out.Elapsed == nil {
 		return ""
@@ -275,8 +250,6 @@ func outputDir(report string) (string, error) {
 	return dir, nil
 }
 
-// CI discharges the three obligations separately. The depth's unsplit verifier stays
-// responsible for ad-hoc and deep checks, including inductive checks of patched models.
 func (s *session) ciInductiveObligation(ctx context.Context, m selection.Model, d manifest.Depth) error {
 	ind, err := s.newInductive(ctx, m, d, m.Properties)
 	if err != nil {

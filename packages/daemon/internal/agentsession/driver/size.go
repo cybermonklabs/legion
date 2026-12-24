@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// requestTokens is the size, in input tokens, of the request the window builds next. The newest
-// metered model reply of the window says what its own request held, cache reads and writes
-// included, and an answered reply's output is sent back as history. Events the reply's request
-// did not carry are estimated from their text and images, not signatures, encrypted payloads
-// or anything else absent from the request. With no such reply, estimate the entire window.
-// Both the compaction trigger and the route selection use this estimate.
 func (s *session) requestTokens() int {
 	sizing := s.imageEstimate()
 	evs := s.window.Events
@@ -28,7 +22,6 @@ func (s *session) requestTokens() int {
 			continue
 		}
 		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
-		// Inputs can commit after the request was built but before its reply arrived.
 		for r.RequestSeq > 0 && from > 0 && evs[from-1].Seq > r.RequestSeq {
 			from--
 		}
@@ -50,7 +43,6 @@ func (s *session) requestTokens() int {
 	return n
 }
 
-// apiKind is the API the first route calls, whose image rule the estimate follows.
 func (s *session) apiKind() agentloop.Kind {
 	if len(s.routes) == 0 {
 		return ""
@@ -90,8 +82,6 @@ func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
 	return modelcall.ImageTokens(data, detail, s.kind)
 }
 
-// eventTokens is what a request carries of one event: the items of an input or an answered reply,
-// and a tool's result.
 func (s imageEstimate) eventTokens(ev event.Event) int {
 	switch ev.Kind {
 	case event.KindInput:
@@ -119,8 +109,6 @@ func (s imageEstimate) eventTokens(ev event.Event) int {
 	return 0
 }
 
-// itemTokens is what a request carries of items: their text, call arguments and outputs, and
-// their images, with no signature or encrypted payload.
 func (s imageEstimate) itemTokens(items []event.Item) int {
 	n := 0
 	for _, item := range items {

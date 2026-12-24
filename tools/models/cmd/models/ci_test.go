@@ -107,8 +107,6 @@ func TestSelectRouteFlagsTogether(t *testing.T) {
 	command(t, root, append(append(slices.Clone(deep), runner...), "--model", "lean"), 0, leg, "")
 }
 
-// repositoryFile reads a file of the checkout from this package's directory, where go test starts
-// the test, and where Bazel does in the runfiles that the test's data holds.
 func repositoryFile(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(name)))
@@ -118,7 +116,6 @@ func repositoryFile(t *testing.T, name string) []byte {
 	return data
 }
 
-// specNode is one document of a Dispatch spec file, as far as this test reads it.
 type specNode struct {
 	Type           string   `yaml:"type"`
 	ID             string   `yaml:"id"`

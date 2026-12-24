@@ -7,10 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// headerImports is the modules a Lean file's header imports, in its order: the `import <module>`
-// commands before its first other command, past comments and white space. A file of Lean's module
-// system (a header that starts `module`, whose imports may be `public`, `meta` or `private`) is
-// refused, since its imports have kinds that the Bazel targets do not tell apart.
 func headerImports(src string) ([]string, error) {
 	var modules []string
 	rest := src
@@ -37,8 +33,6 @@ func headerImports(src string) ([]string, error) {
 	}
 }
 
-// skipSpaceAndComments drops leading white space, `--` line comments and `/- -/` block comments,
-// which nest.
 func skipSpaceAndComments(s string) string {
 	for {
 		s = strings.TrimLeftFunc(s, unicode.IsSpace)
@@ -73,7 +67,6 @@ func skipSpaceAndComments(s string) string {
 	}
 }
 
-// nextWord is the run of letters at the start of s, and what follows it.
 func nextWord(s string) (string, string) {
 	end := 0
 	for end < len(s) {
@@ -86,8 +79,6 @@ func nextWord(s string) (string, string) {
 	return s[:end], s[end:]
 }
 
-// nextModule is the dotted name at the start of s (each part an identifier or a «guillemet»
-// name), and what follows it.
 func nextModule(s string) (string, string) {
 	end := 0
 	for {

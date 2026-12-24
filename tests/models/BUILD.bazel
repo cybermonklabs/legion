@@ -77,7 +77,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
 )
 
-# Check that each AgentSession part selected by the catalog has a declared target.
 with_tools_test(
     name = "formal_models_validate",
     size = "small",

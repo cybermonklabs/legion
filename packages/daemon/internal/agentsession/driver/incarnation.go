@@ -9,7 +9,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// checkIncarnations detects executor restarts and removals without waiting for a new lease.
 func (s *session) checkIncarnations() error {
 	var byExecutor map[string][]string
 	for _, call := range s.state.Calls {
@@ -35,7 +34,6 @@ func (s *session) checkIncarnations() error {
 	}
 	for id, calls := range byExecutor {
 		incarnation, registered := seen[id]
-		// An in-process executor has no row. Once it answered as absent, don't keep asking it.
 		if (registered && s.incarnations[id] == incarnation) || (!registered && s.unregistered[id]) {
 			continue
 		}
@@ -55,8 +53,6 @@ func (s *session) checkIncarnations() error {
 	return nil
 }
 
-// Remember the registry read from before Reconcile: a restart during the command must still be
-// visible at the next renewal, even if the executor uses the same address and token.
 func (s *session) recordIncarnation(id string, seen map[string]uuid.UUID) {
 	if incarnation, ok := seen[id]; ok {
 		if s.incarnations == nil {

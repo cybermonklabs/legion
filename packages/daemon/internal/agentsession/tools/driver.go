@@ -46,13 +46,9 @@ func (a historyArgs) Missing() string {
 
 // Session is what the driver-side tools need of the driver that runs them for one session.
 type Session interface {
-	// StartChild creates the child session and answers its id at once.
 	StartChild(ctx context.Context, c Child) (uuid.UUID, error)
-	// SaveNotes writes a revision of the session's notes document, fenced by the driver's lease.
 	SaveNotes(ctx context.Context, text string) error
-	// Range reads the session's events from <= seq <= to, in order.
 	Range(ctx context.Context, from, to int64) ([]event.Event, error)
-	// Chunks reads the exact bytes of call's output chunks from <= n < to.
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
@@ -75,8 +71,6 @@ type Env struct {
 	Depth int
 }
 
-// History's bounds: the most events one call reads, the most text it answers, the most of one
-// event's text it shows, and the most output chunks (64 KiB each) one call reads.
 const (
 	historyEvents    = 200
 	historyBytes     = 64 << 10
@@ -155,8 +149,6 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }
 
-// renderHistory is events as text the model reads, cut where it would pass historyBytes, with a
-// line that says where to read on.
 func renderHistory(events []event.Event, wanted int64) string {
 	var b strings.Builder
 	last := int64(0)
@@ -184,8 +176,6 @@ func clip(s string) string {
 	return s[:historyEventText/2] + fmt.Sprintf("\n[… %d bytes …]\n", len(s)-historyEventText) + s[len(s)-historyEventText/2:]
 }
 
-// describe is one event's body as text: messages and calls as they read, a result's content and
-// where its exact output is, and any other body as its JSON.
 func describe(ev event.Event) string {
 	switch ev.Kind {
 	case event.KindInput:

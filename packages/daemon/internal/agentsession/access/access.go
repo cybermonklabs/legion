@@ -56,7 +56,6 @@ func Relate(sid uuid.UUID, owner event.Actor, ancestors []uuid.UUID, operators [
 			}
 		}
 	}
-	// The migration's marker is not an owner credential.
 	if !owner.IsUnrecorded() && a.Kind == owner.Kind && a.ID == owner.ID {
 		return Owner
 	}

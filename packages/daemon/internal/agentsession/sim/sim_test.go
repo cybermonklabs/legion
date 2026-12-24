@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
 
-// update writes the cores' runs of the saved schedules into the Lean comparison's testdata.
 var update = flag.Bool("update", false, "write the saved schedules' core runs to "+schedulesDir)
 
 var (
@@ -31,11 +30,8 @@ func schedulePart(t *testing.T, plans int) (index, count int) {
 	return index, count
 }
 
-// schedulesDir is where internal/core/agentsession/leancopy's TestStepAgreesWithLean reads saved
-// schedules from.
 const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
 
-// randomSchedules is how many seeded schedules a run takes, from seed 1.
 const randomSchedules = 12
 
 func testSimulationQuint(t *testing.T) {
@@ -114,8 +110,6 @@ func TestEndsTurnAfterTheLastResult(t *testing.T) {
 	}
 }
 
-// writeSchedules writes each core run of a saved schedule as sim-<plan>-<n>.sched, in place of the
-// files an earlier run wrote for the plan.
 func writeSchedules(t *testing.T, name string, runs []*stepRun) {
 	t.Helper()
 	old, err := filepath.Glob(filepath.Join(schedulesDir, fmt.Sprintf("sim-%s-*.sched", name)))

@@ -5,7 +5,6 @@ load(":cores.bzl", "lean_cores")
 
 all_files(exclude = [".lake/**"])
 
-# The archive and runtime for linked test binaries. Ordinary Go builds use the empty target.
 label_flag(
     name = "link",
     build_setting_default = ":no_link",
@@ -28,7 +27,6 @@ filegroup(
     visibility = ["//packages/daemon/internal/core/agentsession/lean/leancores:__pkg__"],
 )
 
-# The Go test binaries themselves: each public go_test runs its _inner through main's wrapper.
 _COMPARE_TEST = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test_inner"
 
 lean_cores(

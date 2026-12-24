@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// standIn is an Anthropic Messages server that answers each request the way its test asks: a
-// streamed reply, a stream cut part way, or an error status.
 type standIn struct {
 	server *httptest.Server
 	answer func(w http.ResponseWriter)
@@ -75,7 +73,6 @@ func startStream(w http.ResponseWriter, model string) sse {
 	return s
 }
 
-// textAndCall streams a text block and a bash tool call, ending on tool_use.
 func textAndCall(model string) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		s := startStream(w, model)
@@ -90,7 +87,6 @@ func textAndCall(model string) func(http.ResponseWriter) {
 	}
 }
 
-// stopsWith streams one text block and ends on reason, as a refusal or an overflow does.
 func stopsWith(model, reason string) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		s := startStream(w, model)
@@ -102,7 +98,6 @@ func stopsWith(model, reason string) func(http.ResponseWriter) {
 	}
 }
 
-// cutMidReply starts a reply, streams part of its text, then drops the connection.
 func cutMidReply(model string) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		s := startStream(w, model)
@@ -115,7 +110,6 @@ func cutMidReply(model string) func(http.ResponseWriter) {
 	}
 }
 
-// status answers code with an Anthropic error body.
 func status(code int, kind, message string) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
@@ -124,8 +118,6 @@ func status(code int, kind, message string) func(http.ResponseWriter) {
 	}
 }
 
-// deployment is a table whose provider pN calls the Nth stand-in, each with a token file of its
-// own, and routes is its route to each stand-in's model mN, in order.
 func deployment(t *testing.T, standIns ...*standIn) (agentdef.Deployment, []Route) {
 	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")

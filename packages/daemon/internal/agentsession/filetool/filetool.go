@@ -217,7 +217,6 @@ func read(a readArgs, out io.Writer) error {
 	}
 }
 
-// writeFile replaces path's content, keeping an existing file's mode, and makes its directories.
 func writeFile(path string, content []byte) error {
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		return fmt.Errorf("%s is a directory", path)
@@ -262,7 +261,6 @@ func plural(n int) string {
 	return "s"
 }
 
-// sortedKeys is m's keys in order, so a patch reports its files the same way each time.
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

@@ -66,7 +66,6 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	return nil
 }
 
-// quintTestRun holds what each quint test call of a model shares: its backend and bounds.
 type quintTestRun struct {
 	evaluator, backend, pin, samples string
 }
@@ -84,14 +83,11 @@ func (s *session) quintTestSettings(m manifest.Model, depth manifest.Depth) quin
 	return r
 }
 
-// run runs quint test on file of tree, for the tests match selects when it is set, and returns its
-// output and the seed it ran with, empty when it never started.
 func (r quintTestRun) run(ctx context.Context, s *session, m manifest.Model, tree, file, match string) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	seed := s.simulationSeed(r.pin)
-	// Quint 0.35.0's TypeScript evaluator crashes in its trace recorder at --verbosity=3.
 	verbosity := "3"
 	if r.evaluator == "typescript" {
 		verbosity = "2"
@@ -163,10 +159,6 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	return interruptErr(ctx)
 }
 
-// testFault checks a fault with tests: it patches a tree of its own and runs, for those tests
-// alone, each of the model's test files that declares one. The fault is caught when one of them
-// fails, escaped when every run passes, and has no result when a file it reruns did not pass
-// unpatched.
 func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fault, settings quintTestRun, files []string, passed []bool) report.Row {
 	match := "^(" + strings.Join(f.Tests, "|") + ")$"
 	bounds := func(file string) string { return "file=" + file + " match=" + match + " samples=" + settings.samples }
@@ -174,7 +166,7 @@ func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fa
 	var declaring []string
 	for i, file := range files {
 		if !slices.ContainsFunc(m.Quint.Tests, func(t string) bool { return filepath.Join(m.Dir, t) == file }) {
-			continue // A quint-test input declares none of the model's runs.
+			continue
 		}
 		source, err := manifest.ReadSource(filepath.Join(s.Root, file))
 		if err != nil {
@@ -204,7 +196,7 @@ func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fa
 		outs = append(outs, out)
 		row.Bounds, row.Seed, row.Verdict = bounds(file), seed, verdict.TestFault(out, f.Tests)
 		if row.Verdict.Status != verdict.Fail {
-			break // Caught, or no result: a later file would not change either.
+			break
 		}
 	}
 	row.Elapsed = checker.Elapsed(outs...)

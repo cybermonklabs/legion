@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// An orderPlan separates the manifest's command and dependency inventory from the order in which
-// equal-time requests reach the slot queue. A node is a command, a zero-time prerequisite, or
-// the acquisition/release of a worker in one of the runner's pools.
 type orderPlan struct {
 	nodes []orderNode
 	pools []orderPool
@@ -32,14 +29,14 @@ const (
 type orderNode struct {
 	kind      orderKind
 	deps      []int
-	any       []int // A shared transpile starts when its first worker reaches it.
+	any       []int
 	pool      int
-	previous  int // Previous task submitted behind the same readiness gate, or -1.
+	previous  int
 	used      int
 	java      bool
 	heap      float64
-	resident  bool // The shared transpiler stays resident after its first grant.
-	inductive bool // Inductive checks use their own serial lane.
+	resident  bool
+	inductive bool
 	forTime   time.Duration
 }
 
@@ -191,8 +188,6 @@ func DecideSlot(free, needed int, javaBusy, needsJava bool) SlotDecision {
 	return SlotGrant
 }
 
-// grant matches runner/slots.go: skip an exclusive Java waiter while Java is busy, but
-// do not bypass the first compatible waiter that needs more free slots.
 func (p *orderPlan) grant(s *orderState, jobs int) {
 	granted := false
 scan:
@@ -234,8 +229,6 @@ func (p *orderPlan) complete(s *orderState, i int, jobs int) {
 func (p *orderPlan) normalize(s *orderState, jobs int, isolated bool) {
 	for {
 		before := s.finished
-		// FIFO lets us commute releases ahead of new requests at the same clock tick,
-		// except that an exclusive Java holder can change which waiter may skip the head.
 		for {
 			if isolated && slices.ContainsFunc(s.active, func(a orderActive) bool { return a.left == 0 && p.nodes[a.id].java }) {
 				break
@@ -261,8 +254,6 @@ func (p *orderPlan) normalize(s *orderState, jobs int, isolated bool) {
 	}
 }
 
-// Without another completion due at this instant, unopposed worker admissions commute
-// with CPU requests. Execute them once instead of visiting every shuffle of the same actions.
 func (p *orderPlan) admitUnopposed(s *orderState) bool {
 	changed := false
 	for pool, group := range p.pools {
@@ -294,12 +285,10 @@ func (p *orderPlan) admitUnopposed(s *orderState) bool {
 }
 
 type orderSearch struct {
-	p        *orderPlan
-	jobs     int
-	isolated bool
-	instant  bool
-	// A structurally identical state with the same remaining command times has the same future.
-	// For maximization, keep only the visit with the largest elapsed time.
+	p         *orderPlan
+	jobs      int
+	isolated  bool
+	instant   bool
 	seen      map[string]time.Duration
 	best, cap span
 	limit     int
@@ -309,9 +298,6 @@ type orderSearch struct {
 
 func (p *orderPlan) bounds(jobs int, isolated bool) span {
 	var result span
-	// Pack potential nonresident heaps into the CPU capacity, and charge the shared
-	// transpiler once. At most one inductive command runs. With isolation only one
-	// Java command can own the permit, so the largest single heap is enough.
 	bySlots := make([]float64, jobs+1)
 	var resident, inductive float64
 	for _, n := range p.nodes {
@@ -336,20 +322,11 @@ func (p *orderPlan) bounds(jobs int, isolated bool) span {
 	return result
 }
 
-// longest searches the full-cap model, not arbitrary command durations. It
-// branches on same-instant events that may change future grants, and only
-// advances time when those events are exhausted. The next instant is then
-// fixed by the active commands' remaining times. Memoization does not discard
-// an outcome: the same queue, prerequisites and timers have the same future,
-// and a later visit to that state can only give a later end. Serial time left
-// is an upper bound on that future, since every positive advance consumes time
-// from at least one active command.
 func (p *orderPlan) longest(jobs, limit int, isolated bool) (span, int, bool) {
 	search := orderSearch{p: p, jobs: jobs, isolated: isolated, seen: map[string]time.Duration{}, limit: limit}
 	search.cap = p.bounds(jobs, isolated)
 	search.instant = slices.ContainsFunc(p.nodes, func(n orderNode) bool { return n.kind == orderCommand && n.forTime == 0 })
 	search.visit(orderState{status: make([]byte, len(p.nodes)), workers: make([]int, len(p.pools)), remaining: search.cap.high}, 0, 0)
-	// Heap occupancy can depend on zero-time handoffs that commute for elapsed time.
 	search.best.peakHeap = search.cap.peakHeap
 	return search.best, len(search.seen), !search.unknown
 }
@@ -430,7 +407,7 @@ func (r *orderSearch) visit(s orderState, elapsed time.Duration, depth int) {
 			return
 		}
 		if len(s.active) == 0 {
-			r.unknown = true // A blocked plan does not prove a finite bound.
+			r.unknown = true
 			return
 		}
 		advance := s.active[0].left

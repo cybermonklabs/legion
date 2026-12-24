@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# Applies controls/<control>.patch to private copies of its files. The end-to-end controls build
-# legion-harness and legion-toolwrap with those copies (go build -overlay); the driver control
-# runs its test with go test -overlay. Each control must fail with the expected test message.
-#
-#   packages/daemon/internal/agentsession/e2e/controls.sh [control...]
-#
-# With no control named it runs every patch under controls/. It needs Go and LEGION_TEST_PG_DSN,
-# as the tests do, writes only under a new directory in TMPDIR, and leaves the checkout as it
-# found it. Each control's work directory, with its test output, is named in what it prints.
-# The whole-history control also needs jq to match each failing subtest in Go's JSON output.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
-# The tests each control must fail, and the messages their failure must hold, separated by |:
-# the log must hold each one.
 declare -A runs=(
 	[accept-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
 	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
@@ -104,11 +92,9 @@ for control in "${controls[@]}"; do
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
 	elif [ "$control" = shallow-step-prefix ]; then
-		# Only the test binary changes. Use the normal fixture binaries.
 		harness=${LEGION_HARNESS_E2E_HARNESS:-}
 		toolwrap=${LEGION_HARNESS_E2E_TOOLWRAP:-}
 	else
-		# The mutant's legion-toolwrap, from the same overlay, is the one the tests pass to --toolwrap.
 		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$harness" ./cmd/legion-harness &&
 			go build -overlay "$work/overlay.json" -o "$toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
 			echo "control $control: the mutant does not build ($work/build.log)"
@@ -116,13 +102,10 @@ for control in "${controls[@]}"; do
 			continue
 		fi
 	fi
-	# These controls mutate code called by the test binary itself.
 	case "$control" in
 		driver-loads-whole-history|loader-reads-and-discards-older|shallow-step-prefix) test_args=(-overlay "$work/overlay.json" .) ;;
 	esac
 	if [ "$control" = driver-loads-whole-history ]; then
-		# Require each topology's 200 MiB memory and read assertions, not any one
-		# failure in the package. A crash or a timeout is not a positive control.
 		status=0
 		(cd "$test_dir" && LEGION_HARNESS_E2E_HARNESS=$harness \
 			LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \

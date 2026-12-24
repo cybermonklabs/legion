@@ -34,8 +34,6 @@ type cachedMessage struct {
 	wire    provider.Message
 }
 
-// prefixField is optional on the SDK interfaces. Only the concrete adapters that emit the
-// supported Messages or Responses request format opt in.
 func prefixField(kind Kind) string {
 	var sdk any
 	switch {
@@ -88,9 +86,6 @@ func sameParts[T any](a, b []T) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
-// wireGroup is one complete Anthropic role run, or all Responses items from one source message.
-// The newest group always goes through the SDK, which can trim a final Anthropic assistant text;
-// an adjacent user/tool turn can also extend that group's contents on the next call.
 type wireGroup struct {
 	end, items int
 	json       []byte
@@ -104,9 +99,6 @@ type wirePrompt struct {
 	shared   int
 }
 
-// Trim after the AI SDK normalizes the complete prompt and checks that each tool call
-// has a result. It can merge adjacent tool messages; in that case use the full request
-// rather than a prefix indexed by the pre-normalization message positions.
 type prefixModel struct {
 	provider.LanguageModel
 	prompt    *wirePrompt
@@ -122,8 +114,6 @@ func (m *prefixModel) DoStream(ctx context.Context, opts provider.CallOptions) (
 	if len(opts.Prompt) == len(m.prompt.messages)+system {
 		m.transport.prompt = m.prompt
 		if m.skip > 0 {
-			// Keep the prefix's system message on the request so the SDK encodes it,
-			// including routes that omit it or encode it as a developer message.
 			if system == 1 {
 				opts.Prompt = append([]provider.Message{opts.Prompt[0]}, opts.Prompt[1+m.skip:]...)
 			} else {
@@ -137,8 +127,6 @@ func (m *prefixModel) DoStream(ctx context.Context, opts provider.CallOptions) (
 func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) bool {
 	return i < len(p.groups) && p.groups[i].end == end &&
 		slices.EqualFunc(p.messages[start:end], messages[start:end], func(a, b provider.Message) bool {
-			// Anthropic marks the message. Responses marks the part, which gets a
-			// new slice before it is changed. Both changes force encoding again.
 			return sameParts(a.Content, b.Content) && len(a.ProviderOptions) == len(b.ProviderOptions)
 		})
 }
@@ -147,8 +135,6 @@ func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wir
 	if len(messages) == 0 {
 		return nil, 0
 	}
-	// At least one suffix message must encode to an item. An unsupported last
-	// message can disappear entirely (Anthropic drops empty unsigned thinking).
 	if _, ok := independentItems(messages[len(messages)-1], field == "messages"); !ok {
 		return nil, 0
 	}
@@ -173,8 +159,6 @@ func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wir
 			for _, m := range messages[start:end] {
 				count, ok := independentItems(m, field == "messages")
 				if !ok {
-					// SDK features such as image betas and provider-owned tool calls may
-					// influence the request outside their message. Leave those to the SDK.
 					return w, w.reusedMessages()
 				}
 				n += count
@@ -199,9 +183,6 @@ func (w *wirePrompt) reusedMessages() int {
 	return w.groups[w.shared-1].end
 }
 
-// independentItems recognizes text, replayed reasoning, client calls and scalar tool outputs.
-// Responses emits one item per assistant or tool part and one per user message. Anthropic groups
-// user and tool messages together, separately from assistant messages.
 func independentItems(m provider.Message, anthropic bool) (int, bool) {
 	reasoning := false
 	for _, b := range m.Content {
@@ -217,12 +198,10 @@ func independentItems(m provider.Message, anthropic bool) (int, bool) {
 			}
 		case provider.ContentPartTypeReasoning:
 			if anthropic {
-				// agentloop provides only a signature, redacted payload or thinking text.
 				if b.Text == "" && len(b.ProviderOptions) == 0 {
 					return 0, false
 				}
 			} else if reasoning {
-				// Responses may join reasoning parts with the same item ID.
 				return 0, false
 			}
 			reasoning = true
@@ -236,10 +215,6 @@ func independentItems(m provider.Message, anthropic bool) (int, bool) {
 	return len(m.Content), true
 }
 
-// apply takes the already encoded SDK body, saves new complete groups, and inserts the reused
-// bytes before the SDK's fresh suffix. It runs before the existing HTTP retry loop. No JSON
-// object is decoded and re-encoded; document order and every encoded group stay as the SDK wrote
-// them. Responses can place its system/developer message inside the same array, before history.
 func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 	at, tail, ok := promptArray(body, w.field)
 	if ok {
@@ -250,11 +225,8 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 				w.groups = w.groups[:i]
 				break
 			}
-			// Keep only the group's bytes; a subslice would retain the repeated system and tools.
 			g.json = bytes.Clone(body[start:end])
 		}
-		// There must be a suffix after the last learned group. A change in the
-		// SDK's item expansion must not warm the cache using a final message.
 		if !tail.more() {
 			w.groups = w.groups[:w.shared]
 		}
@@ -276,7 +248,7 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 	}
 	out := make([]byte, 0, len(body)+n)
 	out = append(out, body[:at]...)
-	if body[at] == ',' { // Responses' system/developer item precedes the history.
+	if body[at] == ',' {
 		out = append(out, ',')
 		at++
 	}
@@ -329,8 +301,6 @@ func promptArray(body []byte, field string) (int, arrayTail, bool) {
 		}
 		at := int(d.InputOffset())
 		if field == "input" && d.PeekKind() == '{' {
-			// Peek only at the first item in a second decoder. The primary decoder
-			// must still be at the first history item if there is no system item.
 			probe := jsontext.NewDecoder(bytes.NewReader(body[at:]))
 			if systemItem(probe) {
 				if err := d.SkipValue(); err != nil {

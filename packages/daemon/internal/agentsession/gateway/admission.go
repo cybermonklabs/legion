@@ -23,7 +23,6 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 		var refusal *acp.RequestError
 		switch {
 		case errors.As(err, &refusal):
-			// A retry returns its committed sequence even if the new body would be too large.
 			opts.ValidateInput = func() error { return refusal }
 		case err != nil:
 			c.g.opts.Logger.Warn("gateway: prompt size not checked", "session", sid, "error", err)
@@ -32,8 +31,6 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
 }
 
-// promptSize compares the irreducible text with an empty window, not with the current history:
-// compaction and fallback can make room for an input that does not fit the current request.
 func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input) error {
 	spec, body, err := g.log.InputAgent(ctx, sid)
 	if err != nil {
@@ -60,7 +57,7 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	for _, route := range routes {
 		window := g.opts.Deployment.Entry(route).ContextWindow
 		if window == 0 {
-			return nil // This route could fit the prompt; we have no basis to refuse it.
+			return nil
 		}
 		largest = max(largest, window)
 	}

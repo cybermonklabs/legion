@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Runs one control of TestSimulation: the control's patch applied to private copies of the files it
-# mutates (go test -overlay, so the tree does not change), then the one subtest that must catch it.
-# It passes only when that test fails, nothing was skipped, and the output names the control's
-# rule. Usage: run.sh <control>, a patch name in this directory less .patch.
 set -euo pipefail
 
 control=${1:?usage: run.sh <control>}
@@ -41,7 +37,6 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/sim-control.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# One copy per file the patch names, patched as go_control_test patches it.
 overlay=
 for rel in $(sed -n 's|^+++ b/||p' "$patch_file"); do
   mkdir -p "$work/tree/$(dirname "$rel")"

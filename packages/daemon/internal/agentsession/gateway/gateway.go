@@ -50,23 +50,15 @@ type Log interface {
 
 // Options configure a Gateway.
 type Options struct {
-	// Agent is the agent definition of a session that session/new names none for.
-	Agent string
-	// Use the same definition and model table as the driver to refuse inputs that can never fit.
-	Agents     func(name string) (body []byte, path string, err error)
-	Deployment agentdef.Deployment
-	SkillDirs  []string
-	Rules      []string
-	// Executor names the executor whose machine holds the cwd of session/new: a session/new that
-	// names no workspace gets that directory on that executor.
-	Executor string
-	// Version is the agentInfo version initialize answers.
-	Version string
-	// StdioActor is the person or service using the terminal.
-	StdioActor event.Actor
-	// Logger takes the gateway's diagnostics and each connection's; nil is slog.Default().
-	Logger *slog.Logger
-	// ConnectionActivity receives +1 on opening and -1 after closing a connection.
+	Agent              string
+	Agents             func(name string) (body []byte, path string, err error)
+	Deployment         agentdef.Deployment
+	SkillDirs          []string
+	Rules              []string
+	Executor           string
+	Version            string
+	StdioActor         event.Actor
+	Logger             *slog.Logger
 	ConnectionActivity func(delta int)
 }
 
@@ -101,8 +93,6 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	return g, nil
 }
 
-// follow kicks the streams of each session the log reports a commit in, and every stream on
-// uuid.Nil, which the log reports after it redialled: a notice sent while it was down is lost.
 func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) {
 	for {
 		select {
@@ -120,7 +110,6 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 	}
 }
 
-// kick moves the streams of sid, or every stream for uuid.Nil.
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -151,12 +140,6 @@ func (g *Gateway) detach(s *stream) {
 		delete(g.streams, s.sid)
 	}
 }
-
-// The gateway is the live sink of a driver in its process (Delta, AttemptFailed, Committed,
-// Wait): only such a driver sees a reply while it streams, so clients get token deltas only when
-// the gateway and the driver run together; apart, a client sees each reply when it commits. None
-// of the four blocks the driver: a stream whose client reads too slowly drops what it cannot
-// hold, and then shows the committed reply whole.
 
 // Delta hands a piece of the reply streaming at turn and step to every connection streaming
 // session; thought marks reasoning text.
@@ -257,8 +240,7 @@ func directActor(actor event.Actor) bool {
 }
 
 type tokenCaller struct {
-	actor event.Actor
-	// Compare digests so the configured tokens' lengths do not affect the matching loop.
+	actor  event.Actor
 	digest [sha256.Size]byte
 }
 
@@ -281,10 +263,6 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, caller
 	}
 }
 
-// responseWatch is the writer the SDK sends the client's messages through. While a prompt waits to
-// commit, it reads each message, and a response to the prompt's JSON-RPC id clears the wait
-// (conn.responded). The SDK writes one whole message per Write (acp-go-sdk v0.20.0,
-// Connection.sendMessage).
 type responseWatch struct {
 	w io.Writer
 	c *conn
@@ -303,7 +281,6 @@ func (r responseWatch) Write(p []byte) (int, error) {
 	return r.w.Write(p)
 }
 
-// jsonRPCID is a JSON-RPC id in one form, whichever spacing the message wrote it with.
 func jsonRPCID(raw json.RawMessage) string {
 	var compact bytes.Buffer
 	if json.Compact(&compact, raw) != nil {
@@ -312,21 +289,8 @@ func jsonRPCID(raw json.RawMessage) string {
 	return compact.String()
 }
 
-// maxLine is the longest message the SDK reads (its own maxBufSize); a longer line ends the
-// connection, as the SDK would end it.
 const maxLine = 10 << 20
 
-// deliveryReader is the client's messages as the SDK reads them, with two changes. A request that
-// commits a gateway input and names no delivery id gets "acp:<connection id>:<JSON-RPC id>",
-// since the SDK hands no request's id to its handler. So a client's retry of one request on one
-// connection is one input, and two requests are two. A session/prompt or a steering request takes
-// it in _meta (legionacp.KeyDeliveryID), a Legion method in its params' deliveryId. And each
-// session/prompt and session/cancel gets its arrival on the connection in _meta (arrivalKey), so
-// a cancel can wait for the prompts read before it (conn.arrive).
-//
-// It also reads nothing until open is closed: NewAgentSideConnection starts reading before it
-// sets the field its request handlers read (acp-go-sdk v0.20.0, agent.go), so a request that
-// arrived at once raced the constructor.
 type deliveryReader struct {
 	lines   *bufio.Scanner
 	conn    uuid.UUID
@@ -335,9 +299,6 @@ type deliveryReader struct {
 	pending []byte
 }
 
-// deliveryInMeta and deliveryInParams are the requests that commit a gateway input, or, for
-// session/new, create a session once per key: those that name the delivery id in _meta, and
-// those that name it in their params.
 var (
 	deliveryInMeta   = []string{acp.AgentMethodSessionPrompt, acp.AgentMethodSessionClose, acp.AgentMethodSessionNew, legionacp.MethodSteering}
 	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
@@ -365,9 +326,6 @@ func (r *deliveryReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// rewrite is line, a copy, with the delivery id added where it is a request that commits a
-// gateway input and names none, and the arrival added to a prompt or cancel. Any other line, or
-// one that does not parse, passes as it is, for the SDK to answer.
 func (r *deliveryReader) rewrite(line []byte) []byte {
 	out := bytes.Clone(line)
 	var msg map[string]json.RawMessage

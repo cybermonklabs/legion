@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// stepDropsNotStarted plants a core whose status type lacks not_started, so a not_started result
-// never reaches its step: the call stays open, the step's results are never all in, and the turn
-// never ends.
 func stepDropsNotStarted(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	if r, ok := e.(agentsession.ToolResult); ok && r.Status == agentsession.ResultNotStarted {
 		return s, nil
@@ -16,8 +13,6 @@ func stepDropsNotStarted(s agentsession.State, e agentsession.Event) (agentsessi
 	return agentsession.Step(s, e)
 }
 
-// endsAfterNotStarted runs the saved schedule not-started.sched and says whether its not_started
-// result closed the call and called the model again, and whether the turn ended.
 func endsAfterNotStarted(t *testing.T, step stepFn) (calledAgain, ended bool) {
 	t.Helper()
 	r, ok := schedules(t)["not-started.sched"]

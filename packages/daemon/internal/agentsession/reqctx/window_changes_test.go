@@ -74,9 +74,6 @@ func windowChangesScript(t *testing.T) []event.Event {
 	s.planned(c7)
 	s.result("c7", "package e\n")
 
-	// Three refused calls leave a tool message with spare block capacity. A preview
-	// adds a missing result for the fourth call; its real result must not overwrite
-	// the preview's backing array and make the wire cache mistake it for the old block.
 	s.built = latest()
 	c8 := call("c8", "read", map[string]string{"path": "g.go"})
 	replyItems := []event.Item{c8}

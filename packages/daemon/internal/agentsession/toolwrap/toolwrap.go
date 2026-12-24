@@ -76,7 +76,6 @@ const KillBound = 5 * time.Second
 // is how the executor's Kill reaches it. It writes nothing to out after the release: toolwrap
 // outlives the executor that reads it. The answer is toolwrap's exit status.
 func Main(in io.Reader, out io.Writer) int {
-	// Catch and discard these signals rather than ignoring them across the child's exec.
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
 	defer func() {
@@ -138,7 +137,6 @@ func readSpec(lines *bufio.Reader) (*Spec, error) {
 	return &spec, nil
 }
 
-// wrapped is one tool process under toolwrap.
 type wrapped struct {
 	spec       *Spec
 	cmd        *exec.Cmd
@@ -147,7 +145,6 @@ type wrapped struct {
 	releasedAt time.Time
 }
 
-// startHeld starts the held child and writes the starting record that names its process group.
 func startHeld(spec *Spec) (*wrapped, error) {
 	output, err := os.OpenFile(spec.Output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -175,7 +172,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	if spec.User != nil {
 		args = append(args, FlagUnprivileged)
 	}
-	// Use the supervisor's running image even if its executable has been replaced on disk.
 	cmd := exec.Command("/proc/self/exe", append(args, argv...)...)
 	cmd.Args[0] = "legion-toolwrap"
 	cmd.Env, cmd.Dir = spec.Env, spec.Dir
@@ -207,9 +203,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	return w, nil
 }
 
-// abort ends a tool that never got the go line: closing the gate makes its read fail.
-// The record stays, exited as not started, so a call some driver was told is live gets the
-// outcome that its tool never ran; an executor whose own fenced write failed removes the record.
 func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
@@ -219,8 +212,6 @@ func (w *wrapped) abort() {
 	}
 }
 
-// release makes the record running, then opens the gate. In that order, a record still starting
-// always means a tool that has not run; a record that cannot be written leaves the gate closed.
 func (w *wrapped) release() error {
 	w.rec.State = StateRunning
 	if w.spec.Deadline > 0 {
@@ -235,8 +226,6 @@ func (w *wrapped) release() error {
 	return err
 }
 
-// supervise waits for the tool's leader to end, stopping its group on SIGTERM (a cancel) or at
-// the deadline, and records the exit once a stop it began has ended.
 func (w *wrapped) supervise(terms <-chan os.Signal) {
 	type exit struct {
 		err error

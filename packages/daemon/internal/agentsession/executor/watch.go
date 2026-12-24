@@ -24,19 +24,12 @@ const (
 	ChunkSize = 64 << 10
 	// HeadTail is how much of the start and of the end of a call's output the model sees as text
 	// when the output is longer than twice it.
-	HeadTail = 16 << 10
-	// chunkBatch is how many chunks one append carries: a follower holds at most this many
-	// chunks' bytes at once, however much the tool prints.
+	HeadTail   = 16 << 10
 	chunkBatch = 16
-	// retryFirst and retryLast bound the backoff of an append the log refused, which a follower
-	// tries again until it lands or the executor closes: a result is never dropped.
 	retryFirst = 100 * time.Millisecond
 	retryLast  = 5 * time.Second
 )
 
-// follow makes sure one goroutine of this executor follows the call: it appends the call's
-// output in chunks as it grows and, once the call has ended, its result. exited, when not nil,
-// closes when this executor's own toolwrap child of the call has been reaped.
 func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 	key := callKey{sid, call}
 	e.mu.Lock()
@@ -119,8 +112,6 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	}
 }
 
-// endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
-// passed, as toolwrap would have, and records it exited by its deadline.
 func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	s := e.session(sid)
 	defer s.mu.Unlock()
@@ -136,7 +127,6 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	return toolwrap.WriteRecord(path, rec)
 }
 
-// output is a follower's read of one call's output file.
 type output struct {
 	e     *Executor
 	sid   uuid.UUID
@@ -155,7 +145,6 @@ func (o *output) close() {
 	}
 }
 
-// open opens the output file; a call whose file is gone has no output to read.
 func (o *output) open() (bool, error) {
 	if o.file != nil {
 		return true, nil
@@ -171,9 +160,6 @@ func (o *output) open() (bool, error) {
 	return true, nil
 }
 
-// pump appends each whole chunk the file holds past what was sent, and with final the last part
-// chunk as well. A follower that starts again sends from chunk 0: the log keeps the first copy of
-// each chunk number.
 func (o *output) pump(final bool) error {
 	if ok, err := o.open(); !ok || err != nil {
 		return err
@@ -213,9 +199,6 @@ func (o *output) pump(final bool) error {
 	}
 }
 
-// append appends evs to the log, and tries again after a backoff until the log takes them or the
-// executor closes. A refusal no retry can change (a session or call the log does not hold, an
-// event it does not take) is returned at once.
 func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	wait := retryFirst
 	for {
@@ -239,8 +222,6 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	}
 }
 
-// finish appends the rest of the output and the call's result, then deletes the call's record and
-// files: the log holds its bytes and its result now, so the record has nothing left to tell.
 func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
@@ -273,7 +254,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	}
 	s := o.e.session(o.sid)
 	defer s.mu.Unlock()
-	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
 	}
@@ -281,9 +261,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	return nil
 }
 
-// text is the output as the model reads it: all of it up to 2*HeadTail bytes, else its first and
-// last HeadTail bytes, each cut at a whole character, around a line that says how much was left
-// out. The result's event holds it to the text rule (event.New).
 func (o *output) text() (string, error) {
 	total := o.off
 	if total == 0 {
@@ -323,9 +300,6 @@ func (o *output) text() (string, error) {
 		head, left, o.sent-1, tail), nil
 }
 
-// ending is the result status of an exited call and, for any status but ok, the line that tells
-// the model why. A call whose tool never ran is StatusNotStarted, which readers match on; its line
-// is for the model alone.
 func ending(rec *toolwrap.Record) (event.ResultStatus, string) {
 	switch rec.Ended {
 	case toolwrap.EndedCancelled:

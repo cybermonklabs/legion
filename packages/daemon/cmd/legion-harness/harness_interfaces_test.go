@@ -97,7 +97,6 @@ func TestNoTodoTool(t *testing.T) {
 	if code, _, stderr := harnessRun(t, append(args, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)...); code != 0 {
 		t.Fatalf("the gateway did not serve its ACP and Legion positive controls (exit %d): %s", code, stderr)
 	}
-	// ACP does not have a discovery method for arbitrary RPC names.
 	for _, prefix := range []string{"session/", "_dev.theorem.legion/"} {
 		for _, name := range []string{"todo", "todos", "todo/list", "todo/write", "todo_list", "todo_write", "todoList", "todoWrite"} {
 			method := prefix + name

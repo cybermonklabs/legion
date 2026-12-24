@@ -7,11 +7,7 @@ import (
 	"io"
 )
 
-// A full GIF decoder retains at least a frame of pixels. The wire format lets us
-// validate the single permitted frame and its palette indices without composing it.
-// https://www.w3.org/Graphics/GIF/spec-gif89a.txt
 func checkGIF(raw []byte, width, height int) error {
-	// DecodeConfig already checked the screen descriptor and global color table.
 	globalColors := gifColorCount(raw[10])
 	rest := raw[13+3*globalColors:]
 	seenFrame := false
@@ -19,29 +15,29 @@ func checkGIF(raw []byte, width, height int) error {
 		tag := rest[0]
 		rest = rest[1:]
 		switch tag {
-		case 0x3b: // Trailer
+		case 0x3b:
 			if !seenFrame {
 				return fmt.Errorf("GIF is missing an image frame")
 			}
 			return nil
-		case 0x21: // Extension introducer
+		case 0x21:
 			if len(rest) < 2 {
 				return fmt.Errorf("incomplete GIF extension")
 			}
 			switch rest[0] {
-			case 0xf9: // Graphic control
+			case 0xf9:
 				if len(rest) < 7 || rest[1] != 4 || rest[6] != 0 {
 					return fmt.Errorf("invalid GIF graphic control extension")
 				}
-			case 0xff: // Application
+			case 0xff:
 				if rest[1] != 11 {
 					return fmt.Errorf("invalid GIF application extension")
 				}
-			case 0x01: // Plain text
+			case 0x01:
 				if rest[1] != 12 {
 					return fmt.Errorf("invalid GIF plain text extension")
 				}
-			case 0xfe: // Comment
+			case 0xfe:
 			default:
 				return fmt.Errorf("unknown GIF extension 0x%02x", rest[0])
 			}
@@ -50,7 +46,7 @@ func checkGIF(raw []byte, width, height int) error {
 				return err
 			}
 			rest = next
-		case 0x2c: // Image descriptor
+		case 0x2c:
 			if seenFrame {
 				return fmt.Errorf("animated GIF images are not supported")
 			}
@@ -124,8 +120,6 @@ func checkGIFPixels(data gifData, literalWidth, remaining, colors int) error {
 		}
 		remaining -= len(pixels)
 	}
-	// Like image/gif, accept a missing LZW end code once all pixels have been read.
-	// https://golang.org/issue/9856
 	if n, err := decoder.Read(buf[:1]); n != 0 || (err != io.EOF && err != io.ErrUnexpectedEOF) {
 		return fmt.Errorf("invalid GIF image stream end (extra output: %d, error: %v)", n, err)
 	}

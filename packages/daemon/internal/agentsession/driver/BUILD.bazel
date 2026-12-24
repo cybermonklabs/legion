@@ -56,7 +56,6 @@ go_test(
         "-test.skip",
         anchored(EXECUTOR_TESTS),
     ],  # keep
-    # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     deadline = 60,  # keep
     embed = [":driver"],
@@ -101,8 +100,6 @@ go_test_part(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),
-# each applied to a copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_act_before_saving",

@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The lease timing of a schedule: shortened through configuration, judged by Postgres's clock. The
-// drivers renew and stop by fake clocks the schedule moves at the pace of real time, except a
-// paused driver's, which stops.
 const (
 	simLease = 1200 * time.Millisecond
 	simRenew = 200 * time.Millisecond
@@ -38,45 +35,22 @@ const (
 	simTick  = 25 * time.Millisecond
 )
 
-// plan is one fault schedule: what a client sends and when the parts of the harness fail. A count
-// of 0 sets no such fault. Each fault a plan sets must fire, or the schedule fails: a run that
-// tested nothing does not pass.
 type plan struct {
-	name string
-	// inputs are the delivery ids a client submits, in order; one listed twice is a repeat.
-	inputs []string
-	// dropAck is each delivery whose first commit loses its answer, so the client sends it again.
-	dropAck map[string]bool
-	// toolTime is how long each tool runs.
-	toolTime time.Duration
-	// calls is how many tool calls each model reply asks for, 1 or 2, until the model has asked
-	// for maxCalls calls in all.
-	calls, maxCalls int
-	// killBefore and killAfter kill the fault holder before or after its nth fenced write commits;
-	// pauseAt pauses it past its lease at its nth write; dropWrite loses the answer of its nth write.
+	name                                      string
+	inputs                                    []string
+	dropAck                                   map[string]bool
+	toolTime                                  time.Duration
+	calls, maxCalls                           int
 	killBefore, killAfter, pauseAt, dropWrite int
-	// faultAcquire is the acquire whose driver holds the write faults: 1 (or 0) the first, 2 the
-	// one that takes the lease next, as a driver recovering the session.
-	faultAcquire int
-	// killOnStart kills, and pauseOnStart pauses past its lease, the lease's holder once n tools
-	// have started, so it dies or sleeps while a tool runs.
-	killOnStart, pauseOnStart int
-	// restartAt restarts the executor, and loseAt loses its machine, once n tools have started, at
-	// the end of the commands in flight; cancelAt sends a cancel then. A machine loss kills the lease's
-	// holder with it: a holder that attached a call learns that its record is gone only when it
-	// acquires again.
-	restartAt, loseAt, cancelAt int
-	// modelFault is the nth model call, which fails as a provider error.
-	modelFault int
-	// reach is what a saved schedule's log must hold, as kind or kind:status, and acquires the
-	// leases it must take: the situation it exists for.
-	reach    []string
-	acquires int
-	// dupInTurn is a delivery whose repeat must reach the gateway while a turn is open.
-	dupInTurn string
+	faultAcquire                              int
+	killOnStart, pauseOnStart                 int
+	restartAt, loseAt, cancelAt               int
+	modelFault                                int
+	reach                                     []string
+	acquires                                  int
+	dupInTurn                                 string
 }
 
-// faults names each fault the plan sets.
 func (p plan) faults() []string {
 	var out []string
 	for name, n := range map[string]int{
@@ -97,7 +71,6 @@ func (p plan) faults() []string {
 	return out
 }
 
-// savedPlans are the fixed schedules: each reaches a situation a property must survive.
 var savedPlans = []plan{
 	{name: "kill-during-tool", inputs: []string{"u1"}, toolTime: 1500 * time.Millisecond, calls: 1, maxCalls: 1, killOnStart: 1,
 		reach: []string{"tool_result:ok"}, acquires: 2},
@@ -119,9 +92,6 @@ var savedPlans = []plan{
 		reach: []string{"tool_result:ok"}},
 }
 
-// sweepShapes are the workloads of the kill sweep: a driver killed before and after each of its
-// fenced writes, the first holder's for a plain turn, and the recovering holder's after a lost
-// record (may_have_run, the next reply, turn_ended).
 var sweepShapes = []struct {
 	plan
 	writes int
@@ -132,10 +102,6 @@ var sweepShapes = []struct {
 		reach: []string{"tool_result:may_have_run"}}, writes: 3},
 }
 
-// randomPlan is a seeded schedule. Each fault is drawn only where every run of the plan reaches
-// it: the first holder writes a checkpoint, turn_started and a model reply before anything else,
-// the first model reply asks for a tool, and a second model call follows unless a cancel or a
-// failed first call ends the turn.
 func randomPlan(seed uint64) plan {
 	rng := rand.New(rand.NewPCG(seed, 0x9156))
 	p := plan{name: fmt.Sprintf("seed-%d", seed), dropAck: map[string]bool{}}
@@ -194,15 +160,11 @@ func randomPlan(seed uint64) plan {
 		p.modelFault = 0
 	}
 	if p.killOnStart > 0 || p.pauseOnStart > 0 {
-		// The holder must still hold the lease when the schedule sees its tool start.
 		p.toolTime = max(p.toolTime, 1500*time.Millisecond)
 	}
 	return p
 }
 
-// fakeModel answers each model call: a request whose last message is a user's asks for tool calls
-// (bash, whose command is a fresh token), until the plan's calls are spent; any other request
-// ends the turn with text. It records each request with the log's head seq when it came.
 type fakeModel struct {
 	t    *testing.T
 	w    *simWorld
@@ -278,7 +240,6 @@ func (m *fakeModel) seen() []request {
 func TestSimModelDoesNotSendCanceledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	// A canceled attempt must not reach the world or record a request.
 	m := &fakeModel{t: t}
 	if _, err := m.call(ctx, agentloop.CallRequest{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the canceled model attempt returned %v", err)
@@ -288,36 +249,27 @@ func TestSimModelDoesNotSendCanceledRequest(t *testing.T) {
 	}
 }
 
-// simDriver is one driver process of a schedule, with the fake clock it renews by and the gates
-// through which it reaches the log and the executor, which kill it, pause it or lose its answers.
 type simDriver struct {
 	name  string
 	w     *simWorld
 	d     *driver.Driver
 	clock *clocktest.Fake
 	stop  context.CancelFunc
-	// done closes once the driver's Run returned.
-	done chan struct{}
+	done  chan struct{}
 
-	dead   atomic.Bool
-	paused atomic.Bool
-	// A plan injects at most one pause. Keep its gate stable so a held call
-	// and teardown can both use it even if they race with the pause.
+	dead     atomic.Bool
+	paused   atomic.Bool
 	wake     chan struct{}
 	wakeOnce sync.Once
 	writes   atomic.Int64
-	// epoch is the lease the driver took last, and loaded whether it has loaded the session since.
-	epoch  atomic.Int64
-	loaded atomic.Bool
+	epoch    atomic.Int64
+	loaded   atomic.Bool
 
-	// killBefore, killAfter, pauseAt and dropWrite are the plan's faults when this driver carries
-	// them; set before the driver's first write, at its acquire.
 	killBefore, killAfter, pauseAt, dropWrite atomic.Int64
 }
 
 var errLost = errors.New("sim: the answer to this call was lost")
 
-// enter holds a call of a paused driver until it wakes, and refuses every call of a dead one.
 func (s *simDriver) enter() error {
 	if s.paused.Load() {
 		<-s.wake
@@ -328,21 +280,17 @@ func (s *simDriver) enter() error {
 	return nil
 }
 
-// resume opens the driver's gate once, on takeover or on teardown.
 func (s *simDriver) resume() {
 	s.wakeOnce.Do(func() { close(s.wake) })
 	s.paused.Store(false)
 }
 
-// kill is a kill -9 of the driver's process: nothing it sends reaches the log or the executor
-// again, and its lease runs out by Postgres's clock.
 func (s *simDriver) kill() {
 	s.dead.Store(true)
 	s.resume()
 	s.stop()
 }
 
-// driverLog is the log as one driver reaches it.
 type driverLog struct {
 	sessionlog.Log
 	s *simDriver
@@ -438,8 +386,6 @@ func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.
 	return l.Log.AppendInput(ctx, sid, actor, in, opts)
 }
 
-// driverExec is the executor as one driver reaches it: each command runs while the machine holds
-// its executor in service, and fails while none serves, as a dead executor's client would.
 type driverExec struct{ s *simDriver }
 
 func (e driverExec) Run(ctx context.Context, r executor.Run) error {
@@ -474,16 +420,12 @@ func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (execut
 	return rec, err
 }
 
-// stepRun is one run of a driver's core from an acquire: the state it started from and each event
-// it fed Step, as a saved schedule holds them.
 type stepRun struct {
 	driver string
 	start  core.State
 	events []core.Event
 }
 
-// simWorld is one schedule's harness: a real log, gateway, executor with toolwrap and fake tools,
-// two real drivers with fake clocks and a fake model, and what the schedule saw of its run.
 type simWorld struct {
 	t     *testing.T
 	ctx   context.Context
@@ -496,15 +438,14 @@ type simWorld struct {
 	sid   uuid.UUID
 	agent []byte
 
-	mu         sync.Mutex
-	obs        *observed
-	recons     []recon
-	runs       []*stepRun
-	current    map[string]*stepRun
-	drivers    []*simDriver
-	generation int
-	acquires   int
-	// faultDriver is the driver that holds the plan's write faults.
+	mu          sync.Mutex
+	obs         *observed
+	recons      []recon
+	runs        []*stepRun
+	current     map[string]*stepRun
+	drivers     []*simDriver
+	generation  int
+	acquires    int
 	faultDriver *simDriver
 	fired       map[string]bool
 	dupsInTurn  map[string]bool
@@ -521,7 +462,6 @@ func (w *simWorld) fire(fault string) {
 	w.fired[fault] = true
 }
 
-// head is the log's head seq.
 func (w *simWorld) head(ctx context.Context) (int64, error) {
 	var head int64
 	err := w.db.pool.QueryRow(ctx, `select head_seq from sessions where id = $1`, w.sid).Scan(&head)
@@ -555,9 +495,6 @@ func (w *simWorld) loadedAt(epoch int64, started []string) {
 	w.obs.loadStarted[epoch] = started
 }
 
-// sentRun keeps each Run a driver sends, and whether the log held the call's tool_started then.
-// The observations read the log under the test's context: a killed driver's context ends while
-// its command's answer is still being observed.
 func (w *simWorld) sentRun(epoch int64, call string) {
 	evs, err := w.db.events(w.ctx, w.sid)
 	if err != nil {
@@ -582,7 +519,6 @@ func (w *simWorld) stepped(s *simDriver, from core.State, e core.Event) {
 	run.events = append(run.events, e)
 }
 
-// holder is the driver of alive that holds the session's live lease, nil for none.
 func (w *simWorld) holder(alive []*simDriver) *simDriver {
 	var owner string
 	var live bool
@@ -599,8 +535,6 @@ func (w *simWorld) holder(alive []*simDriver) *simDriver {
 	return nil
 }
 
-// reconciled keeps a Reconcile's answer: its calls, and the log's head when it answered, before
-// the driver that sent it can write again.
 func (w *simWorld) reconciled(epoch int64, calls []string) {
 	head, err := w.head(w.ctx)
 	if err != nil {
@@ -614,8 +548,6 @@ func (w *simWorld) reconciled(epoch int64, calls []string) {
 	}
 }
 
-// marking keeps what the executor holds of call as a driver writes its may_have_run, and whether
-// a starting record's toolwrap still lives.
 func (w *simWorld) marking(call string) {
 	rec := w.m.record(w.sid, call)
 	view := markView{rec: rec, alive: rec != nil && rec.Supervisor > 0 && procAlive(rec.Supervisor)}
@@ -624,7 +556,6 @@ func (w *simWorld) marking(call string) {
 	w.obs.marked[call] = view
 }
 
-// started keeps what the log and the reconciles held as call's tool_started committed.
 func (w *simWorld) started(call string, epoch, seq int64) {
 	evs, err := w.db.events(context.Background(), w.sid)
 	if err != nil {
@@ -652,7 +583,6 @@ func (w *simWorld) started(call string, epoch, seq int64) {
 	w.obs.startedAt[call] = view
 }
 
-// dup notes a delivery the log already held, and whether a turn was open when it came.
 func (w *simWorld) dup(u string) {
 	snap, err := w.db.log.Load(context.Background(), w.sid)
 	if err != nil {
@@ -666,7 +596,6 @@ func (w *simWorld) dup(u string) {
 	}
 }
 
-// startDriver starts a driver process.
 func (w *simWorld) startDriver() *simDriver {
 	w.mu.Lock()
 	w.generation++
@@ -727,14 +656,11 @@ func (w *simWorld) startDriver() *simDriver {
 	return s
 }
 
-// planRun is what a schedule's run gives back: the runs of the drivers' cores, for saved schedules
-// of the Lean comparison, and how many fenced writes the fault holder made.
 type planRun struct {
 	runs        []*stepRun
 	faultWrites int64
 }
 
-// runPlan runs one schedule to its end and holds its trace to the model's properties.
 func runPlan(t *testing.T, db *database, p plan) planRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -802,8 +728,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				s.paused.Store(true)
 			}
 		}
-		// The executor faults come after the holder's: a machine loss kills the holder, which would
-		// leave a kill or pause of the holder at the same start nothing to act on.
 		if p.restartAt > 0 && n >= p.restartAt && !fired("restartAt") {
 			w.fire("restartAt")
 			w.m.restart()
@@ -826,8 +750,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				<-s.done
 				alive[i] = w.startDriver()
 			} else if s.paused.Load() {
-				// The driver's fake clock stands still. Wake it only when Postgres
-				// records a newer lease, so its held calls resume as stale calls.
 				epoch, _, err := w.db.lease(ctx, w.sid)
 				if err != nil && ctx.Err() == nil {
 					t.Fatalf("read lease while %s is paused: %v", s.name, err)
@@ -849,8 +771,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	readCtx := ctx
 	if err := ctx.Err(); err != nil {
 		t.Errorf("schedule %s did not settle: %v (%s left at start)", p.name, err, budget)
-		// Report violations in the committed prefix even if the schedule wedged.
-		// Only the diagnostic read, not the schedule, may use the cleanup reserve.
 		cleanupCtx, stop := testwait.TeardownContext(t)
 		defer stop()
 		readCtx = cleanupCtx
@@ -916,9 +836,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	return out
 }
 
-// sweep checks the fenced-write count once per workload, then kills the holder
-// before and after every write. An increased count fails the baseline rather
-// than letting the remaining parts miss the new fault sites.
 func sweep(t *testing.T, db *database) {
 	total := 0
 	for _, shape := range sweepShapes {
@@ -954,8 +871,6 @@ func sweep(t *testing.T, db *database) {
 	}
 }
 
-// ackSet holds the seqs the client's submits were answered with, by delivery, and each delivery
-// no attempt got an answer for.
 type ackSet struct {
 	mu   sync.Mutex
 	seqs map[string]int64
@@ -975,8 +890,6 @@ func (a *ackSet) failed() []string {
 	return slices.Clone(a.lost)
 }
 
-// submitAll sends the plan's inputs through the gateway, one after another; a submit whose
-// answer is lost is sent again with its delivery id until it is answered.
 func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 	acks := &ackSet{seqs: map[string]int64{}, done: make(chan struct{})}
 	dropped := map[string]bool{}
@@ -999,7 +912,6 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 				return
 			}
 			if u == w.plan.dupInTurn && sent[u] {
-				// The repeat the plan names goes once a turn is open, so it meets a running turn.
 				if err := within(w.ctx, "a turn to open before the repeat of "+u, func() bool {
 					snap, err := w.db.log.Load(w.ctx, w.sid)
 					return err == nil && snap.Head.OpenTurn != 0
@@ -1037,8 +949,6 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 	return acks
 }
 
-// settled says whether the schedule is over: every input sent, no turn, input or call open, and
-// no lease live.
 func (w *simWorld) settled(acks *ackSet) bool {
 	select {
 	case <-acks.done:

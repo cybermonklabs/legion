@@ -122,14 +122,11 @@ func StartTime(pid int) (uint64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	// The command name, field 2, is in parentheses and may hold spaces and parentheses itself, so
-	// the fields after it are counted from the last closing parenthesis.
 	end := bytes.LastIndexByte(data, ')')
 	if end < 0 {
 		return 0, false
 	}
 	fields := bytes.Fields(data[end+1:])
-	// fields[0] is field 3, the state; field 22, the start time, is fields[19].
 	if len(fields) < 20 || fields[0][0] == 'Z' || fields[0][0] == 'X' {
 		return 0, false
 	}
@@ -168,8 +165,6 @@ func StopGroup(pgid int, grace, bound time.Duration) {
 	WaitFor(bound, func() bool { return GroupGone(pgid) })
 }
 
-// pollEvery is how often a wait on another process's state asks again. Records and /proc offer
-// no notification across a restart of this process, so these waits poll.
 const pollEvery = 20 * time.Millisecond
 
 // WaitFor asks done every pollEvery until it holds or d has passed, and reports whether it held.

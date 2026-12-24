@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Measure the head checkout alone or compare two checkouts on the same test Postgres.
-# Each test creates its own database. Full logs are left under the printed directory.
-# Use a private server with PostgreSQL's durability defaults; the test launcher disables them.
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
@@ -35,7 +32,6 @@ head=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/harness-steps-pair.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
 scratch=$work/scratch
-# An interrupted parent must not remove its peers' files while they still use them.
 trap 'wait; rm -rf -- "$scratch"' EXIT
 printf 'Step logs: %s\n' "$work"
 if [[ -n $base ]]; then
@@ -79,7 +75,6 @@ run_side() (
 	export LEGION_HARNESS_E2E_TOOLWRAP=$bin/legion-toolwrap
 	export LEGION_HARNESS_E2E_MOCKMODEL=$bin/mockmodel
 	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$bin/historyfixture
-	# Paired or head-only, the test runs the uninterrupted workloads (steps_long_test.go, stepLongFirst).
 	export LEGION_HARNESS_E2E_UNINTERRUPTED=1
 	if [[ -n $other ]]; then
 		trap ': >"$scratch/barrier/$side.done"' EXIT

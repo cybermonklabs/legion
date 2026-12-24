@@ -65,7 +65,6 @@ func TestActorsAcceptance(t *testing.T) {
 		if err := peer.conn.Cancel(peer.ctx, cancel); err != nil {
 			t.Fatalf("the peer's session/cancel notification: %v", err)
 		}
-		// The connection handles the cancel notification before the next request.
 		_, err = peer.conn.CallExtension(peer.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: id})
 		assertForbidden(t, id, peerRead, legionacp.MethodState, err)
 		if n := len(ofKind(r.events(sid), event.KindCancelRequested)); n != 0 {

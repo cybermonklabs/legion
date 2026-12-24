@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// What `quint verify --inductive-invariant strong --invariants proved` prints when the invariant is
-// proved, and when a step breaks it.
 const (
 	indPhases = "> [1/3] Checking whether the inductive invariant 'strong' holds in the initial state(s) defined by 'init'...\n" +
 		"> [2/3] Checking whether 'step' preserves the inductive invariant 'strong'...\n"
@@ -32,8 +30,6 @@ const (
 
 func isVerify(c checker.Command) bool { return len(c.Args) > 1 && c.Args[1] == "verify" }
 
-// inductiveFixture is searchFixture's model with a witness and a hold, proved, that the ci depth's
-// inductive stage decides by the invariant strong, with a planted fault of proved.
 func inductiveFixture(t *testing.T) (*session, *manifest.Model, *fakeServers) {
 	t.Helper()
 	s, m := searchFixture(t)
@@ -49,10 +45,6 @@ func inductiveFixture(t *testing.T) (*session, *manifest.Model, *fakeServers) {
 	return s, m, servers
 }
 
-// answers is how the fake checkers of an inductive fixture's run answer: verify on the baseline
-// tree with base and on a patched tree with patched; a simulated or TLC search of a patched tree
-// whose model reads "fault" finds the fault where simCatches or tlcCatches says so; the witness run
-// with witness; and every other check passes.
 type answers struct {
 	base, patched          string
 	simCatches, tlcCatches bool
@@ -117,7 +109,6 @@ func codeOf(text string) int {
 	return 0
 }
 
-// rowsOf renders rows as "<property> <fault> <stage> <status>".
 func rowsOf(rows []report.Row) []string {
 	var out []string
 	for _, row := range rows {

@@ -8,9 +8,6 @@ import (
 	"io"
 )
 
-// DecodeConfig checks the IHDR fields, but does not read the image data. PNG filters
-// reconstruct bytes modulo 256, so validation only needs the filter byte and row length,
-// not the reconstructed pixels. See https://www.w3.org/TR/png-3/#11IDAT.
 func checkPNG(raw []byte, width, height int) error {
 	if len(raw) < 33 || string(raw[12:16]) != "IHDR" {
 		return fmt.Errorf("missing PNG header")
@@ -95,7 +92,6 @@ func checkPNGScanlines(chunks []byte, width, height, bitsPerPixel int, interlace
 		return nil
 	}
 	if interlaced {
-		// The seven Adam7 passes, in (x offset, y offset, x stride, y stride) order.
 		for _, pass := range [...][4]int{{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}} {
 			x, y, dx, dy := pass[0], pass[1], pass[2], pass[3]
 			if err := checkPass((width+dx-1-x)/dx, (height+dy-1-y)/dy); err != nil {
@@ -105,7 +101,6 @@ func checkPNGScanlines(chunks []byte, width, height, bitsPerPixel int, interlace
 	} else if err := checkPass(width, height); err != nil {
 		return err
 	}
-	// Read through the zlib checksum, but don't inflate a stream past its declared raster.
 	if n, err := z.Read(row[:1]); n != 0 || err != io.EOF {
 		return fmt.Errorf("invalid PNG scanline stream end (extra output: %d, error: %v)", n, err)
 	}
@@ -115,7 +110,6 @@ func checkPNGScanlines(chunks []byte, width, height, bitsPerPixel int, interlace
 	return nil
 }
 
-// pngData presents the payloads of already checked, consecutive IDAT chunks to zlib.
 type pngData struct {
 	chunks, part []byte
 }

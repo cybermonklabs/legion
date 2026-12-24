@@ -14,20 +14,12 @@ import (
 )
 
 const (
-	// listenApplication is the application_name of a Wake or Follow connection, by which an
-	// operator, or a test that cuts it, finds it in pg_stat_activity.
 	listenApplication = "legion-harness listen"
-	// listenBuffer is how many values Wake or Follow holds for a reader that is busy.
-	listenBuffer = 256
-	// redialFirst and redialMax bound the wait between two dials of a connection that dropped:
-	// each failed dial doubles it.
-	redialFirst = 100 * time.Millisecond
-	redialMax   = 5 * time.Second
-	// sweepFloor is the shortest wait before a sweep, so a lease that is just about to expire does
-	// not make Wake read the table in a loop.
-	sweepFloor = 10 * time.Millisecond
-	// noSweep is Follow's wait between sweeps: it sweeps nothing.
-	noSweep = time.Duration(1<<63 - 1)
+	listenBuffer      = 256
+	redialFirst       = 100 * time.Millisecond
+	redialMax         = 5 * time.Second
+	sweepFloor        = 10 * time.Millisecond
+	noSweep           = time.Duration(1<<63 - 1)
 )
 
 // Wake dials a connection of its own that LISTENs on Channel, and returns once it listens, so no
@@ -57,9 +49,6 @@ func (l *PG) Follow(ctx context.Context) (<-chan Notice, error) {
 	return out, nil
 }
 
-// listenLoop dials the first LISTEN connection, then serves it on a goroutine until ctx ends:
-// each notification goes to yield, sweep runs after each dial and whenever the wait it answered
-// ends, and a redial yields a Notice whose Session is uuid.Nil. done runs when the loop ends.
 func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
 	config := l.pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["application_name"] = listenApplication
@@ -103,8 +92,6 @@ func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func
 	return nil
 }
 
-// serve sweeps, then yields each notification conn receives, sweeping again at each deadline the
-// last sweep set, until conn fails or ctx ends.
 func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, sweep func() (time.Duration, error)) error {
 	next, err := sweep()
 	if err != nil {
@@ -145,9 +132,6 @@ func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, 
 	}
 }
 
-// sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, and
-// answers how long until the next live lease of a session with unfinished work runs out, by the
-// database's clock, within [sweepFloor, lease].
 func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
 	return func() (time.Duration, error) {
 		var (
@@ -191,9 +175,6 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 	}
 }
 
-// listen opens a connection and LISTENs on Channel. It is the harness's one connection outside the
-// pool, because a pooled connection goes back to others between transactions and a LISTEN must
-// stay on its session.
 func (l *PG) listen(ctx context.Context, config *pgx.ConnConfig) (*pg.Conn, error) {
 	conn, err := pg.Dial(ctx, config, pg.ClassSessions, l.pool.Counts())
 	if err != nil {
