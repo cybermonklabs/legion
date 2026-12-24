@@ -1,7 +1,7 @@
 # 07-ack-over-live-head: An acknowledged registration commits over a head that became live. Violates registrationReadWhatItReplaced.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -584,7 +584,7 @@
+@@ -585,7 +585,7 @@
      // An acknowledged registration writes conditionally on its binding's revision: a head that became
      // live, or any write of the key since the read, answers a new challenge.
      val bindingMoved = old.kind == "live" or old.rev != l.answer.head.rev

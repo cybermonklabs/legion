@@ -1,7 +1,7 @@
 # 09-latch-adoption-records-transfer: An adoption from the latch alone records the transfer id. Violates latchAdoptionDoesNotRecordTransfer.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -378,7 +378,7 @@
+@@ -380,7 +380,7 @@
        } else if (a.latch > 0 and not(h.recorded.contains(a.latch))) {
          if (blockers != Set()) { ...l, phase: "wait" }
          else if (a.head.kind == "live" or a.head.kind == "retired")

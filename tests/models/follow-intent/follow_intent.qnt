@@ -290,8 +290,10 @@ module follow_intent_core {
     // So is an unfollow that the write carries, though the host followed the topic again after its
     // request was composed. A session snapshot of a transfer whose move R3 erased is no newer transfer.
     // An activation commits its transfer's set, which replaces the set of each transfer at a lower
-    // place (R10's replace rule), so the topics of those transfers that it lacks leave by design.
-    val silent = s.owed.exists(o => o.c == ctx(i) and not(topics.contains(o.topic)) and
+    // place (R10's replace rule), so the topics of those transfers that it lacks leave by design. A
+    // write is judged only for owed topics that the head it replaced held: it cannot drop what that
+    // head lacked.
+    val silent = s.owed.exists(o => o.c == ctx(i) and old.follows.contains(o.topic) and not(topics.contains(o.topic)) and
       not(signalled(o.c, o.t, o.topic)) and not(dropped(h).contains(o.topic)) and not(carried.contains(o.topic)) and
       not(placeOf(h.session.transfer) > placeOf(o.t) and not(erasedByR3(h.session.transfer))) and
       not(endedByLossDecision(host(i), o.c, o.t)) and not(endedByAdoption(host(i), o.c, o.t)) and
@@ -458,10 +460,9 @@ module follow_intent_core {
   action settle(i: int): bool = {
     val l = s.libs.get(i)
     val h = s.hosts.get(host(i))
-    // R10: the activation's own settle (hold) settles the head's current follows as the session's
-    // intent, so a host change that another host committed since the activation counts; over a head
-    // that is no longer live it settles the activation's accepted set.
-    val settledSet = if (l.hold and s.heads.get(ctx(i)).kind == "live") s.heads.get(ctx(i)).follows else l.resolved
+    // R10, as written: the activation's own settle records the activating registration's accepted set
+    // (the texts come from the entry) as the session's intent.
+    val settledSet = l.resolved
     val composed = compose(settledSet, l.deltas)
     val supplied = if (l.failedTexts) composed else settledSet
     val tid = if (l.transfer > 0) l.transfer else l.answer.latch

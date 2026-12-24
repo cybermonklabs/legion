@@ -1,7 +1,7 @@
 # 08-ignore-session-transfer: The library ignores session_transfer. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -375,7 +375,7 @@
+@@ -377,7 +377,7 @@
          val base = if (own != Set()) own.fold(l.base, (_, e) => e.base) else l.base
          { ...replacing(l, topics, a.head.transfer, false, after), base: base, place: a.head.place,
            position: if (own != Set()) own.fold(l.position, (_, e) => e.position) else l.position }

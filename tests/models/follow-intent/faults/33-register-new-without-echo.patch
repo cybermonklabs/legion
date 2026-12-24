@@ -1,7 +1,7 @@
 # 33-register-new-without-echo: A challenge answer without its echo over a head with no value registers where the host answers new (the echo exception before INFRA-7180's architect dropped it). Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -417,9 +417,10 @@
+@@ -419,9 +419,10 @@
      val asks = hd.kind == "absent" and l.askedAt != hd.rev
      val isNew = asks and not(h.known.contains(ctx(i)))
      val stands = not(asks) and hd.kind == "absent" and l.newAt == hd.rev

@@ -1,7 +1,7 @@
 # 10-no-echo-is-settled: An answer without its echo is treated as settled. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -359,7 +359,7 @@
+@@ -361,7 +361,7 @@
        else releasable(i, a).filter(e => e.change != a.head.registration or a.head.transfer == 0)
      val own = entriesOf(i).exclude(freed).filter(e => e.change == a.head.registration)
      val blockers = blockersFor(i, a, freed)

@@ -1,7 +1,7 @@
 # 12-adopt-during-pending-settle: A latch adoption does not wait for an entry or settle that could explain the transfer. Violates adoptionWaitsForExplanations.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -376,7 +376,7 @@
+@@ -378,7 +378,7 @@
          { ...replacing(l, topics, a.head.transfer, false, after), base: base, place: a.head.place,
            position: if (own != Set()) own.fold(l.position, (_, e) => e.position) else l.position }
        } else if (a.latch > 0 and not(h.recorded.contains(a.latch))) {

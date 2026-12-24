@@ -1,7 +1,7 @@
 # f4-retired-signal-under-latch: A retired head's collected digests are signalled under session_transfer, not the ended registration's transfer. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -665,7 +665,7 @@
+@@ -666,7 +666,7 @@
      // Over a retired head whose ended registration activated a transfer, the collected digests are of
      // that registration's accepted set, so the signal names that transfer; otherwise session_transfer.
      val named = l.answer.head.kind == "retired" and l.answer.head.transfer > 0

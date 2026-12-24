@@ -1,7 +1,7 @@
 # k1-deleted-key-not-refused: Catch-up admits a registration whose session's transfer key is missing, as before the transfer gate. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -613,7 +613,7 @@
+@@ -614,7 +614,7 @@
      // registration under the same change.
      all {
        l.phase == "send",
