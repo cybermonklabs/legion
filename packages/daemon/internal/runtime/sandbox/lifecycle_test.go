@@ -54,6 +54,34 @@ func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	}
 }
 
+func TestIssueRoleReleaseBoundsTheWriterStop(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, func(_ *rig, o *Options) { o.TerminationGrace = 30 * time.Second })
+	root := g.spawn(rootSpec(t))
+	loc := g.spawn(workerSpec(t))
+	g.clearActions()
+	if err := g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	stops := 0
+	for _, frame := range g.sent(workerToken) {
+		if stop, ok := frame.(shimwire.LauncherStop); ok {
+			stops++
+			if stop.Generation != loc.Sandbox.Generation || stop.GraceMs > 3000 {
+				t.Errorf("release sent generation %d with %d ms to stop writers, want generation %d with at most 3000 ms",
+					stop.Generation, stop.GraceMs, loc.Sandbox.Generation)
+			}
+		}
+	}
+	if stops != 1 {
+		t.Fatalf("release sent %d stops to the tester's launcher, want 1", stops)
+	}
+	expectSteps(t, steps(t, g.writes(), SandboxName(workerToken)))
+	if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("the architect after the tester's release: %s, %v", obs.Kind, err)
+	}
+}
+
 func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)

@@ -13,16 +13,18 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events|backlog-freeze --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
+    '  backlog-freeze: two real issue writers and a native merge queue; --no-freeze builds the negative control' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
 }
-scenario='' source_root='' kit='' expect=''
+scenario='' source_root='' kit='' expect='' freeze_control=0 freeze_expected_red=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
+    --no-freeze) freeze_control=1; shift ;;
     --scenario | --source | --kit | --expect)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
@@ -36,9 +38,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events: | backlog-freeze:) ;;
   *) usage >&2; exit 2 ;;
 esac
+if [[ $freeze_control == 1 && ( $scenario != backlog-freeze || -n $kit ) ]]; then usage >&2; exit 2; fi
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 
@@ -116,6 +119,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/architect-a2.sh
 . "$root/scripts/e2e/lib/architect-a2.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/backlog-freeze.sh
+. "$root/scripts/e2e/lib/backlog-freeze.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -331,6 +336,7 @@ teardown() {
   rm -rf "$work/model-gateway-key"
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
+  freeze_dequeue || { failed=1; echo "teardown: could not dequeue the fixture PR; attempting its close" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
@@ -509,7 +515,7 @@ write_role_apps() {
 
 write_legion_config() {
   local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
-  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2 ]; then
+  if [ -z "$runtime_token_file" ] && [[ $scenario == architect-a2 || $scenario == backlog-freeze ]]; then
     runtime_token_file=$work/architect-a2-runtime-credential
   fi
   # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
@@ -542,7 +548,7 @@ start_daemon() {
     engine-events:0)
       [ "$seed_file" = "$work/nats-daemon.seed" ] || fail "$scenario daemon did not get its own NATS seed file"
       ;;
-    two-merges:1 | counter-control:1 | architect-a2:1) ;;
+    two-merges:1 | counter-control:1 | architect-a2:1 | backlog-freeze:1) ;;
     *:2) fail "could not read the running daemon's NATS seed setting" ;;
     *) fail "$scenario daemon started with the wrong NATS seed setting" ;;
   esac
@@ -737,6 +743,7 @@ EOF
 
 
 begin prerequisites
+if [ "$scenario" = backlog-freeze ]; then freeze_preflight; fi
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 case "$model_route" in gateway | key-file) ;; *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;; esac
 model_base_url=${LEGION_E2E_MODEL_BASE_URL:-}
@@ -753,7 +760,7 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
 one_app=no
-if [ "$scenario" = architect-a2 ] || [ "$scenario" = engine-events ]; then
+if [[ $scenario == architect-a2 || $scenario == engine-events || $scenario == backlog-freeze ]]; then
   review_app_id=$implement_app_id
   review_app_secret=$implement_app_secret
   one_app=yes
@@ -785,7 +792,11 @@ note "project $project; the runner's create refuses it if $repo already holds an
 if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
-  (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
+  legion_ldflags=()
+  if [[ $freeze_control == 1 ]]; then
+    legion_ldflags=(-ldflags '-X github.com/sjawhar/legion/daemon/internal/shim.writerFreeze=omit')
+  fi
+  (cd "$source_root/packages/daemon" && go build "${legion_ldflags[@]}" -o "$kit/legion" ./cmd/legion)
   (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
 fi
 for binary in legion envoy-dispatch; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
@@ -793,6 +804,15 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" 
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
+if [ "$scenario" = backlog-freeze ]; then
+  freeze_build=$(go version -m "$kit/legion")
+  printf '%s\n' "$freeze_build" >"$evidence/legion-build-settings.txt"
+  if [[ $freeze_control == 1 ]]; then
+    [[ $freeze_build == *'/internal/shim.writerFreeze=omit'* ]] || freeze_unknown 'the control build did not name the omission'
+  else
+    [[ $freeze_build != *'/internal/shim.writerFreeze=omit'* ]] || freeze_unknown 'the candidate kit was built with the freeze removed'
+  fi
+fi
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -826,7 +846,7 @@ start_docker_postgres
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
 case "$scenario" in
-  architect-a2) dispatch_broker_start "$project" ;;
+  architect-a2 | backlog-freeze) dispatch_broker_start "$project" ;;
   *) dispatch_broker_start ;;
 esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -834,7 +854,7 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
-  architect-a2) architect_a2_start_dispatch ;;
+  architect-a2 | backlog-freeze) architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
@@ -850,6 +870,7 @@ done
 case $scenario in
   counter-control) instructions_for_control ;;
   architect-a2) architect_a2_setup; architect_a2_instructions ;;
+  backlog-freeze) architect_a2_setup; freeze_instructions ;;
   *) instructions_for_work ;;
 esac
 start_daemon
@@ -981,10 +1002,12 @@ case $scenario in
   counter-control) run_counter_control ;;
   architect-a2) begin architect-a2; run_architect_a2; pass ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
+  backlog-freeze) begin backlog-freeze; run_backlog_freeze; if [[ $freeze_expected_red == 0 ]]; then pass; fi ;;
 esac
 
 begin teardown
 teardown || fail "what the run made was not all removed (above)"
 pass
 ok=1
+if [[ $freeze_expected_red == 1 ]]; then exit 1; fi
 echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
