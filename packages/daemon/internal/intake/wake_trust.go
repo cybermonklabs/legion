@@ -33,10 +33,11 @@ type WakeTrustRecord struct {
 }
 
 type projectWake struct {
-	trust    WakeTrustRecord
-	subject  string
-	consumer jetstream.Consumer
-	progress *consumerProgress
+	trust     WakeTrustRecord
+	subject   string
+	consumer  jetstream.Consumer
+	progress  *consumerProgress
+	rehearsal *wakeRehearsal
 }
 
 func readWakeTrustFile(path string) (*WakeTrustRecord, error) {
@@ -162,7 +163,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		return nil, fmt.Errorf("open the project wake durable: %w", err)
 	}
 	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
-		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
+		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}, rehearsal: newWakeRehearsal(c.spec)}
 	c.projectWake.Store(p)
 	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
 	return p, nil
