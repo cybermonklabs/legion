@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"crypto/ecdsa"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -174,6 +176,120 @@ func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 	}
 	if holder, err := f.store.SessionHolder(ctx, pilotSession); err != nil || holder != google.Principal(signInMachine) {
 		t.Errorf("after the pilot's bound exchange its session name is held by %q (%v), want %s", holder, err, google.Principal(signInMachine))
+	}
+}
+
+// TestTheSweepKeepsAHoldRegisteredWhileItWaits starts the sweep while the registration that
+// replaces a lapsed claim holds its row lock, so the sweep selected the row as lapsed and deletes
+// it only after the hold commits.
+func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
+	ctx := t.Context()
+	if _, err := f.store.BindSession(ctx, pilotSession, kubernetes.Principal(otherAccount), false, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.registers(t, otherAccount, "other-pod", pilotSession)
+	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.store.BeginTX(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.store.Rollback(tx) }()
+	if _, err := f.provider.RegisterActorBinding(tx, registrar, oauthstore.ActorBinding{
+		ActorUID: pilotUID, Session: pilotSession, Generation: 1, Thumbprint: thumbprint(t, newKey(t))}); err != nil {
+		t.Fatal(err)
+	}
+	swept := make(chan error, 1)
+	go func() { swept <- f.store.Sweep(ctx) }()
+	waitForLockOn(t, f, "delete from oauth_session_bindings%")
+	if err := f.store.Commit(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-swept; err != nil {
+		t.Fatal(err)
+	}
+	var holder string
+	var forever bool
+	if err := f.pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
+		pilotSession).Scan(&holder, &forever); err != nil || holder != google.Principal(signInMachine) || !forever {
+		t.Errorf("after the sweep the session name is held by %q with no expiry: %t (%v); want %s with no expiry",
+			holder, forever, err, google.Principal(signInMachine))
+	}
+	form := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
+	if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Errorf("another account's trade after the sweep = %d %v; want 400 invalid_grant and no access token", status, body)
+	}
+}
+
+func waitForLockOn(t *testing.T, f *signInFixture, query string) {
+	t.Helper()
+	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		if err := f.pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like $1`, query).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived holds the lapsed claim's row lock in
+// an ordinary trade's transaction while the registration starts, and revives the claim before it
+// commits, so a registration that read the holder without that lock takes the name unreported.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := pilotFixture(t)
+	ctx := t.Context()
+	revived := kubernetes.Principal(otherAccount)
+	if _, err := f.store.BindSession(ctx, pilotSession, revived, false, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession); err != nil {
+		t.Fatal(err)
+	}
+	trade, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = trade.Rollback(ctx) }()
+	if _, err := trade.Exec(ctx, `select 1 from oauth_session_bindings where session = $1 for update`, pilotSession); err != nil {
+		t.Fatal(err)
+	}
+	registered := make(chan error, 1)
+	go func() {
+		_, err := f.provider.RegisterActorBinding(ctx, registrar, oauthstore.ActorBinding{
+			ActorUID: pilotUID, Session: pilotSession, Generation: 1, Thumbprint: thumbprint(t, newKey(t))})
+		registered <- err
+	}()
+	waitForLockOn(t, f, "%oauth_session_bindings%")
+	if _, err := trade.Exec(ctx, `update oauth_session_bindings set expires_at = now() + interval '1 hour' where session = $1`, pilotSession); err != nil {
+		t.Fatal(err)
+	}
+	if err := trade.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-registered; err != nil {
+		t.Fatal(err)
+	}
+	const line = "broker: the actor binding's registration took the pilot's session name from its holder"
+	var from []string
+	for _, record := range capture.Records() {
+		if record.Message != line {
+			continue
+		}
+		record.Attrs(func(a slog.Attr) bool {
+			if a.Key == "from" {
+				from = append(from, a.Value.String())
+			}
+			return true
+		})
+	}
+	if !slices.Equal(from, []string{revived}) {
+		t.Errorf("the registration warned of taking the name from %q, want one line naming %s", from, revived)
 	}
 }
 
