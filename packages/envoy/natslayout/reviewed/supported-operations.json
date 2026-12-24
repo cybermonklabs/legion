@@ -270,6 +270,19 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_refusals",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_refusals",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
     "crosses": true
   },
