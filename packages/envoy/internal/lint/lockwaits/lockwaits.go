@@ -314,7 +314,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"order by id desc limit 1 for update) returning id", rowLockReadsItsAnswer}}},
+		"storeCIGaps":             {{"order by id desc limit 1 for update ), extended as ( update ci_event_gaps", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
