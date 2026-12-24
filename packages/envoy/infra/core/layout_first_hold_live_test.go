@@ -97,7 +97,6 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, 1, pulled, "the listener's pull")
 
 	for _, bucket := range []struct{ name, writer, key string }{
-		{bus.ListenerStateBucket, rigListener, bus.ListenerLeaseKey(rigListener)},
 		{bus.ConsumerRepairsBucket, rigListener, "layout-key"},
 		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
 	} {
@@ -1600,8 +1599,9 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 // import carries one of: a stored publish or key write the reviewed rows have one of importKinds
 // send from account and cross; a subject the family table's writers publish from account
 // (writerSubjects); and in CLIENTS a family the notification stream carries
-// (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the
-// listener's lease and last-seen key writes, which its grant allows and no reviewed row lists.
+// (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the rig
+// listener's key writes that name its machine or a session (todayOwnKeys), which its grant allows
+// and no reviewed row lists.
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
@@ -1627,9 +1627,10 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		for _, carried := range bus.StreamCarriedSubjects() {
 			sends = append(sends, instance(carried))
 		}
-		sends = append(sends, native.CatchupPrefix+"p1.session.s1",
-			"$KV."+bus.ListenerStateBucket+"."+bus.ListenerLeaseKey(rigListener), "$KV."+bus.LastSeenBucket+"."+bus.LastSeenPrefix+"s1",
-			"$KV."+bus.RefusalsBucket+"."+bus.RefusalPrefix(bus.ListenerDurable(rigListener))+"d1.s1")
+		sends = append(sends, native.CatchupPrefix+"p1.session.s1")
+		for _, k := range todayOwnKeys(rigListener) {
+			sends = append(sends, "$KV."+k.bucket+"."+k.key)
+		}
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
 		return sends[i]

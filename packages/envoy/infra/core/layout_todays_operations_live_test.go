@@ -52,11 +52,11 @@ var todayStaticKinds = map[string]string{
 // create the stream it made, a stream update, sent with the stream's own configuration, the stream
 // it updated, a leader step-down as requireStepDownAnswer says, a pull delivers a message of its
 // consumer, and an acknowledgement is confirmed and takes its message from the consumer's pending
-// count. Each static user of the listener's kind also stores, as its grant admits, the keys that
-// name its machine or a session, which no reviewed row can carry (todayOwnKeys), its refusal record
-// among them, and is refused another machine's refusal record. Between two test users of CLIENTS a
-// nested request, answered after a stream info of the responder's own, carries that info, and an
-// SDK service answers. At the first
+// count. Each static user of the listener's kind also writes and reads back, as its grant admits,
+// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
+// refusal record among them, and is refused another machine's refusal record. Between two test
+// users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
+// that info, and an SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
 // today delivers into CLIENTS in today's form, under the root its connection takes: the store side
 // makes it, the client subscribes its deliver subject, and the stored message reaches the client.
@@ -461,21 +461,33 @@ func todayOwnKeys(machine string) []todayOwnKey {
 	}
 }
 
-// ownKeyWrites: c, a static user of the listener's kind for machine, stores through CLIENTS'
-// imports each key of todayOwnKeys its rendered grant admits, its refusal record among them, and a
-// refusal record of another machine is refused it.
+// ownKeyWrites: c, a static user of the listener's kind for machine, reaches through CLIENTS'
+// imports each key of todayOwnKeys its rendered grant admits, its refusal record among them: the
+// bucket's stream info where the grant admits it, the key's write, stored, and the key's direct get,
+// which answers the stored value. Another machine's refusal record is refused it, write and get.
 func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
 	for _, k := range todayOwnKeys(machine) {
+		stream := kvStream(k.bucket)
 		subject := "$KV." + k.bucket + "." + k.key
 		if k.bucket == bus.RefusalsBucket {
 			require.True(t, grant.admits(subject), "%s's grant refuses its own refusal record %s", machine, subject)
 		}
-		if grant.admits(subject) {
-			requireStored(t, conn.Conn, d.streams[kvStream(k.bucket)], subject)
+		if !grant.admits(subject) {
+			continue
 		}
+		if info := "$JS.API.STREAM.INFO." + stream; grant.admits(info) {
+			require.Equal(t, stream, streamInfoName(t, requireAPIAnswer(t, conn.Conn, info, nil).Data))
+		}
+		requireStored(t, conn.Conn, d.streams[stream], subject)
+		get := "$JS.API.DIRECT.GET." + stream + "." + subject
+		require.True(t, grant.admits(get), "%s's grant writes %s and has no direct get of it", machine, subject)
+		answer := requireAPIAnswer(t, conn.Conn, get, nil)
+		require.Empty(t, answer.Header.Get("Status"), "%s found no message: %v", get, answer.Header)
+		require.Equal(t, "stored", string(answer.Data), "%s's value", subject)
 	}
 	other := "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable("another-machine")) + "d1.s1"
 	requireRefusedPublish(t, conn, other, conn.NewInbox(), []byte("refused"))
+	requireRefusedPublish(t, conn, "$JS.API.DIRECT.GET."+kvStream(bus.RefusalsBucket)+"."+other, conn.NewInbox(), nil)
 }
 
 // pushesToday: at the first hold, where JETSTREAM exports each inbox root whole to CLIENTS, each
