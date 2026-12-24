@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(TOOLS / ".github/scripts"))
+sys.path[:0] = [str(TOOLS / "bazel/go"), str(TOOLS / "bazel")]
 import go_name_lists
 from bazel_patterns import QueryFailed, RuleGraph, flag_value
 
@@ -33,7 +33,7 @@ def target_selection(directory, names, allowances, whole):
         opt_in = "ci-excluded" in graph.values(label, "tags")
         if not opt_in:
             builds.add((test.package, test.build[0], test.race))
-        # A tagged wrapper runs just the tests its tag adds to the ordinary binary.
+
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
@@ -47,7 +47,7 @@ def target_selection(directory, names, allowances, whole):
     excluded = set(opted_in)
     absent = allowances - names - excluded
     if whole and absent and builds:
-        # An allowance for an existing test of a different CI build is not stale.
+
         declared = set().union(*go_name_lists.built_tests(builds).values())
         excluded.update(absent & declared)
     return opted_in, excluded
@@ -85,8 +85,8 @@ def judge(log, module, tests, whole):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         report = directory / "checked.jsonl"
-        # The staged checker has the machine interface even when REF predates it. The tested
-        # tree supplies the allowance rows, not executable code for the checker to source.
+
+
         policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", CHECKER.read_text())
         if policy is None:
             raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
