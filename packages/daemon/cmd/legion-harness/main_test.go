@@ -87,7 +87,7 @@ func TestHarnessHelpCompletion(t *testing.T) {
 		cmd.Env = append(os.Environ(), testMainEnv+"=1")
 		return cmd
 	}
-	want := []string{"client", "driver", "executor", "gateway", "migrate", "run"}
+	want := []string{"client", "driver", "executor", "gateway", "migrate", "quarantine", "run"}
 	for _, completion := range []string{"__complete", "__completeNoDesc"} {
 		out, err := command(completion, "help", "").Output()
 		if err != nil {
