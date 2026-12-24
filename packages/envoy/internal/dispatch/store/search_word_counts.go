@@ -260,8 +260,8 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("begin a search word counts batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchWordCountsBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchWordCountsBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var fromKind, fromID *string
@@ -377,8 +377,8 @@ func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) err
 		return fmt.Errorf("begin a recount of %s's search word counts: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
 		return fmt.Errorf("zero %s's search word counts: %w", project, err)
