@@ -35,6 +35,5 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubtest",
-        "//packages/envoy/testport",
     ],
 )

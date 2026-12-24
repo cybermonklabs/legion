@@ -50,7 +50,6 @@ go_library(
 # keep
 TLS_TIMEOUT_TESTS = [
     "TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout",
-    "TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
 ]
 
 go_test(
@@ -103,6 +102,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/programfile",
         "//packages/envoy/testexec",
         "//packages/envoy/testnkeys",

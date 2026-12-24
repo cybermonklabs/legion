@@ -15,6 +15,7 @@ import (
 
 func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 	t.Parallel()
+	js, stream, _ := freshJetStream(t)
 	for _, tc := range []struct {
 		name   string
 		marker string
@@ -37,7 +38,6 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 			case tc.write:
 				cutover(t, pool, tc.marker)
 			}
-			js, stream, _ := freshJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
 			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
@@ -117,20 +117,28 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 
 func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 	t.Parallel()
+	js, stream, _ := freshJetStream(t)
 	for _, tc := range []struct {
-		name   string
-		family string
+		name    string
+		family  string
+		refused bool
 	}{
-		{name: "another project's family", family: familyOf(t, "OTHER")},
-		{name: "Dispatch's family", family: consumernames.DispatchFamily},
+		{name: "another project's family", family: familyOf(t, "OTHER"), refused: true},
+		{name: "Dispatch's family", family: consumernames.DispatchFamily, refused: true},
+		{name: "control: its own family", family: rigFamily()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			plantSentinel(t, pool, consumernames.StoreState{Family: tc.family, Cutover: consumernames.CutoverDone, StreamID: sentinelStreamID})
-			js, stream, _ := freshJetStream(t)
 			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("OpenConsumers over its own family's sentinel = %v, want it opened", err)
+				}
+				return
+			}
 			if !errors.Is(err, consumernames.ErrMalformedSentinel) {
 				t.Fatalf("OpenConsumers over a sentinel naming %s = %v, want the malformed sentinel's refusal", tc.family, err)
 			}
