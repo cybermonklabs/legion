@@ -3,6 +3,7 @@ import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.PrefixSplice
 import Engine.Proofs.R12b.PulseTail
 import Engine.Proofs.R12a2.CloseMail
+import Engine.Proofs.R12b.AttemptEnd
 
 namespace Engine.V7.Proofs.R12b.RecoveredDecision
 
@@ -717,5 +718,239 @@ def recoveryDecisionBadRun (merge : OpaqueMerge.State) : Runner WorkArm.dropsDec
 #print axioms recoveryDecisionPrefix
 #print axioms recoveryDecisionPrefixEnds
 #print axioms recoveryDecisionBadRun
+private def repliedArm (faulty : Bool) : WorkArm := if faulty then .splitsIntent else .original
+
+private def recoveryReplyOnWire (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  { recoveryWaiting merge (repliedArm faulty) with request := some { id := 5, wire := some .committed } }
+
+def recoveryReplyRead (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  { recoveryWaiting merge (repliedArm faulty) with request := some { id := 5, receipt := some .committed } }
+
+private def recoveryReadWorkSuffix (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (repliedArm faulty).rules 2 where
+  state
+    | 0 => recoveryWaiting merge (repliedArm faulty)
+    | 1 => recoveryReplyOnWire merge faulty
+    | _ => recoveryReplyRead merge faulty
+  sender _ := {}
+  owner
+    | 0 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .request (.publish 5)
+    | _ => .request (.receive 5)
+  senderEvent _ := none
+  valid n before := by
+    rcases n with _ | _ | later
+    · cases faulty <;> exact CloseMail.normalLocalStep
+        (.request _ rfl (.publish _ RetryTrace.duty .committed rfl rfl rfl rfl rfl)) trivial
+    · cases faulty <;> exact CloseMail.normalLocalStep
+        (.request _ rfl (.receive _ .committed rfl rfl)) trivial
+    · omega
+
+def recoveryReadWorkPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (repliedArm faulty).rules 22 :=
+  appendPrefix (workRecoveryWaitingPrefix merge (repliedArm faulty)) (recoveryReadWorkSuffix merge faulty)
+    (workRecoveryWaitConfigured merge (repliedArm faulty)).1.symm (recoveryWaitingAtCut merge (repliedArm faulty)).symm
+
+theorem recoveryReadWorkPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (recoveryReadWorkPrefix merge faulty).state 22 = recoveryReplyRead merge faulty ∧
+      (recoveryReadWorkPrefix merge faulty).sender 22 = {} :=
+  appendPrefixEnd (workRecoveryWaitingPrefix merge (repliedArm faulty)) (recoveryReadWorkSuffix merge faulty) _ _
+
+theorem splitKeepsReplyButHasNoWorkerIntent (merge : OpaqueMerge.State) :
+    (recoveryReplyRead merge true).request = some { id := 5, receipt := some .committed } ∧
+    (world (recoveryReplyRead merge true)).dispatch.decided 4 = some probe.decision.work ∧
+    (world (recoveryReplyRead merge true)).dispatch.work 0 probe.decision.request = none ∧
+    (world (recoveryReplyRead merge true)).daemon.attempts 9 = none :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+#print axioms recoveryReplyRead
+#print axioms recoveryReadWorkPrefix
+#print axioms recoveryReadWorkPrefixEnds
+#print axioms splitKeepsReplyButHasNoWorkerIntent
+
+
+private def acceptedWorker := (⟨key, .worker, .pending⟩ : Attempt)
+private def runningAttempt := (⟨key, .worker, .running⟩ : Attempt)
+private def recoveredTicket : StartClock := ⟨key, .worker, 1⟩
+private def workerLabel : TimedFleet.Event := .worker key 9
+
+private def recoveryWorkerStaged (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := recoveryReplyRead merge false
+  let w := world s
+  let next := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 9 (some acceptedWorker)
+    workerTickets := put w.daemon.workerTickets 9
+      (some ⟨key, probe.decision.request, probe.decision.work, 9, row.modeEpoch⟩) } }
+  let f := { s.fleet with
+    fleet := { (fleet s) with engine := { (fleet s).engine with world := next } }
+    starts := put s.fleet.starts 9 (some recoveredTicket) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet workerLabel f }
+
+set_option maxHeartbeats 1500000 in
+private theorem stagesRecoveryWorker (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (recoveryReplyRead merge false) .daemon (.fleet workerLabel)
+      (recoveryWorkerStaged merge) := by
+  let s := recoveryReplyRead merge false
+  let t := (recoveryWorkerStaged merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon workerLabel t :=
+    .worker _ key 9 _ (.engine _ _ _ _ (.workerIntent _ key 9 row probe.decision.request probe.decision.work
+      rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl rfl rfl) trivial
+      ⟨⟨0, rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩⟩) rfl rfl
+  have authorized : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key 9 :=
+    ⟨probe.decision.request, probe.decision.work, rfl, rfl, rfl, row, 4, probe.decision,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s workerLabel t := by
+    refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      change (if decide (9 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+        (t.starts id).any (fun ticket => decide (ticket.key = key)) then _ else none) = some effect at queued
+      by_cases exactId : id = 9
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have identical : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, row, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+        · simp [Ne.symm exactIssue] at queued
+      · simp [Ne.symm exactId] at queued
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, Original.permitsEpochZero _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl authorized⟩ drain
+
+private def recoveryWorkerSent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := recoveryWorkerStaged merge
+  let w := world s
+  let next := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 9 (some key) } }
+  let f := { s.fleet with
+    fleet := { (fleet s) with engine := { (fleet s).engine with world := next } }
+    sent := put s.fleet.sent 9 (some ()) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.send 9) f }
+
+set_option maxHeartbeats 1500000 in
+private theorem sendsRecoveryWorker (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (recoveryWorkerStaged merge) .daemon (.fleet (.send 9)) (recoveryWorkerSent merge) := by
+  let s := recoveryWorkerStaged merge
+  let t := (recoveryWorkerSent merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon (.send 9) t :=
+    .send _ _ recoveredTicket _ ⟨rfl, rfl, rfl⟩
+      (.engine _ _ _ _ (.engine _ _ _ _ (.sendStart _ 9 acceptedWorker row rfl rfl rfl rfl) rfl)
+        trivial ⟨0, rfl⟩)
+  have drain : Original.permitsDrainFleet s (.send 9) t := by
+    refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases exactId : id = 9
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have identical : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, row, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+        · have pending : (NativeDrain.world s.fleet).daemon.attempts 9 = some acceptedWorker := rfl
+          simp only [NativeDrain.captureQueue, pending] at queued
+          cases old : (s.native.drain.rows i).effects (.start, 9) <;>
+            simp [old, key, acceptedWorker, Ne.symm exactIssue] at queued
+      · simp [NativeDrain.captureQueue, exactId] at queued
+    · rintro i ⟨kind, id⟩ wrote
+      cases kind <;> try cases wrote
+      by_cases exactId : id = 9
+      · subst id
+        have exactIssue : i = 0 := by
+          change decide (0 = i ∧ some key = some key) = true at wrote
+          simpa [eq_comm] using wrote
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro effect found
+        have identical : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨row, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at wrote
+  refine .fleet _ (.native actual) (by intro _ h; cases h) rfl (Or.inl rfl) (Or.inl rfl)
+    ⟨trivial, trivial, ?_⟩ drain
+  intro a found
+  have same : acceptedWorker = a := Option.some.inj found
+  subst a
+  exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Original.permitsEpochZero _ _ rfl⟩
+
+private def recoveryWorkerBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := recoveryWorkerSent merge
+  { s with native := s.native.ingest s.fleet.now (.ready 9) }
+
+private def recoveryWorkerWorld (merge : OpaqueMerge.State) : World :=
+  let w := world (recoveryWorkerBuffered merge)
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 9 (some runningAttempt)
+    workerOutbox := w.daemon.emitWorkerTurn 9 .worker } }
+
+private def recoveryWorkerRunning (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := recoveryWorkerBuffered merge
+  let f := NativeTiming.acceptReady s.fleet 9 recoveredTicket (recoveryWorkerWorld merge)
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 9) f with pendingInput := none } }
+
+set_option maxHeartbeats 1500000 in
+private theorem receivesRecoveryWorker (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (recoveryWorkerBuffered merge) .daemon (.acceptReady 9) (recoveryWorkerRunning merge) := by
+  let s := recoveryWorkerBuffered merge
+  let f := (recoveryWorkerRunning merge).fleet
+  have actual : Move (world s) .daemon (.receiveRunning 9) (recoveryWorkerWorld merge) :=
+    .receiveRunning _ _ acceptedWorker row rfl rfl rfl rfl rfl
+  have drain : Original.permitsDrainFleet s (.connected 9) f := by
+    refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+    · rintro i ⟨kind, id⟩ wrote
+      cases kind <;> try cases wrote
+      by_cases exactId : id = 9
+      · subst id
+        have exactIssue : i = 0 := by
+          change decide (0 = i ∧ some runningAttempt = some runningAttempt) = true at wrote
+          simpa [eq_comm] using wrote
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro effect found
+        have identical : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨row, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at wrote
+  exact .acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Original.permitsEpochZero _ _ rfl)⟩
+    (by change 0 < 1; decide) actual (by intro _ h; cases h) drain
+
+def recoveryWorkerEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  AttemptEnd.state (recoveryWorkerRunning merge) 9 runningAttempt
+
+private def recoveryWorkerSuffix (merge : OpaqueMerge.State) : Prefix Original 5 where
+  state
+    | 0 => recoveryReplyRead merge false
+    | 1 => recoveryWorkerStaged merge
+    | 2 => recoveryWorkerSent merge
+    | 3 => recoveryWorkerBuffered merge
+    | 4 => recoveryWorkerRunning merge
+    | _ => recoveryWorkerEnded merge
+  owner _ := .daemon
+  event
+    | 0 => .fleet workerLabel
+    | 1 => .fleet (.send 9)
+    | 2 => .ingress (.ready 9)
+    | 3 => .acceptReady 9
+    | _ => .fleet (AttemptEnd.label 9)
+  sender _ := {}
+  senderEvent _ := none
+  valid n before := by
+    rcases n with _ | _ | _ | _ | _ | later
+    · exact CloseMail.normalLocalStep (stagesRecoveryWorker merge) trivial
+    · exact CloseMail.normalLocalStep (sendsRecoveryWorker merge) trivial
+    · exact CloseMail.normalLocalStep (.ingress _ _ rfl) trivial
+    · exact ⟨receivesRecoveryWorker merge, rfl, Or.inr (Or.inr ⟨.ready 9, rfl, Or.inl rfl⟩)⟩
+    · exact CloseMail.normalLocalStep (AttemptEnd.step rfl rfl rfl rfl rfl (Or.inl rfl)) trivial
+    · omega
+
+def recoveryWorkOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 27 :=
+  appendPrefix (recoveryReadWorkPrefix merge false) (recoveryWorkerSuffix merge)
+    (recoveryReadWorkPrefixEnds merge false).1.symm (recoveryReadWorkPrefixEnds merge false).2.symm
+
+#print axioms recoveryWorkerEnded
+#print axioms recoveryWorkOriginalPrefix
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
