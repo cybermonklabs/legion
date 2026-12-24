@@ -18,6 +18,12 @@ const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 const DispatchJudge = "dispatch-judge"
 
 const (
+	ActorBootstrapPath     = "/v1/oauth/token"
+	ActorBootstrapHeader   = "X-Cipher-Actor-Assertion"
+	ActorBootstrapAudience = "cipher-actor-bootstrap"
+)
+
+const (
 	ClientID                       = "agent-secrets-helper"
 	Scope                          = "machine"
 	ScopeDispatch                  = "dispatch"
@@ -356,7 +362,9 @@ type Introspection struct {
 	// Owner is the configured name of the service that registered the actor's key.
 	Owner string `json:"owner,omitempty"`
 	// BindingGeneration identifies which key registration for the session minted the token.
-	BindingGeneration int64 `json:"binding_generation,omitempty"`
+	BindingGeneration int64  `json:"binding_generation,omitempty"`
+	BootstrapRoute    string `json:"bootstrap_route,omitempty"`
+	BindingKind       string `json:"binding_kind,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.

@@ -55,6 +55,19 @@ const (
 
 func New(cfg Config) (*Client, error) { return internal.New(cfg) }
 
+type ActorBootstrapConfig = internal.ActorBootstrapConfig
+
+const (
+	ActorBootstrapPath        = internal.ActorBootstrapPath
+	ActorBootstrapHeader      = internal.ActorBootstrapHeader
+	ActorBootstrapPlaceholder = internal.ActorBootstrapPlaceholder
+	ActorBootstrapAudience    = internal.ActorBootstrapAudience
+)
+
+func NewActorBootstrap(cfg ActorBootstrapConfig) (*Client, error) {
+	return internal.NewActorBootstrap(cfg)
+}
+
 func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
 	return internal.NewTokenFileClient(getenv, read, asOf)
 }
