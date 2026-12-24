@@ -1835,10 +1835,8 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 	var dropped map[string]*relayFrame
 	for token, held := range run.outstanding {
 		if held != frame {
-			delete(m.frames, token)
-			delete(m.noticeFrames, held.noticeToken())
 			delete(run.outstanding, token)
-			m.forgottenLocked(token, held)
+			m.forgetFrameLocked(token, held)
 			if dropped == nil {
 				dropped = map[string]*relayFrame{}
 			}
@@ -1871,9 +1869,7 @@ func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Ti
 	}
 	dropped := run.outstanding
 	for token, held := range dropped {
-		delete(m.frames, token)
-		delete(m.noticeFrames, held.noticeToken())
-		m.forgottenLocked(token, held)
+		m.forgetFrameLocked(token, held)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -1994,9 +1990,7 @@ func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) b
 	}
 	dropped := run.outstanding
 	for token, held := range dropped {
-		delete(m.frames, token)
-		delete(m.noticeFrames, held.noticeToken())
-		m.forgottenLocked(token, held)
+		m.forgetFrameLocked(token, held)
 	}
 	run.outstanding = nil
 	record := run.relay
@@ -2474,7 +2468,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		replySession += "." + replyLastToken(proofReply)
 	}
 	reply := bus.SessionReplySubject(m.inbox, replySession)
-	token := reply[len(m.inbox)+len(run.sessionID)+2:]
+	token := m.replyToken(run, reply)
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
@@ -2497,7 +2491,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.framesMu.Unlock()
 	err := m.sendFrame(ctx, run, msg, frame)
 	if err != nil {
-		m.framePublishFailed(frame)
+		m.framePublishFailed(run, token, frame)
 		return err
 	}
 	m.gaps.frameSent(run.sessionID, gap)
@@ -2529,27 +2523,44 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err
 		}
 	}
-	out.Reply = m.noticeReply(run, frame.reply)
+	noticeReply, fresh := m.noticeReply(run, frame.reply)
+	out.Reply = noticeReply
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+		if fresh {
+			m.dropNoticeReply(run, frame.reply)
+		}
 		return err
 	}
-	m.refuse(run, frame.streamID, msg, refusalTooLarge, false)
+	m.noticeSent(run, frame.streamID, msg)
 	return nil
 }
 
-func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
+func (m *sessionRelays) noticeReply(run *relayRun, reply string) (string, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	token := reply[len(m.inbox)+len(run.sessionID)+2:]
-	frame := m.frames[token]
+	frame := m.frames[m.replyToken(run, reply)]
 	if frame == nil {
-		return reply
+		return reply, false
 	}
-	if frame.noticeReply == "" {
-		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
-		m.noticeFrames[frame.noticeToken()] = token
+	if frame.noticeReply != "" {
+		return frame.noticeReply, false
 	}
-	return frame.noticeReply
+	frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
+	m.noticeFrames[frame.noticeToken()] = m.replyToken(run, reply)
+	return frame.noticeReply, true
+}
+
+func (m *sessionRelays) dropNoticeReply(run *relayRun, reply string) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if frame := m.frames[m.replyToken(run, reply)]; frame != nil {
+		delete(m.noticeFrames, frame.noticeToken())
+		frame.noticeReply = ""
+	}
+}
+
+func (m *sessionRelays) replyToken(run *relayRun, reply string) string {
+	return reply[len(m.inbox)+len(run.sessionID)+2:]
 }
 
 func (f *relayFrame) noticeToken() string {
@@ -2577,9 +2588,7 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 	m.framesMu.Lock()
 	dropped := run.outstanding
 	for token, held := range dropped {
-		delete(m.frames, token)
-		delete(m.noticeFrames, held.noticeToken())
-		m.forgottenLocked(token, held)
+		m.forgetFrameLocked(token, held)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -2739,11 +2748,16 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	withheld, reason := relayAnswerOf(msg)
-	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
-		withheld, reason = true, refusalTooLarge
+	withheld, reason := relayAnswerOf(msg, reply)
+	if !live && reply == bus.RelayReplyNak {
+		if receipt.naked {
+			m.framesMu.Unlock()
+			return
+		}
+		receipt.naked = true
+		m.forgotten[token] = receipt
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
+	m.replyCountedLocked(receipt.relay, receipt.identity, reply, receipt.notice, withheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return
@@ -2772,7 +2786,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		owesReceipt = !notice && !withheld && frame.receipt.ID != "" && (frame.identity == nil || !frame.identity.settledByNotice)
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}

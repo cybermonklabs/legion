@@ -1443,10 +1443,10 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - no read has answered since its start or for longer than 30 s, its NATS grant refuses the reads, the bucket or its completion marker went missing after a synced listing, or a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one, as while envoy_private_projects_absent reads 1",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise",
+			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or without its completion marker and the listener has never read a synced listing, so it reads no project as private, as before the private projects; 0 otherwise: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
 			private.absent)
 	}
 	parts := listenerParts{

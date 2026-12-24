@@ -15,8 +15,12 @@ import (
 var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 
 // A listener process serves on /metrics exactly the series of its list: each # TYPE line its
-// /metrics answers once it holds its binding is a line of testdata/served-series.txt, and each line
-// of the file is one it answers. With -update the test writes the file from what it read.
+// /metrics answers once it holds its binding, and the series of each sample there that carries
+// labels, its name and labels without its value, is a line of testdata/served-series.txt, and each
+// line of the file is one it answers. A sample with no label is left out: its # TYPE line names
+// it, and a counter that serves no sample until counted, as envoy_role_kept_sweep_passes_total,
+// gains one whenever its loop first counts, which can fall before the scrape. With -update the
+// test writes the file from what it read.
 func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	started := listenertest.Start(t, listenertest.Options{NATSURL: testnats.URL(t), MachineID: "served-series", Token: listenerTestToken})
@@ -27,8 +31,17 @@ func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	}
 	var served []string
 	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+		switch line = strings.TrimSpace(line); {
+		case strings.HasPrefix(line, "# TYPE "):
 			served = append(served, line)
+		case line != "" && !strings.HasPrefix(line, "#"):
+			value := strings.LastIndexByte(line, ' ')
+			if value < 0 {
+				t.Fatalf("/metrics answered the sample line %q, which has no value", line)
+			}
+			if series := line[:value]; strings.HasSuffix(series, "}") {
+				served = append(served, series)
+			}
 		}
 	}
 	slices.Sort(served)

@@ -709,7 +709,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_relay_moves_total` | listener | counter | `kind`: `machine`, `binding`, `other` | relay starts that take a session over from another listener ("Moves", below) | sum |
 | `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages framed to a session with no receipt yet | sum |
 | `envoy_session_delivery_owed_oldest_seconds` | listener | gauge | `recipient_state`: `live`, `unresponsive` | the age of the oldest stored message a run owes with no completion, by the state of the session it is owed to | maximum |
-| `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below) | sum |
+| `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below); 0 under interest retention, where the observer reads no single message | sum |
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
@@ -736,7 +736,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
-| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place), while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
+| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, under `too_large`, counted when the notice sent in its place settles the message: at the session's `done` to the notice where it comes before any `done` to a whole copy of the message, or at the relay's end for a notice no answer settled (`noticeAnsweredLocked`, `finishLocked`). The session's client hands its host the first copy of a message that reaches it and sends `done` to each copy in the order they arrived (`packages/envoy-client/src/consumer-delivery.ts`), so the first `done` names the copy the host was handed: a whole copy's `done` first counts the completion and no refusal, and the notice's `done` first counts the refusal, closes the receipt a whole copy's `received` opened with no completion, and leaves every copy of the message owing no role receipt (`settledByNotice`). A notice's `received` counts nothing, and its `nak`, marked or not, counts a nak and no refusal: the copy sent after it decides. Also the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place), while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
 | `dead_letter` | A kept role copy that ended with a dead letter to its sender (`endKeptCopyWithDeadLetter`) |
 | `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
@@ -765,10 +765,13 @@ The relay keeps in memory, for its whole life, a record of the stored messages i
 So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
 The record keeps only a message's newest four forgotten reply tokens, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
+A copy or a notice whose publish failed reached no session, so the relay drops its reply tokens at the failure (`framePublishFailed`, `dropNoticeReply`) and no forget keeps them among those four.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt or, for a notice, settles the message.
 The in-memory receipt identity bookkeeping writes no NATS state, and no listener keeps receipt state for another listener's relay.
 A live frame's `done` reply still acknowledges its message with `Ack()`; a reply through a forgotten token never ACKs or NAKs the message: one to a copy counts its receipt or completion, and one to a notice counts as an answer to the notice does.
+A `nak` through a forgotten token counts once, however often the session sends it: a pause probe sends each copy under the frame's one token, and the session answers each copy it received.
 The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
+A `done` that carries `Envoy-Relay-Withheld: true` and no `Envoy-Relay-Answer`, the form of a socket bridge of an earlier release, is the same refusal, under `other` (`relayAnswerOf`), and owes no role receipt.
 
 Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: `RestartAtFloor` recreates a consumer that still has messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
 So each relay keeps a boundary H for each stream identity: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
@@ -884,7 +887,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 
 - `kept_hour`: a kept role copy past its hour (`keptRoleDroppedReport`).
 
-- `stream_removed`: a framed copy that the stream removed before the session completed it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
+- `stream_removed`: a framed copy that the stream removed before the session completed it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too; under interest retention it counts such a copy only once the stream's first sequence passes it.
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
@@ -898,16 +901,18 @@ The inactive threshold a session consumer carries deletes that consumer on the s
 
 `stream_removed` comes from one presence observer for each listener, which runs every 60 s (`presenceInterval`; a test build sets `-X main.presenceIntervalBuild=<d>`), so the per-minute readings see a removal.
 An owed message is a stored message the listener framed to a session and saw no completion for.
-Each cycle reads the stream's identity, first sequence and `num_deleted` once, and then:
+Each cycle reads the stream's identity, first sequence, `num_deleted` and retention once, the retention from the stream's own configuration, and then:
 
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
    Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
-   Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
+   Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it, so holes are normal and `num_deleted` is above 0 nearly always.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+3. Under interest retention the cycle reads no single message, whatever `num_deleted` says: an acknowledgement removes no owed message, since the session's consumer that owes it covers it and has not acknowledged it, so `num_deleted` cannot tell a hole that holds an owed message from the acknowledged CI copies.
+   An owed message that a `DeleteMsg` or a purge of its subject removes from inside the stream under interest retention counts one `stream_removed` only once the first sequence passes it (step 1), at most the stream's age later, and stays in both owed gauges until then.
+   Under limits retention, with `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
@@ -916,7 +921,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 
 5. A new stream identity retires every record of the old stream, with no expiry.
 
-The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
+The observer changes no acknowledgement, and with no hole in the stream, or under interest retention, it costs one stream info read a minute.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
 A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
 
@@ -1088,6 +1093,8 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a broker token's registration needs that list for a topic of a project the token does not name, answered 503 with `Retry-After: 1`; the listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing, or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`); fault-only
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
+
+- `registration_continuity` (`subscribeHandler`): a registration that would change the principal the session's known-session record names presents neither the key that record holds nor its current registration proof (`session.Admission.RegistrationKey`), answered 403.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project a broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 
@@ -1588,12 +1595,16 @@ one: the first says the frame is on the holder's subject, and the relay acknowle
 session never receives - a frame it copies to the role's next holder because the role's claim names
 another session (`takeOverFrame`), one too large to relay, which it acknowledges at the session's
 `done` to the notice sent in its place (`noticeReply`), and one an edge's relay socket withholds
-from its session, which it answers done with the header `Envoy-Relay-Withheld: true`
-(`relayHeaderWithheld`). None of them sends a receipt. The answer stays the word `done`, which a
-relay of an earlier release acknowledges as before; a relay socket of an earlier release sets no
-header, so during a roll a frame such a
-socket withholds still sends its receipt, until the roll ends. Only a sender that asked for
-receipts gets one: a Legion daemon's
+from its session, which it answers done marked withheld (`Envoy-Relay-Answer: withheld`, with the
+header `Envoy-Relay-Withheld: true`, which a relay socket of an earlier release sends alone;
+`relayAnswerOf`). None of them sends a receipt. A message sent both as its notice and as a whole
+copy sends the receipt only where the session's first `done` is to the whole copy: the session's
+client hands its host the first copy that reaches it and answers `done` to each copy in arrival
+order, so a `done` to the notice first means the host read the notice, and no copy's `done` sends
+the receipt after it (`settledByNotice`). The answer stays the word `done`, which a relay of an
+earlier release acknowledges as before; a relay socket older still sets neither header, so during
+a roll a frame such a socket withholds still sends its receipt, until the roll ends. Only a sender
+that asked for receipts gets one: a Legion daemon's
 role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), whose
 notice core reads them; the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
 and every later forward of the message, from a kept lane or of a takeover's copy, carries the

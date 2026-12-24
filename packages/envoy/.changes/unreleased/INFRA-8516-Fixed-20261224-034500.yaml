@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The session listener's delivery counts follow the copy a session's host was handed when one
+  message goes out both as its too-large notice and as a whole copy: the session's first `done`
+  decides, so a `done` to the whole copy first counts the completion and sends the sender's role
+  receipt, and a `done` to the notice first counts one `too_large` refusal, closes the open receipt
+  with no completion and sends no role receipt. A `too_large` refusal now counts when the notice
+  settles the message, or at the relay's end for a notice nothing settled, not at the notice's
+  publish; a nak of a notice counts a nak and no refusal. A copy or notice whose publish failed keeps
+  no reply token, a nak through a forgotten token counts once, and a `done` that carries only
+  `Envoy-Relay-Withheld: true` counts a refusal under `other` and sends no role receipt.
+  A registration refused because it changes its principal without the recorded key or proof counts
+  under `registration_continuity` in `envoy_registrations_refused_total`. Under interest retention
+  of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the
+  presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
+  purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
+  first sequence passes it.
+time: 2026-12-24T03:45:00Z
+custom:
+  Issue: INFRA-8516

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"go/constant"
+	"go/token"
+	"go/types"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,9 +56,12 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 }
 
 // The list docs/architecture.md's "Registration refusals" holds between its markers is the
-// causes the code names (registrationRefusalCauses), each marked fault-only exactly where the code
-// marks it (faultOnlyRefusals): a cause on one side alone, or one whose marks differ, fails,
-// naming it.
+// causes the code can return: each constant of type registrationRefusal the listener's sources
+// declare or write, read from those sources, each marked fault-only exactly where the code marks
+// it (faultOnlyRefusals). registrationRefusalCauses, the counter's cause labels, holds each of
+// them. A cause on one side alone, or one whose marks differ, fails, naming it. Control: a
+// constant of the type that neither the docs list nor registrationRefusalCauses names fails on
+// both.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
@@ -63,25 +69,53 @@ func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 		t.Fatalf("read %s: %v", architectureDoc, err)
 	}
 	listed := docsRefusalCauses(t, string(raw))
-	for _, cause := range registrationRefusalCauses {
+	causes := refusalCausesOfTheCode(t, checkListenerCode(t, readListenerTexts(t, ".")))
+	for cause, at := range causes {
 		faultOnly, documented := listed[cause]
 		switch {
 		case !documented:
-			t.Errorf("cause %s is in the code and not in the docs list of %s", cause, architectureDoc)
+			t.Errorf("cause %s, a refusal of the code (%s), is not in the docs list of %s", cause, at, architectureDoc)
 		case faultOnly != cause.faultOnly():
 			t.Errorf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly())
 		}
+		if !slices.Contains(registrationRefusalCauses, cause) {
+			t.Errorf("cause %s, a refusal of the code (%s), is not in registrationRefusalCauses, so %s has no label for it", cause, at, registrationsRefusedMetric)
+		}
 	}
 	for cause := range listed {
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s is in the docs list of %s and not in the code", cause, architectureDoc)
+		if _, made := causes[cause]; !made {
+			t.Errorf("cause %s is in the docs list of %s and is no refusal of the code", cause, architectureDoc)
 		}
 	}
-	for _, cause := range faultOnlyRefusals {
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s is marked fault-only and is no cause of registrationRefusalCauses", cause)
+}
+
+func refusalCausesOfTheCode(t *testing.T, code *listenerCode) map[registrationRefusal]string {
+	t.Helper()
+	refusal := code.typeName(t, "registrationRefusal").Type()
+	causes := map[registrationRefusal]string{}
+	add := func(value constant.Value, at token.Pos, what string) {
+		if value == nil || value.Kind() != constant.String {
+			t.Errorf("UNKNOWN: the value of %s at %s, a refusal cause, cannot be read from the listener's sources", what, code.position(at))
+			return
+		}
+		if cause := registrationRefusal(constant.StringVal(value)); causes[cause] == "" {
+			causes[cause] = code.position(at)
 		}
 	}
+	for id, obj := range code.info.Defs {
+		if declared, ok := obj.(*types.Const); ok && types.Identical(declared.Type(), refusal) {
+			add(declared.Val(), id.Pos(), id.Name)
+		}
+	}
+	for expr, typed := range code.info.Types {
+		if typed.Value != nil && types.Identical(typed.Type, refusal) {
+			add(typed.Value, expr.Pos(), types.ExprString(expr))
+		}
+	}
+	if len(causes) == 0 {
+		t.Fatal("UNKNOWN: the listener's sources hold no constant of type registrationRefusal, so the check compares nothing")
+	}
+	return causes
 }
 
 // A refusal of another route, by the startup gate or the auth middleware that serve every /v1

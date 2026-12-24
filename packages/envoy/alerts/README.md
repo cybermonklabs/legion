@@ -79,7 +79,7 @@ That last group also serves `other` at 0 beside the two healthy paths, and requi
 ## promtool
 
 The rule tests run under promtool from the Prometheus release `v3.16.0`: the archive `prometheus-3.16.0.linux-amd64.tar.gz` from `https://github.com/prometheus/prometheus/releases/download/v3.16.0/`, whose SHA-256 is `68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34` (the release's `sha256sums.txt`).
-The pin lives in two places that move together: the `promtool` row of `.github/ci-tools.yaml`, from which Bazel fetches the promtool CI runs (`MODULE.bazel`'s `promtool_linux_amd64`), and `test-rules.sh`.
+The pin lives in two places that move together: the `promtool` row of `.github/ci-tools.yaml`, from which Bazel fetches the promtool CI runs (`bazel/tools/tools.MODULE.bazel`'s `promtool_linux_amd64`), and `test-rules.sh`.
 The rules test refuses a promtool that answers another version than `test-rules.sh`'s `PROMTOOL_VERSION=`, so a row at another version fails it in CI.
 The expression test parses with the PromQL parser of the same release (below), and `TestThePromQLParserIsTheReleaseOfThePromtoolRow` holds the parser's module version at `v0.<minor+300>.<patch>` of the row's version, `v0.316.0` for `v3.16.0`.
 
@@ -87,9 +87,9 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) by their paths in the tree:
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels) by their paths in the tree:
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name. Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name. Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`. The test names each matcher whose value no listed sample carries, so a value renamed in code fails it once the served-series test writes its list again, and refuses a regular expression whose values that cannot list, such as `.+`. Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
 - `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`. It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
 
@@ -116,4 +116,4 @@ GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRule
 ```
 
 In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses.
-There it takes the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+There it takes the promtool row's release as data, which `bazel/tools/tools.MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.

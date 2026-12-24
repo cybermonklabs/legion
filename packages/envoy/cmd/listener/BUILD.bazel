@@ -455,7 +455,6 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    "//packages/envoy:docs/architecture.md",
 ]
 
 go_test(
@@ -727,6 +726,7 @@ go_test(
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_memory_test.go",
+        "registration_refusal_writes_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_detach_wait_test.go",
@@ -738,6 +738,7 @@ go_test(
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
         "relay_moves_test.go",
+        "relay_notice_order_test.go",
         "relay_probe_receipt_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",
@@ -752,6 +753,7 @@ go_test(
         "relay_too_large_notice_test.go",
         "relay_too_large_outcomes_test.go",
         "relay_too_large_test.go",
+        "relay_withheld_answer_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
         "relock_free_lock_test.go",
@@ -1114,6 +1116,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
+    data = ["//packages/envoy:docs/architecture.md"],
     shared = True,
 )
 

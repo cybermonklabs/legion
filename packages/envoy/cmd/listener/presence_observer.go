@@ -86,7 +86,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 			delete(o.present, seq)
 		}
 	}
-	if state.NumDeleted == 0 {
+	if state.NumDeleted == 0 || state.Interest {
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}

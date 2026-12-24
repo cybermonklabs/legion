@@ -44,6 +44,7 @@ const (
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
 	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
 	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
+	refusedRegistrationContinuity    registrationRefusal = "registration_continuity"
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
 	refusedEdgeReleaseFailed         registrationRefusal = "edge_release_failed"
 	refusedRegistrationRepairFailed  registrationRefusal = registrationRepairFailed
@@ -94,6 +95,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedRepositoriesUnknown,
 	refusedPrivateProjectsUnknown,
 	refusedKnownRecordUnreadable,
+	refusedRegistrationContinuity,
 	refusedEdgeBusUnavailable,
 	refusedEdgeReleaseFailed,
 	refusedRegistrationRepairFailed,

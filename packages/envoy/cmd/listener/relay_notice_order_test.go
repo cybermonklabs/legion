@@ -1,0 +1,286 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type nearLimitMessage struct {
+	item                      contracts.Envelope
+	header                    natsgo.Header
+	id                        string
+	plain, marked, maxPayload int
+}
+
+func newNearLimitRoleMessage(t *testing.T, rig *relayRig, holder, role, key string) nearLimitMessage {
+	t.Helper()
+	ctx := testwait.Context(t)
+	subject := contracts.LegacyAgentSubject(holder)
+	streamID, err := rig.relays.cfg.client.StreamID(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	info, err := rig.harness.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	widest := time.Date(2026, time.January, 1, 0, 0, 0, 123456789, time.UTC)
+	m := nearLimitMessage{
+		plain:      bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, info.State.LastSeq+1000, streamID, 1, widest, false, bus.RelayGapRetention)}),
+		marked:     bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, info.State.LastSeq+1000, streamID, 1, widest, true, bus.RelayGapRepositoryWithheld)}),
+		maxPayload: int(rig.harness.client.Conn.MaxPayload()),
+		id:         "envoy.receipt." + role + ".m",
+		header:     natsgo.Header{},
+	}
+	m.header.Set(receiptsWire, "true")
+	m.header.Set(receiptIDWire, m.id)
+	m.header.Set(receiptKeyWire, key)
+	m.header.Set(receiptRoleWire, role)
+	m.item = listenerTestEnvelope(contracts.RoleTopicPrefix+role, "publish."+key)
+	m.item.SourceSession = receiptDaemon
+	m.item.Payload = `{"pad":""}`
+	size := m.maxPayload - m.plain - 8
+	m.item.Payload = `{"pad":"` + strings.Repeat("p", size-len(marshalListenerEnvelope(t, m.item))) + `"}`
+	if got := len(marshalListenerEnvelope(t, m.item)); got != size {
+		t.Fatalf("UNKNOWN: the envelope takes %d bytes, want %d", got, size)
+	}
+	return m
+}
+
+func (m nearLimitMessage) requireWholeFitsAndMarkedDoesNot(t *testing.T, whole relayedFrame) {
+	t.Helper()
+	requireFrames(t, []relayedFrame{whole}, m.item)
+	if frame := bus.MessageBytes(whole.msg); frame > m.maxPayload || frame+m.marked-m.plain <= m.maxPayload {
+		t.Fatalf("UNKNOWN: the whole frame takes %d bytes and a gap mark %d more, against a max payload of %d: the whole frame must fit and the marked one must not",
+			frame, m.marked-m.plain, m.maxPayload)
+	}
+}
+
+func requireNoticeOf(t *testing.T, frame relayedFrame, seq uint64) {
+	t.Helper()
+	var payload relayTooLargePayload
+	if err := json.Unmarshal([]byte(frame.item.Payload), &payload); err != nil || frame.item.Source != "envoy" || payload.Reason != relayTooLargeReason || payload.StreamSeq != seq {
+		t.Fatalf("the frame went out as %.300s from %s, want envoy's notice of the message at %d", frame.item.Payload, frame.item.Source, seq)
+	}
+}
+
+func oweRepositoryGap(relays *sessionRelays, sessionID string) {
+	relays.repositoryGapsMu.Lock()
+	defer relays.repositoryGapsMu.Unlock()
+	if relays.repositoryGaps == nil {
+		relays.repositoryGaps = map[string]string{}
+	}
+	relays.repositoryGaps[sessionID] = "mark-" + id.New()
+}
+
+func resendUnderFrame(t *testing.T, rig *relayRig, session *sessionStandIn, under relayedFrame, seq uint64, gap bool) relayedFrame {
+	t.Helper()
+	ctx := testwait.Context(t)
+	rest, _ := strings.CutPrefix(under.msg.Reply, rig.relays.replyPrefix)
+	_, token, _ := strings.Cut(rest, ".")
+	rig.relays.framesMu.Lock()
+	if frameToken, notice := rig.relays.noticeFrames[token]; notice {
+		token = frameToken
+	}
+	held := rig.relays.frames[token]
+	var run *relayRun
+	var streamID, reply string
+	if held != nil {
+		run, streamID, reply = held.run, held.streamID, held.reply
+	}
+	rig.relays.framesMu.Unlock()
+	if held == nil {
+		t.Fatalf("the relay holds no frame under the reply %s", under.msg.Reply)
+	}
+	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the stored message at %d: %v", seq, err)
+	}
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data, StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1}
+	reason := bus.RelayGapRetention
+	if gap {
+		reason = bus.RelayGapRepositoryWithheld
+	}
+	if err := rig.relays.sendFrame(ctx, run, msg, &relayFrame{streamID: streamID, gap: gap, gapReason: reason, reply: reply}); err != nil {
+		t.Fatalf("send the message again under the frame's token, gap mark %t: %v", gap, err)
+	}
+	return session.receive(t, 1)[0]
+}
+
+type noticeOrderRig struct {
+	*outcomeRig
+	session  *sessionStandIn
+	message  nearLimitMessage
+	receipts *atomic.Int32
+}
+
+func newNoticeOrderRig(t *testing.T, holder, role, key string) noticeOrderRig {
+	t.Helper()
+	base, _ := newRelayRigUnownedOnFakeClock(t)
+	receipts := &atomic.Int32{}
+	base.relays.cfg.publishDeadLetter = countingPublish(receipts, 0)(base.relays.cfg.publishDeadLetter)
+	rig := outcomeRigOver(base)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	rig.awaitStarted(t, holder)
+	return noticeOrderRig{outcomeRig: rig, session: session, message: newNearLimitRoleMessage(t, rig.relayRig, holder, role, key), receipts: receipts}
+}
+
+func (r noticeOrderRig) requireNoReceipt(t *testing.T) {
+	t.Helper()
+	if n := r.receipts.Load(); n != 0 {
+		t.Fatalf("the relay published %d role receipts, want none: the session's host was handed the notice, not the message", n)
+	}
+	if sent := reportsOn(t, r.harness.client, receiptReports); len(sent) != 0 {
+		t.Fatalf("the daemon received %+v, want no receipt", sent)
+	}
+}
+
+// One message goes out both as its too-large notice and as a whole copy, and the session answers
+// received to each copy and then done to each in the order they reached it, as the client does
+// (packages/envoy-client/src/consumer-delivery.ts: one entry per stream sequence, handed to the
+// host as its first copy, done sent to each reply subject in arrival order). The first done names
+// the copy the host was handed, and decides. Whole copy first: one receipt, one completion, no
+// refusal, open receipts back to 0 and the owed role receipt sent. Notice first: one receipt (the
+// client received the whole copy's bytes), no completion, one refusal under too_large, open
+// receipts back to 0 and no role receipt. A later message's frame, answered on the same
+// connection after both dones, fences the counts (requireSettledBeforeFence) and adds one receipt
+// and one completion. Controls: a whole copy's receipt deciding the notice's done counts a
+// completion in the notice-first row; a refusal counted at the notice's publish counts one in the
+// whole-first row.
+func TestTheFirstDoneDecidesAMessageSentAsANoticeAndAsAWholeCopy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		noticeFirst bool
+	}{
+		{"the whole copy reaches the session first", false},
+		{"the notice reaches the session first", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, role, key := "ses_notice_order_"+id.New(), "no"+id.New(), "k"
+			r := newNoticeOrderRig(t, holder, role, key)
+			if row.noticeFirst {
+				oweRepositoryGap(r.relays, holder)
+			}
+			seq := storeOwed(t, r.relayRig, holder, r.message.item, r.message.header)
+			first := r.session.receive(t, 1)[0]
+			var notice, whole relayedFrame
+			if row.noticeFirst {
+				notice = first
+				requireNoticeOf(t, notice, seq)
+				whole = resendUnderFrame(t, r.relayRig, r.session, first, seq, false)
+			} else {
+				whole = first
+				notice = resendUnderFrame(t, r.relayRig, r.session, first, seq, true)
+				requireNoticeOf(t, notice, seq)
+			}
+			r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
+			if notice.msg.Reply == whole.msg.Reply {
+				t.Fatalf("the notice went out under the whole copy's reply subject %s, so no done can say which form it answers", whole.msg.Reply)
+			}
+			arrived := []relayedFrame{whole, notice}
+			if row.noticeFirst {
+				arrived = []relayedFrame{notice, whole}
+			}
+			for _, sent := range arrived {
+				r.session.reply(sent, bus.RelayReplyReceived)
+			}
+			for _, sent := range arrived {
+				r.session.reply(sent, bus.RelayReplyDone)
+			}
+			r.requireSettledBeforeFence(t, r.session, holder, seq)
+			want := outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 0, doneOutcome: 2, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
+			if row.noticeFirst {
+				want[doneOutcome], want[refusedOutcome], want[tooLargeRefusal] = 1, 1, 1
+			}
+			requireCounts(t, r.met, want)
+			if row.noticeFirst {
+				r.requireNoReceipt(t)
+			} else {
+				requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
+			}
+		})
+	}
+}
+
+// A message whose first copy is its notice (its frame carries a gap mark it has no room for) and
+// whose next copy goes out whole on a later run, after a registration of a new delivery epoch
+// restarted the relay at the ack floor and its pass forgot the notice's frame: the session answers
+// received to both, done to the notice through its forgotten token, then done to the whole copy.
+// The notice's done decides: one receipt, counted after a hand-over since the restart's recreation
+// of the consumer raised the relay's boundary past the message, no completion, one refusal under
+// too_large, open receipts back to 0, and no role receipt for the whole copy's frame either, though
+// that frame is live when its done comes. Control: a whole copy's done that owes its frame's role
+// receipt whatever settled the message sends one.
+func TestANoticeSettledFirstOwesNoRoleReceiptForALaterWholeCopysFrame(t *testing.T) {
+	t.Parallel()
+	holder, role, key := "ses_notice_later_whole", "nlw", "k"
+	r := newNoticeOrderRig(t, holder, role, key)
+	oweRepositoryGap(r.relays, holder)
+	seq := storeOwed(t, r.relayRig, holder, r.message.item, r.message.header)
+	notice := r.session.receive(t, 1)[0]
+	requireNoticeOf(t, notice, seq)
+	r.subscribe(t, consumerRegistration(holder, "epoch-2"))
+	whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))
+	r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
+	if live, kept := r.tokenHeld(notice); live || !kept {
+		t.Fatalf("after the restart the notice's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+	}
+	for _, sent := range []relayedFrame{notice, whole} {
+		r.session.reply(sent, bus.RelayReplyReceived)
+	}
+	for _, sent := range []relayedFrame{notice, whole} {
+		r.session.reply(sent, bus.RelayReplyDone)
+	}
+	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
+	requireCounts(t, r.met, want)
+	r.requireNoReceipt(t)
+}
+
+// A near-limit message goes out whole and is left unanswered, so the relay pauses on it; its pause
+// probe sends it again under a repository gap mark it now owes, which leaves the frame no room, so
+// the probe's copy goes out as its notice. A registration of a new delivery epoch restarts the
+// relay at the ack floor, its pass forgetting the probe's frame, and the message goes out again
+// whole. The session answers the notice nak through its forgotten token, and then received and
+// done to the whole copy. One nak, one completion, its receipt counted after a hand-over as in
+// the row above, and no refusal: a nak'd notice counts none, and the copy sent after it decides.
+// Control: a refusal counted at the notice's publish counts one.
+func TestAProbeNoticeOfANearLimitFrameThenAWholeCopyCountsOneCompletionAndNoRefusal(t *testing.T) {
+	t.Parallel()
+	holder, role, key := "ses_notice_probe_whole", "npw", "k"
+	r := newNoticeOrderRig(t, holder, role, key)
+	seq := storeOwed(t, r.relayRig, holder, r.message.item, r.message.header)
+	first := r.session.receive(t, 1)[0]
+	r.message.requireWholeFitsAndMarkedDoesNot(t, first)
+	awaitSessionConsumerStored(t, r.harness.client.Conn, holder)
+	expireReceiptWait(t, r.fake)
+	backoff := r.fake.Now().Add(relayPauseFirst)
+	r.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	oweRepositoryGap(r.relays, holder)
+	r.fake.Set(backoff)
+	notice := r.session.receive(t, 1)[0]
+	requireNoticeOf(t, notice, seq)
+	r.subscribe(t, consumerRegistration(holder, "epoch-2"))
+	whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))
+	requireFrameGap(t, whole, false)
+	r.session.reply(notice, bus.RelayReplyNak)
+	r.session.reply(whole, bus.RelayReplyReceived)
+	r.session.reply(whole, bus.RelayReplyDone)
+	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 2, nakOutcome: 1, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
+	requireCounts(t, r.met, want)
+	requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
+}

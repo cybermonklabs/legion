@@ -62,7 +62,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
+			refusedSessionNotBound, refusedBrokerUnreachable, refusedRegistrationContinuity, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
 			refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
@@ -563,6 +563,21 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := registerOn(t, "ses_refused_broker", dpop(t, caller, listenerBrokerOrigin, token))
 		requireAnswer(t, "a registration whose token the broker does not answer", status, body, http.StatusServiceUnavailable, "the secrets broker cannot be reached")
 		return oneRefusal(refusedBrokerUnreachable)
+	})
+	rows.row(t, refusedRegistrationContinuity, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_continuity"
+		pod := func(person string, key *ciphertokentest.Caller) func(*http.Request) {
+			token := "access-token-of-" + person + "-for-" + sessionID
+			answer := sessionAnswer(sessionID, person, key.JKT())
+			answer.ExpiresAt, answer.PersonPod = time.Now().Add(time.Hour).Unix(), true
+			broker.Says(token, answer)
+			return dpop(t, key, listenerBrokerOrigin, token)
+		}
+		status, body := registerOn(t, sessionID, pod("outside-person@example.test", caller))
+		requireAnswer(t, "a registration from a person's pod on its key", status, body, http.StatusOK, sessionID)
+		status, body = registerOn(t, sessionID, pod("another-person@example.test", ciphertokentest.NewCaller(t)))
+		requireAnswer(t, "a registration of that session from another person's pod on another key with no proof", status, body, http.StatusForbidden, "requires its current key or proof")
+		return oneRefusal(refusedRegistrationContinuity)
 	})
 	gate.Close()
 	t.Cleanup(server.Freeze(t))

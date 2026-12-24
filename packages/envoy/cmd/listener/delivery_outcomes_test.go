@@ -1063,6 +1063,32 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	awaitAckState(t, rig.consumers, sessionID, 2, probedSeq-1)
 }
 
+// A session naks each copy of a frame it was sent under one reply subject, as a pause's probe
+// resends its frame under the subject that frame first went out under, so a token a forget dropped
+// can be naked more than once: its first nak counts the session's nak and a later one counts
+// nothing (relayReceipt.naked). The done the session sends after both naks, on the same
+// connection, counts the message's receipt and completion once, so the relay read both naks first.
+func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
+	t.Parallel()
+	rig := startOutcomeRig(t)
+	const sessionID = "ses_outcome_forgotten_nak"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	probed, _ := storeAs(t, rig.relayRig, sessionID, "silent-")
+	requireFrames(t, standIn.receive(t, 1), probed)
+	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
+	if live, kept := rig.tokenHeld(unanswered); live || !kept {
+		t.Fatalf("after the pause the later frame's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+	}
+
+	standIn.reply(unanswered, bus.RelayReplyNak)
+	standIn.reply(unanswered, bus.RelayReplyNak)
+	standIn.reply(unanswered, bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeReceived): 1})
+}
+
 // The record keeps the reply tokens of a message's newest four copies a forget dropped, and none
 // older (relayForgottenTokensKept): after five forgets of one message, a done on its oldest copy's
 // token, which would be its receipt and its completion, counts nothing, and a received on its
@@ -1983,7 +2009,7 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for _, reply := range replies {
-		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, "")
+		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, false, "")
 	}
 }
 
@@ -2479,7 +2505,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			standIn.receive(t, 1)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeSent): 2})
 		}},
-		"outcome/" + outcomeRefused: {"a frame too large to relay, sent as its notice (sendFrame)", tooLargeRow},
+		"outcome/" + outcomeRefused: {"the done that settles a message by the notice sent in its place (noticeAnsweredLocked)", tooLargeRow},
 		"outcome/" + outcomeExpired: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): 2})
@@ -2499,7 +2525,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeGap): 1})
 		}},
 
-		"refusal/" + refusalTooLarge:        {"a frame too large to relay, sent as its notice (sendFrame)", tooLargeRow},
+		"refusal/" + refusalTooLarge:        {"the done that settles a message by the notice sent in its place (noticeAnsweredLocked)", tooLargeRow},
 		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
 		"refusal/" + withheldProjectNotHeld: {"the edge relay's verdict on another project's frame (acknowledgeWithheld)", edgeRefusalRow(withheldProjectNotHeld)},
 		"refusal/" + withheldAmbiguousKey:   {"the edge relay's verdict on a frame readers disagree on (acknowledgeWithheld)", edgeRefusalRow(withheldAmbiguousKey)},
@@ -2582,8 +2608,10 @@ func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 
 func tooLargeRow(t *testing.T) {
 	rig := newTooLargeOutcomeRig(t, "ses_outcome_too_large")
-	rig.notice(t)
-	want := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	notice := rig.notice(t)
+	rig.standIn.reply(notice, bus.RelayReplyDone)
+	rig.requireSettledBeforeFence(t, rig.standIn, rig.sessionID, rig.bandSeq)
+	want := rig.after(outcomeCounts{sentOutcome: 2, receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1})
 	awaitCounts(t, rig.counted.met, want.of(sentOutcome))
 	requireCounts(t, rig.counted.met, want)
 }

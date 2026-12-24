@@ -75,18 +75,28 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 
 type servedBy struct {
 	program, file string
+	samples       []labels.Labels
 }
 
-func servedSeries(t *testing.T) map[string]servedBy {
+func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
-	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	series := make(map[string]*servedBy)
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
 		}
+		var samples []labels.Labels
 		for line := range strings.Lines(string(raw)) {
 			if line = strings.TrimSpace(line); line == "" {
+				continue
+			}
+			if !strings.HasPrefix(line, "#") {
+				sample, err := promql.ParseMetric(line)
+				if err != nil {
+					t.Fatalf("%s: %q is neither a `# TYPE <name> <type>` line nor a sample's series: %v", list.file, line, err)
+				}
+				samples = append(samples, sample)
 				continue
 			}
 			fields := strings.Fields(line)
@@ -98,8 +108,15 @@ func servedSeries(t *testing.T) map[string]servedBy {
 				names = []string{fields[2] + "_bucket", fields[2] + "_sum", fields[2] + "_count"}
 			}
 			for _, name := range names {
-				series[name] = list
+				series[name] = &servedBy{program: list.program, file: list.file}
 			}
+		}
+		for _, sample := range samples {
+			by, ok := series[sample.Get(labels.MetricName)]
+			if !ok || by.file != list.file {
+				t.Fatalf("%s: the sample %s is of no series a `# TYPE` line of the file declares", list.file, sample)
+			}
+			by.samples = append(by.samples, sample)
 		}
 	}
 	return series
@@ -117,8 +134,34 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
-// thresholds are its parameters, each compared at its production value.
+func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *servedBy) []string {
+	var problems []string
+	for _, m := range vs.LabelMatchers {
+		if m.Name == labels.MetricName {
+			continue
+		}
+		values := []string{m.Value}
+		if m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp {
+			if values = m.SetMatches(); values == nil {
+				problems = append(problems, fmt.Sprintf("%s: its matcher %s is a regular expression whose values this test cannot list: write each value it selects or excludes in an alternation, a|b", rule, m))
+				continue
+			}
+		}
+		for _, v := range values {
+			if !slices.ContainsFunc(by.samples, func(s labels.Labels) bool { return s.Get(m.Name) == v }) {
+				problems = append(problems, fmt.Sprintf("%s: its matcher %s names %s=%q, which no sample of %s carries in %s, the %s's scrape", rule, m, m.Name, v, name, by.file, by.program))
+			}
+		}
+	}
+	return problems
+}
+
+// Each series a rule's expression names is one the listener or the probe serves, each value a
+// label matcher of it selects or excludes is that label's value on a sample the program's list
+// holds for the series, from its scrape, where a sample without the label reads "", and each
+// rule's thresholds are its parameters, each compared at its production value. A regular
+// expression's values are the strings labels.Matcher.SetMatches lists for it, and one whose values
+// it cannot list is refused.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -131,11 +174,14 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 				return nil
 			}
 			name := metricName(vs)
-			switch _, ok := served[name]; {
+			by, ok := served[name]
+			switch {
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
 				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+			default:
+				problems = append(problems, matcherProblems(r.source.Name, vs, name, by)...)
 			}
 			return nil
 		})
@@ -500,7 +546,7 @@ type testGroup struct {
 	values map[string]map[time.Duration][]float64
 }
 
-func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
+func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
 	programs := map[string]bool{}

@@ -511,9 +511,10 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	}
 }
 
-// A probe serves on /metrics exactly the series of its list: each # TYPE line of its /metrics is a
-// line of testdata/served-series.txt, and each line of the file is one it serves, from its start,
-// before any send. With -update the test writes the file from what it read.
+// A probe serves on /metrics exactly the series of its list: each # TYPE line of its /metrics,
+// and the series of each sample there that carries labels, its name and labels without its value,
+// is a line of testdata/served-series.txt, and each line of the file is one it serves, from its
+// start, before any send. With -update the test writes the file from what it read.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	p := startProbe(t, probeOptions{
@@ -523,8 +524,17 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	body := p.scrape(t)
 	var served []string
 	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+		switch line = strings.TrimSpace(line); {
+		case strings.HasPrefix(line, "# TYPE "):
 			served = append(served, line)
+		case line != "" && !strings.HasPrefix(line, "#"):
+			value := strings.LastIndexByte(line, ' ')
+			if value < 0 {
+				t.Fatalf("/metrics answered the sample line %q, which has no value", line)
+			}
+			if series := line[:value]; strings.HasSuffix(series, "}") {
+				served = append(served, series)
+			}
 		}
 	}
 	slices.Sort(served)

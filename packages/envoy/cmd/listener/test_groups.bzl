@@ -618,6 +618,8 @@ GROUPS = [
     ],
     [
         "TestACopiedBucketDeletedUnderARunningListenerStaysMissing",
+        "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
+        "TestTheRefusalCausesAreTheDocsList",
     ],
     [
         "TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker",
