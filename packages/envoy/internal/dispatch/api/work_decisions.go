@@ -77,7 +77,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	s.commitEngineRequest(w, r, req, func(ctx context.Context, tx pgx.Tx, issue workrecord.Issue, actor model.Actor, requestID string, _ int64) (engineCommit, error) {
 		result, published, err := s.applyWorkDecision(ctx, tx, issue, actor, requestID, body, actions)
 		return engineCommit{result: result, published: published}, err
-	}, nil)
+	})
 }
 
 func (s *server) applyWorkDecision(

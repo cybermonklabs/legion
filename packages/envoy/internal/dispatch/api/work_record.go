@@ -153,7 +153,7 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 				pull_requests = excluded.pull_requests, invalidated_at_revision = null`,
 			issue.Key, revision, body.VerificationVersion, body.Delivers, nonNilList(body.PullRequests))
 		return engineCommit{result: engineevent.EngineDeliverySetResult{VerificationVersion: body.VerificationVersion}}, err
-	}, nil)
+	})
 }
 
 func (s *server) getRuntimeHandle(w http.ResponseWriter, r *http.Request) {
