@@ -1130,7 +1130,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			})
 			number++
 		}
-		for _, field := range set.Statements().Fields() {
+		for _, field := range sqltest.StatementFields(set.Statements()) {
 			switch {
 			case field.Name == sqltest.SearchKeywordField:
 				run(field, ", every project", "", false)

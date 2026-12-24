@@ -13,7 +13,7 @@ const (
 
 type SearchStatementField struct{ Name, Text string }
 
-func (s *searchroutes.SearchStatements) Fields() [4]SearchStatementField {
+func StatementFields(s *searchroutes.SearchStatements) [4]SearchStatementField {
 	return [...]SearchStatementField{
 		{SearchKeywordField, s.Keyword},
 		{SearchMeaningEveryField, s.MeaningEvery},
