@@ -51,7 +51,7 @@ def fixture_labels(graph, packages, notices):
     relevant = packages & {CLI}
     cli_declared = False
     for test, rule in sorted(graph.rules.items()):
-        if rule.kind != "go_test":
+        if rule.kind not in {"go_test", "go_test_binary"}:
             continue
         package = test.split(":", 1)[0]
         data = set(values(rule.attrs.get("data")))
@@ -70,13 +70,19 @@ def fixture_labels(graph, packages, notices):
             if not matches or ":".join(match[0] for match in matches) != expression:
                 notices.append(f"{test} does not name Bazel runfiles for {key}.")
                 continue
-            labels = tuple(label if label.startswith(("//", "@")) else f"{package}:{label.removeprefix(':')}"
-                           for label in (match[1] for match in matches))
+            labels = []
+            for match in matches:
+                label = match[1]
+                if not label.startswith(("//", "@")):
+                    label = f"{package}:{label.removeprefix(':')}"
+                elif "//" in label and ":" not in label:
+                    label = f"{label}:{label.rsplit('/', 1)[-1]}"
+                labels.append(label)
             missing = [label for label in labels if label not in data]
             if missing:
                 notices.append(f"{test} names {', '.join(missing)} for {key} but does not include it in data.")
                 continue
-            catalogs[package][name].add(labels)
+            catalogs[package][name].add(tuple(labels))
     if CLI in packages and not cli_declared:
         notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures. "
                        "It still runs the CLI tests.")
