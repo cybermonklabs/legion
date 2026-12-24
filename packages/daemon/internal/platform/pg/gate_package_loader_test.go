@@ -14,10 +14,17 @@ import (
 
 func checkGateCensus(t *testing.T) {
 	t.Helper()
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
-		report := filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_PG_GATE_VALIDATION"))
-		if data, err := os.ReadFile(report); err != nil || string(data) != "pg gate census validated\n" {
-			t.Fatalf("UNKNOWN: read the package validation receipt: %v", err)
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		receipt := os.Getenv("LEGION_PG_GATE_VALIDATION")
+		if receipt == "" {
+			t.Fatal("UNKNOWN: the Bazel target did not declare a gate validation receipt")
+		}
+		data, err := os.ReadFile(filepath.Join(runfiles, receipt))
+		if err != nil {
+			t.Fatalf("UNKNOWN: read the gate validation receipt %q: %v", receipt, err)
+		}
+		if string(data) != "pg gate census validated\n" {
+			t.Fatalf("UNKNOWN: invalid gate validation receipt %q", receipt)
 		}
 		return
 	}
