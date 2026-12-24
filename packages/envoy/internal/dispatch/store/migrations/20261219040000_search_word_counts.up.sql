@@ -172,27 +172,30 @@ begin
            group by c.project_key, w.word
           having pg_catalog.sum(c.sign) <> 0) as d;
   -- Each project a change would take below zero, with the first of its words it would (null for its
-  -- item count alone).
-  for v_below in
-    select b.project_key, pg_catalog.min(b.word) as word
-      from (select d.project_key, null::text as word
-              from rows from (pg_catalog.unnest(v_projects), pg_catalog.unnest(v_project_items)) as d (project_key, items)
-              left join public.search_word_projects t on t.project_key = d.project_key
-             where coalesce(t.items, 0) + d.items < 0
-            union all
-            select d.project_key, d.word
-              from rows from (pg_catalog.unnest(v_word_projects), pg_catalog.unnest(v_words), pg_catalog.unnest(v_word_items))
-                   as d (project_key, word, items)
-              left join public.search_word_counts t on t.project_key = d.project_key and t.word = d.word
-             where coalesce(t.items, 0) + d.items < 0) as b
-     group by b.project_key
-     order by b.project_key
-  loop
-    raise warning 'the search word counts of project % would fall below zero at %: a write made without their triggers left them wrong, so the project is listed for the walk to recount',
-      v_below.project_key, coalesce('the word ' || v_below.word, 'its item count');
-    v_wrong := v_wrong || v_below.project_key;
-    v_wrong_words := v_wrong_words || coalesce(v_below.word, '');
-  end loop;
+  -- item count alone). Only a change that counts a row out can, so a statement that only counts
+  -- rows in, as every insert does, reads no count here.
+  if 0 > any (v_project_items) or 0 > any (v_word_items) then
+    for v_below in
+      select b.project_key, pg_catalog.min(b.word) as word
+        from (select d.project_key, null::text as word
+                from rows from (pg_catalog.unnest(v_projects), pg_catalog.unnest(v_project_items)) as d (project_key, items)
+                left join public.search_word_projects t on t.project_key = d.project_key
+               where coalesce(t.items, 0) + d.items < 0
+              union all
+              select d.project_key, d.word
+                from rows from (pg_catalog.unnest(v_word_projects), pg_catalog.unnest(v_words), pg_catalog.unnest(v_word_items))
+                     as d (project_key, word, items)
+                left join public.search_word_counts t on t.project_key = d.project_key and t.word = d.word
+               where coalesce(t.items, 0) + d.items < 0) as b
+       group by b.project_key
+       order by b.project_key
+    loop
+      raise warning 'the search word counts of project % would fall below zero at %: a write made without their triggers left them wrong, so the project is listed for the walk to recount',
+        v_below.project_key, coalesce('the word ' || v_below.word, 'its item count');
+      v_wrong := v_wrong || v_below.project_key;
+      v_wrong_words := v_wrong_words || coalesce(v_below.word, '');
+    end loop;
+  end if;
   if pg_catalog.cardinality(v_wrong) > 0 then
     insert into public.search_word_projects (project_key, items, listed, cursor_kind, cursor_id, relists, relisted_word)
     select k.project_key, 0, true, null, null, 1, k.word
