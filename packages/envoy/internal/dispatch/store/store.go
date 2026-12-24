@@ -152,6 +152,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

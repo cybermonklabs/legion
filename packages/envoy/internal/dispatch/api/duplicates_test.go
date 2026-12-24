@@ -1183,9 +1183,10 @@ func TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite(t *testing.T) {
 
 // TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck: an issue create's access-log
 // line names its near-copy gate and its related-item check, each with how long the create waited
-// on it, and marks a step that did not run: a create the gate refuses ends before its check
-// (related_check_step=refused), and an import of a GitHub issue skips the gate
-// (near_copy_step=external). A step that did not run names no time.
+// on it, and the check's time from its choice of answer to its answer, and marks a step that did
+// not run: a create the gate refuses ends before its check (related_check_step=refused), and an
+// import of a GitHub issue skips the gate (near_copy_step=external). A step that did not run names
+// no time.
 func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -1220,11 +1221,11 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 
 	ran := lineOf("a create", create, func(response *httptest.ResponseRecorder) { requireAnsweredCreate(t, response) })
 	requireFields("a create", ran,
-		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=ran ", "related_check_ms="}, nil)
+		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=ran ", "related_check_ms=", "related_answer_ms="}, nil)
 
 	refused := lineOf("a refused copy", create, func(response *httptest.ResponseRecorder) { requireDuplicateRefusal(t, response) })
 	requireFields("a refused copy", refused,
-		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=refused"}, []string{"related_check_ms="})
+		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=refused"}, []string{"related_check_ms=", "related_answer_ms="})
 
 	imported := lineOf("an import", func() *httptest.ResponseRecorder {
 		body := duplicateCopyBody("STEPS")
@@ -1232,5 +1233,5 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 		return createIssueRequest(t, handler, body)
 	}, func(response *httptest.ResponseRecorder) { requireCreatedIssue(t, response) })
 	requireFields("an import", imported,
-		[]string{"near_copy_step=external ", "related_check_step=ran ", "related_check_ms="}, []string{"near_copy_ms="})
+		[]string{"near_copy_step=external ", "related_check_step=ran ", "related_check_ms=", "related_answer_ms="}, []string{"near_copy_ms="})
 }

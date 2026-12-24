@@ -851,11 +851,12 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheckOf(request, relatedInput{
+		suggestions, _ := srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",
 			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 			record: true,
 		})
+		answered <- suggestions
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)

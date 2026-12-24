@@ -64,8 +64,9 @@
 // shared text a database column can store. Where it cannot, the record replaces first and then
 // cuts (searchorigin). An issue create's line says how long the create waited on the two searches
 // it makes of its project, the near-copy gate before its write and the related-item check after
-// its commit, marks a step that did not run, and says how long the check's embedding call ran
-// where one did (NoteCreateSteps).
+// its commit, marks a step that did not run, and says how long the check took from its choice of
+// answer to its answer where it chose one and how long its embedding call ran where one did
+// (NoteCreateSteps).
 package accesslog
 
 import (
@@ -801,13 +802,16 @@ const (
 
 // CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
 // the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
-// step that did not run (CreateStepExternal, CreateStepRefused). EmbedMS is the related-item
-// check's alone: how long its embedding call to the model provider ran, which starts with the
-// create's request and runs beside both steps, nil where no call ran.
+// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS and EmbedMS are the
+// related-item check's alone. AnswerMS is how long the check took from the moment it chose its
+// answer to the moment that answer was ready, its work after the choice (fillRelatedItems), nil
+// where it chose none. EmbedMS is how long its embedding call to the model provider ran, which
+// starts with the create's request and runs beside both steps, nil where no call ran.
 type CreateStep struct {
-	Step    string
-	MS      *int
-	EmbedMS *int
+	Step     string
+	MS       *int
+	AnswerMS *int
+	EmbedMS  *int
 }
 
 // notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
@@ -815,6 +819,8 @@ type notedStep struct {
 	step     string
 	ms       int
 	timed    bool
+	answerMS int
+	answered bool
 	embedMS  int
 	embedded bool
 }
@@ -824,6 +830,9 @@ func noted(step CreateStep) notedStep {
 	if step.MS != nil {
 		kept.ms, kept.timed = *step.MS, true
 	}
+	if step.AnswerMS != nil {
+		kept.answerMS, kept.answered = *step.AnswerMS, true
+	}
 	if step.EmbedMS != nil {
 		kept.embedMS, kept.embedded = *step.EmbedMS, true
 	}
@@ -831,14 +840,18 @@ func noted(step CreateStep) notedStep {
 }
 
 // attrs appends the step to a line's attributes under name: name_step, name_ms where the step
-// ran, and embedName where an embedding call ran. A step nothing noted appends nothing.
-func (s notedStep) attrs(attrs []any, name, embedName string) []any {
+// ran, answerName where it chose an answer, and embedName where an embedding call ran. A step
+// nothing noted appends nothing.
+func (s notedStep) attrs(attrs []any, name, answerName, embedName string) []any {
 	if s.step == "" {
 		return attrs
 	}
 	attrs = append(attrs, name+"_step", s.step)
 	if s.timed {
 		attrs = append(attrs, name+"_ms", s.ms)
+	}
+	if s.answered {
+		attrs = append(attrs, answerName, s.answerMS)
 	}
 	if s.embedded {
 		attrs = append(attrs, embedName, s.embedMS)
@@ -850,7 +863,8 @@ func (s notedStep) attrs(attrs []any, name, embedName string) []any {
 // the two searches the create makes of its project: nearCopy, the near-copy gate before its
 // write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
 // commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
-// run, with the check's embedding call as related_embed_ms where one ran. The create calls it once
+// run, with the check's time from its choice of answer to its answer as related_answer_ms where it
+// chose one and its embedding call as related_embed_ms where one ran. The create calls it once
 // its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
 // commit names both, and again once the check has run, before it writes its answer; a later call
 // replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
@@ -1381,8 +1395,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
 		}
 	}
-	attrs = nearCopy.attrs(attrs, "near_copy", "")
-	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")
+	attrs = nearCopy.attrs(attrs, "near_copy", "", "")
+	attrs = relatedCheck.attrs(attrs, "related_check", "related_answer_ms", "related_embed_ms")
 	if ciHeadsSet {
 		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
 			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)

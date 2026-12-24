@@ -428,7 +428,7 @@ func (s *server) openAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.relatedCheckOf(r, relatedInput{
+	suggestions, _ := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 		meaningBy: s.writeMeaningDeadline(committed, 0), embedding: embedding,
 	})

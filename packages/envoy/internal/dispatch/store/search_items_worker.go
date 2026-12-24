@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -48,6 +49,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	}
 	claimed := map[string][]string{}
 	seen := map[searchItemKey]bool{}
+	var applied []SearchItemKey
 	taken := 0
 	for rows.Next() {
 		var key searchItemKey
@@ -61,6 +63,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		}
 		seen[key] = true
 		claimed[key.kind] = append(claimed[key.kind], key.id)
+		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -100,5 +103,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
+	logSearchItems(SearchWriteTakenLine, applied, time.Now())
 	return taken, nil
 }

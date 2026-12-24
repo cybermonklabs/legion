@@ -264,11 +264,11 @@ func (e *relatedEmbedding) took(now time.Time) *int {
 	}
 }
 
-func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *displaymodel.Suggestions {
+func (s *server) relatedCheckOf(r *http.Request, input relatedInput) (*displaymodel.Suggestions, *int) {
 	input.viewer = func(ctx context.Context) (model.Viewer, error) {
 		return s.callerViewer(r.WithContext(ctx))
 	}
-	return s.relatedCheck(r.Context(), input)
+	return s.relatedCheckTimed(r.Context(), input)
 }
 
 type relatedRecord struct {
@@ -278,6 +278,10 @@ type relatedRecord struct {
 	keywordMS *int
 	meaningMS *int
 	totalMS   int
+	// answerMS is how long the check took from its choice of answer to its answer, nil where it
+	// chose none. An issue create's access-log line carries it (related_answer_ms); no
+	// related_checks column does.
+	answerMS *int
 	// crossProject is what the check's answer took of its cross-project leg; zero where that
 	// answer is no meaning stage's answer to a question, the one answer that can carry the leg's.
 	crossProject crossProjectOutcome
@@ -330,13 +334,19 @@ func (pick *relatedPick) found(matches relatedMatches, err error) {
 }
 
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *displaymodel.Suggestions {
+	suggestions, _ := s.relatedCheckTimed(ctx, input)
+	return suggestions
+}
+
+// relatedCheckTimed is relatedCheck that also answers relatedRecord.answerMS.
+func (s *server) relatedCheckTimed(ctx context.Context, input relatedInput) (*displaymodel.Suggestions, *int) {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
-	return suggestions
+	return suggestions, record.answerMS
 }
 
 func (s *server) runRelatedCheck(
@@ -526,7 +536,9 @@ func (s *server) runRelatedCheck(
 	if callerGone(bounded) {
 		return notMade(relatedReasonCancelled, relatedCancelledMissing)
 	}
+	var chosen time.Time
 	if answered {
+		chosen = clk.Now()
 		suggestions.Search = relatedMeaningAndKeywords
 		if answer.keywordsFailed {
 			record.reason = relatedReasonSearchFailed
@@ -556,6 +568,7 @@ func (s *server) runRelatedCheck(
 			return searchFailed(early.err)
 		}
 		answer = *early
+		chosen = clk.Now()
 		suggestions.Search = relatedKeywordsOnly
 		waited := meaningAllowance.String()
 		if !input.meaningBy.IsZero() {
@@ -570,6 +583,7 @@ func (s *server) runRelatedCheck(
 	if len(suggestions.Related) > 0 {
 		suggestions.Outcome = relatedFound
 	}
+	record.answerMS = milliseconds(clk.Now().Sub(chosen))
 	return suggestions, record
 }
 

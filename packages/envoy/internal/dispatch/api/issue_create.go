@@ -800,7 +800,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if nearCopyStep.MS != nil {
 		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
 	}
-	suggestions := s.relatedCheckOf(r, relatedInput{
+	suggestions, answerMS := s.relatedCheckOf(r, relatedInput{
 		project:   input.Project,
 		text:      input.Title + "\n" + markdown,
 		title:     input.Title,
@@ -811,7 +811,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	})
 	answeredAt := s.clock().Now()
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
-		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), EmbedMS: embedding.took(answeredAt),
+		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
+		EmbedMS: embedding.took(answeredAt),
 	})
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate

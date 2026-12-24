@@ -1,7 +1,7 @@
 ---
 title: Index upkeep live proofs
 parent: dispatch-app
-depends_on: [dispatch-index-upkeep, dispatch-dbgauge, dispatch-store, dispatch-platform]
+depends_on: {dispatch-index-upkeep: build, dispatch-dbgauge: build, dispatch-store: build, dispatch-platform: build}
 paths:
   - packages/envoy/internal/dispatch/indexupkeep/upkeeptest
   - packages/envoy/internal/dispatch/dbgauge/dbgaugetest

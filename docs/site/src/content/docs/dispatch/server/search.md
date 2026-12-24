@@ -534,6 +534,7 @@ The create's request line names how long it waited on each of its two searches, 
 a step is `ran`, the gate `bound` or `failed` where its read did not answer, `near_copy_step=external` for an import, which no gate reads, and `related_check_step=refused` for a create answered before its commit, the gate's `409` among them;
 a step that did not run names no time.
 `related_embed_ms` is how long the check's embedding call to the model provider ran (`embedQuery`), up to its answer or to the moment the check stopped it; it starts with the create's request and runs beside both steps, and a create whose check made no call (no embedder, or a create answered before the check) names none.
+`related_answer_ms` is how long the check took from choosing its answer, the meaning half's or else the keyword half's, to that answer being ready, its related items filled; a check that chose no answer, or a step that did not run, names none.
 
 Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
 `refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.

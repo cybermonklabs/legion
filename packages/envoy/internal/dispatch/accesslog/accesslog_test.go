@@ -546,28 +546,36 @@ func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *te
 			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
 		return line(t, logged)
 	}
-	gate, check, embedding := 37, 120, 412
+	gate, check, answer, embedding := 37, 120, 9, 412
 	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
-			CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
 	})
-	carries(t, ran, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_embed_ms=412`)
+	carries(t, ran, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_answer_ms=9 related_embed_ms=412`)
 
 	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
-		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
 	})
-	carries(t, unembedded, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120`)
+	carries(t, unembedded, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_answer_ms=9`)
 	if strings.Contains(unembedded, "related_embed_ms") {
 		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
+	}
+
+	unanswered := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+	})
+	carries(t, unanswered, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_embed_ms=412`)
+	if strings.Contains(unanswered, "related_answer_ms") {
+		t.Errorf("access-log line %q carries related_answer_ms for a check that chose no answer", unanswered)
 	}
 
 	skipped := logOf(func(w http.ResponseWriter, r *http.Request) {
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
 	})
 	carries(t, skipped, ` near_copy_step=external related_check_step=refused`)
-	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_embed_ms"} {
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms", "related_embed_ms"} {
 		if strings.Contains(skipped, forbidden) {
 			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
 		}
