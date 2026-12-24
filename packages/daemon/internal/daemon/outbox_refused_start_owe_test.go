@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -135,7 +136,7 @@ func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskSta
 func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
 	records := record.NewStore()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(pg.InClass(t.Context(), pg.ClassFacts), r.pool, "start the task again", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = r.engine.OpenFact(ctx)
 		issue, err := records.Issue(ctx, tx, r.issue.Key)
 		if err != nil || issue == nil {
