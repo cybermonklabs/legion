@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `gcp:ClusteredNatsHub`'s memory floor with `streamMaxBytes` takes the costs nats-server 2.15.4
+  showed: 343,525,786 B over 2,064,165 ids for each retained message id (166.42 B, in place of
+  172.9 B), and a subject-index entry of 512,179,135 B over 1,600,000 entries (320.11 B) for each
+  subject every declared store holds at ten times, its count from the new
+  `topology.Store.SubjectCount` by R2's rule. A row whose byte limit is a placeholder below what
+  its stated terms hold counts at those terms, in the subject index and in the file store's sum,
+  as a lower bound named owed. At today's table and INFRA-546's `streamMaxBytes` the floor is
+  67.39 GiB, above the 32 GiB servers, so `natsMemory` 5Gi is refused; the store need is
+  2,132.09 GiB.
+time: 2026-12-24T18:30:00Z
+custom:
+  Issue: INFRA-7052

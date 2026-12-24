@@ -30,6 +30,7 @@ const (
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
 	clusteredHubAuthCalloutAnnotation  = "envoy-infra.sjawhar.dev/auth-callout"
 	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
+	clusteredHubSyncIntervalAnnotation = "envoy-infra.sjawhar.dev/sync-interval"
 	clusteredHubAuthConf               = "auth.conf"
 	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
@@ -199,6 +200,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if websocket != nil {
 		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
 	}
+	jetstream := pulumi.Map{
+		"enabled":     pulumi.Bool(true),
+		"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+		"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+	}
+	if s.syncAlways {
+		jetstream["merge"] = pulumi.Map{"sync_interval": pulumi.String("always")}
+		annotations[clusteredHubSyncIntervalAnnotation] = pulumi.String("always")
+	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
 	servicePorts := pulumi.Map{}
@@ -210,14 +220,10 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
 	config := pulumi.Map{
-		"cluster": clusteredHubCluster(s),
-		"jetstream": pulumi.Map{
-			"enabled":     pulumi.Bool(true),
-			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-		},
-		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+		"cluster":   clusteredHubCluster(s),
+		"jetstream": jetstream,
+		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 	}
 	if websocket != nil {
 		config["websocket"] = websocket

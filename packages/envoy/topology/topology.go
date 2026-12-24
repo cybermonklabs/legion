@@ -191,6 +191,9 @@ type Store struct {
 	Measured *MeasuredStore
 	// Sizing is the row's stated input.
 	Sizing *Sizing
+	// Subjects is the store's subject count at ten times, where its row states one with its
+	// source; SubjectCount takes it where the stream has no message-count limit.
+	Subjects *Number
 	// MaxMsgSizeOwed is, for a stream whose max_msg_size waits for inputs its owners owe, what it
 	// waits for. The stream then declares no max_msg_size, so Config renders none, and the row is
 	// unresolved.

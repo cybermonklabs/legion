@@ -233,6 +233,9 @@ func sizingFaults(store topology.Store) []string {
 			add("%s states no history depth, the records the bucket keeps of each key", what)
 		}
 	}
+	if store.Subjects != nil {
+		named("the subject count", *store.Subjects)
+	}
 	return faults
 }
 
@@ -298,6 +301,11 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 			topology.CICopiesStream + ": its byte limit is a recorded bound that names no owner or no source"},
 		{"its bound's source blanked", topology.CIReceiptsStream, func(store *topology.Store) { store.Bound.Source = "" },
 			topology.CIReceiptsStream + ": its byte limit is a recorded bound that names no owner or no source"},
+		{"its subject count's source blanked", topology.CIEventsStream, func(store *topology.Store) {
+			subjects := *store.Subjects
+			subjects.Source = ""
+			store.Subjects = &subjects
+		}, topology.CIEventsStream + ": the subject count names no source"},
 		{"its input dropped beside its source", topology.ControlStream, func(store *topology.Store) { store.Sizing = nil },
 			topology.ControlStream + " (INFRA-7052): states no input, the size of one message, its rate and how long the store holds it, each with its source"},
 		{"its input dropped for a bound of its own", topology.ControlStream, func(store *topology.Store) {

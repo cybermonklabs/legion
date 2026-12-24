@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"math/big"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 type CloudConfig = cloudConfig
 
@@ -97,6 +101,20 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		settings.RouteSecretName, settings.RouteSecretKey, settings.RouteStage = r.secretName, r.secretKey, r.stage.String()
 	}
 	return settings, nil
+}
+
+func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
+	return clusteredHubStoreNeed(streamMaxBytes)
+}
+
+var ClusteredHubMessageIDBytes, ClusteredHubSubjectEntryBytes = clusteredHubMessageIDBytes, clusteredHubSubjectEntryBytes
+
+func ClusteredHubMemoryFloor(streamMaxBytes int) (floor *big.Rat, owed []string, err error) {
+	index, owed, err := clusteredHubSubjectIndex()
+	if err != nil {
+		return nil, nil, err
+	}
+	return clusteredHubMemoryFloor(big.NewRat(int64(streamMaxBytes), 1), index), owed, nil
 }
 
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]

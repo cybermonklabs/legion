@@ -66,6 +66,11 @@ func rowsINFRA3663() []Store {
 			BackedUp:  true,
 			Source:    "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; dispatch://INFRA-7052/spec#b-storage-ci-stream (R11): limits retention, a 72-hour age equal to its 72-hour duplicate window, discard new and three copies on file storage; the byte limit is Sizing's",
 			Sizing:    ciEventsSizing(),
+			Subjects: &Number{
+				Value: "12120",
+				Source: ciEventsModel + ": the subjects of R11's family notifications.ci.<owner>.<repo>.<kind>, each of the census model's 404 repositories times each event kind it counts, workflow_job, check_run and workflow_run, 1,212 today and ten times that; " +
+					"the model's cardinality, not a bound a setting enforces, which holds while no serving permission set and no static user of the hub may publish under notifications.ci. (dispatch://INFRA-7052/spec#b-storage-memory)",
+			},
 		},
 		{
 			Stream: &nats.StreamConfig{

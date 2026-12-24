@@ -108,23 +108,31 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`notificationsRetention "Interest" must be "limits" or "interest"`}},
 
 		{"maxFileStoreGb 0", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(0) }, "maxFileStoreGb", []string{"maxFileStoreGb 0 must be at least 1"}},
-		{"maxFileStoreGb equal to the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(10) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 10 must be below diskSizeGb 10"}},
-		{"maxFileStoreGb above diskSizeGb", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(20), pulumi.IntRef(21) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 21 must be below diskSizeGb 20"}},
+		{"maxFileStoreGb a GiB below the topology table's need", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB-1)
+		},
+			"maxFileStoreGb", []string{"maxFileStoreGb 2132 is below the 2132.1 GiB the topology table needs", "set it to at least 2133"}},
+		{"maxFileStoreGb at the need above the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, "maxFileStoreGb",
+			[]string{"maxFileStoreGb 2133 must be below diskSizeGb 10"}},
+		{"maxFileStoreGb above diskSizeGb", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB+1)
+		}, "maxFileStoreGb",
+			[]string{"maxFileStoreGb 2134 must be below diskSizeGb 2133"}},
 		{"diskSizeGb 1, at its default store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(1) }, "diskSizeGb",
 			[]string{"diskSizeGb 1 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
-		{"diskSizeGb at an explicit store", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(5), pulumi.IntRef(5) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 5 must be below diskSizeGb 5"}},
-		{"maxFileStoreGb below S", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(46) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 46 is below the 46.1 GiB that streamMaxBytes 44023414784 needs", "leave it unset for 47"}},
-		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(47) }, "diskSizeGb",
-			[]string{"diskSizeGb 47 must be above maxFileStoreGb 47, its default for streamMaxBytes 44023414784"}},
-		{"natsMemory 4Gi below F", func(a *A) { limit(a).NatsMemory = str("4Gi") }, "natsMemory",
-			[]string{`natsMemory "4Gi" is below the 4.31 GiB that streamMaxBytes 44023414784 needs`, "21170387 messages", "172.9 B each", "leave it unset for 5Gi"}},
-		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsMemory = str("4409Mi") }, "natsMemory",
-			[]string{`natsMemory "4409Mi" is below the 4.31 GiB that streamMaxBytes 44023414784 needs`}},
+		{"diskSizeGb at an explicit store", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB)
+		}, "maxFileStoreGb",
+			[]string{"maxFileStoreGb 2133 must be below diskSizeGb 2133"}},
+		{"maxFileStoreGb below the need with streamMaxBytes", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(tableStoreGiB - 1) }, "maxFileStoreGb",
+			[]string{"maxFileStoreGb 2132 is below the 2132.1 GiB the topology table needs", "leave it unset for 2133"}},
+		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
+			[]string{"diskSizeGb 2133 must be above maxFileStoreGb 2133, its default for streamMaxBytes 44023414784"}},
+		{"natsMemory 64Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("64Gi") }, "natsMemory",
+			[]string{`natsMemory "64Gi" is below the 67.39 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "166.42 B each", "320.11 B for each of the 169697564 subjects", "leave it unset for 68Gi"}},
+		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("69003Mi") }, "natsMemory",
+			[]string{`natsMemory "69003Mi" is below the 67.39 GiB that streamMaxBytes 44023414784 and the topology table need`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},
