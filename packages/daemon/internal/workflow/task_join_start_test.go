@@ -180,7 +180,7 @@ func TestAReadOnlyDependentPassesOnceAfterItsInputMerges(t *testing.T) {
 	}
 	fact := intake.HandoffComplete{Issue: key, Claim: startClaim(t, key, start), Task: follow, Role: role,
 		Generation: gen, Place: 1, Entry: run.Entry.Entry, Verdict: "pass", Summary: "Read the protected delivery.",
-		Commit: deliveredHead, Report: `{"head":"` + deliveredHead + `"}`}
+		Commit: deliveredHead}
 	mustTake(t, "follow's own pass on the delivered head", completeRaw(t, f.pool, f.engine, "follow-pass", fact))
 	passed := tasksOf(t, f.pool, f.engine, key)[follow]
 	if passed.State != record.TaskPassed || passed.JoinAttempt != before.JoinAttempt || len(taskStarts(t, f.pool, key, follow)) != 0 {
