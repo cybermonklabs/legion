@@ -457,6 +457,7 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 		srv.WaitForShutdown()
 	}()
 	began := time.Now()
+	Trace8440(t.Name(), "stop %s (%s) began, allowance %s (bounded %t)", s.url, s.name, time.Until(end).Round(time.Millisecond), bounded)
 	var expired <-chan time.Time
 	if bounded {
 		timer := time.NewTimer(time.Until(end))
@@ -465,9 +466,15 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	select {
 	case <-down:
+		Trace8440(t.Name(), "stop %s (%s) down after %s", s.url, s.name, time.Since(began).Round(time.Millisecond))
 		return
 	case <-expired:
 	}
+	Trace8440(t.Name(), "stop %s (%s) allowance ended after %s", s.url, s.name, time.Since(began).Round(time.Millisecond))
+	go func() {
+		<-down
+		Trace8440(t.Name(), "stop %s (%s) down after %s, past its allowance", s.url, s.name, time.Since(began).Round(time.Millisecond))
+	}()
 	select {
 	case <-down:
 		return
@@ -884,9 +891,11 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
 	registerServer(address, server)
 	t.Cleanup(func() {
+		Trace8440(t.Name(), "cleanup of server %s (%s) began", server.url, server.name)
 		unregisterServer(address)
 		server.cleanup(t)
 		server.relay.Close(t)
+		Trace8440(t.Name(), "cleanup of server %s (%s): relay closed", server.url, server.name)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
 		}
@@ -1605,11 +1614,14 @@ func endDial(end waitEnd) natsgo.Option {
 type endDialer struct{ end waitEnd }
 
 func (d endDialer) Dial(network, address string) (net.Conn, error) {
+	began := time.Now()
 	conn, err := (&net.Dialer{Timeout: natsgo.DefaultTimeout}).Dial(network, address)
 	if err != nil {
+		Trace8440("dial", "dial %s failed after %s: %v", address, time.Since(began).Round(time.Millisecond), err)
 		return nil, err
 	}
 	if !d.end.bounded {
+		Trace8440("dial", "dial %s took %s, no deadline set", address, time.Since(began).Round(time.Millisecond))
 		return conn, nil
 	}
 	deadline := d.end.end
@@ -1617,8 +1629,10 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 		deadline = own
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
+		Trace8440("dial", "dial %s set deadline failed: %v", address, err)
 		return nil, errors.Join(err, conn.Close())
 	}
+	Trace8440("dial", "dial %s took %s, deadline set %s ahead", address, time.Since(began).Round(time.Millisecond), time.Until(deadline).Round(time.Millisecond))
 	return conn, nil
 }
 
@@ -1651,12 +1665,21 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
+	began := time.Now()
+	name := t.Name()
+	Trace8440(name, "connect %s began", uri)
 	end := boundOf(t)
-	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	traced := natsgo.DisconnectErrHandler(func(_ *natsgo.Conn, err error) {
+		Trace8440(name, "connection to %s disconnected %s after its connect began: %v", uri, time.Since(began).Round(time.Millisecond), err)
+	})
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end), traced}, seedOptions(t, seed), opts)
+	attempts := 0
 	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		attempts++
 		conn, err := natsgo.Connect(uri, options...)
 		return dialAttempt{conn: conn, err: err}, err == nil
 	})
+	Trace8440(name, "connect %s connected after %s, %d attempts", uri, time.Since(began).Round(time.Millisecond), attempts)
 	conn := dial.conn
 	returned := false
 	defer func() {
@@ -1665,8 +1688,15 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 		}
 	}()
 	AwaitJetStream(t, conn)
+	Trace8440(name, "connect %s: JetStream answered after %s", uri, time.Since(began).Round(time.Millisecond))
 	returned = true
 	return conn
+}
+
+// Trace8440 writes one line, stamped with the wall clock, to standard error: a log-only overlay of
+// INFRA-8440's tester for a cause read, never merged.
+func Trace8440(name, format string, args ...any) {
+	_, _ = fmt.Fprintf(os.Stderr, "TRACE8440 %s %s: %s\n", time.Now().UTC().Format("15:04:05.000000"), name, fmt.Sprintf(format, args...))
 }
 
 // AwaitJetStream returns once JetStream answers an account info on conn, the readiness Connect

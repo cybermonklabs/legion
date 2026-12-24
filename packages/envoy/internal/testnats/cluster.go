@@ -120,8 +120,10 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
+		began := time.Now()
 		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
+		Trace8440(t.Name(), "member %s at %s started in %s", server.name, server.url, time.Since(began).Round(time.Millisecond))
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
@@ -200,13 +202,18 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 func (c *Cluster) AwaitReady(t testing.TB) {
 	t.Helper()
+	began := time.Now()
+	Trace8440(t.Name(), "AwaitReady began")
 	c.awaitMeta(t)
+	Trace8440(t.Name(), "AwaitReady: meta ready after %s", time.Since(began).Round(time.Millisecond))
 	for _, server := range c.Servers {
 		if server.running() {
 			connectAs(t, server.URL(), c.readySeed).Close()
 		}
 	}
+	Trace8440(t.Name(), "AwaitReady: every member connected after %s", time.Since(began).Round(time.Millisecond))
 	c.awaitReplyRoutes(t)
+	Trace8440(t.Name(), "AwaitReady ended after %s", time.Since(began).Round(time.Millisecond))
 }
 
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {
@@ -299,8 +306,23 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
 	restarts := 0
+	last := "unread"
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
+		reading := "ready"
+		if err != nil {
+			reading = err.Error()
+		}
+		shape := strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return '#'
+			}
+			return r
+		}, reading)
+		if shape != last {
+			Trace8440(t.Name(), "meta: %s", reading)
+			last = shape
+		}
 		if err == nil {
 			return nil, true
 		}

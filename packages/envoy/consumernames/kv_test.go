@@ -670,13 +670,20 @@ func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth(t 
 
 func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
 	t.Helper()
+	testnats.Trace8440(t.Name(), "body began: StartCluster")
+	defer testnats.Trace8440(t.Name(), "body ended")
 	cluster := testnats.StartCluster(t, 3)
+	testnats.Trace8440(t.Name(), "StartCluster returned")
 	for round := first; round < end; round++ {
+		began := time.Now()
 		conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
+		testnats.Trace8440(t.Name(), "round %d: connected in %s", round, time.Since(began).Round(time.Millisecond))
 		config := SessionBucketConfig(replicas)
 		config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		created := time.Now()
 		store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+		testnats.Trace8440(t.Name(), "round %d: createBucket took %s (err %v)", round, time.Since(created).Round(time.Millisecond), err)
 		if err != nil {
 			cancel()
 			t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
@@ -688,6 +695,7 @@ func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
 			return nil, 0, err
 		})
 		cancel()
+		testnats.Trace8440(t.Name(), "round %d: sentinel read back in %s; round took %s", round, time.Since(created).Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
 		if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
 			t.Fatalf("round %d: the sentinel read back as %+v (%v), want cutover done and boundary 7", round, state, err)
 		}
