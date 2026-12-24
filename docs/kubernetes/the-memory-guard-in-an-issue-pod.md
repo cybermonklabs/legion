@@ -369,7 +369,8 @@ Outside every role it protects:
 - each process the launcher runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter, which its `pidGuard` holds), with every process under it;
 
 - the test database's postmaster, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, and its descendants other than recognised client backends:
-  the guard ranks a direct child whose client title names `127.0.0.1(<port>)` or `[local]`.
+  the guard ranks a direct child whose client title has plain single-word user and database names and names `127.0.0.1(<port>)` or `[local]`.
+  PostgreSQL's native maintenance workers and the launcher's bootstrap-superuser socket sessions for setup and reset stay protected.
   It sends `SIGTERM` to each selected backend's PID, never to the postmaster or a process group.
   Other sessions can continue.
   `SIGKILL` to a backend would make the postmaster reset its children ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).

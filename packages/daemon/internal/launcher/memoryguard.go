@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -120,11 +121,12 @@ const (
 )
 
 type podClassifier struct {
-	launcher   int
-	exe        string
-	testPGData []string
-	managers   []*manager
-	pids       *pidGuard
+	launcher            int
+	exe                 string
+	testPGData          []string
+	testPGBootstrapUser string
+	managers            []*manager
+	pids                *pidGuard
 }
 
 func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *podClassifier {
@@ -136,7 +138,11 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 			paths = append(paths, again)
 		}
 	}
-	return &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
+		classifier.testPGBootstrapUser = account.Username
+	}
+	return classifier
 }
 
 type runningRole struct {
@@ -241,7 +247,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		testPGClient := false
 		if slices.Contains(testPGRoots, p.PPID) {
 			postmaster, _ := t.Get(p.PPID)
-			testPGClient = postmaster.Exe == p.Exe && testPGClientTitle(argument(p, 0))
+			testPGClient = postmaster.Exe == p.Exe && c.testPGClientTitle(argument(p, 0))
 		}
 		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID],
 			Agent: agents[p.PID], WarmUp: sets[p.PID], TestPGClient: testPGClient}); class != (memoryguard.Class{}) {
@@ -409,7 +415,7 @@ func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {
 	return err == nil && slices.Contains(c.testPGData, cwd)
 }
 
-func testPGClientTitle(title string) bool {
+func (c *podClassifier) testPGClientTitle(title string) bool {
 	title, ok := strings.CutPrefix(title, "postgres: ")
 	if !ok || strings.HasPrefix(title, "autovacuum worker ") || strings.HasPrefix(title, "walsender ") {
 		return false
@@ -421,7 +427,7 @@ func testPGClientTitle(title string) bool {
 		return false
 	}
 	if host == "[local]" {
-		return true
+		return c.testPGBootstrapUser != "" && user != c.testPGBootstrapUser
 	}
 	port, ok := strings.CutPrefix(host, "127.0.0.1(")
 	if !ok {

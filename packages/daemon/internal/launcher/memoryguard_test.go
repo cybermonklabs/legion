@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -657,14 +658,34 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 
 func TestIssueGuardTerminatesTheGrowingTestPostgresClient(t *testing.T) {
 	t.Parallel()
+	account, err := exec.CommandContext(t.Context(), "id", "-un").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, client, protected string
+	}{
+		{"ordinary loopback client", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: autovacuum worker [local]"},
+		{"ordinary socket client beside launcher setup", "postgres: legion_test test_db [local] SELECT", "postgres: " + strings.TrimSpace(string(account)) + " template1 [local] CREATE EXTENSION"},
+		{"user name with a space", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: test user test_db [local] SELECT"},
+		{"database name with a space", "postgres: legion_test test_db [local] SELECT", "postgres: legion_test test db 127.0.0.1(40001) SELECT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testGuardTerminatesGrowingTestPostgresClient(t, tc.client, tc.protected)
+		})
+	}
+}
+
+func testGuardTerminatesGrowingTestPostgresClient(t *testing.T, clientTitle, protectedTitle string) {
+	t.Helper()
 	pod := newGuardPod(t)
 	pod.addLauncher(launcherExe(t), 0)
 	rolesDir := t.TempDir()
 	data := filepath.Join(rolesDir, TestPGDirName, "data")
-	const server, grower, idle, vacuum, command = 811, 812, 813, 814, 815
+	const server, grower, idle, protected, command = 811, 812, 813, 814, 815
 	const postgres = "/usr/lib/postgresql/18/bin/postgres"
-	growing := guardProcess{pid: grower, ppid: server, exe: postgres, args: []string{"postgres: legion_test test_db 127.0.0.1(40001) SELECT"}, anon: 300 * guardMiB}
-	maintenance := guardProcess{pid: vacuum, ppid: server, exe: postgres, args: []string{"postgres: autovacuum worker [local]"}, anon: 50 * guardMiB}
+	growing := guardProcess{pid: grower, ppid: server, exe: postgres, args: []string{clientTitle}, anon: 300 * guardMiB}
+	maintenance := guardProcess{pid: protected, ppid: server, exe: postgres, args: []string{protectedTitle}, anon: 50 * guardMiB}
 	pod.add(
 		guardProcess{pid: server, ppid: os.Getpid(), exe: postgres, cwd: data, args: []string{postgres, "-D", data}, anon: 100 * guardMiB},
 		growing,
