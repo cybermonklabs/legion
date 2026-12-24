@@ -3,7 +3,9 @@ package rolelease_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,7 @@ func legacyForward() rolelease.SendRecord {
 			Target:    "notifications.session.ses_01holder",
 			Envelope:  admissionEnvelope,
 			MessageID: "dk-3:notifications.session.ses_01holder",
+			Mode:      rolelease.ModeOrdinary,
 			Holder:    recHolder(),
 			IDForm:    rolelease.ForwardIDLegacy,
 		},
@@ -105,9 +108,10 @@ func sendForms() []struct {
 	bindingRefused.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonHolderLapsed, Holder: &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: rolelease.HolderUnresponsive}}
 	keep := legacyForward()
 	keep.SenderKind, keep.Caller, keep.Notice = rolelease.CallerDispatch, &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, nil
-	keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer", Envelope: admissionEnvelope, MessageID: "dk-5:notifications.envoy.kept.role.INFRA.reviewer"}
+	keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer", Envelope: admissionEnvelope, MessageID: "dk-5:notifications.envoy.kept.role.INFRA.reviewer", Mode: rolelease.ModeOrdinary}
 	prefixed := legacyForward()
 	prefixed.Action.IDForm, prefixed.Action.MessageID, prefixed.Action.NonceSuffix = rolelease.ForwardIDPrefixed, "role-forward:"+recDigest, recWakeID
+	prefixed.Action.Mode = rolelease.ModeConnectedOnly
 	imported := storedSend()
 	imported.Caller, imported.StatedSender, imported.ReadUnknown, imported.WakePending, imported.WakeID = nil, "", true, false, ""
 	imported.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
@@ -115,6 +119,9 @@ func sendForms() []struct {
 	retired.State = rolelease.SendStored
 	retired.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 7, StoredAt: recAt(time.Second)}
 	retired.Retired = &rolelease.StoredCopy{StreamID: recStream, Sequence: 41, StoredAt: recAt(time.Minute)}
+	bound := keep
+	bound.State = rolelease.SendStored
+	bound.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(time.Second), KeepUntil: recAt(72 * time.Hour)}
 	return []struct {
 		name   string
 		record rolelease.SendRecord
@@ -132,6 +139,7 @@ func sendForms() []struct {
 		{"old-record-end", ended},
 		{"imported-read-unknown", imported},
 		{"legacy-keep-retired", retired},
+		{"legacy-keep-bound-copy", bound},
 	}
 }
 
@@ -153,12 +161,14 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 	key := rolelease.AdmissionKey(3, recIDHash)
 	actionValue := encodeSend(t, key, legacyForward())
 	decisions := map[string]rolelease.MoveDecision{
-		"stored-own-copy":   {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
-		"refused":           {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
-		"canonical-convert": {ActivationID: recActivation, Convert: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}},
-		"old-record-end":    {ActivationID: recActivation, Lost: true},
-		"never-executed":    {ActivationID: recActivation, Close: rolelease.ControlNeverExecuted},
-		"effect-unknown":    {ActivationID: recActivation, Close: rolelease.ControlEffectUnknown},
+		"stored-own-copy":          {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
+		"stored-bound-copy":        {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 10, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}},
+		"refused":                  {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
+		"canonical-ordinary":       {ActivationID: recActivation, Canonical: rolelease.ModeOrdinary},
+		"canonical-connected-only": {ActivationID: recActivation, Canonical: rolelease.ModeConnectedOnly},
+		"old-record-end":           {ActivationID: recActivation, Lost: true},
+		"never-executed":           {ActivationID: recActivation, Close: rolelease.ControlNeverExecuted},
+		"effect-unknown":           {ActivationID: recActivation, Close: rolelease.ControlEffectUnknown},
 	}
 	storedDecision, err := rolelease.EncodeMoveDecision(decisions["stored-own-copy"])
 	if err != nil {
@@ -260,7 +270,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 				"another move's activation": {recOtherMove, storedDecision},
 				"mixed outcomes":            {recActivation, recSet(t, storedDecision, "lost", true)},
 				"no outcome":                {recActivation, recSet(t, storedDecision, "stored", recDelete)},
-				"a refused conversion":      {recActivation, recSet(t, recSet(t, storedDecision, "stored", recDelete), "convert", map[string]any{"outcome": "refused", "reason": "unclaimed"})},
+				"a canonical of no mode":    {recActivation, recSet(t, recSet(t, storedDecision, "stored", recDelete), "canonical", "require_running")},
 				"a close of another state":  {recActivation, recSet(t, recSet(t, storedDecision, "stored", recDelete), "close", "done")},
 			} {
 				if _, err := codec.decodeDecision(c.expect, c.data); recDecodeError(err, rolelease.KindAdmission) != nil {
@@ -343,8 +353,10 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 
 	recBubble(t, "vectors", func(t *testing.T) {
 		admissions := recVectors{Kind: rolelease.KindAdmission}
+		forms := map[string][]byte{}
 		for _, form := range sendForms() {
-			admissions.valid("send-"+form.name, key, encodeSend(t, key, form.record), nil)
+			forms[form.name] = encodeSend(t, key, form.record)
+			admissions.valid("send-"+form.name, key, forms[form.name], nil)
 		}
 		for _, state := range []rolelease.ControlState{rolelease.ControlAdmitted, rolelease.ControlDispatched, rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown, rolelease.ControlNeverExecuted} {
 			control := controlRecord(state)
@@ -359,6 +371,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("no-creation-time", key, string(recSet(t, actionValue, "send.created_at", recDelete)))
 		admissions.malformed("no-path", key, string(recSet(t, actionValue, "send.path", recDelete)))
 		admissions.malformed("action-path-without-action", key, string(recSet(t, actionValue, "send.action", recDelete)))
+		admissions.malformed("action-without-delivery-mode", key, string(recSet(t, actionValue, "send.action.delivery_mode", recDelete)))
+		admissions.malformed("action-of-unknown-delivery-mode", key, string(recSet(t, actionValue, "send.action.delivery_mode", "require_running")))
 		admissions.malformed("canonical-path-with-action", key, string(recSet(t, actionValue, "send.path", "canonical")))
 		admissions.malformed("forward-without-holder", key, string(recSet(t, actionValue, "send.action.holder", recDelete)))
 		admissions.malformed("prefixed-form-of-a-legacy-id", key, string(recSet(t, actionValue, "send.action.forward_id_form", "prefixed")))
@@ -372,6 +386,10 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("unknown-member", key, string(recSet(t, storedValue, "send.credential", "secret")))
 		admissions.malformed("read-state-known", key, string(recSet(t, storedValue, "send.read_state", "known")))
 		admissions.malformed("retired-canonical-record", key, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
+		admissions.malformed("keep-deadline-on-a-canonical-copy", key, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("keep-deadline-on-a-retirement", key, string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("keep-deadline-on-an-import-anchor", key, string(recSet(t, forms["imported-read-unknown"], "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("keep-deadline-in-seconds", key, string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
 		admissions.malformed("both-kinds", key, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
 		admissions.malformed("started-without-executor", key, string(recSet(t, controlValue, "control.executor", recDelete)))
 		admissions.malformed("done-without-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "done"), "control.started_at", recDelete)))
@@ -381,7 +399,31 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("key-id-hash-uppercase", rolelease.AdmissionKey(3, strings.ToUpper(recIDHash)), string(storedValue))
 		admissions.malformed("key-without-generation", "adm."+recIDHash, string(storedValue))
 		admissions.malformed("empty", key, "")
+		for _, name := range slices.Sorted(maps.Keys(decisions)) {
+			data, err := rolelease.EncodeMoveDecision(decisions[name])
+			admissions.valid("move-"+name, "", data, err)
+		}
+		otherMove, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recOtherMove, Lost: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		noOutcome := recSet(t, storedDecision, "stored", recDelete)
+		admissions.malformed("move-another-moves-activation", "", string(otherMove))
+		admissions.malformed("move-no-outcome", "", string(noOutcome))
+		admissions.malformed("move-mixed-outcomes", "", string(recSet(t, storedDecision, "canonical", "ordinary")))
+		admissions.malformed("move-canonical-of-no-delivery-mode", "", string(recSet(t, noOutcome, "canonical", "require_running")))
+		admissions.malformed("move-canonical-without-mode", "", string(recSet(t, noOutcome, "canonical", "")))
+		admissions.malformed("move-convert-selects-at-decision", "", string(recSet(t, noOutcome, "convert", map[string]any{"outcome": "delivered", "holder": map[string]any{"session": recSession, "process": "proc-1", "holder_state": "live"}})))
+		admissions.malformed("move-keep-deadline-in-seconds", "", string(recSet(t, storedDecision, "stored.keep_until", "2026-12-27T17:33:01Z")))
+		admissions.malformed("move-close-of-another-state", "", string(recSet(t, noOutcome, "close", "done")))
 		recCheckVectors(t, admissions, func(key string, value []byte) ([]byte, error) {
+			if key == "" {
+				decision, err := rolelease.DecodeMoveDecision(recActivation, value)
+				if err != nil {
+					return nil, err
+				}
+				return rolelease.EncodeMoveDecision(decision)
+			}
 			record, err := rolelease.DecodeAdmissionRecord(key, value)
 			if err != nil {
 				return nil, err
@@ -443,7 +485,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		})
 
 		bindings := recVectors{Kind: rolelease.KindFenceBinding}
-		boundCopy := &rolelease.BoundCopy{StreamID: recStream, Sequence: 77, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}
+		boundCopy := &rolelease.StoredCopy{StreamID: recStream, Sequence: 77, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}
 		largestBinding := rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{
 			Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped,
 			Holder: &rolelease.HolderSnapshot{Session: strings.Repeat("s", native.NativeSessionIDMaxBytes), Process: strings.Repeat(`"`, native.PresenceClientInstanceIDMaxBytes), State: rolelease.HolderUnresponsive},

@@ -24,15 +24,15 @@ type SendRouteDecision struct {
 // vacant, on either adapter side, routes to the canonical mailbox, never to the no-lease
 // executor; only a confirmed absence yields the NoLeaseDecision that DecideNoLease gives call.
 func DecideSendRoute(read LeaseRead, call NoLeaseCall, firstUseMoves bool) (SendRouteDecision, error) {
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return SendRouteDecision{}, err
 	}
-	switch r.state {
-	case leaseActive:
+	switch gate {
+	case MutationLeased:
 		return SendRouteDecision{Route: RouteCanonical}, nil
-	case leaseAbsent:
-		directive := DecideNoLease(r.role, call, firstUseMoves)
+	case MutationNoLease:
+		directive := DecideNoLease(leaseRole(r.Key), call, firstUseMoves)
 		return SendRouteDecision{Route: RouteNoLease, NoLease: &directive}, nil
 	default:
 		return SendRouteDecision{Route: RouteUnavailable}, nil
@@ -80,17 +80,17 @@ func DecideAdapterCut(read LeaseRead, req CutRequest) (CutDecision, error) {
 	if (req.To != SideListener && req.To != SideRoleService) || req.To == req.Side {
 		return CutDecision{}, fmt.Errorf("%w: a cut from side %q to side %q", ErrInvalidRequest, req.Side, req.To)
 	}
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return CutDecision{}, err
 	}
-	switch r.state {
-	case leaseAbsent:
+	switch gate {
+	case MutationNoLease:
 		return CutDecision{Outcome: CutNoLease}, nil
-	case leaseUnconfirmed, leaseActivating:
+	case MutationUnavailable:
 		return CutDecision{Outcome: CutUnavailable}, nil
 	}
-	current := r.lease
+	current := r.Lease
 	a := current.Active
 	switch {
 	case a.Pair != req.Pair:
@@ -169,17 +169,17 @@ func DecideLegacyBoundary(read LeaseRead, req BoundaryRequest) (BoundaryDecision
 	if !isNonce(req.ID) {
 		return BoundaryDecision{}, fmt.Errorf("%w: the boundary id %q is not 32 lowercase hex characters", ErrInvalidRequest, req.ID)
 	}
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return BoundaryDecision{}, err
 	}
-	switch r.state {
-	case leaseAbsent:
+	switch gate {
+	case MutationNoLease:
 		return BoundaryDecision{Outcome: BoundaryNoLease}, nil
-	case leaseUnconfirmed, leaseActivating:
+	case MutationUnavailable:
 		return BoundaryDecision{Outcome: BoundaryUnavailable}, nil
 	}
-	current := r.lease
+	current := r.Lease
 	settled := func(outcome BoundaryOutcome) (BoundaryDecision, error) {
 		return BoundaryDecision{Outcome: outcome, Lease: &current}, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 func s3Verified(kind rolelease.CallerKind, session string, projects ...string) rolelease.VerifiedCaller {
@@ -60,7 +61,7 @@ func (w *s3World) newSend(ctx context.Context, key string, in rolelease.SendAdmi
 		}
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: d.Answer.Reason, Holder: d.Answer.Holder})
 	case rolelease.ChooseAction:
-		legacy := rolelease.LegacySend{Send: send, Kind: rolelease.ActionKeep, Target: s3Target, Holder: in.Holder, MessageID: "legacy-" + send.PublicationID}
+		legacy := rolelease.LegacySend{Send: send, Mode: in.Mode, Kind: rolelease.ActionKeep, Target: s3Target, Holder: in.Holder, MessageID: "legacy-" + send.PublicationID}
 		if err := w.impl.sendAction(w, ctx, key, legacy); err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -504,32 +505,63 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 	recRunRows(t, real, rows, faults)
 }
 
+func (w *s3World) generationMoves(ctx context.Context, from, to uint64) error {
+	key, err := rolelease.CompleteKey(from)
+	if err != nil {
+		return err
+	}
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: from, From: from - 1})
+	if err != nil {
+		return err
+	}
+	w.leases.Put(key, value)
+	obj := leasetest.NewGenerationObject()
+	for g := from + 1; g <= to; g++ {
+		advanced(obj, g)
+		if err := newHelper(w.leases, obj, realMove).run(ctx, actID(int(g))); err != nil {
+			return fmt.Errorf("the move to generation %d: %w", g, err)
+		}
+	}
+	return nil
+}
+
 func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 	real := realS3()
 	session := s3Verified(rolelease.CallerSession, recSender, recProject)
+	daemon := s3Verified(rolelease.CallerDaemon, "", recProject)
+	unclaimed := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
 	moved := func(impl s3Impl, notFound bool) error {
 		return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-			id := s3ID(7)
-			first := rolelease.AdmissionKey(1, id)
-			if _, err := w.send(ctx, first, s3Send("pub-7"), ""); err != nil {
+			refused, stored := s3ID(7), s3ID(8)
+			refusal := s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
+			canonical := s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
+			first, err := w.newSend(ctx, rolelease.AdmissionKey(1, refused), refusal, s3Send("pub-7"))
+			if err != nil {
 				return err
 			}
-			for g := uint64(2); g <= s3Gen; g++ {
-				key, _ := rolelease.CompleteKey(g)
-				value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: g, From: g - 1})
-				if err != nil {
-					return err
-				}
-				w.leases.Put(key, value)
+			if _, err := w.newSend(ctx, rolelease.AdmissionKey(1, stored), canonical, s3Send("pub-8")); err != nil {
+				return err
+			}
+			original, _ := w.leases.Peek(rolelease.AdmissionKey(1, stored))
+			if err := w.generationMoves(ctx, 1, s3Gen); err != nil {
+				return err
 			}
 			if notFound {
-				w.leases.NotFoundOnce(first)
-				w.leases.NotFoundOnce(rolelease.AdmissionKey(s3Gen, id))
+				for _, key := range []string{rolelease.AdmissionKey(1, refused), rolelease.AdmissionKey(s3Gen, refused), rolelease.AdmissionKey(s3Gen, stored)} {
+					w.leases.NotFoundOnce(key)
+				}
 			}
 			landed := s3Landed(w)
-			answer, err := w.newSend(ctx, rolelease.AdmissionKey(s3Gen, id), s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-7"))
-			_, fresh := w.leases.Peek(rolelease.AdmissionKey(s3Gen, id))
-			return s3Check(err, s3Answer(answer, s3StoredAnswer()), s3Expect(!fresh && s3Landed(w) == landed, "the retry was decided fresh in generation %d", s3Gen),
+			again, err := w.newSend(ctx, rolelease.AdmissionKey(s3Gen, refused), refusal, s3Send("pub-7"))
+			if err != nil {
+				return err
+			}
+			storedAgain, err := w.newSend(ctx, rolelease.AdmissionKey(s3Gen, stored), canonical, s3Send("pub-8"))
+			_, fresh := w.leases.Peek(rolelease.AdmissionKey(s3Gen, refused))
+			carried, _ := w.leases.Peek(rolelease.AdmissionKey(s3Gen, stored))
+			return s3Check(err, s3Answer(first, unclaimed), s3Answer(again, unclaimed), s3Answer(storedAgain, s3StoredAnswer()),
+				s3Expect(!fresh && s3Landed(w) == landed, "a retry in generation %d was decided fresh or wrote %d writes", s3Gen, s3Landed(w)-landed),
+				s3Expect(string(carried.Value) == string(original.Value), "the moves carried the stored record as %q, not its original bytes %q", carried.Value, original.Value),
 				s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 		})
 	}

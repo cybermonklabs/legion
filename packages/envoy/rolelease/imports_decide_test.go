@@ -186,7 +186,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	w.pKey, w.xKey = rolelease.AdmissionKey(3, recIDHash), rolelease.AdmissionKey(3, keyHash64)
 	keep := legacyForward()
 	keep.SenderKind, keep.Caller, keep.Notice = rolelease.CallerDispatch, &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, nil
-	keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: importSubject, Envelope: admissionEnvelope, MessageID: importDedupe + ":" + importSubject}
+	keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: importSubject, Envelope: admissionEnvelope, MessageID: importDedupe + ":" + importSubject, Mode: rolelease.ModeOrdinary}
 	keep.State = rolelease.SendStored
 	original := w.group.Occurrences[0]
 	keep.Copy = &rolelease.StoredCopy{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt}

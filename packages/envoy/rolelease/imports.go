@@ -197,7 +197,7 @@ func DecodeImportGroup(key string, data []byte) (ImportGroup, error) {
 		group.Payload, group.Summary = *wire.Payload, *wire.Summary
 	}
 	if c.present("target", wire.Target != nil) {
-		group.Target = *copyFromWire(&c, "target", *wire.Target)
+		group.Target = *copyFromWire(&c, "target", *wire.Target, keepAbsent)
 	}
 	if c.present("outcome", wire.Outcome != nil) {
 		group.Outcome = importOutcomeFromWire(&c, "outcome", *wire.Outcome)

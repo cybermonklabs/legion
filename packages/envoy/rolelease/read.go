@@ -21,6 +21,19 @@ const (
 // of absence does not confirm. It is no absence: the read is made again.
 var ErrAbsenceUnconfirmed = errors.New("rolelease: the leader does not confirm the not-found answer as absence")
 
+// LeaseRead is one read of a role's lease key as a decision takes it. Found reports a version: a
+// value, or a delete or purge marker, which proves the key absent. Without one, the read is an
+// absence only where Absent reports the leader's check of a reading of absence; a bare "not
+// found" answer is no absence. Unreadable is that check's answer that the stream lists the key
+// but cannot read its last message.
+type LeaseRead struct {
+	Key        string
+	Found      bool
+	Entry      Entry
+	Absent     bool
+	Unreadable bool
+}
+
 // RoleRecord is the internal activation-aware read of lease.<generation>.<role>: its key, the state
 // found, the revision of the value read (0 for an absent key) and the lease of a present value. It
 // is kept apart from the public answer, which Public gives. Only an Active record grants a holder,
@@ -32,51 +45,59 @@ type RoleRecord struct {
 	Lease    Lease
 }
 
-// ReadRoleRecord reads lease.<generation>.<role> from the bucket's leader. A not-found answer is
-// absence only where the leader's check of a reading of absence confirms it, and
-// ErrAbsenceUnconfirmed otherwise; a delete marker, which an aborted activation leaves, is absence.
-// A stored but unreadable subject answers ErrUnreadableSubject and a malformed value its
-// *DecodeError: neither is a record.
+// ReadRoleRecord reads lease.<generation>.<role> from the bucket's leader, following a not-found
+// answer with the leader's check of a reading of absence, and returns that read's Record. An error
+// of either store's answer is returned as it is.
 func ReadRoleRecord(ctx context.Context, bucket Bucket, generation uint64, role string) (RoleRecord, error) {
 	key, err := LeaseKey(generation, role)
 	if err != nil {
 		return RoleRecord{}, err
 	}
+	read := LeaseRead{Key: key}
 	entry, err := bucket.Get(ctx, key)
-	if errors.Is(err, ErrNotFound) {
-		absent, err := bucket.Absent(ctx, key)
-		switch {
-		case err != nil:
+	switch {
+	case err == nil:
+		read.Found, read.Entry = true, entry
+	case errors.Is(err, ErrNotFound):
+		if read.Absent, err = bucket.Absent(ctx, key); err != nil {
 			return RoleRecord{}, err
-		case !absent:
-			return RoleRecord{}, ErrAbsenceUnconfirmed
 		}
-		return RoleRecord{Key: key, State: RecordAbsent}, nil
-	}
-	if err != nil {
+	default:
 		return RoleRecord{}, err
 	}
-	return RoleRecordOf(entry)
+	return read.Record()
 }
 
-// RoleRecordOf is the record of one read version of a lease key: a delete marker is absence, and a
-// value decodes strictly.
-func RoleRecordOf(entry Entry) (RoleRecord, error) {
-	if entry.Deleted {
-		return RoleRecord{Key: entry.Key, State: RecordAbsent}, nil
-	}
-	lease, err := DecodeLease(entry.Key, entry.Value)
-	if err != nil {
+// Record is the record of the read. A found value decodes strictly and a found delete or purge
+// marker, which an aborted activation leaves, is absence. Without a found version, a confirmed
+// absence is absence, Unreadable answers ErrUnreadableSubject and any other read
+// ErrAbsenceUnconfirmed. A key that is no lease key, or a malformed value, answers its
+// *DecodeError. No error is a record.
+func (read LeaseRead) Record() (RoleRecord, error) {
+	if _, err := keyOf(KindLease, read.Key); err != nil {
 		return RoleRecord{}, err
 	}
-	record := RoleRecord{Key: entry.Key, Revision: entry.Revision, Lease: lease, State: RecordActive}
-	if lease.Activating != nil {
-		record.State = RecordPrepared
-		if lease.Activating.Phase == PhaseQuiesced {
-			record.State = RecordQuiesced
+	switch {
+	case read.Found && read.Entry.Deleted:
+	case read.Found:
+		lease, err := DecodeLease(read.Key, read.Entry.Value)
+		if err != nil {
+			return RoleRecord{}, err
 		}
+		record := RoleRecord{Key: read.Key, Revision: read.Entry.Revision, Lease: lease, State: RecordActive}
+		if lease.Activating != nil {
+			record.State = RecordPrepared
+			if lease.Activating.Phase == PhaseQuiesced {
+				record.State = RecordQuiesced
+			}
+		}
+		return record, nil
+	case read.Unreadable:
+		return RoleRecord{}, ErrUnreadableSubject
+	case !read.Absent:
+		return RoleRecord{}, ErrAbsenceUnconfirmed
 	}
-	return record, nil
+	return RoleRecord{Key: read.Key, State: RecordAbsent}, nil
 }
 
 // Authority returns the Active lease, the only state that grants a holder, an epoch pair and
@@ -131,4 +152,15 @@ func (r RoleRecord) Mutation() Mutation {
 		return MutationNoLease
 	}
 	return MutationUnavailable
+}
+
+func (read LeaseRead) gate() (RoleRecord, Mutation, error) {
+	record, err := read.Record()
+	switch {
+	case errors.Is(err, ErrAbsenceUnconfirmed), errors.Is(err, ErrUnreadableSubject):
+		return RoleRecord{Key: read.Key}, MutationUnavailable, nil
+	case err != nil:
+		return RoleRecord{}, "", err
+	}
+	return record, record.Mutation(), nil
 }

@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-// LiveWindow is the live window of a holder's presence. StateOf reads a holder live through this
-// age inclusive, the same-session freshness guard refuses a claim strictly below it, and the
+// LiveWindow is the live window of a holder's presence. HolderStateOf reads a holder live through
+// this age inclusive, the same-session freshness guard refuses a claim strictly below it, and the
 // reaper frees a handed-back holder once its HandBackAgeBase is this old.
 const LiveWindow = sessiontiming.LiveWindow
 
@@ -30,72 +30,22 @@ const NoLeaseRetryAfter = 60 * time.Second
 // boundary.
 var ErrInvalidRequest = errors.New("rolelease: the request is malformed")
 
-// LeaseRead is one read of a role's lease key as a decision takes it. Found reports a version: a
-// value, or a delete or purge marker, which proves the key absent. Without one, the read is an
-// absence only where Absent reports the leader's check of a reading of absence; a bare "not
-// found" answer is no absence. Unreadable is that check's answer that the stream lists the key
-// but cannot read its last message.
-type LeaseRead struct {
-	Key        string
-	Found      bool
-	Entry      Entry
-	Absent     bool
-	Unreadable bool
+func leaseRole(key string) string {
+	info, _ := ParseKey(key)
+	return info.Role
 }
 
-type leaseState int
-
-const (
-	leaseUnconfirmed leaseState = iota
-	leaseAbsent
-	leaseActivating
-	leaseActive
-)
-
-type readLease struct {
-	state    leaseState
-	role     string
-	key      string
-	revision uint64
-	lease    Lease
-}
-
-func (read LeaseRead) decode() (readLease, error) {
-	info, err := ParseKey(read.Key)
-	if err != nil {
-		return readLease{}, err
-	}
-	if info.Kind != KindLease {
-		return readLease{}, malformed(KindLease, read.Key, "the key is a %s key, not a lease key", info.Kind)
-	}
-	r := readLease{role: info.Role, key: read.Key}
-	switch {
-	case read.Found && !read.Entry.Deleted:
-		lease, err := DecodeLease(read.Key, read.Entry.Value)
-		if err != nil {
-			return readLease{}, err
-		}
-		r.revision, r.lease, r.state = read.Entry.Revision, lease, leaseActive
-		if lease.Activating != nil {
-			r.state = leaseActivating
-		}
-	case read.Found, read.Absent && !read.Unreadable:
-		r.state = leaseAbsent
-	}
-	return r, nil
-}
-
-func (r readLease) write(kind WriteKind, next Lease) (*Batch, error) {
+func (r RoleRecord) write(kind WriteKind, next Lease) (*Batch, error) {
 	value, err := EncodeLease(next)
 	if err != nil {
 		return nil, err
 	}
-	batch := NewBatch(LeaseBucket, []WriteKind{kind}, UpdateOp(r.key, value, r.revision))
+	batch := NewBatch(LeaseBucket, []WriteKind{kind}, UpdateOp(r.Key, value, r.Revision))
 	return &batch, nil
 }
 
-func (r readLease) with(active *Active) Lease {
-	return Lease{Generation: r.lease.Generation, Role: r.lease.Role, Active: active}
+func (r RoleRecord) with(active *Active) Lease {
+	return Lease{Generation: r.Lease.Generation, Role: r.Lease.Role, Active: active}
 }
 
 func (a *Active) clone() *Active {
@@ -104,10 +54,10 @@ func (a *Active) clone() *Active {
 	return &c
 }
 
-func (r readLease) changedHolder(holder *Holder, coordinator bool) Lease {
-	a := r.lease.Active.clone()
+func (r RoleRecord) changedHolder(holder *Holder, coordinator bool) Lease {
+	a := r.Lease.Active.clone()
 	a.Holder = holder
-	a.Pair = Pair{Generation: r.lease.Generation, Count: a.Pair.Count + 1}
+	a.Pair = Pair{Generation: r.Lease.Generation, Count: a.Pair.Count + 1}
 	for project, state := range a.Projects {
 		state.UncertainThrough = max(state.UncertainThrough, state.ExposedThrough)
 		state.Owner = nil
@@ -354,18 +304,18 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 	if err := req.check(); err != nil {
 		return ClaimDecision{}, err
 	}
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return ClaimDecision{}, err
 	}
-	switch r.state {
-	case leaseAbsent:
-		directive := DecideNoLease(r.role, NoLeaseCall{NativeSession: req.NativeSession, TakesRole: true, FirstUse: true}, firstUseMoves)
+	switch gate {
+	case MutationNoLease:
+		directive := DecideNoLease(leaseRole(r.Key), NoLeaseCall{NativeSession: req.NativeSession, TakesRole: true, FirstUse: true}, firstUseMoves)
 		return ClaimDecision{Outcome: ClaimNoLease, NoLease: &directive}, nil
-	case leaseUnconfirmed, leaseActivating:
+	case MutationUnavailable:
 		return ClaimDecision{Outcome: ClaimUnavailable}, nil
 	}
-	current := r.lease
+	current := r.Lease
 	refuse := func(outcome ClaimOutcome) (ClaimDecision, error) {
 		return ClaimDecision{Outcome: outcome, Lease: &current}, nil
 	}
@@ -395,7 +345,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 				return refuse(ClaimHeld)
 			}
 		}
-		moved := r.lease.Active.clone()
+		moved := r.Lease.Active.clone()
 		moved.Holder = &Holder{Session: h.Session, ClientInstanceID: h.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: RecordTime(now)}
 		if !req.Coordinator {
 			moved.LegacyConservative = true
@@ -415,7 +365,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 	return r.grant(r.changedHolder(newHolder, req.Coordinator), req.Projects)
 }
 
-func (r readLease) grant(next Lease, scope []string) (ClaimDecision, error) {
+func (r RoleRecord) grant(next Lease, scope []string) (ClaimDecision, error) {
 	write, err := r.write(WriteClaim, next)
 	if err != nil {
 		return ClaimDecision{}, err
@@ -497,18 +447,18 @@ func decideRelease(read LeaseRead, req ReleaseRequest, handBackBase func(h *Hold
 	if err := req.check(); err != nil {
 		return ReleaseDecision{}, err
 	}
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return ReleaseDecision{}, err
 	}
-	switch r.state {
-	case leaseAbsent:
-		directive := DecideNoLease(r.role, NoLeaseCall{}, false)
+	switch gate {
+	case MutationNoLease:
+		directive := DecideNoLease(leaseRole(r.Key), NoLeaseCall{}, false)
 		return ReleaseDecision{Outcome: ReleaseNoLease, NoLease: &directive}, nil
-	case leaseUnconfirmed, leaseActivating:
+	case MutationUnavailable:
 		return ReleaseDecision{Outcome: ReleaseUnavailable}, nil
 	}
-	current := r.lease
+	current := r.Lease
 	unchanged := func(outcome ReleaseOutcome) (ReleaseDecision, error) {
 		return ReleaseDecision{Outcome: outcome, Lease: &current}, nil
 	}
@@ -574,8 +524,8 @@ func DecideReleaseAll(reads []LeaseRead, req ReleaseAllRequest) ([]ReleaseDecisi
 		one := ReleaseRequest{Session: req.Session, ClientInstanceID: req.ClientInstanceID, Force: req.Force}
 		if pair, stated := req.Pairs[read.Key]; stated {
 			one.Pair = &pair
-		} else if r, err := read.decode(); err == nil && r.state == leaseActive && (r.lease.Active.Holder == nil || r.lease.Active.Holder.Session != req.Session) {
-			decisions = append(decisions, ReleaseDecision{Outcome: ReleaseUnchanged, Lease: &r.lease})
+		} else if r, err := read.Record(); err == nil && r.State == RecordActive && (r.Lease.Active.Holder == nil || r.Lease.Active.Holder.Session != req.Session) {
+			decisions = append(decisions, ReleaseDecision{Outcome: ReleaseUnchanged, Lease: &r.Lease})
 			continue
 		}
 		d, err := decideRelease(read, one, nil)
@@ -609,14 +559,14 @@ type ReapDecision struct {
 // holder is kept until it is gone. A reap makes the lease vacant as a release does. Anything but
 // a held Active lease is kept.
 func DecideReap(ctx context.Context, read LeaseRead, presence Presence, now time.Time) (ReapDecision, error) {
-	r, err := read.decode()
+	r, gate, err := read.gate()
 	if err != nil {
 		return ReapDecision{}, err
 	}
-	if r.state != leaseActive {
+	if gate != MutationLeased {
 		return ReapDecision{Outcome: ReapKept}, nil
 	}
-	current := r.lease
+	current := r.Lease
 	kept := ReapDecision{Outcome: ReapKept, Lease: &current}
 	h := current.Active.Holder
 	switch {

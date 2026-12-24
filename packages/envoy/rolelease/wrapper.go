@@ -177,7 +177,7 @@ func DecodeStoredRoleCopy(data []byte) ([]byte, StoredRoleWrapper, error) {
 		wrapper.DaemonTopic = c.text("daemon_topic", wire.DaemonTopic)
 	}
 	if wire.Anchor != nil {
-		anchor := copyFromWire(&c, "import_anchor", *wire.Anchor)
+		anchor := copyFromWire(&c, "import_anchor", *wire.Anchor, keepAbsent)
 		wrapper.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
 	}
 	checkWrapper(&c, wrapper)

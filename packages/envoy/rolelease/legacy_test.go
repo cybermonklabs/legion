@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -19,7 +20,11 @@ func s3MoveAt(capturedAt time.Time) rolelease.MoveInput {
 
 func s3Evidence(seq uint64, stamp string) rolelease.EvidenceCopy {
 	at := time.Now().UTC()
-	return rolelease.EvidenceCopy{Copy: rolelease.BoundCopy{StreamID: s3LaneStream, Sequence: seq, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}, Stamp: stamp, SubjectOK: true, DigestOK: true, SameMessage: true}
+	return rolelease.EvidenceCopy{Copy: rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: seq, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}, Stamp: stamp, SubjectOK: true, DigestOK: true, SameMessage: true}
+}
+
+func s3SameCopy(a, b rolelease.StoredCopy) bool {
+	return a.StreamID == b.StreamID && a.Sequence == b.Sequence && a.StoredAt.Equal(b.StoredAt) && a.KeepUntil.Equal(b.KeepUntil)
 }
 
 func s3Bound(kind rolelease.BindingKind, seq uint64) *rolelease.FenceBinding {
@@ -31,12 +36,17 @@ func s3Bound(kind rolelease.BindingKind, seq uint64) *rolelease.FenceBinding {
 }
 
 func (w *s3World) openAction(ctx context.Context, key, pub string, kind rolelease.ActionKind, sender rolelease.CallerKind) error {
+	return w.openActionWithMode(ctx, key, pub, kind, sender, rolelease.ModeOrdinary)
+}
+
+func (w *s3World) openActionWithMode(ctx context.Context, key, pub string, kind rolelease.ActionKind, sender rolelease.CallerKind, mode rolelease.SendMode) error {
 	if kind == rolelease.ActionForward && w.forwardRead(s3Gen) == nil {
 		if err := w.startForward(ctx, s3Gen); err != nil {
 			return err
 		}
 	}
 	send := s3Legacy(pub, kind)
+	send.Mode = mode
 	if sender == rolelease.CallerDaemon {
 		send.Send.SenderKind, send.Send.Caller = sender, &rolelease.SendingCaller{Kind: sender, Identity: "daemon-1"}
 		send.Send.Notice = &rolelease.DaemonNotice{Topic: "notifications.legion.daemon.notice", Summary: "notice", Payload: "{}", DedupeKey: "dedupe-" + pub}
@@ -53,27 +63,23 @@ func (w *s3World) moveSend(ctx context.Context, key string, in rolelease.MoveInp
 	if err != nil {
 		return err
 	}
-	choice, err := w.impl.decideMoveSend(in, record, recDigest, ev)
+	decision, err := w.impl.decideMoveSend(in, record, recDigest, ev)
 	if err != nil {
 		return err
 	}
-	return w.impl.recordMove(w, ctx, key, choice)
+	return w.impl.recordMove(w, ctx, key, decision)
 }
 
-func (w *s3World) applyImported(ctx context.Context, key string, mode rolelease.SendMode, holder *rolelease.HolderSnapshot) error {
+func (w *s3World) applyImported(ctx context.Context, key string, holder *rolelease.HolderSnapshot) error {
 	w.mu.Lock()
 	imported, ok := w.imported[key]
 	w.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("the import holds no decision for %s", key)
 	}
-	choice := rolelease.MoveChoice{Canonical: imported.canonical}
-	if !imported.canonical {
-		d, err := rolelease.DecodeMoveDecision(recActivation, imported.data)
-		if err != nil {
-			return err
-		}
-		choice.Decision = &d
+	decision, err := rolelease.DecodeMoveDecision(recActivation, imported.data)
+	if err != nil {
+		return err
 	}
 	record, read, err := w.admission(key)
 	if err != nil {
@@ -81,9 +87,9 @@ func (w *s3World) applyImported(ctx context.Context, key string, mode rolelease.
 	}
 	var batch *rolelease.Batch
 	if record.Control != nil {
-		batch, err = w.impl.applyMoveCtl(key, read, *choice.Decision)
+		batch, err = w.impl.applyMoveCtl(key, read, decision)
 	} else {
-		batch, err = w.impl.applyMoveSend(key, read, rolelease.MoveApply{Choice: choice, Mode: mode, Holder: holder, Forward: w.forwardRead(s3Gen)})
+		batch, err = w.impl.applyMoveSend(key, read, rolelease.MoveApply{Decision: decision, Holder: holder, Forward: w.forwardRead(s3Gen)})
 	}
 	if err != nil {
 		return err
@@ -122,7 +128,7 @@ func (w *s3World) moveControl(ctx context.Context, n int, in rolelease.MoveInput
 	if err != nil {
 		return err
 	}
-	return w.impl.recordMove(w, ctx, s3Key(n), rolelease.MoveChoice{Decision: &d})
+	return w.impl.recordMove(w, ctx, s3Key(n), d)
 }
 
 func (w *s3World) controlRetry(ctx context.Context, n int) (rolelease.ControlReplay, error) {
@@ -156,7 +162,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				if err := w.moveControl(ctx, 1, s3MoveAt(time.Now())); err != nil {
 					return err
 				}
-				if err := w.applyImported(ctx, s3Key(1), "", nil); err != nil {
+				if err := w.applyImported(ctx, s3Key(1), nil); err != nil {
 					return err
 				}
 				closed, _, _ := w.admission(s3Key(1))
@@ -180,7 +186,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				if err := w.moveControl(ctx, 1, s3MoveAt(time.Now())); err != nil {
 					return err
 				}
-				if err := w.applyImported(ctx, s3Key(1), "", nil); err != nil {
+				if err := w.applyImported(ctx, s3Key(1), nil); err != nil {
 					return err
 				}
 				closed, _, _ := w.admission(s3Key(1))
@@ -208,7 +214,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 					if err := w.moveSend(ctx, key, s3MoveAt(deadline.Add(offset)), rolelease.MoveSendEvidence{}); err != nil {
 						return err
 					}
-					if err := w.applyImported(ctx, key, rolelease.ModeOrdinary, nil); err != nil {
+					if err := w.applyImported(ctx, key, nil); err != nil {
 						return err
 					}
 					applied, _, _ := w.record(key)
@@ -238,7 +244,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 					if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), ev); err != nil {
 						return err
 					}
-					if err := w.applyImported(ctx, key, rolelease.ModeOrdinary, nil); err != nil {
+					if err := w.applyImported(ctx, key, nil); err != nil {
 						return err
 					}
 				}
@@ -281,6 +287,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				}
 				drain := cases["drain with route on"]
 				drain.Activating.Quiesced.NoWriter, drain.Activating.Quiesced.ListenerDrain = nil, &rolelease.ListenerDrain{DrainAnswer: 3}
+				drain.Activating.Quiesced.Boundary, drain.Activating.Quiesced.LegacyBase = rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, rolelease.LegacyBase{Revision: 812}
 				delete(cases, "drain with route on")
 				delete(cases, "listener drain itself")
 				var errs []error
@@ -293,7 +300,35 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				record, _, _ := w.record(key)
 				errs = append(errs, s3Expect(recorded == 0 && record.State == rolelease.SendAccepting, "refused decisions recorded %d decisions or changed the action to %s", recorded, record.State))
 				errs = append(errs, w.moveSend(ctx, key, drain, rolelease.MoveSendEvidence{}), w.moveControl(ctx, 2, drain))
-				return s3Check(append(errs, s3Expect(len(w.imported) == 2, "the drain evidence recorded %d decisions", len(w.imported)))...)
+				errs = append(errs, s3Expect(len(w.imported) == 2, "the drain evidence recorded %d decisions", len(w.imported)))
+				sendBefore, _ := w.leases.Peek(key)
+				controlBefore, _ := w.leases.Peek(s3Key(2))
+				leaseKey, err := rolelease.LeaseKey(s3Gen, recRole)
+				if err != nil {
+					return err
+				}
+				value, err := rolelease.EncodeLease(rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &drain.Activating})
+				if err != nil {
+					return err
+				}
+				w.leases.Put(leaseKey, value)
+				quiesced, err := rolelease.ReadRoleRecord(ctx, w.leases, s3Gen, recRole)
+				if err != nil {
+					return err
+				}
+				committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: quiesced, ActivationID: recActivation, Mover: drain.Activating.Mover, At: time.Now(), ScanID: recWakeID})
+				if err != nil {
+					return fmt.Errorf("the commit with open actions: %w", err)
+				}
+				if err := w.apply(ctx, committed.Batch); err != nil {
+					return err
+				}
+				active, err := rolelease.ReadRoleRecord(ctx, w.leases, s3Gen, recRole)
+				sendAfter, _ := w.leases.Peek(key)
+				controlAfter, _ := w.leases.Peek(s3Key(2))
+				return s3Check(append(errs, err,
+					s3Expect(active.State == rolelease.RecordActive && active.Lease.Active.PendingImport != nil && active.Lease.Active.PendingImport.ActivationID == recActivation, "the commit left %s", active.State),
+					s3Expect(bytes.Equal(sendAfter.Value, sendBefore.Value) && bytes.Equal(controlAfter.Value, controlBefore.Value), "the commit changed an open action's record"))...)
 			})
 		}},
 		{"supersession", func(impl s3Impl) error { return s3Supersession(impl) }},
@@ -337,7 +372,7 @@ func s3BoundToCommit(impl s3Impl) error {
 		landed := s3Landed(w)
 		for range 2 {
 			for _, key := range []string{send, ctl} {
-				if err := w.applyImported(ctx, key, rolelease.ModeOrdinary, nil); err != nil {
+				if err := w.applyImported(ctx, key, nil); err != nil {
 					return err
 				}
 			}
@@ -367,6 +402,7 @@ func s3SendHeld(impl s3Impl) error {
 		seq     uint64
 		reason  rolelease.RefusalReason
 		noFence bool
+		own     bool
 	}
 	foreign := s3Evidence(21, s3OtherStamp)
 	unstamped := s3Evidence(22, "")
@@ -378,8 +414,8 @@ func s3SendHeld(impl s3Impl) error {
 		{name: "repeat-binding", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRepeat, 11)}, state: rolelease.SendStored, seq: 11},
 		{name: "foreign-duplicate-binding", kind: rolelease.ActionForward, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingForeignDuplicate, 12)}, state: rolelease.SendStored, seq: 12},
 		{name: "refused-binding", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRefused, 0)}, state: rolelease.SendRefused, reason: rolelease.ReasonSessionStopped},
-		{name: "stamped-kept-copy", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(13, recDigest)}}, state: rolelease.SendStored, seq: 13},
-		{name: "stamped-forward-occurrence", kind: rolelease.ActionForward, ev: rolelease.MoveSendEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(14, recDigest)}}, state: rolelease.SendStored, seq: 14},
+		{name: "stamped-kept-copy", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(13, recDigest)}}, state: rolelease.SendStored, seq: 13, own: true},
+		{name: "stamped-forward-occurrence", kind: rolelease.ActionForward, ev: rolelease.MoveSendEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(14, recDigest)}}, state: rolelease.SendStored, seq: 14, own: true},
 		{name: "live-keep-copy", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(15, s3OtherStamp)}}, state: rolelease.SendStored, seq: 15},
 		{name: "binding-with-copies", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRepeat, 16), Copies: []rolelease.EvidenceCopy{s3Evidence(17, recDigest), s3Evidence(18, s3OtherStamp)}}, state: rolelease.SendStored, seq: 16},
 		{name: "refused-binding-with-copy", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRefused, 0), Copies: []rolelease.EvidenceCopy{s3Evidence(19, recDigest)}}, state: rolelease.SendRefused, reason: rolelease.ReasonSessionStopped},
@@ -398,7 +434,7 @@ func s3SendHeld(impl s3Impl) error {
 			if sender == "" {
 				sender = rolelease.CallerSession
 			}
-			if err := w.openAction(ctx, key, "pub-1", r.kind, sender); err != nil {
+			if err := w.openActionWithMode(ctx, key, "pub-1", r.kind, sender, rolelease.ModeConnectedOnly); err != nil {
 				return err
 			}
 			in := s3MoveAt(time.Now())
@@ -413,7 +449,7 @@ func s3SendHeld(impl s3Impl) error {
 			if err := w.moveSend(ctx, key, in, r.ev); err != nil {
 				return err
 			}
-			if err := w.applyImported(ctx, key, rolelease.ModeConnectedOnly, s3HolderIn(rolelease.HolderStopped)); err != nil {
+			if err := w.applyImported(ctx, key, s3HolderIn(rolelease.HolderStopped)); err != nil {
 				return err
 			}
 			if err := w.pass(ctx, key); err != nil {
@@ -422,7 +458,19 @@ func s3SendHeld(impl s3Impl) error {
 			record, _, _ := w.record(key)
 			errs := []error{s3Expect(record.State == r.state, "the decision left %s, want %s", record.State, r.state), s3Expect(len(w.mailbox.Stored()) == 0, "the held send stored %d canonical copies", len(w.mailbox.Stored()))}
 			if r.state == rolelease.SendStored {
-				errs = append(errs, s3Expect(record.Copy != nil && record.Copy.Sequence == r.seq && record.Copy.StreamID == s3LaneStream, "the settlement names %+v, want sequence %d", record.Copy, r.seq))
+				var want rolelease.StoredCopy
+				if r.ev.Binding != nil {
+					want = *r.ev.Binding.Copy
+				}
+				for _, c := range r.ev.Copies {
+					if r.ev.Binding == nil && c.Copy.Sequence == r.seq {
+						want = c.Copy
+					}
+				}
+				if r.own {
+					want.KeepUntil = time.Time{}
+				}
+				errs = append(errs, s3Expect(record.Copy != nil && s3SameCopy(*record.Copy, want), "the settlement names %+v, want %+v: the bound or foreign copy with its keep deadline, an own copy without one", record.Copy, want))
 			}
 			if r.state == rolelease.SendRefused {
 				errs = append(errs, s3Expect(record.Answer != nil && record.Answer.Reason == r.reason, "the refusal holds %+v", record.Answer))
@@ -464,14 +512,14 @@ func s3SendNotHeld(impl s3Impl) error {
 	for _, r := range runs {
 		err := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 			key := s3Key(1)
-			if err := w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, r.sender); err != nil {
+			if err := w.openActionWithMode(ctx, key, "pub-1", rolelease.ActionKeep, r.sender, r.mode); err != nil {
 				return err
 			}
 			opened, _, _ := w.record(key)
 			if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
 				return err
 			}
-			if err := w.applyImported(ctx, key, r.mode, r.holder); err != nil {
+			if err := w.applyImported(ctx, key, r.holder); err != nil {
 				return err
 			}
 			applied, _, _ := w.record(key)
@@ -484,7 +532,7 @@ func s3SendNotHeld(impl s3Impl) error {
 				copies = 1
 			}
 			return s3Check(err, s3Answer(answer, r.want),
-				s3Expect(applied.CreatedAt.Equal(opened.CreatedAt), "the conversion changed the creation time"),
+				s3Expect(applied.CreatedAt.Equal(opened.CreatedAt) && applied.Action.Mode == r.mode, "the conversion changed the creation time or the recorded delivery mode %s", applied.Action.Mode),
 				s3Expect(len(w.mailbox.Stored()) == copies, "%d canonical copies, want %d", len(w.mailbox.Stored()), copies))
 		})
 		if err != nil {
@@ -499,13 +547,13 @@ func s3SendNotHeld(impl s3Impl) error {
 		for _, recovery := range []string{"retry-only", "pass-only"} {
 			err := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				key := s3Key(1)
-				if err := w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, sender); err != nil {
+				if err := w.openActionWithMode(ctx, key, "pub-1", rolelease.ActionKeep, sender, mode); err != nil {
 					return err
 				}
 				if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
 					return err
 				}
-				if err := w.applyImported(ctx, key, mode, live); err != nil {
+				if err := w.applyImported(ctx, key, live); err != nil {
 					return err
 				}
 				if _, err := w.complete(ctx, key, "copied"); !errors.Is(err, errS3Crash) {
@@ -518,7 +566,7 @@ func s3SendNotHeld(impl s3Impl) error {
 				}
 				answer, err := w.retry(ctx, key, s3Retry())
 				record, _ := s3Stored(w, key)
-				return s3Check(err, s3Answer(answer, delivered), s3Expect(record.State == rolelease.SendStored && record.Answer != nil && *record.Answer.Holder == *live, "the recovered record is %s with %+v", record.State, record.Answer),
+				return s3Check(err, s3Answer(answer, delivered), s3Expect(record.State == rolelease.SendStored && record.Answer != nil && record.Answer.Holder != nil && *record.Answer.Holder == *live, "the recovered record is %s with %+v", record.State, record.Answer),
 					s3Expect(len(w.mailbox.Stored()) == 1, "%d canonical copies", len(w.mailbox.Stored())))
 			})
 			if err != nil {
@@ -535,7 +583,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		time.Sleep(72*time.Hour + time.Minute)
-		if err := w.applyImported(ctx, key, rolelease.ModeOrdinary, nil); err != nil {
+		if err := w.applyImported(ctx, key, nil); err != nil {
 			return err
 		}
 		if err := w.pass(ctx, key); err != nil {
@@ -555,13 +603,51 @@ func s3SendNotHeld(impl s3Impl) error {
 		if err := w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, rolelease.CallerSession); err != nil {
 			return err
 		}
+		opened, _, _ := w.record(key)
 		if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
 			return err
 		}
-		if err := w.applyImported(ctx, key, rolelease.ModeConnectedOnly, live); err != nil {
+		if err := w.applyImported(ctx, key, nil); err != nil {
 			return err
 		}
-		if err := w.applyImported(ctx, key, rolelease.ModeConnectedOnly, s3HolderIn(rolelease.HolderStopped)); err != nil {
+		time.Sleep(71 * time.Hour)
+		if err := w.generationMoves(ctx, s3Gen, s3Gen+1); err != nil {
+			return err
+		}
+		next := rolelease.AdmissionKey(s3Gen+1, s3ID(1))
+		copied, _, err := w.record(next)
+		if err != nil {
+			return err
+		}
+		time.Sleep(time.Hour + time.Minute)
+		if _, err := w.complete(ctx, next, ""); err != nil {
+			return err
+		}
+		if err := w.pass(ctx, next); err != nil {
+			return err
+		}
+		open, _, _ := w.record(next)
+		time.Sleep(time.Hour)
+		if err := w.pass(ctx, next); err != nil {
+			return err
+		}
+		ended, _, _ := w.record(next)
+		return s3Check(s3Expect(copied.Converted() && copied.CreatedAt.Equal(opened.CreatedAt) && copied.Action.Mode == rolelease.ModeOrdinary, "the copy at hour 71 is %s created %s with mode %s, want the converted record created %s with its recorded mode", copied.State, copied.CreatedAt, copied.Action.Mode, opened.CreatedAt),
+			s3Expect(open.State == rolelease.SendAccepting && len(w.mailbox.Stored()) == 0, "after 72 hours the copied record is %s with %d copies", open.State, len(w.mailbox.Stored())),
+			s3Expect(ended.State == rolelease.SendEnded, "after 73 hours the copied record is %s", ended.State))
+	}))
+	errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key := s3Key(1)
+		if err := w.openActionWithMode(ctx, key, "pub-1", rolelease.ActionKeep, rolelease.CallerSession, rolelease.ModeConnectedOnly); err != nil {
+			return err
+		}
+		if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
+			return err
+		}
+		if err := w.applyImported(ctx, key, live); err != nil {
+			return err
+		}
+		if err := w.applyImported(ctx, key, s3HolderIn(rolelease.HolderStopped)); err != nil {
 			return err
 		}
 		record, _, _ := w.record(key)
@@ -579,7 +665,7 @@ func s3Supersession(impl s3Impl) error {
 		if err := w.moveControl(ctx, 1, s3MoveAt(time.Now())); err != nil {
 			return err
 		}
-		if err := w.applyImported(ctx, s3Key(1), "", nil); err != nil {
+		if err := w.applyImported(ctx, s3Key(1), nil); err != nil {
 			return err
 		}
 		_, read, _ := w.admission(s3Key(1))
@@ -599,7 +685,7 @@ func s3Supersession(impl s3Impl) error {
 		if err := w.moveControl(ctx, 1, s3MoveAt(time.Now())); err != nil {
 			return err
 		}
-		if err := w.applyImported(ctx, s3Key(1), "", nil); err != nil {
+		if err := w.applyImported(ctx, s3Key(1), nil); err != nil {
 			return err
 		}
 		_, read, _ := w.admission(s3Key(1))
@@ -635,17 +721,17 @@ func s3Supersession(impl s3Impl) error {
 
 func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 	ignoreEvidence := s3With(real, func(i *s3Impl) {
-		i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, _ rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+		i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, _ rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 			return rolelease.DecideMoveSend(in, r, digest, rolelease.MoveSendEvidence{})
 		}
 	})
 	return []recFault[s3Impl]{
 		{"write-the-decision-before-the-commit", "bound-to-commit", s3With(real, func(i *s3Impl) {
-			i.recordMove = func(w *s3World, ctx context.Context, key string, choice rolelease.MoveChoice) error {
-				if err := s3RecordWithImport(w, ctx, key, choice); err != nil {
+			i.recordMove = func(w *s3World, ctx context.Context, key string, decision rolelease.MoveDecision) error {
+				if err := s3RecordWithImport(w, ctx, key, decision); err != nil {
 					return err
 				}
-				return w.applyImported(ctx, key, rolelease.ModeOrdinary, nil)
+				return w.applyImported(ctx, key, nil)
 			}
 		})},
 		{"close-a-won-start-never-executed", "control-effect-unknown", s3With(real, func(i *s3Impl) {
@@ -663,13 +749,13 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 		})},
 		{"treat-a-held-send-as-not-held", "send-held", ignoreEvidence},
 		{"ignore-the-binding", "send-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				ev.Binding = nil
 				return rolelease.DecideMoveSend(in, r, digest, ev)
 			}
 		})},
 		{"decide-without-the-fence", "send-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				q := *in.Activating.Quiesced
 				q.FenceAck.Sequence = 1
 				in.Activating.Quiesced = &q
@@ -677,7 +763,7 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"skip-raw-foreign-evidence", "send-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				var own []rolelease.EvidenceCopy
 				for _, c := range ev.Copies {
 					if c.Stamp == digest || r.Action.Kind == rolelease.ActionKeep {
@@ -689,16 +775,16 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"publish-a-canonical-copy-for-foreign-evidence", "send-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
-				choice, err := rolelease.DecideMoveSend(in, r, digest, ev)
-				if err == nil && choice.Decision != nil && choice.Decision.Stored != nil && ev.Binding == nil && len(ev.Copies) > 0 && ev.Copies[0].Stamp != digest {
-					return rolelease.MoveChoice{Canonical: true}, nil
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
+				decision, err := rolelease.DecideMoveSend(in, r, digest, ev)
+				if err == nil && decision.Stored != nil && ev.Binding == nil && len(ev.Copies) > 0 && ev.Copies[0].Stamp != digest {
+					return rolelease.MoveDecision{ActivationID: in.ActivationID, Canonical: r.Action.Mode}, nil
 				}
-				return choice, err
+				return decision, err
 			}
 		})},
 		{"take-a-mismatch-as-foreign-evidence", "send-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				copies := append([]rolelease.EvidenceCopy(nil), ev.Copies...)
 				for n := range copies {
 					copies[n].SubjectOK, copies[n].DigestOK = true, true
@@ -708,13 +794,13 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"treat-an-unheld-send-as-stored", "send-not-held", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
-				choice, err := rolelease.DecideMoveSend(in, r, digest, ev)
-				if choice.Canonical {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
+				decision, err := rolelease.DecideMoveSend(in, r, digest, ev)
+				if decision.Canonical != "" {
 					at := time.Now().UTC()
-					return rolelease.MoveChoice{Decision: &rolelease.MoveDecision{ActivationID: in.ActivationID, Stored: &rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 99, StoredAt: at}}}, err
+					return rolelease.MoveDecision{ActivationID: in.ActivationID, Stored: &rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 99, StoredAt: at}}, err
 				}
-				return choice, err
+				return decision, err
 			}
 		})},
 		{"accept-a-stopped-holder", "send-not-held", s3With(real, func(i *s3Impl) {
@@ -730,8 +816,8 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 		{"select-at-completion", "send-not-held", s3With(real, func(i *s3Impl) {
 			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
 				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
-				if err == nil && r.Send.Converted() && a.Choice.Canonical {
-					answer := rolelease.SelectCanonical(*r.Send, a.Mode, a.Holder)
+				if err == nil && r.Send.Converted() && a.Decision.Canonical != "" {
+					answer := rolelease.SelectCanonical(*r.Send, a.Decision.Canonical, a.Holder)
 					r.Send.Answer = &answer
 					if answer.Outcome == rolelease.OutcomeRefused {
 						r.Send.State = rolelease.SendRefused
@@ -766,7 +852,7 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"convert-at-the-deadline", "deadline-boundary", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				in.Scan.CapturedAt = in.Scan.CapturedAt.Add(-time.Millisecond)
 				return rolelease.DecideMoveSend(in, r, digest, ev)
 			}
@@ -789,14 +875,14 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"decide-without-complete-evidence", "incomplete-evidence", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				return rolelease.DecideMoveSend(s3MoveAt(in.Scan.CapturedAt), r, digest, ev)
 			}
 		})},
 		{"refuse-under-the-drain-evidence", "incomplete-evidence", s3With(real, func(i *s3Impl) {
-			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveChoice, error) {
+			i.decideMoveSend = func(in rolelease.MoveInput, r rolelease.SendRecord, digest string, ev rolelease.MoveSendEvidence) (rolelease.MoveDecision, error) {
 				if in.Activating.Quiesced != nil && in.Activating.Quiesced.ListenerDrain != nil {
-					return rolelease.MoveChoice{}, rolelease.ErrMoveRefused
+					return rolelease.MoveDecision{}, rolelease.ErrMoveRefused
 				}
 				return rolelease.DecideMoveSend(in, r, digest, ev)
 			}
@@ -1117,7 +1203,11 @@ func s3ExecutionEvidence(impl s3Impl) error {
 				if err != nil {
 					return err
 				}
-				return w.applyOptional(ctx, batch)
+				if err := w.applyOptional(ctx, batch); err != nil || d.Binding.Copy == nil {
+					return err
+				}
+				settled, _, _ := w.record(key)
+				return s3Expect(settled.Copy != nil && s3SameCopy(*settled.Copy, *d.Binding.Copy), "the %s binding settled %+v, not its named copy %+v with its keep deadline", d.Binding.Kind, settled.Copy, d.Binding.Copy)
 			}
 			nonce := s3Hex(0x9000 + n)
 			_, batch, err := w.impl.recordPreemption(key, read, nonce)

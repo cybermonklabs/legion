@@ -127,11 +127,14 @@ type SelectedAnswer struct {
 	Holder  *HolderSnapshot
 }
 
-// StoredCopy names a role copy by its stream identity, sequence and server-stored time.
+// StoredCopy names a role copy by its stream identity, sequence and server-stored time. KeepUntil
+// is the copy's keep deadline where a binding or a move's foreign-copy evidence names one, and zero
+// otherwise.
 type StoredCopy struct {
-	StreamID string
-	Sequence uint64
-	StoredAt time.Time
+	StreamID  string
+	Sequence  uint64
+	StoredAt  time.Time
+	KeepUntil time.Time
 }
 
 // DaemonNotice holds the four fields that a daemon's expiry notice needs, kept until settlement,
@@ -181,13 +184,14 @@ const LegacyActionWindow = 71 * time.Hour
 func LegacyActionDeadline(createdAt time.Time) time.Time { return createdAt.Add(LegacyActionWindow) }
 
 // LegacyAction is the immutable listener action of a no-lease SEND: its exact target subject,
-// envelope and message id and the holder facts observed before execution, with a forward's id form
-// and the nonce suffix that a pre-emption records.
+// envelope and message id, the send's delivery mode and the holder facts observed before execution,
+// with a forward's id form and the nonce suffix that a pre-emption records.
 type LegacyAction struct {
 	Kind        ActionKind
 	Target      string
 	Envelope    string
 	MessageID   string
+	Mode        SendMode
 	Holder      *HolderSnapshot
 	IDForm      ForwardIDForm
 	NonceSuffix string
@@ -320,10 +324,19 @@ type answerWire struct {
 }
 
 type copyWire struct {
-	StreamID *string `json:"stream_id,omitzero"`
-	Sequence *uint64 `json:"sequence,omitzero"`
-	StoredAt *string `json:"stored_at,omitzero"`
+	StreamID  *string `json:"stream_id,omitzero"`
+	Sequence  *uint64 `json:"sequence,omitzero"`
+	StoredAt  *string `json:"stored_at,omitzero"`
+	KeepUntil *string `json:"keep_until,omitzero"`
 }
+
+type keepRule int
+
+const (
+	keepAbsent keepRule = iota
+	keepOptional
+	keepRequired
+)
 
 type noticeWire struct {
 	Topic     *string `json:"topic,omitzero"`
@@ -337,6 +350,7 @@ type actionWire struct {
 	Target      *string     `json:"target,omitzero"`
 	Envelope    *string     `json:"envelope,omitzero"`
 	MessageID   *string     `json:"message_id,omitzero"`
+	Mode        *string     `json:"delivery_mode,omitzero"`
 	Holder      *holderWire `json:"holder,omitzero"`
 	IDForm      *string     `json:"forward_id_form,omitzero"`
 	NonceSuffix *string     `json:"nonce_suffix,omitzero"`
@@ -478,7 +492,7 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 		}
 	}
 	if w.Copy != nil {
-		r.Copy = copyFromWire(c, "copy", *w.Copy)
+		r.Copy = copyFromWire(c, "copy", *w.Copy, keepOptional)
 	}
 	if w.Answer != nil {
 		r.Answer = answerFromWire(c, "answer", *w.Answer)
@@ -503,11 +517,11 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 		r.ReadUnknown = true
 	}
 	if w.Anchor != nil {
-		anchor := copyFromWire(c, "import_anchor", *w.Anchor)
+		anchor := copyFromWire(c, "import_anchor", *w.Anchor, keepAbsent)
 		r.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
 	}
 	if w.Retired != nil {
-		r.Retired = copyFromWire(c, "retired_to", *w.Retired)
+		r.Retired = copyFromWire(c, "retired_to", *w.Retired, keepAbsent)
 	}
 	return r
 }
@@ -567,6 +581,9 @@ func checkSend(c *recordCheck, r SendRecord) {
 	}
 	if r.Retired != nil && (r.Path != PathAction || (r.State != SendStored && r.State != SendSettled)) {
 		c.fail("member \"retired_to\" is set on a %s record of the %s path, not on a stored or settled legacy action", r.State, r.Path)
+	}
+	if r.Copy != nil && !r.Copy.KeepUntil.IsZero() && r.Path != PathAction {
+		c.fail("member \"copy.keep_until\" is set on a record of the %s path, and only a legacy action's settlement names a keep deadline", r.Path)
 	}
 }
 
@@ -837,15 +854,26 @@ func copyToWire(copy *StoredCopy) *copyWire {
 	if copy == nil {
 		return nil
 	}
-	return &copyWire{StreamID: new(copy.StreamID), Sequence: new(copy.Sequence), StoredAt: new(formatFixedTime(copy.StoredAt))}
+	wire := &copyWire{StreamID: new(copy.StreamID), Sequence: new(copy.Sequence), StoredAt: new(formatFixedTime(copy.StoredAt))}
+	if !copy.KeepUntil.IsZero() {
+		wire.KeepUntil = new(formatFixedTime(copy.KeepUntil))
+	}
+	return wire
 }
 
-func copyFromWire(c *recordCheck, member string, w copyWire) *StoredCopy {
-	return &StoredCopy{
+func copyFromWire(c *recordCheck, member string, w copyWire, keep keepRule) *StoredCopy {
+	copy := &StoredCopy{
 		StreamID: c.stream(member+".stream_id", w.StreamID),
 		Sequence: c.counter(member+".sequence", w.Sequence, 1),
 		StoredAt: c.time(member+".stored_at", w.StoredAt),
 	}
+	switch {
+	case w.KeepUntil != nil && keep == keepAbsent:
+		c.fail("member %q is set on a copy that names no keep deadline", member+".keep_until")
+	case w.KeepUntil != nil || keep == keepRequired:
+		copy.KeepUntil = c.time(member+".keep_until", w.KeepUntil)
+	}
+	return copy
 }
 
 func actionToWire(action *LegacyAction) *actionWire {
@@ -857,6 +885,7 @@ func actionToWire(action *LegacyAction) *actionWire {
 		Target:    new(action.Target),
 		Envelope:  new(action.Envelope),
 		MessageID: new(action.MessageID),
+		Mode:      new(string(action.Mode)),
 		Holder:    holderToWire(action.Holder),
 	}
 	if action.IDForm != "" {
@@ -874,7 +903,11 @@ func actionFromWire(c *recordCheck, w actionWire) *LegacyAction {
 		Target:    c.text("action.target", w.Target),
 		Envelope:  c.text("action.envelope", w.Envelope),
 		MessageID: c.text("action.message_id", w.MessageID),
+		Mode:      SendMode(c.text("action.delivery_mode", w.Mode)),
 		Holder:    holderFromWire(c, "action.holder", w.Holder),
+	}
+	if c.err == nil && action.Mode != ModeOrdinary && action.Mode != ModeConnectedOnly {
+		c.fail("member \"action.delivery_mode\" is %q, no delivery mode", action.Mode)
 	}
 	if w.IDForm != nil {
 		action.IDForm = ForwardIDForm(c.text("action.forward_id_form", w.IDForm))
@@ -906,14 +939,14 @@ func actionFromWire(c *recordCheck, w actionWire) *LegacyAction {
 }
 
 // MoveDecision is the decision that a move records, with its import and bound to its activation
-// id, for one open legacy action: exactly one of a stored settlement on its named copy, a refusal, a
-// conversion to a canonical accepting record with its selected answer, the old-record end, or a
-// CONTROL close.
+// id, for one open legacy action: exactly one of a stored settlement on its named copy, a refusal,
+// case 4's canonical send decision with the delivery mode that the action recorded, whose first
+// application selects the answer on the new lease, the old-record end, or a CONTROL close.
 type MoveDecision struct {
 	ActivationID string
 	Stored       *StoredCopy
 	Refused      *SelectedAnswer
-	Convert      *SelectedAnswer
+	Canonical    SendMode
 	Lost         bool
 	Close        ControlState
 }
@@ -922,7 +955,7 @@ type moveDecisionWire struct {
 	ActivationID *string     `json:"activation_id,omitzero"`
 	Stored       *copyWire   `json:"stored,omitzero"`
 	Refused      *answerWire `json:"refused,omitzero"`
-	Convert      *answerWire `json:"convert,omitzero"`
+	Canonical    *string     `json:"canonical,omitzero"`
 	Lost         *bool       `json:"lost,omitzero"`
 	Close        *string     `json:"close,omitzero"`
 }
@@ -930,8 +963,10 @@ type moveDecisionWire struct {
 // EncodeMoveDecision encodes a move's decision. It refuses a decision that its strict decoder
 // would refuse for the decision's own activation id.
 func EncodeMoveDecision(decision MoveDecision) ([]byte, error) {
-	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Refused: answerToWire(decision.Refused), Convert: answerToWire(decision.Convert)}
-	wire.Stored = copyToWire(decision.Stored)
+	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Stored: copyToWire(decision.Stored), Refused: answerToWire(decision.Refused)}
+	if decision.Canonical != "" {
+		wire.Canonical = new(string(decision.Canonical))
+	}
 	if decision.Lost {
 		wire.Lost = new(true)
 	}
@@ -963,7 +998,7 @@ func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) 
 	outcomes := 0
 	if wire.Stored != nil {
 		outcomes++
-		decision.Stored = copyFromWire(&c, "stored", *wire.Stored)
+		decision.Stored = copyFromWire(&c, "stored", *wire.Stored, keepOptional)
 	}
 	if wire.Refused != nil {
 		outcomes++
@@ -972,11 +1007,11 @@ func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) 
 			c.fail("member \"refused\" is not a refusal that a binding or a move selects")
 		}
 	}
-	if wire.Convert != nil {
+	if wire.Canonical != nil {
 		outcomes++
-		decision.Convert = answerFromWire(&c, "convert", *wire.Convert)
-		if c.err == nil && decision.Convert.Outcome == OutcomeRefused {
-			c.fail("member \"convert\" selects a refusal")
+		decision.Canonical = SendMode(c.text("canonical", wire.Canonical))
+		if decision.Canonical != ModeOrdinary && decision.Canonical != ModeConnectedOnly {
+			c.fail("member \"canonical\" is %q, no delivery mode", decision.Canonical)
 		}
 	}
 	if wire.Lost != nil {

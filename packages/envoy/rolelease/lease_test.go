@@ -2,6 +2,7 @@ package rolelease_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 var updateLeaseVectors = flag.Bool("update-lease-vectors", false, "write testdata/lease_vectors.json and testdata/stamp_vectors.json from the fixtures of this package's tests")
@@ -525,9 +527,59 @@ func TestLeaseCodecRoundTripsEveryVariantAndRefusesMalformedValues(t *testing.T)
 }
 
 type sweepCodec struct {
-	decode func(key string, value []byte) (rolelease.Lease, error)
-	encode func(rolelease.Lease) ([]byte, error)
-	sweep  func(a *rolelease.Active, streamID string) uint64
+	decode  func(key string, value []byte) (rolelease.Lease, error)
+	encode  func(rolelease.Lease) ([]byte, error)
+	sweep   func(a *rolelease.Active, streamID string) uint64
+	claim   func(read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
+	release func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error)
+	cut     func(read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error)
+	copy    func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
+}
+
+func realSweepCodec() sweepCodec {
+	presence := leasetest.NewPresence()
+	return sweepCodec{
+		decode: rolelease.DecodeLease,
+		encode: rolelease.EncodeLease,
+		sweep:  (*rolelease.Active).SweepWatermarkFor,
+		claim: func(read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			return rolelease.DecideClaim(context.Background(), read, req, presence, time.Time(leaseTime(40)), false)
+		},
+		release: func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
+			return rolelease.DecideRelease(context.Background(), read, req, presence)
+		},
+		cut:  rolelease.DecideAdapterCut,
+		copy: rolelease.MoveCopy,
+	}
+}
+
+func leaseWatermarks(t testing.TB, batch *rolelease.Batch) []*rolelease.StreamPosition {
+	if batch == nil {
+		return nil
+	}
+	var marks []*rolelease.StreamPosition
+	for _, op := range batch.Ops {
+		if info, err := rolelease.ParseKey(op.Key); err != nil || info.Kind != rolelease.KindLease {
+			continue
+		}
+		lease, err := rolelease.DecodeLease(op.Key, op.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marks = append(marks, lease.Active.SweepWatermark)
+	}
+	return marks
+}
+
+func dropLeaseWatermarks(t testing.TB, batch *rolelease.Batch) {
+	if batch == nil {
+		return
+	}
+	for i, op := range batch.Ops {
+		if info, err := rolelease.ParseKey(op.Key); err == nil && info.Kind == rolelease.KindLease {
+			batch.Ops[i].Value = dropLeaseMember(t, op.Value, "/active/sweep_watermark")
+		}
+	}
 }
 
 func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
@@ -590,12 +642,36 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 	if !kept {
 		failed = append(failed, "a rewrite of the lease's other fields keeps the watermark")
 	}
+
+	value, _ = c.encode(base)
+	read := rolelease.LeaseRead{Key: leaseKey, Found: true, Entry: rolelease.Entry{Key: leaseKey, Value: value, Revision: 9}}
+	keeps := func(row string, batch *rolelease.Batch, err error) {
+		marks := leaseWatermarks(t, batch)
+		if err != nil || len(marks) != 1 || marks[0] == nil || *marks[0] != *base.Active.SweepWatermark {
+			failed = append(failed, row)
+		}
+	}
+	a := base.Active
+	claim, err := c.claim(read, rolelease.ClaimRequest{Session: "ses-other", ClientInstanceID: "proc-2", Context: keyHash64, Projects: []string{"PROJ"}, Mode: rolelease.ClaimHard, Coordinator: true})
+	keeps("a claim keeps the watermark", claim.Write, err)
+	release, err := c.release(read, rolelease.ReleaseRequest{Session: a.Holder.Session, ClientInstanceID: a.Holder.ClientInstanceID})
+	keeps("a release keeps the watermark", release.Write, err)
+	cut, err := c.cut(read, rolelease.CutRequest{Pair: a.Pair, Side: a.Side, SideSeq: a.SideSeq, To: rolelease.SideListener, Barrier: rolelease.StreamPosition{StreamID: leaseStream, Sequence: 950}})
+	keeps("an adapter cut keeps the watermark", cut.Write, err)
+	from := base.Generation
+	moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: from + 1, RecoveryID: "advance-8", State: rolelease.GenerationMoving, From: &from}, Token: "token-8"}
+	plan, err := c.copy(moving, 1, rolelease.Listing{Entries: []rolelease.Entry{read.Entry}, LastSequence: 9}, time.Time(leaseTime(40)))
+	var copied *rolelease.Batch
+	if len(plan.Batches) == 1 {
+		copied = &plan.Batches[0]
+	}
+	keeps("a generation copy keeps the watermark", copied, err)
 	return failed
 }
 
 func TestLeaseSweepWatermarkCodec(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		real := sweepCodec{decode: rolelease.DecodeLease, encode: rolelease.EncodeLease, sweep: (*rolelease.Active).SweepWatermarkFor}
+		real := realSweepCodec()
 		if failed := sweepWatermarkFailures(t, real); len(failed) > 0 {
 			t.Fatalf("the codec fails the rows %q", failed)
 		}
@@ -624,6 +700,32 @@ func TestLeaseSweepWatermarkCodec(t *testing.T) {
 			}
 			return rolelease.EncodeLease(lease)
 		}
+		dropInClaim := real
+		dropInClaim.claim = func(read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			d, err := real.claim(read, req)
+			dropLeaseWatermarks(t, d.Write)
+			return d, err
+		}
+		dropInRelease := real
+		dropInRelease.release = func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
+			d, err := real.release(read, req)
+			dropLeaseWatermarks(t, d.Write)
+			return d, err
+		}
+		dropInCut := real
+		dropInCut.cut = func(read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error) {
+			d, err := real.cut(read, req)
+			dropLeaseWatermarks(t, d.Write)
+			return d, err
+		}
+		dropInCopy := real
+		dropInCopy.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+			plan, err := real.copy(copy, movingAck, listing, at)
+			for i := range plan.Batches {
+				dropLeaseWatermarks(t, &plan.Batches[i])
+			}
+			return plan, err
+		}
 		for _, fault := range []struct {
 			name, row string
 			codec     sweepCodec
@@ -631,6 +733,10 @@ func TestLeaseSweepWatermarkCodec(t *testing.T) {
 			{"read a malformed watermark as 0", "a malformed watermark refuses", malformedAsZero},
 			{"read another identity's watermark as current", "a watermark of another stream identity reads as absent and leaves the other fields unchanged", otherAsCurrent},
 			{"drop the watermark in a lifecycle write", "a rewrite of the lease's other fields keeps the watermark", dropOnWrite},
+			{"drop the watermark in a claim", "a claim keeps the watermark", dropInClaim},
+			{"drop the watermark in a release", "a release keeps the watermark", dropInRelease},
+			{"drop the watermark in an adapter cut", "an adapter cut keeps the watermark", dropInCut},
+			{"drop the watermark in a generation copy", "a generation copy keeps the watermark", dropInCopy},
 		} {
 			failed := sweepWatermarkFailures(t, fault.codec)
 			if !strings.Contains(strings.Join(failed, "\n"), fault.row) {

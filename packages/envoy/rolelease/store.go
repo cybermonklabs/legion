@@ -403,21 +403,15 @@ func (p Publish) WithExpectedLastSubjectSequence(seq uint64) Publish {
 // Describe returns the publication's class and its one kind.
 func (p Publish) Describe() (Class, []WriteKind) { return p.Class, []WriteKind{p.Kind} }
 
-// ObservedHolder is the legacy holder that a no-lease send resolved when it recorded its action.
-type ObservedHolder struct {
-	Session          string
-	ClientInstanceID string
-	Epoch            uint64
-}
-
-// ExecutorAction is the description of one listener action on the no-lease path, which
-// INFRA-8538's executor runs: its exact recorded target, the canonical envelope, the message id,
-// the holder it observed and the deadline at and after which it sends no request.
+// ExecutorAction is the description of one listener action on the no-lease path, which the role
+// service's executor runs: the action's exact recorded target, the canonical envelope, the message
+// id, the holder facts that the action recorded before execution (nil where it recorded none) and
+// the deadline at and after which it sends no request.
 type ExecutorAction struct {
 	Target   string
 	Envelope []byte
 	MsgID    string
-	Holder   ObservedHolder
+	Holder   *HolderSnapshot
 	Deadline time.Time
 }
 

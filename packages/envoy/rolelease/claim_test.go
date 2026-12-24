@@ -1453,7 +1453,7 @@ func reaperKeepsAnUnmarkedHolderUntilGone(ops leaseOps) error {
 		reaped bool
 	}{
 		{299 * time.Second, false}, {300 * time.Second, false}, {301 * time.Second, false},
-		{leasetest.PresenceExpiry - time.Second, false}, {leasetest.PresenceExpiry, true}, {leasetest.PresenceExpiry + time.Second, true},
+		{rolelease.PresenceExpiry - time.Second, false}, {rolelease.PresenceExpiry, true}, {rolelease.PresenceExpiry + time.Second, true},
 	} {
 		r := newClaimRig(ops)
 		r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
