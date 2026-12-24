@@ -423,7 +423,7 @@ p_quiet_while_child_open() {
   writes=$(status_changes <<<"$events" | jq -c --arg started "$started" --arg daemon "$(daemon_actor)" "$jq_time"'
     [.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t))]' | keep p-quiet-while-child-open daemon-writes.json)
   [ "$writes" = '[]' ] || fail "while C2 was open and P had no open task, the daemon wrote P's status: $writes"
-  state=$(record "$issue_p" | keep p-quiet-while-child-open record.json)
+  state=$(legacy_record "$issue_p" | keep p-quiet-while-child-open record.json)
   jq -e --arg c2 "$issue_c2" 'any(.closeWait.openChildren[]?; .key == $c2)' <<<"$state" >/dev/null ||
     fail "the daemon's record of P does not wait on C2: $(jq -c .closeWait <<<"$state")"
   note "since P's merge run started at $started the daemon wrote no status of P, and its record of P waits on C2"

@@ -15,15 +15,16 @@ The issue waits in `verifying` while the check is open.
 The tester takes look 1.
 The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by the unchanged `owner-steps-client.ts` runner.
 
-- `state-lists-the-open-check` reads `legion state --json` and finds the open look in `productionChecks`.
+- `state-lists-the-open-check` reads the daemon's state with `Legion-Plugin-Contract: 402` and finds the open look in `productionChecks`.
 
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
-  It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
+  It must throw `409 CHECK_LOOK_NOT_SERVED`, and the same state read must still show look 1 open.
 
 - `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
   A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
-  The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
+  The state must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
 
 The refused call runs before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
-The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.
+The proof stands in for GitHub and each worker's runtime.
+Dispatch, the daemon's HTTP route, and the plugin's phase operation and HTTP client are real.

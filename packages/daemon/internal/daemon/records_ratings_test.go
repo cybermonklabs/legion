@@ -118,7 +118,7 @@ func (r *ownerStepsRig) walkVRecords(row vRecordsRow) vRecordsWalk {
 	if r.runsTogether() {
 		t.Fatalf("row %s (%s): its steps %v run two steps together, and this walk ends each run alone", row.name, r.key, w.steps)
 	}
-	w.generation = r.d.state().Issues[r.key].Generation
+	w.generation = r.d.legacyState().Issues[r.key].Generation
 	w.runs = vRecordsRuns(w.steps, row.fails)
 	for place, run := range w.runs {
 		next := r.lastStepInto()

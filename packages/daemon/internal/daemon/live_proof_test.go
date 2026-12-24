@@ -143,7 +143,7 @@ func (p *liveProof) note(format string, args ...any) {
 
 func (p *liveProof) issue(key string) api.Issue {
 	p.t.Helper()
-	issue, ok := p.d.state().Issues[key]
+	issue, ok := p.d.legacyState().Issues[key]
 	if !ok {
 		p.t.Fatalf("the state records no issue %s", key)
 	}

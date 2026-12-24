@@ -40,6 +40,7 @@ Each item below names a function, then what it does.
 - `record`, `dispatch_steps`, `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
 
   the reads a check judges: the daemon's record of an issue, Dispatch's step runs and event log of an issue, its status changes, a task's runs and merges, a task's pull request, the architect's refusal of a plan, GitHub's compare and pull request, and the sessions of an issue's architect
+  `legacy_record` and `legacy_daemon_state` request `Legion-Plugin-Contract: 402` for proofs that judge fields removed from the current state.
 
 - `scenario NAME [NEED…] -- FUNCTION`, `keep CHECK NAME`, `fact NAME [VALUE]`, `rest`, `every_launch_endpoint_checked`
 

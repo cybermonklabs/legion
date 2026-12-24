@@ -374,6 +374,14 @@ airlock_guard() {
 
 # record KEY prints the daemon's record of KEY, `null` where it holds none.
 record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }
+legacy_daemon_state() {
+  curl -sS --fail-with-body --max-time 20 -H 'Legion-Plugin-Contract: 402' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(<"$work/operator-token")") \
+    "http://127.0.0.1:$port_daemon/legion/v1/state"
+}
+legacy_record() {
+  legacy_daemon_state | jq -c --arg key "$1" '.issues[$key]'
+}
 # dispatch_steps KEY prints Dispatch's tasks and step runs of KEY.
 dispatch_steps() { dispatch_get "issues/$1/steps"; }
 # dispatch_events KEY prints every event of KEY's log as one JSON array, paged 200 at a time from
@@ -426,7 +434,7 @@ merges_of() {
 # task_pull ISSUE TASK prints the number of the pull request the daemon's record of ISSUE holds for
 # its task TASK, and nothing where it holds none.
 task_pull() {
-  record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
+  legacy_record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
     | map(select(. != null)) | first // empty'
 }
 # plan_refusal ISSUE prints every tool result in the architect's transcript of ISSUE that holds

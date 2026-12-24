@@ -63,10 +63,6 @@ A held start is published once after restart, and a runtime handle stops being a
 Dispatch records a merge into a protected base and a merge into an unprotected base while the issue is stopped.
 The next run's work record retains both.
 
-### `recovery`
-
-Runs the five cases above against the same checkout, with a fresh rig and separate evidence directory for each case.
-
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
 

@@ -302,7 +302,7 @@ func (r *childAdoptionLive) inTree(key, tree string) record.Issue {
 
 func (r *childAdoptionLive) state() api.State {
 	r.t.Helper()
-	return r.d.state()
+	return r.d.legacyState()
 }
 
 func (r *childAdoptionLive) waiting(key string) bool {

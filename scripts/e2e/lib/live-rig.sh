@@ -82,14 +82,16 @@ live_rig_pin() {
 }
 
 live_rig_engine_verdict() {
-  local driver_status=$1 subtest=$2 omission=$3 line proved=no failed=no passed=no
+  local driver_status=$1 subtest=$2 omission=$3 line code proved=no failed=no passed=no
   while IFS= read -r line; do
     if [[ $line =~ ^[[:space:]]+[^[:space:]]+:[0-9]+:\ UNKNOWN: ]]; then
       return 3
     fi
-    if [[ -n $omission && $line =~ ^[[:space:]]+[^[:space:]]+:[0-9]+:\ (.*)$ &&
-        ${BASH_REMATCH[1]} = "$omission"* ]]; then
-      proved=yes
+    if [[ $line =~ ^[[:space:]]+[^[:space:]]+:[0-9]+:\ ENGINE_CASE_FAIL\ ([a-z0-9-]+): ]]; then
+      code=${BASH_REMATCH[1]}
+      if [[ -z $omission || $code = "$omission" ]]; then
+        proved=yes
+      fi
     fi
     if [[ $line = "    --- FAIL: $subtest ("* ]]; then
       failed=yes
@@ -98,9 +100,8 @@ live_rig_engine_verdict() {
       passed=yes
     fi
   done
-  if [[ -z $omission ]]; then
-    [[ $passed = yes || $failed = yes ]] && return 0
-    return 3
+  if [[ -z $omission && $driver_status = 0 && $passed = yes ]]; then
+    return 0
   fi
   if [[ $driver_status = 1 && $proved = yes && $failed = yes ]]; then
     return 1

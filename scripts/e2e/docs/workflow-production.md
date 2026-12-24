@@ -74,6 +74,7 @@ An operational verdict from this driver does not prove that rule on the pinned r
 ## The captures and the judge
 
 Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders; `end` adds the run's pull requests with their commits.
+The daemon state read sends `Legion-Plugin-Contract: 402` because the judge checks the legacy close-wait fields.
 For a subset, `subset-receipts.json` holds the reservations from Dispatch's store.
 `end/subset-agent-bindings.json` holds the daemon's claimed plan step assignments.
 The judge derives each assignment's claim token using the daemon's published token format and compares it to Dispatch's independent step record.

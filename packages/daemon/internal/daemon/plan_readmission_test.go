@@ -159,7 +159,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.todoAgain()
 			var stands api.Issue
 			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-				stands = r.d.state().Issues[root]
+				stands = r.d.legacyState().Issues[root]
 				return stands.Generation == 2 && (stands.Phase == phase.AwaitingChildren || stands.Phase == phase.Admitted)
 			}) {
 				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
@@ -190,7 +190,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
 				t.Fatalf("the release of %s launched %v, want no %s", child, launches, tc.none)
 			}
-			generation := r.d.state().Issues[child].Generation
+			generation := r.d.legacyState().Issues[child].Generation
 			taken := r.storedPlan(child, generation)
 			if taken == nil || len(taken.Tasks) != 1 || taken.Tasks[0].State != record.TaskRunning ||
 				taken.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
@@ -317,7 +317,7 @@ func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.
 	r.t.Helper()
 	var last api.Issue
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		last = r.d.state().Issues[issue]
+		last = r.d.legacyState().Issues[issue]
 		return last.Generation == generation && last.Phase == want
 	}) {
 		r.t.Fatalf("%s stands in %q at generation %d, want %s at %d", issue, last.Phase, last.Generation, want, generation)

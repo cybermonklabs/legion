@@ -1,0 +1,7 @@
+kind: Changed
+body: |
+  `dispatch engine snapshot` reads a project's current engine facts and replay watermark.
+  Architect work decisions, delivery sets and close requests send the authority epoch from the session's launch.
+time: 2026-12-24T04:02:22Z
+custom:
+  Issue: INFRA-3570

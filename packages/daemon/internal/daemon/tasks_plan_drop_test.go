@@ -63,7 +63,7 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	if status, body := give(2); status != http.StatusOK {
 		t.Fatalf("give b an unfinished prerequisite: %d %s", status, body)
 	}
-	generation := r.d.state().Issues[r.key].Generation
+	generation := r.d.legacyState().Issues[r.key].Generation
 	before := r.storedPlan(r.key, generation)
 	b, _ := before.TaskOf("b")
 	c, _ := before.TaskOf("c")

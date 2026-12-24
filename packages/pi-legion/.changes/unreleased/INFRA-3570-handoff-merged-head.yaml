@@ -1,0 +1,5 @@
+kind: Changed
+body: Handoff reporting in Oh My Pi reads a merged pull request's final source head from Dispatch instead of the Legion daemon's issue record.
+time: 2026-12-24T04:02:22Z
+custom:
+  Issue: INFRA-3570

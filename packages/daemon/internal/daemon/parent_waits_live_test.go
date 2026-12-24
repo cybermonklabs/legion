@@ -89,10 +89,7 @@ func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) 
 func (r *parentWaitsLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s, want 200", status, body)
-	}
+	body := r.d.legacyAnswer("/legion/v1/state")
 	var served struct {
 		Admission json.RawMessage `json:"admission"`
 	}
@@ -128,7 +125,7 @@ func (r *parentWaitsLive) waitForState(what string, want func(api.State) bool) a
 			r.quoted("the last answer before the wait for " + what + " gave up")
 		}
 	}()
-	testwait.Eventually(r.t, what, func() bool { return want(r.d.state()) })
+	testwait.Eventually(r.t, what, func() bool { return want(r.d.legacyState()) })
 	held = true
 	return r.quoted(what)
 }
