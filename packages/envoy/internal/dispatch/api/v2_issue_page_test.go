@@ -301,6 +301,9 @@ func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	database, corpus := openSeededCorpus(t, profile)
 	handler, _, served := cachedRouteStatusServerOn(t, roster, database)
+	// A gone holder's claim is takeable from the moment of the read (claim_liveness's takeable_at),
+	// so a page and the gathering text's answer it is held to share one moment.
+	served.deps.Clock = clocktest.New(time.Now())
 	recordV2ChainFills(t, database, filled)
 	vacuumV2PageCorpus(t, database)
 	return v2PageCorpus{corpus: corpus, database: database, handler: handler, served: served}
@@ -1179,7 +1182,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	var routed []issueListItemV2
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
-		v2AttachReach(routed, cmpr.roster)
+		v2AttachRosterJudgement(routed, cmpr.roster, cmpr.corpus.served.clock().Now())
 		routed = slices.DeleteFunc(routed, func(item issueListItemV2) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
@@ -1194,7 +1197,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 			want, total = cut.Items, cut.Total
 		} else {
 			want, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.limit, offset), true)
-			v2AttachReach(want, cmpr.roster)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 		}
 		if got.Total == nil || *got.Total != total {
 			t.Errorf("%s as %s: total %v, want the gathering text's %d", target, cmpr.reader, got.Total, total)
@@ -1228,7 +1231,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
-			v2AttachReach(want, cmpr.roster)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 			if len(want) == cmpr.limit {
 				through = *want[len(want)-1].LastEventID
 				complete = through >= horizon
@@ -1331,8 +1334,8 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	return items, total
 }
 
-func v2AttachReach(items []issueListItemV2, roster routeRoster) {
+func v2AttachRosterJudgement(items []issueListItemV2, roster routeRoster, now time.Time) {
 	for index := range items {
-		items[index].IssueRouteReach = roster.reach(items[index].Route)
+		roster.judge(&items[index].IssueSummary, now)
 	}
 }
