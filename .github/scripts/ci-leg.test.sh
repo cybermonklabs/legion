@@ -575,7 +575,7 @@ browser_cache_leg() {
     projects+=(chromium)
     expected_status=1
   fi
-  [ "$retry" = passed ] || expected_status=1
+  [ "$retry" = passed ] || [ "$retry" = ended-fin ] || expected_status=1
   labels=$(printf '//packages/dispatch:e2e_%s_alone\n' "${projects[@]}" | jq -R . | jq -s .)
   select_leg test-browser 1 "$labels"
   printf '%s\n' "${projects[@]}" | jq -Rn '
@@ -611,7 +611,7 @@ browser_cache_leg() {
     else
       finished='{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
     fi
-    if [ "$retry" = torn ]; then
+    if [ "$retry" = torn ] || [ "$retry" = ended-fin ]; then
       jq -c '.lastMessage = true' <<< "$finished"
     else
       printf '%s\n' "$finished" '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
@@ -620,7 +620,7 @@ browser_cache_leg() {
   {
     echo '{"id":{"started":{}},"started":{"uuid":"retry-browser-run","command":"test"}}'
     case "$retry" in
-      passed | torn)
+      passed | torn | ended-fin)
         browser_events firefox PASSED executed
         echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
         ;;
@@ -760,6 +760,17 @@ if [ -n "$reader" ]; then
     check "the verdict judges the run $outcome, not complete" \
       "$(is "$(jq -c '[.outcome, .complete]' "$temp/leg/ordinary/verdict.json")" "[\"$outcome\",false]")"
     check "the verdict names the missing invocation end" "$(contains "$err" 'missing lastMessage invocation end')"
+  done
+
+  for sibling in passed failed; do
+    new_case "an ended browser rerun keeps the first run's buildFinished lastMessage; sibling $sibling"
+    browser_cache_leg "$sibling" both ended-fin
+    outcome=PASS
+    [ "$sibling" = passed ] || outcome=FAIL
+    check "the merged BEP keeps one lastMessage, on buildFinished" \
+      "$(is "$(jq -c 'select(.lastMessage == true) | .id' "$temp/leg/ordinary/bep.json")" '{"buildFinished":{}}')"
+    check "the verdict judges the run $outcome and complete" \
+      "$(is "$(jq -c '[.outcome, .complete]' "$temp/leg/ordinary/verdict.json")" "[\"$outcome\",true]")"
   done
 fi
 
