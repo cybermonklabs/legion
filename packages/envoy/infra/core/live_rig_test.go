@@ -46,7 +46,7 @@ import (
 
 // The live rig: a server in this process started from core's own render of a step (or of no
 // step), through the seam that skips the verifier, with Cipher's real decisions in front of it from
-// calloutd, which runs as a process so no package of this module imports a Cipher package.
+// calloutd, which runs as a process.
 
 // The static users the rig renders, each built by the hub's own builders (core.KindGrant): the
 // auth service's, a listener's own, a listener's host user, the webhook listener's host user,
@@ -264,8 +264,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 
-// The rig admits an entry of each kind the auth service admits (config.NATSServiceKinds), so each
-// test that iterates rigServices reaches every kind.
+// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -428,8 +427,7 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 
 // The broker's answer about a session's token and the proof a session's client signs, as their wire
 // spells them (oauthwire's Introspection, ExchangeClientID, ProjectScopePerson,
-// ConnectionProofMethod and ConnectionProofTarget): the rig speaks the wire rather than import a
-// Cipher package, which no package of this module imports.
+// ConnectionProofMethod and ConnectionProofTarget).
 const (
 	sessionClientID     = "dispatch-token-exchange"
 	sessionProjectScope = "person"
