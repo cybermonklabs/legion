@@ -102,16 +102,19 @@ if [ "${#changed[@]}" -eq 0 ]; then
   exit 0
 fi
 
+declare -A repos=() versions=() workflows=() refs=()
 missing=0
 for row in "${changed[@]}"; do
-  signer=$(field_of "$row" signer_workflow)
-  from=$(field_of "$row" source_ref)
-  if [[ ! $signer =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then
-    echo "::error::jj-pin-attestation: $row: the row's signer_workflow is '${signer}', and a changed pin's row names the path of the workflow that attests its releases, .github/workflows/<file>, so no archive and no attestation is read" >&2
+  repos[$row]=$(github_repo "$row")
+  versions[$row]=$(ci_tools_field "$row" version)
+  workflows[$row]=$(field_of "$row" signer_workflow)
+  refs[$row]=$(field_of "$row" source_ref)
+  if [[ ! ${workflows[$row]} =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then
+    echo "::error::jj-pin-attestation: $row: the row's signer_workflow is '${workflows[$row]}', and a changed pin's row names the path of the workflow that attests its releases, .github/workflows/<file>, so no archive and no attestation is read" >&2
     missing=1
   fi
-  if [[ ! $from =~ ^refs/(heads|tags)/[A-Za-z0-9._/-]+$ ]]; then
-    echo "::error::jj-pin-attestation: $row: the row's source_ref is '${from}', and a changed pin's row names the ref that workflow publishes from, refs/heads/<branch> or refs/tags/<tag>, so no archive and no attestation is read" >&2
+  if [[ ! ${refs[$row]} =~ ^refs/(heads|tags)/[A-Za-z0-9._/-]+$ ]]; then
+    echo "::error::jj-pin-attestation: $row: the row's source_ref is '${refs[$row]}', and a changed pin's row names the ref that workflow publishes from, refs/heads/<branch> or refs/tags/<tag>, so no archive and no attestation is read" >&2
     missing=1
   fi
 done
@@ -126,12 +129,11 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 failed=0
 for row in "${changed[@]}"; do
-  repo=$(github_repo "$row")
-  version=$(ci_tools_field "$row" version)
+  repo=${repos[$row]}
+  version=${versions[$row]}
+  ref=${refs[$row]}
   tool="github:$repo@$version"
-  workflow=$(field_of "$row" signer_workflow)
-  ref=$(field_of "$row" source_ref)
-  identity="https://github.com/$repo/$workflow@$ref"
+  identity="https://github.com/$repo/${workflows[$row]}@$ref"
   primary=$(ci_tools_field "$row" primary)
   asset=${primary##*/}
   archive=$TEST_SRCDIR/${archives[$row]}
