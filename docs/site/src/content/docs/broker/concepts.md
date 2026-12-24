@@ -2693,8 +2693,9 @@ a matching server name. That port serves the same grants, with one difference: i
 bound hosts, and only as tunnels. A `CONNECT` to a host no grant of the enrollment binds, and every
 plain-HTTP request, is refused 403 before anything is dialled, so the actor's egress policy stays
 its only allowlist. The code is `HOST_NOT_BOUND`, except that a minted capability's request, tunnel
-or plain, to a host other than its grant's is refused `403 MINTED_GRANT_HOST_ONLY` first, as on the
-ordinary port. A client that cannot use a TLS
+or plain, to any host and port other than the host and port its grant binds is refused
+`403 MINTED_GRANT_HOST_ONLY` first, as on the ordinary port: a plain request to the grant's own host
+on port 80 gets that code, and on port 443 gets `HOST_NOT_BOUND`. A client that cannot use a TLS
 proxy, such as Python's `urllib`, uses a loopback relay (`packages/envoy/airlockrelay`) that the
 actor's first process starts: a plain HTTP proxy on `127.0.0.1` that opens every connection to the
 airlock's TLS port alone, verifying its certificate, whatever host the request names. With
@@ -2702,7 +2703,7 @@ airlock's TLS port alone, verifying its certificate, whatever host the request n
 `HTTPS_PROXY` of a command it runs with released secrets at the relay instead of the proxy URL the
 release carries. So, through its proxy variables, that command reaches only grant-bound hosts, and
 only over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a
-minted capability), such as `pip install` from a package index, `git clone` from a host no grant
+minted capability's request outside its grant's host and port), such as `pip install` from a package index, `git clone` from a host no grant
 binds, and every `http://` URL. Through the ordinary port
 the same command tunnels to any public host, so a command moved to an actor loses that reach. The
 command's `NO_PROXY` entries skip the relay and go straight to the actor's egress gateway, under

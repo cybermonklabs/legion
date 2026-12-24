@@ -346,9 +346,6 @@ type Server struct {
 	// ConnContext reads into the context of every request on it.
 	conns sync.Map // net.Conn -> connInfo
 
-	// boundOnly is each connection accepted on a port ServeBoundOnly serves.
-	boundOnly sync.Map // net.Conn -> struct{}
-
 	// open is every hijacked connection: each tunnel (as its two ends) and each bound
 	// connection. The drain closes them, since http.Server.Shutdown does not.
 	openMu sync.Mutex
@@ -493,16 +490,9 @@ func New(o Options) *Server {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       o.Idle,
 		ErrorLog:          s.errorLog,
-		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			if _, ok := s.boundOnly.Load(c); ok {
-				return context.WithValue(ctx, boundOnlyKey{}, true)
-			}
-			return ctx
-		},
-		ConnState: func(c net.Conn, state http.ConnState) {
-			if state == http.StateClosed || state == http.StateHijacked {
-				s.boundOnly.Delete(c)
-			}
+		BaseContext: func(ln net.Listener) context.Context {
+			_, only := ln.(boundOnlyListener)
+			return context.WithValue(context.Background(), boundOnlyKey{}, only)
 		},
 	}
 	s.inner = &http.Server{
@@ -555,21 +545,12 @@ func (s *Server) Serve(ln net.Listener) error {
 // allowlist, so a tunnel or a plain forward to a host no grant binds is refused here rather than
 // carried as the ordinary port carries it.
 func (s *Server) ServeBoundOnly(ln net.Listener) error {
-	return s.Serve(boundOnlyListener{Listener: ln, s: s})
+	return s.Serve(boundOnlyListener{ln})
 }
 
-type boundOnlyListener struct {
-	net.Listener
-	s *Server
-}
-
-func (l boundOnlyListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err == nil {
-		l.s.boundOnly.Store(c, struct{}{})
-	}
-	return c, err
-}
+// boundOnlyListener marks a listener for the outer server's BaseContext, which sets the port's
+// policy once for every connection it accepts.
+type boundOnlyListener struct{ net.Listener }
 
 type boundOnlyKey struct{}
 
