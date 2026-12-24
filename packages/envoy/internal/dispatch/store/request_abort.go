@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net"
 	"sync"
 	"time"
 
@@ -28,10 +31,11 @@ const (
 func cancelOnRequestAbort(config *pgxpool.Config) {
 	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
 	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
+	config.ConnConfig.DialFunc = confirmCancelDelivery(config.ConnConfig.DialFunc)
 	config.PrepareConn = keepUnaborted
 }
 
-func keepTodaysClose(config *pgxpool.Config) {
+func closeWhenContextEnds(config *pgxpool.Config) {
 	config.ConnConfig.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.DeadlineContextWatcherHandler{Conn: pgConn.Conn()}
 	}
@@ -50,30 +54,32 @@ type requestAbort struct {
 }
 
 type sentCancel struct {
-	answered     chan error
+	answered     chan struct{}
+	delivered    bool
 	acknowledged bool
 }
 
+type cancelDeliveryKey struct{}
+
 func (a *requestAbort) HandleCancel(ctx context.Context) {
 	conn := a.pgConn.Conn()
-	if ctx.Err() != context.Canceled || !accesslog.ClientEnded(ctx) {
+	if !accesslog.ClientEnded(ctx) {
 		_ = conn.SetDeadline(time.Now())
 		return
 	}
 	deadline := time.Now().Add(AbortedStatementBound)
 	_ = conn.SetDeadline(deadline)
-	cancel := &sentCancel{answered: make(chan error, 1)}
+	cancel := &sentCancel{answered: make(chan struct{})}
 	a.mu.Lock()
 	a.cancel = cancel
 	a.mu.Unlock()
 	go func() {
-		cancelCtx, stop := context.WithDeadline(context.Background(), deadline)
+		defer close(cancel.answered)
+		cancelCtx, stop := context.WithDeadline(context.WithValue(context.Background(), cancelDeliveryKey{}, cancel), deadline)
 		defer stop()
-		err := a.pgConn.CancelRequest(cancelCtx)
-		if err != nil {
+		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
 			_ = conn.SetDeadline(time.Now())
 		}
-		cancel.answered <- err
 	}()
 }
 
@@ -81,9 +87,8 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.mu.Lock()
 	cancel := a.cancel
 	a.mu.Unlock()
-	var err error
 	if cancel != nil {
-		err = <-cancel.answered
+		<-cancel.answered
 	}
 	_ = a.pgConn.Conn().SetDeadline(time.Time{})
 	if cancel == nil {
@@ -93,13 +98,36 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	acknowledged := cancel.acknowledged
 	a.cancel = nil
 	a.mu.Unlock()
-	if err != nil || !acknowledged {
+	if !cancel.delivered || !acknowledged {
 		a.pgConn.CustomData()[abortedKey] = true
 	}
 }
 
+func confirmCancelDelivery(dial pgconn.DialFunc) pgconn.DialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if cancel, ok := ctx.Value(cancelDeliveryKey{}).(*sentCancel); ok && err == nil {
+			return &cancelConn{Conn: conn, cancel: cancel}, nil
+		}
+		return conn, err
+	}
+}
+
+type cancelConn struct {
+	net.Conn
+	cancel *sentCancel
+}
+
+func (c *cancelConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if errors.Is(err, io.EOF) {
+		c.cancel.delivered = true
+	}
+	return n, err
+}
+
 func (a *requestAbort) noteError(err *pgconn.PgError) {
-	if !CancelRequested(err) {
+	if !accesslog.CancelRequested(err) {
 		return
 	}
 	a.mu.Lock()

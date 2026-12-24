@@ -265,7 +265,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil, keepTodaysClose)
+	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil, closeWhenContextEnds)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -501,7 +501,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Listener"); err != nil {
 		return nil, err
 	}
-	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil, keepTodaysClose)
+	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil, closeWhenContextEnds)
 	if err != nil {
 		return nil, err
 	}
@@ -684,7 +684,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil, keepTodaysClose)
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil, closeWhenContextEnds)
 		if err != nil {
 			return nil, err
 		}
@@ -1383,7 +1383,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil, keepTodaysClose, func(config *pgxpool.Config) {
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil, closeWhenContextEnds, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	})
 }
@@ -1892,7 +1892,7 @@ type trackedTx struct {
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if ctx.Err() == context.Canceled && accesslog.ClientEnded(ctx) {
+	if accesslog.ClientEnded(ctx) {
 		_ = Rollback(ctx, t.Tx)
 		return ctx.Err()
 	}

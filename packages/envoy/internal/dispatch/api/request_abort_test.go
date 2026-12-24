@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -213,10 +214,6 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	edge := refs.Edge{GraphEdge: model.GraphEdge{Node: model.GraphNode{Kind: "block", ID: "a-document#a-block"}}}
 	edge.ReplaceExcerpt(&model.GraphExcerpt{Text: "- [x] <!-- -->"}, refs.ExcerptSource{BlockSum: "a-block-sum"})
-	type answer struct {
-		texts graphExcerptTexts
-		err   error
-	}
 	for _, row := range []struct {
 		name   string
 		closes bool
@@ -233,35 +230,31 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 			if _, err := holder.Exec(context.Background(), "lock table document_block_texts in access exclusive mode"); err != nil {
 				t.Fatalf("hold document_block_texts: %v", err)
 			}
-			client, closeClient := context.WithCancel(context.Background())
-			testcleanup.Add(t, closeClient)
-			answered := make(chan answer, 1)
-			read := accesslog.HandlerOn("/graph", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				tx, err := database.Pool.Begin(r.Context())
+			var texts graphExcerptTexts
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
-					answered <- answer{err: err}
-					return
+					return err
 				}
-				defer func() { _ = tx.Rollback(r.Context()) }()
-				texts, err := graphExcerptBlockTexts(r.Context(), tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
-				answered <- answer{texts: texts, err: err}
-			}), nil, slog.New(slog.DiscardHandler), nil)
-			go read.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(client, http.MethodGet, "/graph", nil))
+				defer func() { _ = tx.Rollback(ctx) }()
+				texts, err = graphExcerptBlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
+				return err
+			})
 			if row.closes {
 				if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 					t.Fatalf("%d backends wait behind the transaction that holds document_block_texts, want the read's", waiting)
 				}
-				closeClient()
+				request.End()
 			}
-			got := testwait.Receive(t, "the excerpts' text read to answer", answered)
+			answered := request.Answer(t, "the excerpts' text read")
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let document_block_texts go: %v", err)
 			}
 			switch {
-			case row.closes && (got.err == nil || got.texts.timedOut):
-				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", got.texts.timedOut, got.err)
-			case !row.closes && (got.err != nil || !got.texts.timedOut):
-				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", got.texts.timedOut, got.err)
+			case row.closes && (answered == nil || texts.timedOut):
+				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", texts.timedOut, answered)
+			case !row.closes && (answered != nil || !texts.timedOut):
+				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", texts.timedOut, answered)
 			}
 		})
 	}

@@ -921,8 +921,8 @@ var coverageStatementTimeout = 10 * time.Second
 const coverageRollbackTimeout = 2 * time.Second
 
 // ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
-// ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// ended the coverage statement at its bound (coverageStatementTimeout) while its caller had not
+// canceled it: the statement did not finish, so the counts are unknown, and a later call may
 // answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
@@ -934,9 +934,10 @@ func CoverageStatementTimeout() string {
 
 // coverageFailed wraps err, an error of the coverage statement or of the settings planCoverage
 // runs under its bound, as Coverage answers it: as ErrCoverageTimedOut as well when Postgres
-// ended the statement itself (SQLSTATE 57014, query_canceled) while ctx is still live -
-// coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
-// either. A caller whose own context ended gets the error of that, not a timeout of the server's.
+// ended the statement itself (SQLSTATE 57014, query_canceled) while ctx is live or ended at its
+// own deadline - coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which
+// counted nothing either. A caller whose context was canceled gets the error as it came, not a
+// timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
 	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)

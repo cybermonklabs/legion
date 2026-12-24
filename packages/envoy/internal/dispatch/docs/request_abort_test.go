@@ -4,19 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,9 +22,8 @@ import (
 // lock: a request ended while lockRoom waits for the lock or tries it, once the database has
 // granted it and the statement still runs, and a request ended while it holds the lock and runs a
 // statement under it. The lock statements are held deterministically: the pool's connections
-// start with search_path public, lockshadow, pg_catalog, so current_schema() stays public and
-// lockRoom's statements call lockshadow's lock functions, which take the real lock and then sleep.
-// Each row ends the request once pg_locks shows the lock granted.
+// call lockshadow's lock functions (aborttest.ShadowLocks), which take the real lock and then
+// sleep. Each row ends the request once pg_locks shows the lock granted.
 //
 // Control: lockRoom's wait or try on conn.Exec or conn.QueryRow with no close on its error, and
 // the pool keeps a backend that holds the room's lock.
@@ -35,29 +31,7 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		create schema lockshadow;
-		create function lockshadow.pg_advisory_lock(key bigint) returns void language plpgsql as $$
-		begin
-			perform pg_catalog.pg_advisory_lock(key);
-			perform pg_catalog.pg_sleep(30);
-		end
-		$$;
-		create function lockshadow.pg_try_advisory_lock(key bigint) returns boolean language plpgsql as $$
-		begin
-			if not pg_catalog.pg_try_advisory_lock(key) then
-				return false;
-			end if;
-			perform pg_catalog.pg_sleep(30);
-			return true;
-		end
-		$$
-	`); err != nil {
-		t.Fatalf("create the lock functions that hold their statement once the lock is granted: %v", err)
-	}
-	shadowedPool := func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = "public, lockshadow, pg_catalog"
-	}
+	aborttest.ShadowLocks(t, database.Pool)
 
 	for _, row := range []struct {
 		name string
@@ -65,15 +39,15 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 	}{{"lockRoom's wait", true}, {"lockRoom's try", false}} {
 		t.Run("an abort of "+row.name+" once the lock is granted", func(t *testing.T) {
 			room := createDocument(t, database, "# First")
-			shadowed := storetest.Reopened(t, database, shadowedPool)
+			shadowed := storetest.Reopened(t, database, aborttest.ShadowedLocks)
 			persistence := NewPgVersioned(shadowed)
-			before := roomLockHolders(t, database)
-			request := serveRoomRequest(t, func(ctx context.Context) error {
+			before := aborttest.AdvisoryLockHolders(t, database.Pool)
+			request := aborttest.Serve(t, func(ctx context.Context) error {
 				return persistence.lockRoom(ctx, room, row.wait, persistence.pool(), func(*pgxpool.Conn) error { return nil })
 			})
 			granted := newRoomLockHolder(t, database, before, "the room's lock to be granted while its statement runs")
-			request.end()
-			if err := request.answer(t, "the aborted room lock"); err == nil {
+			request.End()
+			if err := request.Answer(t, "the aborted room lock"); err == nil {
 				t.Fatal("the aborted room lock answered no error")
 			}
 			requireNoKeptRoomLockHolder(t, database, shadowed, granted)
@@ -85,8 +59,8 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 		plain := storetest.Reopened(t, database, func(*pgxpool.Config) {})
 		persistence := NewPgVersioned(plain)
 		const marker = "abort under the room's lock"
-		before := roomLockHolders(t, database)
-		request := serveRoomRequest(t, func(ctx context.Context) error {
+		before := aborttest.AdvisoryLockHolders(t, database.Pool)
+		request := aborttest.Serve(t, func(ctx context.Context) error {
 			return persistence.lockRoom(ctx, room, true, persistence.pool(), func(conn *pgxpool.Conn) error {
 				_, err := conn.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
 				return err
@@ -104,8 +78,8 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 			t.Fatalf("read the statements running: %v", failed)
 		}
 		granted := newRoomLockHolder(t, database, before, "the room's lock to be held under its statement")
-		request.end()
-		if err := request.answer(t, "the aborted statement under the room's lock"); err == nil {
+		request.End()
+		if err := request.Answer(t, "the aborted statement under the room's lock"); err == nil {
 			t.Fatal("the aborted statement under the room's lock answered no error")
 		}
 		requireNoKeptRoomLockHolder(t, database, plain, granted)
@@ -139,15 +113,15 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
 		t.Fatalf("hold doc_updates: %v", err)
 	}
-	request := serveRoomRequest(t, func(ctx context.Context) error {
+	request := aborttest.Serve(t, func(ctx context.Context) error {
 		_, err := persistence.Load(ctx, artifactID)
 		return err
 	})
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 		t.Fatalf("%d backends wait behind the transaction that holds doc_updates, want the load's", waiting)
 	}
-	request.end()
-	if err := request.answer(t, "the aborted load"); err == nil {
+	request.End()
+	if err := request.Answer(t, "the aborted load"); err == nil {
 		t.Fatal("the aborted load answered no error")
 	}
 	if err := holder.Rollback(ctx); err != nil {
@@ -221,12 +195,12 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
 				t.Fatalf("hold doc_guarded_ranges: %v", err)
 			}
-			request := serveRoomRequest(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
+			request := aborttest.Serve(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
 			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
 			}
-			request.end()
-			answered := request.answer(t, "the load its client closed")
+			request.End()
+			answered := request.Answer(t, "the load its client closed")
 			if answered == nil {
 				t.Fatal("the load its client closed answered no error")
 			}
@@ -254,69 +228,18 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 	}
 }
 
-type roomRequest struct {
-	endClient context.CancelFunc
-	answered  chan error
-	served    chan struct{}
-}
-
-func serveRoomRequest(t *testing.T, handle func(ctx context.Context) error) *roomRequest {
-	t.Helper()
-	client, endClient := context.WithCancel(context.Background())
-	testcleanup.Add(t, endClient)
-	request := &roomRequest{endClient: endClient, answered: make(chan error, 1), served: make(chan struct{})}
-	handler := accesslog.HandlerOn("/abort", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		request.answered <- handle(r.Context())
-	}), nil, slog.New(slog.DiscardHandler), nil)
-	go func() {
-		defer close(request.served)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(client, http.MethodGet, "/abort", nil))
-	}()
-	return request
-}
-
-func (r *roomRequest) end() { r.endClient() }
-
-func (r *roomRequest) answer(t *testing.T, what string) error {
-	t.Helper()
-	err := testwait.Receive(t, what+" to answer", r.answered)
-	testwait.Receive(t, what+"'s handler to return", r.served)
-	return err
-}
-
-func roomLockHolders(t *testing.T, database *store.Store) []uint32 {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select pid from pg_locks
-		where locktype = 'advisory' and granted and pid <> pg_backend_pid()
-			and database = (select oid from pg_database where datname = current_database())
-		order by pid`)
-	if err != nil {
-		t.Fatalf("read the advisory locks held: %v", err)
-	}
-	holders, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-	if err != nil {
-		t.Fatalf("read the advisory locks held: %v", err)
-	}
-	return holders
-}
-
 func newRoomLockHolder(t *testing.T, database *store.Store, before []uint32, what string) uint32 {
 	t.Helper()
 	return testwait.Until(t, what, func() ([]uint32, bool) {
-		fresh := slices.DeleteFunc(roomLockHolders(t, database), func(holder uint32) bool { return slices.Contains(before, holder) })
+		fresh := slices.DeleteFunc(aborttest.AdvisoryLockHolders(t, database.Pool), func(holder uint32) bool { return slices.Contains(before, holder) })
 		return fresh, len(fresh) == 1
 	})[0]
 }
 
 func requireNoKeptRoomLockHolder(t *testing.T, database, pool *store.Store, granted uint32) {
 	t.Helper()
-	var kept []uint32
-	for _, conn := range pool.Pool.AcquireAllIdle(context.Background()) {
-		kept = append(kept, conn.Conn().PgConn().PID())
-		conn.Release()
-	}
-	for _, holder := range roomLockHolders(t, database) {
+	kept := aborttest.KeptBackends(pool.Pool)
+	for _, holder := range aborttest.AdvisoryLockHolders(t, database.Pool) {
 		if slices.Contains(kept, holder) {
 			t.Errorf("backend %d holds an advisory lock and the pool kept it (the room's lock was granted to backend %d)", holder, granted)
 		}

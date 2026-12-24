@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +63,7 @@ func LoggedFault(err error) slog.Value {
 }
 
 func isFault(err, sentinel error) bool {
-	return errors.Is(err, sentinel) || sentinel == context.Canceled && store.CancelRequested(err)
+	return errors.Is(err, sentinel) || sentinel == context.Canceled && accesslog.CancelRequested(err)
 }
 
 func errorTypes(err error) []string {

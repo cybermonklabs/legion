@@ -133,7 +133,7 @@ func TestReadCancellationTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	}{
 		{"caller still waiting", live, canceled, TimedOut},
 		{"caller canceled", ended, canceled, CallerLeft},
-		{"caller deadline expired", spent, canceled, CallerLeft},
+		{"caller deadline expired", spent, canceled, TimedOut},
 		{"context error without SQLSTATE", ended, context.Canceled, NotCanceled},
 		{"another SQLSTATE", live, &pgconn.PgError{Code: pgerrcode.UniqueViolation}, NotCanceled},
 		{"no error", live, nil, NotCanceled},
@@ -148,14 +148,16 @@ func TestReadCancellationTellsATimeoutFromACallerThatLeft(t *testing.T) {
 
 // The server's cancel of a statement whose request's client ended it comes back as a 57014, not
 // context.Canceled, so a reader of a client's close on a statement's error takes a 57014 that came
-// back once the statement's context had ended, and context.Canceled as before; a 57014 on a live
-// context is the statement's own bound. A statement_timeout that the close raced reads as the close,
-// as the client has gone either way.
+// back once the statement's context had ended canceled, and context.Canceled as before; a 57014 on
+// a live context, or on one that ended at its own deadline, is the statement's own bound. A
+// statement_timeout that the close raced reads as the close, as the client has gone either way.
 func TestClientLeftReadsACancelsAnswerOnAnEndedContext(t *testing.T) {
 	t.Parallel()
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
 	cancel()
+	spent, stop := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer stop()
 	answered := fmt.Errorf("statement: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
 	timedOut := fmt.Errorf("statement: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, tt := range []struct {
@@ -166,6 +168,7 @@ func TestClientLeftReadsACancelsAnswerOnAnEndedContext(t *testing.T) {
 	}{
 		{"the cancel's answer once the context ended", ended, answered, true},
 		{"the cancel's answer on a live context", live, answered, false},
+		{"a statement timeout once the context's deadline passed", spent, timedOut, false},
 		{"a statement timeout once the context ended", ended, timedOut, true},
 		{"context canceled", ended, fmt.Errorf("statement: %w", context.Canceled), true},
 		{"context canceled on a live context", live, context.Canceled, true},

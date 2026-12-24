@@ -694,12 +694,15 @@ func MarkedClosedByClient(ctx context.Context) bool {
 	return rec != nil && rec.closedByClient
 }
 
-// ClientEnded reports whether ctx carries a request's line and that request's own context has
-// ended canceled: its client ended it while its handler ran (MarkClosedByClient), or net/http did
-// once the handler returned. A context no request made and one Detached masks answer false. A
-// context.WithoutCancel of the request's context still carries its line, so a caller that must
-// tell an ended request's statement from a detached one also reads that context's own end.
+// ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
+// request's own context has ended canceled: its client ended it while its handler ran
+// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
+// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
+// but never ends, answer false, so a statement detached from an ended request runs as any other.
 func ClientEnded(ctx context.Context) bool {
+	if ctx.Err() != context.Canceled {
+		return false
+	}
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
 }
@@ -1055,10 +1058,9 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled, or Postgres's 57014 "canceling statement due to user
-// request", which is how the server's cancel of a statement whose request's client ended it comes
-// back (store's request-abort handler; read as store.CancelRequested reads it, as this package
-// cannot import store, which imports it), and the client ended the request (MarkClosedByClient).
+// replaced): err is context.Canceled, or a 57014 of a cancel request (CancelRequested), which is
+// how the server's cancel of a statement whose request's client ended it comes back (store's
+// request-abort handler), and the client ended the request (MarkClosedByClient).
 // When it did, the request's line says StatusClientClosed and one debug line stands in for the
 // warning or error line a failure writes, written to the logger the request's line goes to
 // (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
@@ -1072,7 +1074,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // err: its chain carries whatever the request wrapped it in, the caller's own identity among it,
 // and the request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) && !cancelRequested(err) {
+	if !errors.Is(err, context.Canceled) && !CancelRequested(err) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1083,7 +1085,10 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func cancelRequested(err error) bool {
+// CancelRequested reports whether err's chain holds Postgres's 57014 "canceling statement due to
+// user request", the answer to a cancel request, as against a statement_timeout's, which shares
+// the code. A server whose lc_messages words it in another language answers false.
+func CancelRequested(err error) bool {
 	pgErr, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pgErr.Code == pgerrcode.QueryCanceled && pgErr.Message == "canceling statement due to user request"
 }
