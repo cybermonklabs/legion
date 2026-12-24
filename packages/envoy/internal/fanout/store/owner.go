@@ -57,6 +57,7 @@ type Owner struct {
 	acceptedStream string
 	pending        *progress
 	held           []heldSource
+	floors         map[string]floor
 	// unknown is each field of the checkpoint the owner's next checkpoint replaces that this release
 	// does not know, which every checkpoint the owner writes carries on unchanged, as
 	// listenerwire.FanoutCheckpoint asks of a writer: the checkpoint its acquisition read, or the one
@@ -416,7 +417,15 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
-		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
+		value := o.pending.state[key]
+		if f, ok := o.floors[key]; ok {
+			carried, err := f.carriedBy(value)
+			if err != nil {
+				return fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
+			}
+			value = carried
+		}
+		entries = append(entries, batchEntry{key: key, value: value})
 	}
 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
 	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {

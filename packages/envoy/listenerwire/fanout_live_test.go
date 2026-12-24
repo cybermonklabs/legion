@@ -183,7 +183,7 @@ func largestFanoutOwner() listenerwire.FanoutOwner {
 // rollback to this release still reads the owner key and the checkpoint a later release wrote and
 // writes their fields back unchanged. Each holds every field this release knows at its longest and
 // beside them the later release's field at its longest: on the owner key the marks gate record,
-// two stream identities of StreamIDMaxBytes and a generation, a count of held sessions and a term
+// two stream identities of StreamIDMaxBytes and a reconcile_gen, a count of held sessions and a term
 // of JSONSequenceMax; on the checkpoint ends_frontier_at, a time with nine fraction digits.
 func TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -191,7 +191,7 @@ func TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips(t *testing.T) {
 	owner := largestFanoutOwner()
 	gated := owner
 	gated.Unknown = listenerwire.FanoutUnknown{
-		"gate": `{"fanout_stream_id":"` + maximalStreamID + `","generation":` + seq + `,"held_sessions":` + seq +
+		"gate": `{"fanout_stream_id":"` + maximalStreamID + `","reconcile_gen":` + seq + `,"held_sessions":` + seq +
 			`,"marks_stream_id":"` + maximalStreamID + `","term":` + seq + `}`,
 	}
 	requireFanoutRoundTripPastBound(t, owner, gated, listenerwire.FanoutOwnerMaxBytes)
@@ -407,16 +407,20 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // One project's authority state is bounded by its encoding rather than by a count of keys: a state
-// whose keys bring it to exactly FanoutAuthorityStateMaxBytes is written and read back, and one key
-// more is refused by the encoder, and one byte more by the decoder, each naming the record and its
-// bound.
+// with partition 0's floor at its longest, a private visibility and two revisions of
+// JSONSequenceMax, whose keys bring it to exactly FanoutAuthorityStateMaxBytes, is written and read
+// back, and one key more is refused by the encoder, and one byte more by the decoder, each naming
+// the record and its bound.
 func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutAuthorityState{
-		Project: "P000000000",
-		Keys:    []string{},
-		PassSeq: &maximalSeq,
-		PassAt:  maximalTime,
+		Project:         "P000000000",
+		Keys:            []string{},
+		PassSeq:         &maximalSeq,
+		PassAt:          maximalTime,
+		FloorVisibility: listenerwire.FanoutProjectVisibilityPrivate,
+		FloorRevision:   &maximalSeq,
+		EmptiedRevision: &maximalSeq,
 	}
 	key := func(i int) string { return fmt.Sprintf("o%07d.r", i) }
 	base := fanoutEncodedSize(t, state)

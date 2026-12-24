@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -313,24 +313,24 @@ func checkSeedFile(path string) error {
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// readProjects reads ProjectsSetting from set: required, each a project key, each once, and at most
+// readProjects reads ProjectsSetting from set: each a project key, refused or taken as the authority
+// writer refuses or takes its list (store.CheckAuthorityProjects), and at most
 // listenerwire.FanoutWakeProjectsMax of them, the owed projects one session's wake key holds, so a
 // longer list waits until the wake key's storage row is sized for it.
 func readProjects(set map[string]string) ([]string, error) {
 	raw := set[ProjectsSetting]
-	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("%s is required: the projects the authority writer reads, comma-separated", ProjectsSetting)
-	}
 	var projects []string
-	for i, project := range strings.Split(raw, ",") {
-		project = strings.TrimSpace(project)
-		if !projectKey.MatchString(project) {
-			return nil, fmt.Errorf("invalid %s entry %d %q: want a project key", ProjectsSetting, i+1, project)
+	if strings.TrimSpace(raw) != "" {
+		for i, project := range strings.Split(raw, ",") {
+			project = strings.TrimSpace(project)
+			if !projectKey.MatchString(project) {
+				return nil, fmt.Errorf("invalid %s entry %d %q: want a project key", ProjectsSetting, i+1, project)
+			}
+			projects = append(projects, project)
 		}
-		if slices.Contains(projects, project) {
-			return nil, fmt.Errorf("invalid %s: %s is named twice", ProjectsSetting, project)
-		}
-		projects = append(projects, project)
+	}
+	if err := store.CheckAuthorityProjects(projects); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", ProjectsSetting, err)
 	}
 	if len(projects) > listenerwire.FanoutWakeProjectsMax {
 		return nil, fmt.Errorf("invalid %s: it names %d projects, above the %d one session's wake key holds; the wake key's row of envoy_fanout's storage must grow first",

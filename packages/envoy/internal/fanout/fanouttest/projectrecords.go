@@ -13,12 +13,13 @@ import (
 const ProjectRecordsToken = "fanout-dispatch-token"
 
 // ProjectRecords stands in for Dispatch's project records as fan-out reads each project's
-// visibility from them: Dispatch's membership answer, GET /api/v2/projects/{key}/membership asked
-// with no person, served only to the bearer ProjectRecordsToken, as Dispatch serves it only to an
-// account DISPATCH_ACCESS_ACCOUNTS lists. A project answers the whole answer, its visibility and the
-// revision of the record that set it as Set gave them, closing among them; 404 PROJECT_NOT_FOUND
-// before Set; 503 DATABASE_UNAVAILABLE while Fail holds it; and nothing until its request ends while
-// Hang holds it. Any other bearer is 401 UNAUTHORIZED, and a request naming a person 400.
+// visibility from them: Dispatch's membership answer, GET /api/v1/projects/{key}/membership asked
+// with no person, served only to a request that presents ProjectRecordsToken, as Dispatch serves it
+// only to an account DISPATCH_ACCESS_ACCOUNTS lists. A project answers the whole answer, its
+// visibility and the revision of the record that set it as Set gave them, closing among them; 404
+// PROJECT_NOT_FOUND before Set; 503 DATABASE_UNAVAILABLE while Fail holds it; and nothing until its
+// request ends while Hang holds it. Any other bearer is 401 UNAUTHORIZED, and a request naming a
+// person 400.
 type ProjectRecords struct {
 	// URL is the stand-in's base URL.
 	URL string
@@ -40,7 +41,7 @@ func StartProjectRecords(t testing.TB) *ProjectRecords {
 	t.Helper()
 	r := &ProjectRecords{records: map[string]projectRecord{}, failing: map[string]bool{}, hanging: map[string]bool{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v2/projects/{key}/membership", r.membership)
+	mux.HandleFunc("GET /api/v1/projects/{key}/membership", r.membership)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	r.URL = server.URL

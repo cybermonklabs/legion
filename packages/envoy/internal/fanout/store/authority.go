@@ -279,8 +279,9 @@ type projectAuthority struct {
 	// identity (confirm), nil before one; pending is each revision of the project's lines above it
 	// that the writer stored, with the sequence of the first pass record that names it, in
 	// ascending order.
-	applied *uint64
-	pending []revisionAt
+	applied   *uint64
+	pending   []revisionAt
+	persisted floor
 }
 
 // keyOf is the key repository (protocol.AuthorityRepository) is recorded under, its authority
@@ -354,6 +355,11 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 			standing.repositories = slices.Clone(stored.Keys)
 			if stored.PassSeq != nil {
 				standing.lastPass = *stored.PassSeq
+			}
+			if stored.FloorRevision != nil {
+				standing.written = protocol.ProjectVisibility{Visibility: native.ProjectVisibility(stored.FloorVisibility), Revision: *stored.FloorRevision}
+				standing.emptied = stored.EmptiedRevision != nil
+				standing.persisted = floor{line: standing.written, emptied: standing.emptied}
 			}
 		}
 		a.standing[project] = standing
@@ -517,6 +523,9 @@ func (a *AuthorityWriter) passLocked(ctx context.Context) error {
 		}
 		line.FanoutAppliedRevision = applied[i]
 		lines = append(lines, line)
+	}
+	if err := a.storeFloors(ctx); err != nil {
+		return fmt.Errorf("store: partition 0's authority pass is discarded: its visibility floors: %w", err)
 	}
 	seq, err := a.storePass(ctx, listenerwire.CatchupPassRecord{
 		AuthorityIndexSeq: a.index, Projects: lines,
@@ -730,12 +739,16 @@ func (a *AuthorityWriter) standingKeys() map[string]bool {
 var widestPassAt = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 
 // authorityStateFits refuses repositories, a project's repositories sorted and each once, where the
-// project's authority state with every one of them and the widest last pass would pass
-// listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project holds at most those
-// repositories: a repository's set names the project only where the project's answer names it.
+// project's authority state with every one of them, the widest last pass and the widest visibility
+// floor would pass listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project
+// holds at most those repositories: a repository's set names the project only where the project's
+// answer names it.
 func authorityStateFits(project string, repositories []string) error {
 	widestSeq := uint64(native.JSONSequenceMax)
-	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt})
+	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{
+		Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt,
+		FloorVisibility: listenerwire.FanoutProjectVisibilityPrivate, FloorRevision: &widestSeq, EmptiedRevision: &widestSeq,
+	})
 	return err
 }
 

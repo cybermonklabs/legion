@@ -80,6 +80,19 @@ const (
 // AllFanoutWakeKinds is every FanoutWakeKind, in its list's order.
 var AllFanoutWakeKinds = []FanoutWakeKind{FanoutWakeKindAgentMessage, FanoutWakeKindFollowedTopic}
 
+// FanoutProjectVisibility is the visibility of a project's line in an authority pass record, as
+// partition 0's floor keeps it in the project's authority state: public or private. Generated from
+// PROJECT_VISIBILITIES.
+type FanoutProjectVisibility string
+
+const (
+	FanoutProjectVisibilityPublic  FanoutProjectVisibility = "public"
+	FanoutProjectVisibilityPrivate FanoutProjectVisibility = "private"
+)
+
+// AllFanoutProjectVisibilities is every FanoutProjectVisibility, in its list's order.
+var AllFanoutProjectVisibilities = []FanoutProjectVisibility{FanoutProjectVisibilityPublic, FanoutProjectVisibilityPrivate}
+
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
 // kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
@@ -389,7 +402,9 @@ type FanoutContextState struct {
 // FanoutAuthorityState is the value of envoy_fanout's key authority.<partition>.<project>: one
 // project's repository keys in force and its last successful pass, as the partition's owner read
 // them from the authority change and pass records at its own source position, so each partition's
-// state matches its own checkpoint. It holds no other project's set. Its encoding is at most
+// state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its
+// authority writer stores before the pass record that carries the line and which no restore of
+// ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most
 // FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.
 // Compatibility: a field added later is optional; a reader keeps each field it does not know in
 // Unknown and writes it back unchanged after its own fields when it writes the record again, and
@@ -404,6 +419,15 @@ type FanoutAuthorityState struct {
 	PassSeq *uint64 `json:"pass_seq,omitempty"`
 	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	PassAt time.Time `json:"pass_at,omitzero"`
+	// On partition 0, the visibility of the highest line of the project the authority writer wrote in
+	// a pass record, with floor_revision; absent before any.
+	FloorVisibility FanoutProjectVisibility `json:"floor_visibility,omitempty"`
+	// That line's visibility_revision: no line the writer writes later is below it.
+	FloorRevision *uint64 `json:"floor_revision,omitempty"`
+	// The revision of the public line the writer empties while Dispatch answers the project private or
+	// closing below it: the writer's lines name no visibility until Dispatch answers at or above it.
+	// Absent while no line is emptied.
+	EmptiedRevision *uint64 `json:"emptied_revision,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -470,11 +494,12 @@ type FanoutWireType interface {
 
 // fanoutClosedLists is the words of each closed list a field names.
 var fanoutClosedLists = map[string][]string{
-	"phase":          []string{"acquiring", "active", "damaged"},
-	"context_status": []string{"registered", "retired", "unknown"},
-	"damage_kind":    []string{"skipped_sequence"},
-	"damage_stream":  []string{"ENVOY_NOTIFICATIONS"},
-	"wake_kind":      []string{"agent_message", "followed_topic"},
+	"phase":              []string{"acquiring", "active", "damaged"},
+	"context_status":     []string{"registered", "retired", "unknown"},
+	"damage_kind":        []string{"skipped_sequence"},
+	"damage_stream":      []string{"ENVOY_NOTIFICATIONS"},
+	"wake_kind":          []string{"agent_message", "followed_topic"},
+	"project_visibility": []string{"public", "private"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -544,11 +569,14 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
 		{json: "absence_ms", goName: "AbsenceMs", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}}, fields: []fanoutField{
+	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"floor_visibility", "floor_revision"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},
 		{json: "keys", goName: "Keys", kind: fanoutList, item: &fanoutField{kind: fanoutAuthorityKey}, minItems: 0, sorted: true},
 		{json: "pass_seq", goName: "PassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "pass_at", goName: "PassAt", kind: fanoutTime, optional: true},
+		{json: "floor_visibility", goName: "FloorVisibility", kind: fanoutEnum, list: "project_visibility", optional: true},
+		{json: "floor_revision", goName: "FloorRevision", kind: fanoutSeq, min: 0, optional: true},
+		{json: "emptied_revision", goName: "EmptiedRevision", kind: fanoutSeq, min: 0, optional: true},
 	}},
 	"FanoutLiveness": {fields: []fanoutField{
 		{json: "holder", goName: "Holder", kind: fanoutHolder},
