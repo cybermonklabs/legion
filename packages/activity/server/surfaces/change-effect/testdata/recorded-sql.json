@@ -325,7 +325,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "91401eaee4a43b15446749cbd606d91e19745430d9259382842c76ed7f20e03c",
+    "fingerprint": "8dacc19ef0368a91ae9975a3f74d0e26c5e6bcf6ba7f2b8d011010db7e3f21eb",
     "params": [
       ["baselineFrom", "1767225600000"],
       ["baselineTo", "1767312000000"],
@@ -341,10 +341,10 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
-    "ndjson": "{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767229200000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767261600000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767311700000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767294000000}\n{\"branch\":\"main\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"created_ms\":1767312005000}\n{\"branch\":\"main\",\"head\":\"dddddddddddddddddddddddddddddddddddddddd\",\"created_ms\":1767312360000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312180000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767232800000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767297600000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767322800000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312002000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767276000000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767313800000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312060000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767313800000}\n"
+    "ndjson": "{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767229200000}\n{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767232800000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767297600000}\n{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767311700000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767312002000}\n{\"branch\":\"main\",\"heads\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"created_ms\":1767312005000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767312060000}\n{\"branch\":\"main\",\"heads\":[\"dddddddddddddddddddddddddddddddddddddddd\"],\"created_ms\":1767312390000}\n{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767313800000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767322800000}\n"
   },
   {
-    "fingerprint": "91401eaee4a43b15446749cbd606d91e19745430d9259382842c76ed7f20e03c",
+    "fingerprint": "8dacc19ef0368a91ae9975a3f74d0e26c5e6bcf6ba7f2b8d011010db7e3f21eb",
     "params": [
       ["baselineFrom", "1767290400000"],
       ["baselineTo", "1767312000000"],
@@ -360,10 +360,10 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
-    "ndjson": "{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767311700000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767294000000}\n{\"branch\":\"main\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"created_ms\":1767312005000}\n{\"branch\":\"main\",\"head\":\"dddddddddddddddddddddddddddddddddddddddd\",\"created_ms\":1767312360000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312180000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767297600000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767322800000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312002000}\n{\"branch\":\"main\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767313800000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767312060000}\n{\"branch\":\"main\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"created_ms\":1767313800000}\n"
+    "ndjson": "{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767294000000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767297600000}\n{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767311700000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767312002000}\n{\"branch\":\"main\",\"heads\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"created_ms\":1767312005000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767312060000}\n{\"branch\":\"main\",\"heads\":[\"dddddddddddddddddddddddddddddddddddddddd\"],\"created_ms\":1767312390000}\n{\"branch\":\"main\",\"heads\":[\"9999999999999999999999999999999999999999\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767313800000}\n{\"branch\":\"main\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"created_ms\":1767322800000}\n"
   },
   {
-    "fingerprint": "91401eaee4a43b15446749cbd606d91e19745430d9259382842c76ed7f20e03c",
+    "fingerprint": "8dacc19ef0368a91ae9975a3f74d0e26c5e6bcf6ba7f2b8d011010db7e3f21eb",
     "params": [
       ["baselineFrom", "1767290400000"],
       ["baselineTo", "1767312000000"],
@@ -379,7 +379,7 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
-    "ndjson": "{\"branch\":\"stable\",\"head\":\"cccccccccccccccccccccccccccccccccccccccc\",\"created_ms\":1767319200000}\n{\"branch\":\"stable\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767315600000}\n{\"branch\":\"stable\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767322800000}\n"
+    "ndjson": "{\"branch\":\"stable\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767315600000}\n{\"branch\":\"stable\",\"heads\":[\"cccccccccccccccccccccccccccccccccccccccc\"],\"created_ms\":1767319200000}\n{\"branch\":\"stable\",\"heads\":[\"9999999999999999999999999999999999999999\"],\"created_ms\":1767322800000}\n"
   },
   {
     "fingerprint": "b06976140cf7f57420f8bc55cbcf1889b547a86caeca0dc2e89d70bd2a091e5c",
@@ -492,7 +492,7 @@
       ["workflowBranch", "'main'"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"cohort\":\"baseline\",\"total\":10,\"attempts\":[[\"9999999999999999999999999999999999999999\",162000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",126000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",270000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",234000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",288000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",198000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",252000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",144000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",180000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",2000,0,1767311700000,[]]],\"workflow_ids\":[8],\"first_ms\":1767096000000,\"last_ms\":1767311700000,\"through_ms\":1767384000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":4,\"attempts\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",3000,0,1767312120000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",1000,0,1767312060000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",null,0,1767312180000,[]],[\"dddddddddddddddddddddddddddddddddddddddd\",null,1,1767312360000,[]]],\"workflow_ids\":[8],\"first_ms\":1767312060000,\"last_ms\":1767312360000,\"through_ms\":1767312370000,\"unplaced\":0}\n"
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":10,\"attempts\":[[\"9999999999999999999999999999999999999999\",162000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",126000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",270000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",234000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",288000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",198000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",252000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",144000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",180000000,0,1767096000000,[]],[\"9999999999999999999999999999999999999999\",2000,0,1767311700000,[]]],\"workflow_ids\":[8],\"first_ms\":1767096000000,\"last_ms\":1767311700000,\"through_ms\":1767384000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":4,\"attempts\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",3000,0,1767312120000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",1000,0,1767312060000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",null,0,1767312180000,[]],[\"dddddddddddddddddddddddddddddddddddddddd\",null,1,1767312390000,[]]],\"workflow_ids\":[8],\"first_ms\":1767312060000,\"last_ms\":1767312390000,\"through_ms\":1767312400000,\"unplaced\":0}\n"
   },
   {
     "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",
@@ -564,7 +564,7 @@
       ["workflowBranch", "'main'"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"cohort\":\"baseline\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",2000,0,1767311700000,[]]],\"workflow_ids\":[8],\"first_ms\":1767311700000,\"last_ms\":1767311700000,\"through_ms\":1767311704000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":4,\"attempts\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",3000,0,1767312120000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",1000,0,1767312060000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",null,0,1767312180000,[]],[\"dddddddddddddddddddddddddddddddddddddddd\",null,1,1767312360000,[]]],\"workflow_ids\":[8],\"first_ms\":1767312060000,\"last_ms\":1767312360000,\"through_ms\":1767312370000,\"unplaced\":0}\n"
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",2000,0,1767311700000,[]]],\"workflow_ids\":[8],\"first_ms\":1767311700000,\"last_ms\":1767311700000,\"through_ms\":1767311704000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":4,\"attempts\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",3000,0,1767312120000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",1000,0,1767312060000,[]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",null,0,1767312180000,[]],[\"dddddddddddddddddddddddddddddddddddddddd\",null,1,1767312390000,[]]],\"workflow_ids\":[8],\"first_ms\":1767312060000,\"last_ms\":1767312390000,\"through_ms\":1767312400000,\"unplaced\":0}\n"
   },
   {
     "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",

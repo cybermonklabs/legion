@@ -156,7 +156,9 @@ const nativeRows = [
     revision,
     branch: "release",
   }),
-  run(12, "2026-01-02 00:06:00", "2026-01-02 00:06:09", "2026-01-02 00:06:10", {
+  // Main's push of "d…", which the fake mirror places before the change, reads as main reset
+  // without it from 00:06:30, after the pull request run created at 00:06:00.
+  run(12, "2026-01-02 00:06:30", "2026-01-02 00:06:39", "2026-01-02 00:06:40", {
     conclusion: "failure",
     revision: "d".repeat(40),
   }),
@@ -284,8 +286,7 @@ const nativeRows = [
   ).map(([id, at, written, head, extra]) =>
     run(id, at, at, written, { path: deploys, branch: "stable", revision: head, ...extra })
   ),
-  // Main's push of "d…" at 00:06 shows it without the change (the fake mirror places "d…" before
-  // it); this push at 03:00 shows main holding it again.
+  // After main's reset at 00:06:30, this push at 03:00 shows main holding the change again.
   run(616, "2026-01-02 03:00:00", "2026-01-02 03:00:00", "2026-01-02 03:00:00", {
     path: deploys,
     revision: "b".repeat(40),

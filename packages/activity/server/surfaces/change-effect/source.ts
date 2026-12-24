@@ -246,17 +246,35 @@ GROUP BY number`;
 
 // A push run on a branch was created after the branch moved to its revision, so it shows what
 // the branch held then. Each run is read, so a branch pushed back to an earlier revision shows.
+// Runs created at the same moment form one sighting with all their revisions; a sighting with
+// the same revisions as the branch's previous one adds nothing and is dropped, which keeps about
+// one row per push on a busy branch.
 const branchReceiptsSql = `/* change-effect: branch-receipts */
-WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
-SELECT head_branch AS branch, head_sha AS head, toUnixTimestamp64Milli(min(created_at)) AS created_ms
-FROM events.ci_runs_public
-WHERE repository = {repository:String} AND event = 'push' AND head_branch IN {branches:Array(String)}
-    AND head_sha != '' AND run_id > 0 AND created_at <= received_at
-    AND created_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-    AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-    AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
-    AND received_at <= cutoff AND written_at <= cutoff
-GROUP BY head_branch, head_sha, run_id`;
+SELECT branch, heads, created_ms
+FROM (
+    SELECT branch, heads, created_ms, lagInFrame(heads, 1, []) OVER (PARTITION BY branch
+        ORDER BY created_ms ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
+    FROM (
+        SELECT branch, created_ms, arraySort(groupUniqArray(head)) AS heads
+        FROM (
+            SELECT head_branch AS branch, head_sha AS head,
+                toUnixTimestamp64Milli(min(created_at)) AS created_ms
+            FROM events.ci_runs_public
+            WHERE repository = {repository:String} AND event = 'push'
+                AND head_branch IN {branches:Array(String)}
+                AND head_sha != '' AND run_id > 0 AND created_at <= received_at
+                AND created_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+                AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+                AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
+                AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+                AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+            GROUP BY head_branch, head_sha, run_id
+        )
+        GROUP BY branch, created_ms
+    )
+)
+WHERE heads != previous
+ORDER BY branch, created_ms`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -320,9 +338,11 @@ const workflowRow = z.object({
   unplaced: nonnegative,
 });
 const pullBaseRow = z.object({ number: nonnegative, bases: z.array(z.string()) });
-const branchReceiptRow = z
-  .object({ branch: z.string(), head: z.string(), created_ms: nonnegative })
-  .transform(({ branch, head, created_ms }) => ({ branch, head, created: created_ms }));
+const branchReceiptRow = z.object({
+  branch: z.string(),
+  heads: z.array(z.string()),
+  created_ms: nonnegative,
+});
 const captureRow = z.object({
   baseline_before: nonnegative,
   baseline_first: nonnegative,
@@ -475,33 +495,58 @@ export function placeHead(head: string, change: ChangePoint, view: MirrorView | 
 }
 
 export type BranchReceipt = { branch: string; head: string; created: number };
-export type BranchState = { at: number; holds: boolean };
+/** A branch's states, oldest first: when each was seen, and how many of the states before index
+ * i did not hold the change (lacking or unknown), so a run is judged by two binary searches. */
+export type BranchHistory = { at: number[]; unheld: number[] };
 
-/** What each branch is known to have held, oldest first: the merge record says the base the
- * change landed on held it from the merge, and a push run on a branch says the branch was at the
- * run's revision when the run was created. A push whose revision the mirror cannot place says
- * nothing. */
+/** What each branch is known to have held: the merge record says the base the change landed on
+ * held it from the merge, and a push run on a branch says the branch was at the run's revision
+ * when the run was created; a push whose revision the mirror cannot place leaves the branch's
+ * state unknown. */
 export function branchStates(
   change: ChangePoint,
   receipts: readonly BranchReceipt[],
   view: MirrorView | null
-): Map<string, BranchState[]> {
+): Map<string, BranchHistory> {
   const known = [
     ...(change.landed ? [{ branch: change.landed, at: change.at, holds: true }] : []),
-    ...receipts.flatMap((receipt) => {
-      const placed = placeHead(receipt.head, change, view);
-      return placed === "unknown"
-        ? []
-        : [{ branch: receipt.branch, at: receipt.created, holds: placed === "contains" }];
-    }),
+    ...receipts.map((receipt) => ({
+      branch: receipt.branch,
+      at: receipt.created,
+      holds: placeHead(receipt.head, change, view) === "contains",
+    })),
   ].toSorted((a, b) => a.at - b.at);
-  const states = new Map<string, BranchState[]>();
-  for (const { branch, ...state } of known) {
-    const history = states.get(branch) ?? [];
-    history.push(state);
-    states.set(branch, history);
+  const histories = new Map<string, BranchHistory>();
+  for (const { branch, at, holds } of known) {
+    const history = histories.get(branch) ?? { at: [], unheld: [0] };
+    history.at.push(at);
+    history.unheld.push((history.unheld.at(-1) ?? 0) + (holds ? 0 : 1));
+    histories.set(branch, history);
   }
-  return states;
+  return histories;
+}
+
+/** The index of the first time in ascending `times` that is after `limit`. */
+function firstAfter(times: readonly number[], limit: number) {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((times[middle] ?? 0) > limit) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/** Whether the branch held the change in the state settled a margin before `created`, in every
+ * other state at that moment, and in every state after it up to `created`. */
+export function heldThrough(history: BranchHistory | undefined, created: number) {
+  if (!history) return false;
+  const settled = firstAfter(history.at, created - mergeRefMarginMs) - 1;
+  if (settled < 0) return false;
+  const from = firstAfter(history.at, (history.at[settled] ?? 0) - 1);
+  const to = firstAfter(history.at, created);
+  return (history.unheld[to] ?? 0) === (history.unheld[from] ?? 0);
 }
 
 export function classifyAttempt(
@@ -510,7 +555,7 @@ export function classifyAttempt(
   change: ChangePoint,
   view: MirrorView | null,
   bases: ReadonlyMap<number, readonly string[]>,
-  states: ReadonlyMap<string, readonly BranchState[]>
+  states: ReadonlyMap<string, BranchHistory>
 ): Containment {
   const fromHead = placeHead(attempt.head, change, view);
   // Before the merge no branch held the change, so a run created then tested it only if its
@@ -524,19 +569,20 @@ export function classifyAttempt(
     return fromHead;
   }
   // A pull request run tested its head merged with its base as the base was when the run was
-  // created, so it tested the change when the base's latest known state a margin before then held
-  // it; a branch reset without the change after it took it, or never known to hold it, places
-  // nothing. The store keeps each delivery's base but not the run's, so the rule holds only for a
-  // pull request whose every delivery names the same one base; one that named another base at
-  // any time, or none, cannot be placed by its base. A run of a head shared by more than one pull
-  // request tested one of their bases, so it counts only when every one of them qualifies.
+  // created, so it tested the change when the base's state settled a margin before then, and
+  // every later state up to the run, all held it: a push without the change or one the mirror
+  // cannot place stops placement until a later push holds it, a branch never seen holding it
+  // places nothing, and of states at the same moment none may lack it. The store keeps each
+  // delivery's base but not the run's, so the rule holds only for a pull request whose every
+  // delivery names the same one base; one that named another base at any time, or none, cannot
+  // be placed by its base. A run of a head shared by more than one pull request tested one of
+  // their bases, so it counts only when every one of them qualifies.
   const created = attempt.created;
   const placed =
     attempt.pulls.length > 0 &&
     attempt.pulls.every((number) => {
       const named = bases.get(number) ?? [];
-      const history = named.length === 1 ? (states.get(named[0] ?? "") ?? []) : [];
-      return history.findLast((state) => state.at + mergeRefMarginMs <= created)?.holds === true;
+      return named.length === 1 && heldThrough(states.get(named[0] ?? ""), created);
     });
   return placed ? "contains" : "unknown";
 }
@@ -630,9 +676,13 @@ async function readCohorts(
   const branches = [
     ...new Set([...bases.values()].flatMap((named) => (named.length === 1 ? named : []))),
   ].filter((branch) => branch !== "");
-  const receipts = branches.length
-    ? await rows(store, branchReceiptsSql, { ...params, branches }, branchReceiptRow, signal)
-    : [];
+  const receipts = (
+    branches.length
+      ? await rows(store, branchReceiptsSql, { ...params, branches }, branchReceiptRow, signal)
+      : []
+  ).flatMap(({ branch, heads, created_ms }) =>
+    heads.map((head) => ({ branch, head, created: created_ms }))
+  );
   const view = mirror(input.repository, change.revision, [
     ...new Set([...before, ...compared, ...receipts].map((attempt) => attempt.head)),
   ]);

@@ -180,12 +180,12 @@ function Distributions({
             Failed attempts are counted apart. Pending, cancelled and skipped attempts count as
             missing. In the comparison, an attempt counts when the server's mirror of the repository
             shows that its revision contains the change, or when it is a pull request run whose base
-            was last seen holding the change at least five minutes before the run: from the merge on
-            the branch the change merged into, and from each push on a branch whose revision the
-            mirror places. A branch reset without the change places nothing. GitHub tests a pull
-            request merged with its base; one that ever had another base, or a delivery with no
-            base, does not count that way. The baseline leaves out the change's own pull request and
-            any attempt whose revision already contains the change.
+            was seen holding the change at least five minutes before the run and at every sighting
+            since: the merge on the branch the change merged into, and each push on a branch. A push
+            without the change, or one the mirror cannot place, stops that until a later push holds
+            it. GitHub tests a pull request merged with its base; one that ever had another base, or
+            a delivery with no base, does not count that way. The baseline leaves out the change's
+            own pull request and any attempt whose revision already contains the change.
           </p>
         </>
       )}
