@@ -1914,6 +1914,25 @@ test("a recorded result refreshes the results of the check's issue and of the re
   ]);
 });
 
+test("a recorded test report refreshes its issue's verification results", () => {
+  const incoming = event("test_report.recorded", {
+    report_id: 4,
+    repository: "acme/widgets",
+    commit: "c".repeat(40),
+    run_id: 720,
+    run_attempt: 2,
+    run_kind: "main",
+  });
+  expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+    ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
+    ["events", "CORE-1"],
+    ["issues", "project", "CORE"],
+    ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
+  ]);
+});
+
 test("a recorded deploy refreshes the receiving issue's verification results", () => {
   const incoming = event("deploy.recorded", {
     repo: "acme/widgets",
@@ -2452,6 +2471,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice" },
     { issue_key: null }
   ),
+  "test_report.recorded": event("test_report.recorded", {
+    report_id: 4,
+    repository: "acme/widgets",
+    commit: "c".repeat(40),
+    run_id: 720,
+    run_attempt: 2,
+    run_kind: "main",
+  }),
   "user_state.updated": event("user_state.updated", { login: "alice" }, { issue_key: null }),
   "user_thread_state.updated": event(
     "user_thread_state.updated",

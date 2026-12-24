@@ -25,6 +25,7 @@ import (
 type statesEvent struct {
 	at                                      time.Time
 	id                                      int64
+	seq                                     int64
 	issue, repo, check, head, state, reason string
 	ciCase                                  string
 	serial                                  int64
@@ -89,6 +90,7 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 	}
 	var event struct {
 		ID      json.RawMessage `json:"id"`
+		Seq     int64           `json:"seq"`
 		Type    string          `json:"type"`
 		Payload struct {
 			Issue  string  `json:"issue"`
@@ -114,7 +116,7 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 		return
 	}
 	b.seen[id] = true
-	b.events = append(b.events, statesEvent{at: at, id: id, issue: event.Payload.Issue, repo: event.Payload.Repo,
+	b.events = append(b.events, statesEvent{at: at, id: id, seq: event.Seq, issue: event.Payload.Issue, repo: event.Payload.Repo,
 		check: *event.Payload.Check, head: event.Payload.Head, state: *event.Payload.State, reason: event.Payload.Reason,
 		ciCase: event.Payload.CICase, serial: event.Payload.Serial})
 }

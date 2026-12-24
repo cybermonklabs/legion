@@ -486,6 +486,13 @@ stop working at once.
   issue is on a branch the check applies to. It is a comparison reason, not a separate check
   state.
 
+  When tests declare a check, Dispatch uses test reports to decide it. The tab links to the
+  deciding CI run attempt and shows each test's outcome, tag revision, and freshness.
+  It names missing tests and explains when no report can decide. If two reports from one
+  attempt disagree, the history shows both, even if one names no test for this check.
+  Agent results remain visible but do not count while tests declare the check.
+  [Test reports](/legion/dispatch/server/test-reports/) explains what counts and how to submit a report.
+
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
 

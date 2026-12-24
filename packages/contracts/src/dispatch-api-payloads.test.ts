@@ -34,6 +34,24 @@ describe("check.state_changed as Go writes it", () => {
     });
   }
 
+  test("the schema reads exactly the five test report cases", () => {
+    for (const ciCase of [
+      "test_pass",
+      "test_fail",
+      "test_unknown",
+      "test_not_run",
+      "test_stale",
+      "test_skipped",
+    ]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({
+          ...(fixture.check_form as Record<string, unknown>),
+          ci_case: ciCase,
+        }).success
+      ).toBe(ciCase !== "test_skipped");
+    }
+  });
+
   test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
     const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";

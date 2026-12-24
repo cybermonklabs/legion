@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/intake.go b/packages/envoy/internal/dispatch/delivery/intake.go
+--- a/packages/envoy/internal/dispatch/delivery/intake.go
++++ b/packages/envoy/internal/dispatch/delivery/intake.go
+@@ -602,6 +602,7 @@
+ 		   and h.number = l.part[3]::integer and h.state = 'open'
+ 		  where l.part is not null and l.part[2] not in ('.', '..')
+ 		) owed
++		where false
+ 		order by owed.issue_key`); err != nil {
+ 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/cievents/owed.go b/packages/envoy/internal/dispatch/cievents/owed.go
+--- a/packages/envoy/internal/dispatch/cievents/owed.go
++++ b/packages/envoy/internal/dispatch/cievents/owed.go
+@@ -93,6 +93,7 @@
+ 		   and h.number = l.part[3]::integer and h.state = 'open'
+ 		  where l.part is not null and l.part[2] not in ('.', '..')
+ 		) owed
++		where false
+ 		order by owed.issue_key`); err != nil {
+ 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+ 	}

@@ -455,7 +455,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", "test_report.recorded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -723,6 +723,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			changed.Verdict = result.Verdict
 		}
 		return changed, nil
+	case "test_report.recorded":
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "issue.pull_request_attribution_changed":
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "deploy.recorded":
