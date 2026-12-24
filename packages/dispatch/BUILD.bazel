@@ -1427,7 +1427,9 @@ test_suite(
 
 e2e_population(
     name = "e2e_population",
-    on_demand = {},
+    on_demand = {
+        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
+    },
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
 
