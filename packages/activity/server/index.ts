@@ -84,8 +84,15 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   let writer: Promise<void> | undefined;
   const ready = (async () => {
     const started = performance.now();
-    await warmFile(dbPath, (fraction) => {
-      progress = fraction;
+    // A stop during warm-up ends the read: the service is stopping, not failing to load.
+    await warmFile(
+      dbPath,
+      (fraction) => {
+        progress = fraction;
+      },
+      lifetime.signal
+    ).catch((cause: unknown) => {
+      if (!lifetime.signal.aborted) throw cause;
     });
     if (lifetime.signal.aborted) return;
     console.log(
