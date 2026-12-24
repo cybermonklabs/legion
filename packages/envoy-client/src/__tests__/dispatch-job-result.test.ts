@@ -226,7 +226,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
     drive: (clock: FakeClock) => Promise<void> = (clock) => clock.ended,
     proxy?: string,
     builtInMs = 0
-  ): Promise<{ code: number; stdout: string; stderr: string; ms: number | undefined }> {
+  ): Promise<{
+    code: number;
+    stdout: string;
+    stderr: string;
+    ms: number | undefined;
+    builtAt: number | undefined;
+  }> {
     const restoreNoProxy = proxy === undefined ? () => {} : captureEnvironment(NO_PROXY_NAMES);
     if (proxy !== undefined) for (const name of NO_PROXY_NAMES) delete process.env[name];
     jest.useFakeTimers();
@@ -249,18 +255,20 @@ describe("dispatch result --project, as a CI job writes it", () => {
       asked();
       return response;
     }) as typeof fetch;
+    const started = performance.now();
+    const elapsed = () => performance.now() - started;
+    let builtAt: number | undefined;
     if (builtInMs > 0) {
-      let construction = builtInMs;
       Object.defineProperty(heard, "preconnect", {
         get: () => {
-          jest.advanceTimersByTime(construction);
-          construction = 0;
+          if (builtAt === undefined) {
+            jest.advanceTimersByTime(builtInMs);
+            builtAt = elapsed();
+          }
           return fetch.preconnect;
         },
       });
     }
-    const started = performance.now();
-    const elapsed = () => performance.now() - started;
     let ms: number | undefined;
     const job = runJob(argv, env, bound, heard).finally(() => {
       ms = elapsed();
@@ -281,8 +289,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
       });
       const ran = await Promise.race([job, turns(50).then(() => undefined)]);
       return ran === undefined
-        ? { code: Number.NaN, stdout: "", stderr: "", ms: undefined }
-        : { ...ran, ms };
+        ? { code: Number.NaN, stdout: "", stderr: "", ms: undefined, builtAt }
+        : { ...ran, ms, builtAt };
     } finally {
       globalThis.setTimeout = faked;
       jest.useRealTimers();
@@ -1101,16 +1109,17 @@ describe("dispatch result --project, as a CI job writes it", () => {
   }
 
   test("a client built slowly asks nothing after the command's last round", async () => {
-    const { askedAt, lastAsk } = await askedOnFakeClock(
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(
       shortBound(4_000, 1_000),
       tokenNotChecked.limited,
       100
     );
 
     expect({
-      asked: askedAt.length > 0,
+      builtAt: ran.builtAt,
+      firstAskAfterTheBuild: askedAt[0] !== undefined && askedAt[0] >= 100,
       askedAfterLastRound: askedAt.filter((at) => at > lastAsk),
-    }).toEqual({ asked: true, askedAfterLastRound: [] });
+    }).toEqual({ builtAt: 100, firstAskAfterTheBuild: true, askedAfterLastRound: [] });
   });
 
   test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
