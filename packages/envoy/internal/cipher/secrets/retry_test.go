@@ -207,6 +207,8 @@ func TestMintCallRetriesA503TwiceAndMintsAtTheThird(t *testing.T) {
 				`broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="1"} 1`,
 				`broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="2"} 1`,
 				`broker_mint_attempts_total{type="github-app",app="1",outcome="ok",attempt="3"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="rate_limited",attempt="1"} 0`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="rate_limited",attempt="3"} 0`,
 			} {
 				if !strings.Contains(samples, sample+"\n") {
 					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)

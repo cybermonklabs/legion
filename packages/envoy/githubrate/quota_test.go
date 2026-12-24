@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +139,39 @@ func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
 	}
 	if got := quota.Snapshot().Refusals; len(got) != 0 {
 		t.Errorf("permission reply appeared as a quota refusal: %v", got)
+	}
+}
+
+// Every answer the counter observes names its source, refused or not, so a reader can serve the
+// source's refusal count at 0 before its first refusal; a query's answer that names no resource is
+// GraphQL's.
+func TestAnAnsweredCallNamesItsSourceWithNoRefusal(t *testing.T) {
+	t.Parallel()
+	url := refusingServer(t, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"fixture"}}}`)
+	counter := NewCounter()
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture", "101")
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		path := "/repos/acme/widgets"
+		if method == http.MethodPost {
+			path = "/graphql"
+		}
+		request, err := http.NewRequestWithContext(t.Context(), method, url+path, strings.NewReader(`{"query":"{viewer{login}}"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer fixture")
+		response, err := counter.Transport(url, nil).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+	snapshot := quota.Snapshot()
+	slices.SortFunc(snapshot.Sources, func(a, b QuotaSource) int { return strings.Compare(a.Resource, b.Resource) })
+	if want := []QuotaSource{{"101", GraphQL}, {"101", "unknown"}}; !reflect.DeepEqual(snapshot.Sources, want) || len(snapshot.Refusals) != 0 {
+		t.Errorf("sources = %+v and refusals = %+v, want %+v and none", snapshot.Sources, snapshot.Refusals, want)
 	}
 }
 

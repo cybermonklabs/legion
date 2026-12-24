@@ -63,7 +63,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			backing = backing[n:]
 		}
 		samples[refusal] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
-		samples[refusals] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
+		samples[refusals] = make([]metrics.GaugeSample, 0, 2*len(snapshot.Sources))
 		samples[overflow] = make([]metrics.GaugeSample, 0, len(snapshot.Overflow))
 		for i, window := range snapshot.Windows {
 			labels := quotaLabels(window.QuotaSource, [2]string{"window_slot", strconv.Itoa(window.Slot)})
@@ -75,16 +75,32 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			samples[observed][i] = metrics.GaugeSample{Labels: labels, Value: window.ObservedAt.Unix()}
 			samples[latest][i] = metrics.GaugeSample{Labels: labels, Value: window.LatestAt.Unix()}
 		}
+		counted := make(map[refusalSeries]bool, len(snapshot.Refusals))
 		for _, event := range snapshot.Refusals {
 			labels := quotaLabels(event.QuotaSource, [2]string{"class", event.Class})
 			samples[refusal] = append(samples[refusal], metrics.GaugeSample{Labels: labels, Value: event.At.Unix()})
 			samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: labels, Value: event.Count})
+			counted[refusalSeries{event.QuotaSource, event.Class}] = true
+		}
+		// A counter's first sample is its baseline to a reader of increase(), so each source's
+		// count is served at 0 from its first observed answer: its first refusal then counts.
+		for _, source := range snapshot.Sources {
+			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit} {
+				if class := kind.RefusalClass(); !counted[refusalSeries{source, class}] {
+					samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{"class", class})})
+				}
+			}
 		}
 		for _, source := range snapshot.Overflow {
 			samples[overflow] = append(samples[overflow], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: 1})
 		}
 		return samples
 	})
+}
+
+type refusalSeries struct {
+	source githubrate.QuotaSource
+	class  string
 }
 
 func quotaLabels(source githubrate.QuotaSource, extra [2]string) [][2]string {

@@ -55,10 +55,14 @@ type QuotaRefusal struct {
 	Count int64
 }
 
+// QuotaSnapshot is what the observer holds. Sources lists every source an answer was observed
+// under, refused or not, so a reader can serve a source's refusal count at 0 before its first
+// refusal.
 type QuotaSnapshot struct {
 	Windows  []QuotaWindow
 	Refusals []QuotaRefusal
 	Overflow []QuotaSource
+	Sources  []QuotaSource
 }
 
 type QuotaObserver struct {
@@ -67,6 +71,7 @@ type QuotaObserver struct {
 	log      *slog.Logger
 	windows  map[QuotaSource]*quotaWindows
 	refusals map[quotaRefusalKey]quotaRefusalTally
+	sources  map[QuotaSource]struct{}
 }
 
 type quotaWindows struct {
@@ -100,7 +105,14 @@ func NewQuotaObserver(log *slog.Logger, now func() time.Time) *QuotaObserver {
 	if now == nil {
 		now = time.Now
 	}
-	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows), refusals: make(map[quotaRefusalKey]quotaRefusalTally)}
+	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows),
+		refusals: make(map[quotaRefusalKey]quotaRefusalTally), sources: make(map[QuotaSource]struct{})}
+}
+
+func (q *QuotaObserver) know(source QuotaSource) {
+	q.mu.Lock()
+	q.sources[source] = struct{}{}
+	q.mu.Unlock()
 }
 
 func (c *Counter) EnableQuotaObservation() *QuotaObserver {
@@ -157,6 +169,7 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 		return
 	}
 	answer := quotaResponseHeaders(installation, path, response, q.now())
+	q.know(answer.QuotaSource)
 	if installationWindow(answer.Installation) && !answer.Reset.IsZero() {
 		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
@@ -402,6 +415,9 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	for key, tally := range q.refusals {
 		snapshot.Refusals = append(snapshot.Refusals, QuotaRefusal{key.QuotaSource, key.class, tally.at, tally.count})
 	}
+	for source := range q.sources {
+		snapshot.Sources = append(snapshot.Sources, source)
+	}
 	return snapshot
 }
 
@@ -438,6 +454,7 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	if isGraphQL && source.Resource == "unknown" {
 		source.Resource = GraphQL
 	}
+	q.know(source)
 	switch {
 	case isRefusalStatus(response.StatusCode):
 		answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
@@ -483,6 +500,7 @@ func (q *QuotaObserver) recordRefusal(source QuotaSource, kind LimitKind, at tim
 		tally.at = at
 	}
 	q.refusals[key] = tally
+	q.sources[source] = struct{}{}
 	q.mu.Unlock()
 
 	log := q.log

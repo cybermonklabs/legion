@@ -149,7 +149,16 @@ func (r *Retry) start(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, waitLeft: mintWaitBudget}
 }
 
+// startApp counts a GitHub App's mint under its App, and serves that App's rate_limited attempts
+// at 0 before the first: a reader of increase() takes a counter's first sample as its baseline, so
+// an App's first refused mint would otherwise never count.
 func (r *Retry) startApp(secretType, appID string) *mintRetry {
+	if r != nil {
+		for attempt := 1; attempt <= mintAttemptsPerCall; attempt++ {
+			r.attempts.Declare([2]string{"type", secretType}, [2]string{"app", appID},
+				[2]string{"outcome", attemptRateLimited}, [2]string{"attempt", strconv.Itoa(attempt)})
+		}
+	}
 	return &mintRetry{retry: r, secretType: secretType, app: appID, waitLeft: mintWaitBudget}
 }
 

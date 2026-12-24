@@ -121,9 +121,20 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 			`github_api_rate_limit_utilization_ratio{installation="101",resource="core",source="response",window_slot="0"} 0.82`,
 			`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="secondary"} 1000`,
 			`github_api_rate_limit_refusals_total{resource="core",source="response",class="secondary"} 2`,
+			`github_api_rate_limit_refusals_total{resource="core",source="response",class="primary"} 0`,
+			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="primary"} 0`,
+			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="secondary"} 0`,
 		} {
 			if !strings.Contains(body, sample+"\n") {
 				t.Errorf("scrape missing %s:\n%s", sample, body)
+			}
+		}
+		for _, absent := range []string{
+			`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101"`,
+			`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="primary"}`,
+		} {
+			if strings.Contains(body, absent) {
+				t.Errorf("scrape holds a refusal timestamp no refusal set, %s:\n%s", absent, body)
 			}
 		}
 	}
