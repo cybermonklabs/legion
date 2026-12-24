@@ -245,8 +245,8 @@ not claim those checks ran.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
-Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
-(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
+Each per-spec target takes its inputs from a build action, `:e2e_spec_<id>_closure`
+(`e2e/import-closure.bzl`): the spec, its import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
 modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
 resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
@@ -255,17 +255,21 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
 
-`bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
-Their assignments are in `browser-groups.bzl`; standalone targets such as
+`bazel test //packages/dispatch:e2e_full_suite` runs the full lane: one target for each spec file,
+`e2e_spec_<id>`, where `<id>` is the spec's path under `e2e/` with `.e2e.ts` dropped and each
+character outside `a-z0-9` changed to `_` (`e2e/spec-targets.bzl`). A spec listed in
+`E2E_SPEC_PARTS` runs in that many targets, `e2e_spec_<id>_part_<k>`, with two Playwright workers
+each; every other spec runs with one. Standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
-Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+Only a spec split across several targets declares `e2e/shard-weights.json` as runtime data.
 The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
-Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
+Bazel runs the browser targets side by side, and none runs alone. Each target keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
-A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
-worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, passed as
-`DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the four CPUs of a CI test runner
+A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a per-spec target runs one
+Playwright worker, with its own Dispatch stack, for each CPU it reserves (its `workers`, passed as
+`DISPATCH_E2E_CPU_BUDGET`), so a whole spec reserves one and a part of a split spec two.
+`e2e_chromium_alone` reserves the four CPUs of a CI test runner
 (its clock tests count main-thread time, which a test beside it would add to), and every other
 target reserves the 90th percentile of the cores it used alone, read once a second. Because no
 target uses much more than it reserves, the clock targets' bounds and the other targets'
