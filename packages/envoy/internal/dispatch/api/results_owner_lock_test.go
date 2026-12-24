@@ -346,10 +346,7 @@ func (h *heldResultStatements) hold(ctx context.Context) {
 	}
 }
 
-func (h *heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == store.OwnerLockStatement {
-		h.hold(ctx)
-	}
+func (*heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
