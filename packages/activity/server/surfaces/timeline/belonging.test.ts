@@ -687,3 +687,35 @@ test("the read without prepared rows gives the prepared numbers", async () => {
     model.close();
   }
 });
+
+test("after an older writer's generation, the next publish prepares the numbers a live read gives", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(fixture(), cut, new AbortController().signal, refresh());
+    // An older writer publishes: it stamps its work sums and spans, not the claims.
+    model.db.run(
+      "UPDATE generation SET id = 'older', work_sums_generation_id = 'older', session_spans_generation_id = 'older'"
+    );
+    await model.refresh(fixture(), cut, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources: fixture() }));
+    const timeline = async (scope: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/timeline?${scope}&${day.query}`, { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return timelineSchema.parse(await response.json());
+    };
+    for (const scope of ["project=DEMO", "scope=all"]) {
+      const prepared = await timeline(scope);
+      model.db.run("UPDATE timeline_work_generation SET generation_id = 'another'");
+      model.db.run("UPDATE timeline_density_windows SET generation_id = 'another'");
+      const live = await timeline(scope);
+      const generation = model.current()?.id ?? "";
+      model.db.run("UPDATE timeline_work_generation SET generation_id = ?", [generation]);
+      model.db.run("UPDATE timeline_density_windows SET generation_id = ?", [generation]);
+      expect({ ...live, receipt: null }).toEqual({ ...prepared, receipt: null });
+    }
+  } finally {
+    model.close();
+  }
+});

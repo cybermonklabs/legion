@@ -119,11 +119,16 @@ function readModel(db: Database, preload = false): ReadModel {
  */
 export const busyTimeoutMs = 5_000;
 
-export function openReadModel(path: string): ReadModel {
+/**
+ * A read-only connection. `preload`: load the saved generation's packed activity points, as a
+ * read worker does; a surface child, which no read pool gives a turn to load newer ones, reads
+ * SQLite instead and holds no copy of the points.
+ */
+export function openReadModel(path: string, { preload = true } = {}): ReadModel {
   const db = new Database(path, { readonly: true, strict: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-    return readModel(db, true);
+    return readModel(db, preload);
   } catch (error) {
     db.close();
     throw error;

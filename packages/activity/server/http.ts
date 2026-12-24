@@ -161,6 +161,21 @@ export function warmingResponse(progress: number): Response {
 }
 
 /**
+ * The answer to a read of the read model that passed its deadline while the memory limit cannot
+ * hold the file: 503 "unavailable", which the browser tries a few times, never a bare 504.
+ */
+export function memoryShortResponse(): Response {
+  return respond(
+    errorResult(
+      503,
+      "unavailable",
+      "Activity cannot keep all of its data in memory, so this read took too long. Try again in a few seconds."
+    ),
+    { "Retry-After": String(warmingRetrySeconds) }
+  );
+}
+
+/**
  * Serves while the read model loads at start: assets and the preview work, data requests wait, and
  * `/healthz` answers 503 so that no traffic arrives. `unavailable` names why no read worker could
  * load the read model; then health and data requests answer 503 "unavailable" instead of

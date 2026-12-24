@@ -50,8 +50,8 @@ export type ReadPoolOptions = {
 export interface ReadPool extends RouteRunner {
   /** Ready while every worker has loaded the read model; degraded while some have not. */
   health(): Health;
-  /** The request's route waits on the transcript store (`Route.readsStore`). */
-  waitsOnStore(request: Request): boolean;
+  /** A worker serves the request's route and it reads the read model, not the transcript store. */
+  readsModel(request: Request): boolean;
   close(): Promise<void>;
 }
 
@@ -112,6 +112,9 @@ export async function startReadPool({
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   let storeRoutes = new Set<string>();
+  let modelRoutes = new Set<string>();
+  const routeKey = (method: string, path: string) => `${method} ${path}`;
+  const requestKey = (request: Request) => routeKey(request.method, new URL(request.url).pathname);
   let nextId = 0;
   // Workers in a row that stopped before they loaded the read model.
   let loadFailures = 0;
@@ -136,7 +139,12 @@ export async function startReadPool({
       storeRoutes = new Set(
         operations
           .filter(({ readsStore }) => readsStore)
-          .map(({ method, path }) => `${method} ${path}`)
+          .map(({ method, path }) => routeKey(method, path))
+      );
+      modelRoutes = new Set(
+        operations
+          .filter(({ readsStore }) => !readsStore)
+          .map(({ method, path }) => routeKey(method, path))
       );
       started.resolve();
       dispatch();
@@ -180,7 +188,9 @@ export async function startReadPool({
     );
     // Oldest first; a job that cannot start now does not hold back a later one of the other kind.
     for (const job of [...queue]) {
-      const busy = serving.filter(({ jobs }) => jobs.size > 0).length;
+      // A worker that holds only store reads does not count: its event loop is free, and a read
+      // of the read model must not wait for a store read.
+      const busy = serving.filter((one) => one.jobs.size > 0 && !holdsStore(one)).length;
       const idle = busy < size ? serving.find(({ jobs }) => jobs.size === 0) : undefined;
       let reader: Reader | undefined;
       if (job.readsStore) {
@@ -230,7 +240,8 @@ export async function startReadPool({
         launch();
       } else {
         const restartInMs = restartDelayMs(++loadFailures);
-        onLoadFailure?.(loadFailures);
+        // The start is failing only when no other worker is still loading.
+        if (![...readers].some(({ stopping }) => !stopping)) onLoadFailure?.(loadFailures);
         console.error("An Activity read worker stopped before it loaded the read model.", {
           code,
           restartInMs,
@@ -292,8 +303,7 @@ export async function startReadPool({
   return {
     operations,
     health,
-    waitsOnStore: (request) =>
-      storeRoutes.has(`${request.method} ${new URL(request.url).pathname}`),
+    readsModel: (request) => modelRoutes.has(requestKey(request)),
     close,
     async run(request, caller, signal) {
       const deadline = requestDeadline(signal);
@@ -332,7 +342,7 @@ export async function startReadPool({
             deadline,
           },
           finish: outcome.resolve,
-          readsStore: storeRoutes.has(`${request.method} ${new URL(request.url).pathname}`),
+          readsStore: storeRoutes.has(requestKey(request)),
         };
         queue.push(job);
         dispatch();

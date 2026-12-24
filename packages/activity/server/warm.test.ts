@@ -380,6 +380,77 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
   }
 );
 
+processRow(
+  "a read past its deadline while the memory limit cannot hold the file answers 503 unavailable, not 504",
+  async () => {
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const directory = await temp();
+    const entryPath = join(await entries(), "entry.ts");
+    // `/api/cold` holds its worker past the request deadline, as a cold read does.
+    await Bun.write(
+      entryPath,
+      `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+function hold() {
+  const end = performance.now() + 6_000;
+  while (performance.now() < end);
+  return 1;
+}
+const cold = { routes: () => [defineRoute({ path: "/api/cold", schema: z.int(), handle: hold })] };
+const entry = await serviceEntry();
+await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] });
+`
+    );
+    let warms = 0;
+    const warmUp = spyOn(warm, "warmFile").mockImplementation(async () => {
+      warms++;
+    });
+    // The pod's memory holds a tenth of the file, however often it is read.
+    const resident = spyOn(residency, "fileResidency").mockImplementation(() => 0.1);
+    const quiet = [spyOn(console, "warn"), spyOn(console, "error"), spyOn(console, "log")].map(
+      (spy) => spy.mockImplementation(() => undefined)
+    );
+    const settings = {
+      ...(await serviceSettings(directory, store.url)),
+      // The timer never fires, so only reads past their deadline start a re-read.
+      ACTIVITY_RESIDENCY_CHECK_SECONDS: "3600",
+    };
+    const service = await start(settings, { ...(await serviceEntry()), path: entryPath });
+    const get = (path: string) => fetch(new URL(path, service.server.url), { headers });
+    try {
+      await service.ready;
+      const first = await get("/api/cold");
+      expect([first.status, (await first.json()).error.code]).toEqual([503, "warming"]);
+      await until(
+        "the health check to report the memory limit",
+        async () => (await (await get("/healthz")).json()).resident !== undefined
+      );
+      const second = await get("/api/cold");
+      expect([second.status, second.headers.get("Retry-After"), await second.json()]).toEqual([
+        503,
+        "5",
+        {
+          error: {
+            code: "unavailable",
+            message:
+              "Activity cannot keep all of its data in memory, so this read took too long. Try again in a few seconds.",
+          },
+        },
+      ]);
+      // The back-off holds: no third read of the file.
+      expect(warms).toBe(2);
+    } finally {
+      resident.mockRestore();
+      warmUp.mockRestore();
+      for (const spy of quiet) spy.mockRestore();
+      await service.stop();
+      await store.stop(true);
+    }
+  }
+);
+
 processRow("a stop waits for a running re-read to end", async () => {
   const realWatch = residency.residencyWatch;
   const reread = Promise.withResolvers<void>();

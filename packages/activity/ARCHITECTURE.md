@@ -15,9 +15,9 @@ All preview callers must be authorized for the team reader's visibility.
 The SQLite read model separates source latency from user requests.
 The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
-`ACTIVITY_READ_WORKERS` workers hold requests at the same time; other requests wait in a queue, and the wait counts against their deadline.
+The service starts `ACTIVITY_READ_WORKERS + 1` workers; at most `ACTIVITY_READ_WORKERS` of them hold reads of the read model at the same time, other requests wait in a queue, and the wait counts against their deadline.
 A worker holds one read of the read model, or up to eight reads of a route that waits on the transcript store (`readsStore`, such as the transcript page), because a store read leaves its worker's event loop free.
-At most `ACTIVITY_READ_WORKERS - 1` workers (at least one) hold store reads, so with the default of two a slow store leaves a worker for reads of the read model, and two transcript pages do not wait for each other.
+At most `ACTIVITY_READ_WORKERS - 1` workers (at least one) hold store reads, and a worker that holds only store reads does not count against the limit for reads of the read model, so with the default of two a slow store leaves workers for reads of the read model, and two transcript pages do not wait for each other.
 At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other store reads, and an idle loaded worker takes the next request.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
@@ -29,8 +29,8 @@ While it does, `/healthz` answers 503 `warming` with its progress, and data requ
 Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after a read of the read model past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache (`residencyWatch` in `server/residency.ts`).
 A read needs only the pages it touches (the all-projects day reads about 6 % of the file), and the kernel keeps hot pages, so the service reads the file in order again when less than 25 % is resident, or when a read of the read model passed its deadline and less than 90 % is resident.
 The re-read runs in the background while the service serves: reads the page cache can serve answer at once, a read of the read model that passes its deadline answers 503 `warming` with `Retry-After` instead of 504, and `/healthz` answers 200 `degraded` with the re-read's progress.
-A store read's 504 says nothing about the file and starts no re-read.
-If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, and the next re-read waits 10 minutes, doubling to an hour.
+A store read's or a main-process route's 504 says nothing about the file and starts no re-read.
+If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, a read of the read model that passes its deadline answers 503 `unavailable` with a plain reason instead of 504, and the next re-read waits 10 minutes, doubling to an hour.
 The kernel can also reclaim the file's pages for the whole node while the pod is far below its own limit, so a deployment that must never evict it puts the read model on a memory-backed volume.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in the page cache.
 Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
@@ -56,6 +56,7 @@ The reader uses the raw activity rows until the writer prepares indexes for the 
 At startup each read worker loads the saved generation's compact activity timestamps before it takes a request.
 After a new generation publishes, an idle worker asks the pool for a turn and loads that generation's timestamps (about 0.5 s) between requests; the pool gives one worker a turn at a time, and only while another loaded worker can serve, so no request waits for the load.
 A read never loads timestamps itself: until its worker has them, it reads the activity rows from SQLite.
+A surface child process, which no pool gives a turn, opens the read model without timestamps and reads SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.
@@ -134,6 +135,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Give each migration a stable ID that includes the surface name.
    Do not change an applied migration.
    Add a new migration to change the schema.
+   A migration whose change a file may already have under another ID names a `presentWhen` query that returns a row when the change is there; then the migration is recorded without running.
 
 4. Export `refresh(store)` from the server surface entry.
    Return the steps that prepare the surface data.

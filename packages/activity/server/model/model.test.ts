@@ -409,9 +409,9 @@ test("a read model that an earlier build migrated through core.015 gets the clai
   }
 });
 
-test("a read model that 08f95e7d migrated, with the claims stamp inside core.015, opens", async () => {
+test("a read model that has the claims stamp inside core.015 opens and records core.016", async () => {
   const path = join(await walDirectory(), "core015-stamped.sqlite");
-  // The schema 08f95e7d left: the stamp column already there, and no core.016.
+  // The schema an earlier build of this change left: the stamp column already there, no core.016.
   const earlier = openModel(path);
   earlier.db.run("DELETE FROM schema_migrations WHERE id = 'core.016'");
   earlier.close();

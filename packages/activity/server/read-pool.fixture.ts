@@ -64,10 +64,16 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
         { name: "ms", required: false, description: "How long the read waits; 2000 when absent." },
       ],
       schema: z.strictObject({ pid: z.int() }),
-      async handle({ url }) {
-        const file = join(directory, `store-${url.searchParams.get("id")}-${process.pid}`);
+      async handle({ url, signal }) {
+        const id = url.searchParams.get("id");
+        const file = join(directory, `store-${id}-${process.pid}`);
         writeFileSync(file, String(Date.now()));
-        await Bun.sleep(Number(url.searchParams.get("ms") ?? 2_000));
+        // A cancel ends the wait, as it ends a store query, and leaves `cancelled-<id>`.
+        const cancelled = new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        );
+        await Promise.race([Bun.sleep(Number(url.searchParams.get("ms") ?? 2_000)), cancelled]);
+        if (signal.aborted) writeFileSync(join(directory, `cancelled-${id}`), "");
         appendFileSync(file, `,${Date.now()}`);
         return { pid: process.pid };
       },
@@ -146,7 +152,11 @@ if (import.meta.main) {
     block(config.startupMs ?? 0);
     let behind = config.preloadMs !== undefined;
     serveReads(fixtureRoutes(config), {
-      behind: () => behind,
+      // Each check leaves a mark, so a test can tell the worker asked for a turn.
+      behind() {
+        if (behind) appendFileSync(join(config.directory, `asked-${process.pid}`), ".");
+        return behind;
+      },
       load() {
         const file = join(config.directory, `preload-${process.pid}`);
         writeFileSync(file, String(Date.now()));

@@ -189,7 +189,7 @@ const membershipClaims: Migration = {
 // A writer from before the claims table publishes without refreshing it, so the stamp tells a
 // reader and the next incremental refresh whether its rows describe the current generation. A
 // migration already applied never changes, so the stamp is a migration of its own; a file that
-// 08f95e7d migrated has the column inside core.015 already.
+// an earlier build of this change migrated has the column inside core.015 already.
 const membershipClaimsStamp: Migration = {
   id: "core.016",
   sql: "ALTER TABLE generation ADD COLUMN membership_claims_generation_id TEXT;",

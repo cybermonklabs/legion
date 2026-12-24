@@ -3,7 +3,13 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import { createHandler, routeRunner, warmingHandler, warmingResponse } from "./http";
+import {
+  createHandler,
+  memoryShortResponse,
+  routeRunner,
+  warmingHandler,
+  warmingResponse,
+} from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { fileResidency, residencyWatch } from "./residency";
@@ -166,12 +172,16 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       async fetch(request) {
         const response = await serving(request);
         // A read of the read model past its deadline can be the first sign that the file left the
-        // page cache: then the browser tries again while the file is read back. A store read's
-        // 504 says nothing about the file.
-        if (response.status !== 504 || pool.waitsOnStore(request)) return response;
-        if (!residency.check(true)) return response;
-        const { progress } = residency.state() as { progress?: number };
-        return warmingResponse(progress ?? 0);
+        // page cache: then the browser tries again while the file is read back. A store read's or
+        // a main-process route's 504 says nothing about the file.
+        if (response.status !== 504 || !pool.readsModel(request)) return response;
+        residency.check(true);
+        const memory = residency.state();
+        if (memory.state === "rereading") return warmingResponse(memory.progress);
+        // The memory limit cannot hold the file, so a re-read would not help: say so plainly,
+        // and the browser tries a few times, instead of a bare 504.
+        if (memory.state === "short") return memoryShortResponse();
+        return response;
       },
     });
     residencyTimer = setInterval(
@@ -321,7 +331,7 @@ async function surfaceChild(
   process.once("disconnect", () => process.exit(0));
   await surface.run(
     {
-      model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
+      model: openReadModel(resolve(settings.ACTIVITY_DB_PATH), { preload: false }),
       sources: createSources(env, store),
       store,
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
