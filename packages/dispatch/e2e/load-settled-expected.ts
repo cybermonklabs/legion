@@ -1,5 +1,8 @@
 import type { RouteCount } from "./traffic";
 
+/** What the load of the seeded issue's Spec view sends under `/api/`, per route, in `byRoute`'s
+ *  order: read from the test build on the browser image, twelve loads (four on one worker, eight
+ *  on four), one list, and no request in the 3 s after the helper returned. */
 const PAGE_LOAD: readonly RouteCount[] = [
   { count: 2, route: "/api/v1/issues/:id/asks" },
   { count: 2, route: "/api/v1/me/replies" },
@@ -20,6 +23,13 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/reference-targets" },
 ];
 
+/**
+ * What each row of `load-settled.e2e.ts` waits for and then counts: the content its load's last
+ * read draws (a selector), and every request under `/api/` the load of the seeded issue's Spec
+ * view sends, per route, in `byRoute`'s order. The planted faults of `planted-faults/b6/` change
+ * this file with the page: each adds one late read to the page and to its row's count, and the
+ * query fault names that read's own content as its row's fact.
+ */
 export const LOAD_SETTLED_EXPECTED: Record<
   "notification" | "query",
   { loaded: string; requests: readonly RouteCount[] }

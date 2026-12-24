@@ -1,12 +1,13 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index bc2b3ca814de20246f860e1b2d26c7520f6690bb..50a5b3b82f4937fc69df5f538e8935d5ccc3c506 100644
+index 109cf25652847..9bca0ec0b9bab 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -26,7 +26,10 @@
+@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
  > = {
    notification: {
      loaded: "[data-testid=issue-column]",
 -    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
 +    requests: [
 +      { count: 2, route: "/api/v1/issues/:id" },
 +      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
@@ -15,20 +16,23 @@ index bc2b3ca814de20246f860e1b2d26c7520f6690bb..50a5b3b82f4937fc69df5f538e8935d5
    query: {
      loaded: "[data-testid=issue-column]",
 diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
-index c10c551eb15736d5d594fdc926a8e287737a33dc..928d5e786a9ba4ddde3efd550d404fbea2982cf1 100644
+index 24d79663da81b..d76f496dcce77 100644
 --- a/packages/dispatch/web/src/api/notify-scheduler.ts
 +++ b/packages/dispatch/web/src/api/notify-scheduler.ts
-@@ -1,4 +1,9 @@
+@@ -1,5 +1,12 @@
  import { defaultScheduler } from "@tanstack/react-query";
-+
+ 
++/** Planted fault (e2e/planted-faults/b6): the next run puts itself off by `ms`, so every
++ *  notification queued for it stays queued, and counted, until then. */
 +let putOff = 0;
 +export function putOffNextRun(ms: number): void {
 +  putOff = ms;
 +}
- 
- export interface OneTaskScheduler {
-   (notify: () => void): void;
-@@ -21,9 +26,18 @@
++
+ /**
+  * A scheduler for TanStack Query's notify manager (`notifyManager.setScheduler`) that tells the
+  * notifications queued in one task together, in one later task. The first notification queued
+@@ -40,9 +47,18 @@ export function oneTaskNotifications(
        }
      }
    };
@@ -49,7 +53,7 @@ index c10c551eb15736d5d594fdc926a8e287737a33dc..928d5e786a9ba4ddde3efd550d404fbe
    return Object.assign(schedule, { queued: () => waiting.length });
  }
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index e6a2cc785f8606664db9b67b5769bde249add9c5..2f629f57d4bde25829d26189c9286d3c59bc16c1 100644
+index ac17a84081855..7c1ef84b45751 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 @@ -1,7 +1,8 @@
@@ -63,10 +67,15 @@ index e6a2cc785f8606664db9b67b5769bde249add9c5..2f629f57d4bde25829d26189c9286d3c
  import { issueQuery } from "../../api/queries";
  import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
  import { textMutedOnCanvas } from "../../theme/classes";
-@@ -42,6 +43,31 @@
- 
+@@ -59,6 +60,36 @@ export function IssueOutlinePage(): ReactNode {
+  */
  function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
    const issue = useQuery(issueQuery(route.key));
++  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
++  // query's data is set, whose observer's notification the notify scheduler queues, and the run
++  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for
++  // 300 ms nothing is in flight and nothing is owed, and only the scheduler's own queue of
++  // notifications not yet told shows that read to come.
 +  const client = useQueryClient();
 +  const answered = issue.data !== undefined;
 +  const trigger = useQuery({
@@ -92,6 +101,6 @@ index e6a2cc785f8606664db9b67b5769bde249add9c5..2f629f57d4bde25829d26189c9286d3c
 +    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-read", route.key],
 +  });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
    useDrawerPage(issue.data);
- 
-   useDocumentTitle(
