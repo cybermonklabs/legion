@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # The Docker a requires-docker test gets (bazel/sh/defs.bzl), and the closed network around it.
 # setup-bazel runs `start` in a job that runs tests (its test-docker input); `stop` undoes it, for a
-# machine that outlives its job. test-docker.test.sh runs both with stand-ins for the privileged
-# commands. A runner without dockerd gets neither, and `start` says so and succeeds: a job that
-# cannot run such a test is not a broken job, and with-tools.sh fails the test itself where one is
-# selected there.
+# machine that outlives its job. A runner without dockerd gets neither, and `start` says so and
+# succeeds: a job that cannot run such a test is not a broken job, and with-tools.sh fails the test
+# itself where one is selected there.
 #
 # A requires-docker test runs in the sandbox with Bazel's requires-network, so it shares the
 # runner's network namespace: that is where the daemon answers and where it publishes a

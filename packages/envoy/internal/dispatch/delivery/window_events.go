@@ -110,13 +110,14 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecor
 		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	var required []string
+	var apps map[string][]int64
 	head := e.p["sha"]
 	if err := db.QueryRow(ctx, `
-		select w.required_checks from merge_window_repositories w
+		select w.required_checks, w.required_check_apps from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required); errors.Is(err, pgx.ErrNoRows) {
+		e.repo, number, head).Scan(&required, &apps); errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
@@ -144,7 +145,7 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecor
 	}
 	var journal []windowEvent
 	for _, run := range windowAppRuns(view) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputRun(run.Name, int64(run.AppID), apps[run.Name]) {
 			journal = append(journal, windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10), at: completed[run.ID]})
 		}
 	}
@@ -298,12 +299,13 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
+	var apps map[string][]int64
 	err := pool.QueryRow(ctx, `
-		select w.required_checks from merge_window_repositories w
+		select w.required_checks, w.required_check_apps from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		repo, number, head).Scan(&required)
+		repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -326,7 +328,7 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 	})
 	for _, k := range keys {
 		run := newest[k]
-		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputCheck(run.Name) {
+		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputRun(run.Name, run.AppID, apps[run.Name]) {
 			continue
 		}
 		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatInt(run.ID, 10)}

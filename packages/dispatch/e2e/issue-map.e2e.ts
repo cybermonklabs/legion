@@ -1,12 +1,4 @@
-/** The map of an issue tree on today's Children tab: the server decides
- *  everything these rows read on it - which children are lanes and which cards stand in the lane
- *  with no head, each card's column by the blocked-by links of its lane, the arrows it lifts from
- *  the links of the whole subtree to the drawn cards above their two ends, the loop it draws as one
- *  group in one column, the outside issue a card waits on and each card's count of its subtree -
- *  and which writes of the tree reach an open map as events, and whether a page with no list of
- *  children asks it anything. A recording would answer each of those with one answer it was given
- *  once.
- * @stack real the server computes the issue map and sends live updates after tree writes. */
+/** @stack real the server computes the issue map and sends live updates after tree writes. */
 
 import { claimIssue, createIssue, patchIssue } from "./api";
 import { nextFrames } from "./frames";

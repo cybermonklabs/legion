@@ -610,8 +610,6 @@ func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
 	return named && from == repo
 }
 
-// IssueRepositoryCacheWait protects pod replacement without making a slow clone block the sweep.
-// A virtual workspace uses a different cache, so its replacement does not wait here.
 func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error {
 	if !r.usesRepositoryCache(issue, repo) || r.reusesCheckout(issue, repo) {
 		return nil
@@ -629,8 +627,6 @@ func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository)
 	return r.recordCacheWait(repo, wait)
 }
 
-// CheckIssueRepositoryCache is the last check under the issue pod's launch turn. An informer
-// can still see the old Ready cache pod when Kubernetes has begun to delete its Sandbox.
 func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
 	if !r.usesRepositoryCache(issue, repo) {
 		return nil

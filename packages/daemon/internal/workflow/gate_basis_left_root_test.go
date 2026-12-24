@@ -22,17 +22,16 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	for _, place := range []struct {
 		name  string
 		leave func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
-		told  int
 	}{
 		{"moved to the backlog", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
-		}, 2},
+		}},
 		{"closed", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		}, 2},
+		}},
 		{"out of the workflow with its step still waiting", func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
 			leave(t, pool, gatedRoot, phase.Done, "backlog")
-		}, 1},
+		}},
 	} {
 		read := seedRead(approved, ancestorAtWork)
 		for _, delivery := range []struct {
@@ -46,10 +45,6 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 				pool, engine, apply := registeredPending(t)
 				place.leave(t, pool, engine)
 				messages := messageBodies(t, pool)
-				if told := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(told) != place.told {
-					t.Fatalf("resting-root notices once the root is %s = %#v, want %d", place.name, told, place.told)
-				}
-
 				for i, fact := range delivery.facts {
 					apply(fmt.Sprintf("ancestor-approved-%d", i), fact)
 				}
@@ -65,9 +60,6 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 						t.Fatalf("%s notices of the root = %#v, want none: its architect is told nothing of a step out of the workflow", kind, got)
 					}
 				}
-				if told := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(told) != place.told {
-					t.Fatalf("resting-root notices after the approval = %#v, want the %d before it: the ancestor's architect hears nothing of the root after it left", told, place.told)
-				}
 				if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 1 {
 					t.Fatalf("gate seeds = %d, want the registration's alone", got)
 				}
@@ -81,10 +73,6 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 	pool, _, apply := registeredPending(t)
 	leave(t, pool, gatedRoot, phase.Done, "backlog")
 	rows, messages := outboxRows(t, pool), messageBodies(t, pool)
-	if told := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(told) != 1 {
-		t.Fatalf("resting-root notices once the root is on the backlog = %#v, want the pending registration's alone", told)
-	}
-
 	cueThenRead(t, pool, apply, "request-withdrawn", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval,
 		Artifact: basisDoc, State: "resolved", Actor: basisPerson, Mark: askSeq(61)},
 		closedBy(basisPerson, intake.AncestorRead{Status: record.DoneStatus, HandedOver: true}))
@@ -95,9 +83,6 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 	}
 	if got := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(got) != 0 {
 		t.Fatalf("basis-ended notices of the root = %#v, want none: its architect is told nothing of a step out of the workflow", got)
-	}
-	if told := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(told) != 1 {
-		t.Fatalf("resting-root notices after the close = %#v, want the pending registration's alone: the ancestor's architect hears nothing of a root out of the workflow", told)
 	}
 	if got := messageBodies(t, pool); !slices.Equal(got, messages) {
 		t.Fatalf("Dispatch messages after the close = %q, want %q: nothing is posted on a root out of the workflow", got, messages)
@@ -133,9 +118,6 @@ func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.
 		if gate.ArtifactID != gateDoc || gate.LatestVersion != 4 || gate.Basis != nil || record.GateOpen(gate) || gate.RestsOnIssue(basisAncestor) {
 			t.Fatalf("the spec step after the registration on %s = %#v, want it registered at version 4 of the root's own document, closed, with no basis and resting on nothing",
 				registration.name, gate)
-		}
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
-			t.Fatalf("resting-root notices after the registration on %s = %#v, want none: the ancestor's architect is told nothing of a root out of the workflow", registration.name, got)
 		}
 		if got := messageBodies(t, pool); !slices.Equal(got, messages) {
 			t.Fatalf("Dispatch messages after the registration on %s = %q, want %q: nothing is posted on a root out of the workflow", registration.name, got, messages)

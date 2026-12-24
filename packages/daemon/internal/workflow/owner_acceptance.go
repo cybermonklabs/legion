@@ -297,7 +297,7 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 
 func stoppedAtAcceptance(s TaskScope) bool {
 	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.PlacedAtOf(at, hold) == phase.Accepting
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.StandsAtOf(at, hold) == phase.Accepting
 }
 
 const (

@@ -18,6 +18,23 @@ answered. One list, one bar over it, one place to look.
   <track kind="captions" src="/legion/media/videos/answer-an-ask.vtt" srclang="en" label="English" default>
 </video>
 
+## Phone notifications
+
+In **Settings → Phone notifications**, select **Notify me on this device** and allow notifications when the browser asks.
+The setting is off until you turn it on, and you set it separately on each device.
+On an iPhone or iPad, add Dispatch to the Home Screen and open it from there before turning on notifications.
+
+A notification tells you that a new ask is waiting for you.
+It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
+Tap the notification to open the ask in Dispatch.
+To stop notifications on this device, clear the checkbox in Settings.
+Signing out on this device turns notifications off here.
+If the session expires or is ended from another device, signing back in to the same account restores notifications.
+If someone signs in to a different account on this device, notifications turn off.
+Each person must opt in again, including the first person if they sign back in.
+If Dispatch moved to a new address, opening the old app clears its displayed notifications.
+Tap the link to open the new address.
+
 ## The two columns
 
 From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists
@@ -193,8 +210,9 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
-For a limited member, the API accepts themselves, the project owner, or someone who has
-written or acted in that project. The web picker does not list people for limited members.
+For a limited member, the API accepts themselves, the project owner, or someone who wrote,
+acted, or was named on an item the member can read in that project. The web picker does not
+list people for limited members.
 An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
 Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
 The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.

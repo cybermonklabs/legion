@@ -35,5 +35,5 @@ func New() (p.Provider, error) {
 	if err != nil {
 		return p.Provider{}, err
 	}
-	return refuseFractionalIntegers(prov), nil
+	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
 }

@@ -613,6 +613,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/ci-tools/gh",
             ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",

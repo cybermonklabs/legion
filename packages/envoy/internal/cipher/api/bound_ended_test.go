@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,21 +58,12 @@ func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[stri
 	return got
 }
 
-// TestARequestThatPassesTheBrokersBoundIsAFailure: a request whose
-// own bound passed while the store or the upstream had not answered ended with
-// context.DeadlineExceeded, which is a store or an upstream too slow to answer, not a caller that
-// went away. It keeps its failure line at ERROR and is counted failed, never cancelled: a store
-// that stalls on every request must leave a line for each. TestAReleaseWhoseRequestEndedIsNoFailure
-// and TestAPendingListWhoseRequestEndedIsNoFailure hold the other ending, a caller that went away
-// (context.Canceled), to no line and cancelled.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// line is a word of the failure line the row must write once.
+		name        string
 		line        string
 		callerClass string
 		prepare     func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)

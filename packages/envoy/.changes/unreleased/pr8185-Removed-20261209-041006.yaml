@@ -7,7 +7,7 @@ body: |-
   migration a pull request adds under packages/envoy, outside testdata, with Squawk 2.75.0.
   Findings fail CI. The runner keeps its lock timeouts and retries, and gives each transactional
   migration a five-minute statement timeout that its own `SET LOCAL statement_timeout` can change.
-  A concurrent index build or drop gets no runner-set statement timeout.
+  A concurrent index build gets no runner-set statement timeout.
   `census --store --sizing` still prints each table's size and the year's projection, without
   comparing them with a census limit.
 time: 2026-12-09T04:10:06Z

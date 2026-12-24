@@ -51,6 +51,8 @@ _RUNTIME_READS = {
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
+    "test/candidate-start.ts": "test/dispatch-stack-ready.test.ts",
+    "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
@@ -449,6 +451,7 @@ envoy_bun_test(
         ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts"),
         ("result_role", "src/__tests__/result-role.live.test.ts"),
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
+        ("dispatch_stack_ready", "test/dispatch-stack-ready.test.ts"),
     ]
 ]
 

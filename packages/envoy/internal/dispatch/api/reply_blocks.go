@@ -176,7 +176,7 @@ func (block *namedBlock) nodeID() *string {
 }
 
 func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.Queue("", `select 1 from messages where id = $1 for no key update`, id)
+	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
 }
 
 func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {

@@ -101,6 +101,32 @@ with_tools_test(
 )
 
 # keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_") + "_typecheck",
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "tests/models/%s/%s_checks.qnt" % (
+                model,
+                model.replace("-", "_"),
+            ),
+        ],
+        data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for model in [
+        "dispatch-intake",
+        "notice-delivery",
+    ]
+]
+
+# keep
 exports_files(
     [
         "delivery-promise/delivery_promise.qnt",
@@ -156,6 +182,8 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
+        "dispatch-intake/**",
+        "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
     ]),

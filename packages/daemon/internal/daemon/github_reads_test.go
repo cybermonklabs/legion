@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -177,12 +176,11 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 		held         string
 		mergeability record.Mergeability
 		firstRead    bool
-		asked        bool
 	}{
-		{"conflicting", "false", "", record.MergeabilityConflicting, true, false},
-		{"not yet computed", "null", "", record.MergeabilityUnknown, false, false},
-		{"mergeable", "true", "", record.MergeabilityMergeable, false, false},
-		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false, true},
+		{"conflicting", "false", "", record.MergeabilityConflicting, true},
+		{"not yet computed", "null", "", record.MergeabilityUnknown, false},
+		{"mergeable", "true", "", record.MergeabilityMergeable, false},
+		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -214,19 +212,11 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				t.Fatalf("after the read the record holds first read %+v and the outbox %d second reads, want a first read %t and %d second reads",
 					pr.ConflictRead, confirms, tc.firstRead, wantConfirms)
 			}
-			asked := pr.MergeForward != nil && pr.MergeForward.Head == "code" && pr.MergeForward.Phase == phase.Merging
-			if asked != tc.asked {
-				t.Fatalf("after the read the record's merge forward is %+v, want one asked of code in merging %t", pr.MergeForward, tc.asked)
+			if pr.ConflictingHead != tc.held {
+				t.Fatalf("confirmed conflict = %q, want %q", pr.ConflictingHead, tc.held)
 			}
-			reasons := noticeReasons(t, pool, "checks-red")
-			if !tc.asked {
-				if len(reasons) != 0 {
-					t.Fatalf("checks-red notices %q, want none: nothing was acted on", reasons)
-				}
-				return
-			}
-			if want := "the issue stays in merging"; len(reasons) != 1 || !strings.Contains(reasons[0], want) {
-				t.Fatalf("checks-red notices %q, want one saying %q", reasons, want)
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("checks-red notices %q, want none from a mergeability read", reasons)
 			}
 		})
 	}
@@ -241,6 +231,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 		mergeable bool
 	}{
 		{"blocked on what the repository requires", "blocked", record.MergeStateBlocked, false},
+		{"behind", "behind", record.MergeStateBehind, true},
 		{"clean", "clean", record.MergeStateClean, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
