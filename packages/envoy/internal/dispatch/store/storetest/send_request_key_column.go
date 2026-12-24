@@ -58,11 +58,6 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	})
 }
 
-// sendRequestKeyColumnSet is the migration set of OpenAtSendRequestKeyColumn's template, laid out
-// as the embedded one (store.Migrations), without its baselines (pgmigrate.WithoutBaselines), since
-// the release the set stands for applied each file. It refuses an embedded set in which it finds no
-// file of 20261204090404 to replace or not the one file of 20261206082611 (its .up.sql) to leave
-// out, since a set made from it would not be the one that release ran.
 func sendRequestKeyColumnSet() (fs.FS, error) {
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
