@@ -267,15 +267,13 @@ export function mainRoutes(deps: MainRouteDependencies) {
               "scope_conflict",
               "Use the previous question's scope and window for a follow-up, or start a new question."
             );
-          prior = { question: previous.input.question, focus: previous.focus };
+          prior = {
+            question: previous.input.question,
+            focus: previous.focus,
+            sessions: parseQuestion(previous.input.question, new Set(), Date.now()).sessions,
+          };
         }
-        // Checks that need no read model answer here; the Ask process checks project and issue names.
-        checkQuestion(
-          parseQuestion(input.question, new Set(), Date.now()),
-          selection,
-          () => [],
-          () => []
-        );
+        checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
         admit(caller);
         const job: Job = {
           id: crypto.randomUUID(),

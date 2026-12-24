@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../shared/contract";
-import { checkQuestion, parseQuestion } from "./question";
+import { checkQuestion, parseQuestion, type Snapshot } from "./question";
 
-const projects = new Set(["DEMO", "LAB", "NEXT"]);
+const projects = new Set(["DEMO", "LAB", "NEXT", "OPS", "ROADMAP"]);
 const now = Date.parse("2026-12-23T21:00:15.895Z");
 const day: Selection["window"] = {
   from: "2026-12-22T21:00:15.895Z",
@@ -10,16 +10,85 @@ const day: Selection["window"] = {
 };
 const roots: Selection = { scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] }, window: day };
 const selected = new Set(["DEMO-3", "DEMO-11", "DEMO-16"]);
+const snapshot: Snapshot = {
+  issues: (keys) => keys.filter((key) => selected.has(key)),
+  projects: (named) => named.filter((project) => project === "DEMO"),
+  sessions: (ids) => ids,
+  dataCut: now,
+};
 
-function check(question: string, selection: Selection = roots) {
+function check(question: string, selection: Selection = roots, overrides: Partial<Snapshot> = {}) {
   return () =>
-    checkQuestion(
-      parseQuestion(question, projects, now),
-      selection,
-      (keys) => keys.filter((key) => selected.has(key)),
-      (named) => named.filter((project) => project === "DEMO")
-    );
+    checkQuestion(parseQuestion(question, projects, now), selection, { ...snapshot, ...overrides });
 }
+
+// Fails if an exclusion is missed when "the", "issue", "issues" or a list sits between the word
+// and the keys, or when the exclusion comes after the key.
+test("refuses every way of leaving named issues out", () => {
+  for (const question of [
+    "Excluding the issue DEMO-16, how many issues are there?",
+    "Omitting DEMO-16, how many issues are there?",
+    "Except for the issue DEMO-16, how many issues are there?",
+    "DEMO-16 aside, how many issues are there?",
+    "How many issues are not under DEMO-16?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check("How many issues are there, excluding issues DEMO-16 and DEMO-11?")).toThrow(
+    expect.objectContaining({ message: expect.stringContaining("DEMO-16, DEMO-11") })
+  );
+});
+
+// Fails if "in scope" widens a question that names the issue it narrows to.
+test("an issue named after 'under' narrows the read even when the question says 'in scope'", () => {
+  expect(parseQuestion("How many issues in scope are under DEMO-16?", projects, now).focus).toEqual(
+    ["DEMO-16"]
+  );
+});
+
+// Fails if a scope or period request slips past: a filter word before "across all projects",
+// a project named without the word "project", other projects, "since last Monday", a month.
+test("refuses scope and period requests the parser used to miss", () => {
+  for (const question of [
+    "How many issues are not blocked across all projects?",
+    "How many issues are there in all of the projects?",
+    "How many issues does LAB have?",
+    "How many issues are in other projects?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of [
+    "What changed since last Monday?",
+    "How many issues were active in December?",
+    "What happened in December 2026?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if a fixed window that ended before the latest data matches "the last 24 hours" by length.
+test("'the last 24 hours' matches a fixed window only when it ends at the latest data", () => {
+  expect(check("What happened in the last 24 hours?")).not.toThrow();
+  expect(
+    check("What happened in the last 24 hours?", roots, { dataCut: now + 6 * 3_600_000 })
+  ).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if ordinary words read as dates or as project names.
+test("does not refuse words that only look like dates or projects", () => {
+  for (const question of [
+    "What is decision 9 about?",
+    "Which issues are marked 5?",
+    "Which of these may 2 sessions share a host?",
+    "Show the project roadmap.",
+    "What did the ops project do?",
+  ])
+    expect(check(question)).not.toThrow();
+  expect(
+    check(
+      "How many issues does the LAB project have?",
+      { scope: { kind: "project", project: "LAB" }, window: day },
+      { projects: (named) => named }
+    )
+  ).not.toThrow();
+});
 
 test("refuses a question that leaves a named issue out, however it says so", () => {
   for (const question of [
@@ -58,13 +127,7 @@ test("only a nearby negation reverses a scope request, and a named session must 
   const session = "0f8fad5b-d9cb-469f-a165-70867728950e";
   const linked = (ids: string[]) => ids.filter((id) => id === session);
   const ask = (question: string) => () =>
-    checkQuestion(
-      parseQuestion(question, projects, now),
-      roots,
-      () => [],
-      () => [],
-      linked
-    );
+    checkQuestion(parseQuestion(question, projects, now), roots, { ...snapshot, sessions: linked });
   expect(ask(`What did session ${session} do?`)).not.toThrow();
   expect(ask("What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?")).toThrow(
     expect.objectContaining({ code: "scope_conflict" })
@@ -109,7 +172,7 @@ test("refuses a question that asks for another scope before any model call", () 
     "Across the fleet, count issues. Use the selected tree only.",
     "How many issues are there across all projects?",
     "How many issues are in the LAB project?",
-    "Show the lab project's merged pull requests.",
+    "Show the LAB project's merged pull requests.",
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(
@@ -119,10 +182,11 @@ test("refuses a question that asks for another scope before any model call", () 
     })
   ).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(
-    check("How many issues are in the LAB project?", {
-      scope: { kind: "project", project: "LAB" },
-      window: day,
-    })
+    check(
+      "How many issues are in the LAB project?",
+      { scope: { kind: "project", project: "LAB" }, window: day },
+      { projects: (named) => named }
+    )
   ).not.toThrow();
 });
 

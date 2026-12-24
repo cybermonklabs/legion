@@ -56,24 +56,46 @@ const unitHours: Record<string, number> = {
   month: 720,
 };
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const monthNames = [
+  ["january", "jan"],
+  ["february", "feb"],
+  ["march", "mar"],
+  ["april", "apr"],
+  ["may", "may"],
+  ["june", "jun"],
+  ["july", "jul"],
+  ["august", "aug"],
+  ["september", "sep"],
+  ["october", "oct"],
+  ["november", "nov"],
+  ["december", "dec"],
+];
+const monthWord = `(${monthNames.flat().join("|")}|sept)`;
 
 const issueToken = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)-([1-9]\d*)\b(?![.]\d)/g;
 const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-// Only a negation within two words of the phrase turns a scope request around.
-const negation = /\b(?:not|never|don't|do not|without|rather than|instead of)\s+(?:\w+\s+){0,2}$/i;
+// A negation reverses a scope request only when it governs the phrase directly, as in "not
+// across all projects" or "do not select all projects"; "not blocked across all projects" filters.
+const negation =
+  /\b(?:not|never|rather than|instead of|without)\s+(?:(?:select|selecting|use|using|count|counting|include|including|read|reading)\s+)?$/i;
 const exclusion =
-  /\b(?:except(?: for)?|excluding|without(?: counting)?|other than|but not|not counting|leaving out|leave out|apart from|aside from|besides|minus|ignoring|not)\s+(?:issue\s+)?$/i;
-const notOnly = /\bnot\s+(?:only|just)\s+(?:issue\s+)?$/i;
+  /\b(?:except(?: for)?|excluding|omitting|without(?: counting)?|other than|but not|not counting|leaving out|leave out|apart from|aside from|besides|minus|ignoring|not under|not below|not in|not)\s+(?:the\s+)?(?:issues?\s+)?$/i;
+const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
+const asideAfter = /^\s+(?:aside|excluded|left out)\b/i;
+const notOnly = /\bnot\s+(?:only|just)\s+(?:the\s+)?(?:issues?\s+)?$/i;
 const wholeSelection =
-  /\b(?:all (?:the |of the )?issues|every issue|(?:whole|entire|full) (?:tree|trees|scope|selection)|in (?:the )?scope|rest of|other issues|across (?:the )?(?:tree|trees|selection|scope))\b/i;
+  /\b(?:all (?:the |of the )?issues|every issue|(?:whole|entire|full) (?:tree|trees|scope|selection)|rest of|other issues|across (?:the )?(?:tree|trees|selection|scope))\b/i;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every)\s+(?:the\s+)?projects?|(?:all|every)\s+projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+fleet)\b/gi;
+  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?projects?|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+fleet)\b/gi;
+// Lower case and plural only: "the OTHER project" names a project called OTHER.
+const otherProjects = /\b(?:in|across|from|among)\s+(?:the\s+)?other\s+projects\b/g;
+// Project names count only in capitals, as projects are written: "the ops project" is prose.
 const projectPhrases = [
-  /\b(?:in|for|across|within|of|from|on)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*?)(?:'s)?\s+project\b/gi,
-  /\b(?:the\s+)?([A-Za-z][A-Za-z0-9-]*?)(?:'s)?\s+project(?:'s)?\b/gi,
-  /\bproject\s+([A-Za-z][A-Za-z0-9-]*)\b/gi,
+  /\b(?:in|for|across|within|of|from|on)\s+(?:the\s+)?([A-Z][A-Z0-9-]*)(?:'s)?\s+project\b/g,
+  /\b(?:the\s+)?([A-Z][A-Z0-9-]*)(?:'s)?\s+project(?:'s)?\b/g,
+  /\bproject\s+([A-Z][A-Z0-9-]*)\b/g,
 ];
+const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
   /\b(?:last|past|previous)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
@@ -82,9 +104,25 @@ const vague =
 const insideWindow =
   /^\s+of\s+(?:the\s+)?(?:selected\s+)?(?:window|period|selection|range|time)\b/i;
 const isoDate = /\b(since|from|on|after)?\s*(\d{4}-\d{2}-\d{2})\b/i;
-const monthDate =
-  /\b(since|from|on|after)?\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/i;
-const projectWork = /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
+const monthDate = new RegExp(
+  `\\b(since|from|on|after)?\\s*${monthWord}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
+  "i"
+);
+const monthOnly = new RegExp(
+  `\\b(in|during|since|for|throughout)\\s+${monthWord}\\b(?:\\s+(\\d{4}))?`,
+  "i"
+);
+const projectWork = /\b([A-Z][A-Z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
+
+function monthIndex(word: string): number {
+  const lower = word.toLowerCase();
+  return monthNames.findIndex((names) => names.includes(lower === "sept" ? "sep" : lower));
+}
+
+/** A month written in lower case ("may 2 sessions") is a verb or prose more often than a date. */
+function isMonth(word: string): boolean {
+  return word[0] !== undefined && word[0] === word[0].toUpperCase();
+}
 
 function before(text: string, index: number) {
   return text.slice(Math.max(0, index - 40), index);
@@ -123,15 +161,16 @@ function periodOf(text: string, now: number): Period | null {
       to: now,
     };
   }
-  const since = /\bsince\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(
-    lower
-  );
-  if (since?.[1]) {
-    const back = (new Date(now).getUTCDay() - weekdays.indexOf(since[1]) + 7) % 7;
-    return { phrase: since[0], from: midnight - back * dayMs, to: now };
+  const since =
+    /\bsince\s+(last\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(lower);
+  if (since?.[2]) {
+    const back = (new Date(now).getUTCDay() - weekdays.indexOf(since[2]) + 7) % 7;
+    const days = since[1] && back === 0 ? 7 : back;
+    return { phrase: since[0], from: midnight - days * dayMs, to: now };
   }
   const date = isoDate.exec(text);
-  const named = monthDate.exec(text);
+  const found = monthDate.exec(text);
+  const named = found?.[2] && isMonth(found[2]) ? found : null;
   let start: number | undefined;
   let lead: string | undefined;
   let phrase = "";
@@ -139,7 +178,7 @@ function periodOf(text: string, now: number): Period | null {
     start = Date.parse(`${date[2]}T00:00:00.000Z`);
     [phrase, lead] = [date[0].trim(), date[1]];
   } else if (named?.[2] && named[3]) {
-    const month = months.indexOf(named[2].toLowerCase());
+    const month = monthIndex(named[2]);
     const year = named[4] ? Number(named[4]) : new Date(now).getUTCFullYear();
     start = Date.UTC(year, month, Number(named[3]));
     if (!named[4] && start > now) start = Date.UTC(year - 1, month, Number(named[3]));
@@ -148,6 +187,17 @@ function periodOf(text: string, now: number): Period | null {
   if (start !== undefined && Number.isFinite(start)) {
     const open = lead !== undefined && /since|from|after/i.test(lead);
     return { phrase, from: start, to: open ? now : start + dayMs };
+  }
+  const whole = monthOnly.exec(text);
+  if (whole?.[2] && isMonth(whole[2])) {
+    const month = monthIndex(whole[2]);
+    const today = new Date(now);
+    let year = whole[3] ? Number(whole[3]) : today.getUTCFullYear();
+    if (!whole[3] && Date.UTC(year, month, 1) > now) year--;
+    const from = Date.UTC(year, month, 1);
+    const end = Date.UTC(year, month + 1, 1);
+    const open = /since/i.test(whole[1] ?? "");
+    return { phrase: whole[0], from, to: open || end > now ? now : end };
   }
   return null;
 }
@@ -169,27 +219,33 @@ export function parseQuestion(
   const named: string[] = [];
   const excluded: string[] = [];
   let whole = wholeSelection.test(text);
+  let previous: { end: number; excluded: boolean } | undefined;
   for (const match of tokens) {
     const key = match[0].toUpperCase();
     if (match[0] !== key && !real.has(key)) continue;
     const lead = before(text, match.index);
+    const end = match.index + match[0].length;
+    const listed =
+      previous?.excluded === true && listedAfter.test(text.slice(previous.end, match.index));
+    const out = exclusion.test(lead) || listed || asideAfter.test(text.slice(end));
     if (notOnly.test(lead)) whole = true;
-    else if (exclusion.test(lead)) excluded.push(key);
+    else if (out && !excluded.includes(key)) excluded.push(key);
     if (!named.includes(key)) named.push(key);
+    previous = { end, excluded: out };
   }
 
   const scope: ParsedQuestion["scope"] = [];
-  for (const match of text.matchAll(allProjects)) {
-    scope.push({
-      phrase: match[0],
-      negated: negation.test(before(text, match.index)),
-      target: { kind: "all" },
-    });
-  }
+  for (const pattern of [allProjects, otherProjects])
+    for (const match of text.matchAll(pattern))
+      scope.push({
+        phrase: match[0],
+        negated: negation.test(before(text, match.index)),
+        target: { kind: "all" },
+      });
   const seen = new Set<number>();
   for (const pattern of projectPhrases) {
     for (const match of text.matchAll(pattern)) {
-      const project = match[1]?.toUpperCase();
+      const project = match[1];
       if (!project || !projects.has(project) || seen.has(match.index)) continue;
       seen.add(match.index);
       scope.push({
@@ -200,11 +256,11 @@ export function parseQuestion(
     }
   }
   const mentioned = new Set<string>();
-  for (const match of text.matchAll(projectWork)) {
-    const project = match[1];
-    if (project && project === project.toUpperCase() && projects.has(project))
-      mentioned.add(project);
-  }
+  for (const pattern of [projectWork, projectToken])
+    for (const match of text.matchAll(pattern)) {
+      const project = match[1];
+      if (project && projects.has(project)) mentioned.add(project);
+    }
 
   return {
     text,
@@ -235,13 +291,21 @@ function describeHours(ms: number) {
   return `${hours} ${hours === 1 ? "hour" : "hours"}`;
 }
 
+/** What the question's checks read from the snapshot. The main process has none, so it checks
+ * only what the words alone show; the question's process checks the rest. */
+export type Snapshot = {
+  issues(keys: string[]): string[];
+  projects(names: string[]): string[];
+  sessions(ids: string[]): string[];
+  /** The end of the published data, in epoch milliseconds. */
+  dataCut: number;
+};
+
 // The question may describe data to read. It cannot choose the population or period that holds it.
 export function checkQuestion(
   parsed: ParsedQuestion,
   selection: Selection,
-  inSelection: (keys: string[]) => string[],
-  projectsInSelection: (projects: string[]) => string[],
-  sessionsInSelection: (ids: string[]) => string[] = (ids) => ids
+  snapshot?: Snapshot
 ): void {
   const { scope, window } = selection;
   const conflict = (message: string) =>
@@ -258,20 +322,22 @@ export function checkQuestion(
   }
   if (parsed.excluded.length)
     throw conflict(`Ask cannot leave ${parsed.excluded.join(", ")} out of the selected scope.`);
-  const found = new Set(parsed.named.length ? inSelection(parsed.named) : []);
-  const outside = parsed.named.filter((key) => !found.has(key));
+  const check = (names: string[], held: ((names: string[]) => string[]) | undefined) => {
+    if (!names.length || !held) return [];
+    const found = new Set(held(names));
+    return names.filter((name) => !found.has(name));
+  };
+  const outside = check(parsed.named, snapshot?.issues);
   if (outside.length)
     throw conflict(
       `${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} not in the selected scope (${describeScope(scope)}).`
     );
-  const held = new Set(parsed.projects.length ? projectsInSelection(parsed.projects) : []);
-  const absent = parsed.projects.filter((project) => !held.has(project));
+  const absent = check(parsed.projects, snapshot?.projects);
   if (absent.length)
     throw conflict(
       `The selected scope (${describeScope(scope)}) holds no ${absent.join(" or ")} issues.`
     );
-  const linked = new Set(parsed.sessions.length ? sessionsInSelection(parsed.sessions) : []);
-  const unlinked = parsed.sessions.filter((id) => !linked.has(id));
+  const unlinked = check(parsed.sessions, snapshot?.sessions);
   if (unlinked.length)
     throw conflict(
       `Session ${unlinked.join(", ")} is not linked to the selected issues during the window.`
@@ -285,16 +351,17 @@ export function checkQuestion(
       "window_conflict",
       `The question asks for "${period.phrase}", which Ask cannot match to the selected window. Remove the period from the question, or change the window.`
     );
-  // A rolling window ends at the snapshot's data cut, which only the read knows, so only a rolling
-  // period of the same length can match it.
+  // A rolling window ends at the snapshot's data cut, so only a rolling period of the same length
+  // matches it. A fixed window matches a rolling period only when it also ends at the data cut.
+  const from = "hours" in window ? 0 : Date.parse(window.from);
+  const to = "hours" in window ? 0 : Date.parse(window.to);
   const matches =
     "hours" in window
       ? "hours" in period && period.hours === window.hours
       : "hours" in period
-        ? Math.abs(Date.parse(window.to) - Date.parse(window.from) - period.hours * hourMs) <=
-          toleranceMs
-        : Math.abs(Date.parse(window.from) - period.from) <= toleranceMs &&
-          Math.abs(Date.parse(window.to) - period.to) <= toleranceMs;
+        ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs &&
+          (snapshot === undefined || Math.abs(to - snapshot.dataCut) <= toleranceMs)
+        : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs;
   if (!matches)
     throw new HttpError(
       409,

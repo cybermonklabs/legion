@@ -21,6 +21,7 @@ import {
   pullTableName,
   readPulls,
   type StoreContext,
+  selected,
   sessionRows,
   sessionsEvidence,
   shown,
@@ -105,7 +106,7 @@ type Reader = (model: ReadModel, request: ReadRequest) => ReadResult;
 
 // Words that only restate the selection; any other word makes the question more than a bare count.
 const selectionWords =
-  /,?\s*(?:not across all projects|do not select all projects|rather than all projects|including both roots|count the resolved scope itself)\b|\b(?:in|within) (?:the |this |these )?(?:selected |resolved )?(?:scope|selection|trees?)\b|\b(?:distinct|selected|resolved|all|the)\b/g;
+  /,?\s*(?:not across all projects|do not select all projects|rather than all projects|including both roots|count the resolved scope itself)\b|\b(?:in|within) (?:the |this |these )?(?:selected |resolved )?(?:scope|selection|trees?)\b|\b(?:distinct|selected|all|the)\b/g;
 const bareCount =
   /^(?:how many issues(?: are)?(?: there)?|count issues)(?: (?:under|below|beneath|in|within) KEY(?: and KEY)*)?$/;
 
@@ -211,6 +212,35 @@ export function createQuery({
         ];
       }
     };
+  }
+
+  /** Transcript coverage for every host whose sessions the copy linked to the selected issues. */
+  function linkedHostCoverage(run: QueryRun, read: SelectionRead): Coverage[] {
+    const { cte, params } = selected(read, run.focus);
+    try {
+      return withSelection(
+        run.deps.model,
+        run.selection,
+        (resolved) =>
+          readHostCoverage(run.deps.model.db, resolved, {
+            sql: `${cte}\nSELECT DISTINCT m.host, m.session_id FROM memberships m JOIN selected USING (issue_key)
+WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
+            bindings: params,
+          }),
+        read.receipt.generation
+      ).filter(({ source }) => source === "transcripts");
+    } catch {
+      return [
+        {
+          source: "transcripts",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail:
+            "A newer snapshot was published during the read, so the linked hosts' coverage is unknown.",
+        },
+      ];
+    }
   }
 
   async function verified(
@@ -462,6 +492,9 @@ export function createQuery({
           truncated: false,
         },
         text: "",
+        coverage: copied.some(({ name }) => name === "session_links" || name === "session_activity")
+          ? linkedHostCoverage(run, read)
+          : [],
       });
     parts.push({
       query: {
@@ -508,6 +541,9 @@ export function createQuery({
       if (!parsed.success)
         throw new HttpError(502, "invalid_plan", "The model did not return an approved read plan.");
       plan = parsed.data;
+      // The server confirms only a bare count by itself. A count or list the model chose may drop
+      // a condition the question names, so it runs as exploratory SQL, which shows its filter.
+      if (plan.read === "count" || plan.read === "issues") plan = { read: "explore" };
     }
     if (plan.read === "unsupported")
       throw new HttpError(

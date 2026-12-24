@@ -80,12 +80,13 @@ afterEach(() => mock.restore());
 
 function renderDrawer(request: AskRequest) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const drawer = (current: AskRequest) => (
     <QueryClientProvider client={client}>
-      <AskDrawer request={request} open onOpenChange={() => undefined} />
+      <AskDrawer request={current} open onOpenChange={() => undefined} />
     </QueryClientProvider>
   );
-  return within(document.body);
+  const { rerender } = render(drawer(request));
+  return { ...within(document.body), request: (next: AskRequest) => rerender(drawer(next)) };
 }
 
 function renderAnswer(result: AskResult) {
@@ -104,27 +105,91 @@ function ask(question: string, button = "Ask") {
   fireEvent.click(page.getByRole("button", { name: button }));
 }
 
+// Fails if the drawer stops reading a running question's status, or does not show its phase.
+test("a running question shows each phase that its status reads return", async () => {
+  const replies = [
+    () => json({ id: firstJob, status: "planning", elapsedMs: 0 }),
+    () => json({ id: firstJob, status: "reading", elapsedMs: 300 }),
+    () => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }),
+  ];
+  const sent = replaceFetch((_, index) => replies[index]?.() ?? json({}, 500));
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findAllByText("Planning the query…");
+  await page.findAllByText("Reading sources…");
+  await page.findByText("3 issues are in the selection.");
+  expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
+    { path: "/api/ask", method: "POST", query: selectionQuery },
+    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
+    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
+  ]);
+});
+
 // Fails if a follow-up sends the answer's receipt, whose window ends at the generation's end.
 test("a follow-up sends the requested selection, not the previous answer's receipt", async () => {
-  const sent = replaceFetch((_, index) =>
-    index === 0
-      ? json({ id: firstJob, status: "complete", elapsedMs: 900, answer })
-      : json({ id: secondJob, status: "planning", elapsedMs: 0 })
-  );
+  const replies = [
+    () => json({ id: firstJob, status: "planning", elapsedMs: 0 }),
+    () => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }),
+    () => json({ id: secondJob, status: "complete", elapsedMs: 900, answer }),
+  ];
+  const sent = replaceFetch((_, index) => replies[index]?.() ?? json({}, 500));
   const page = renderDrawer({ selection });
   ask("How many issues are in scope?");
   await page.findByText("3 issues are in the selection.");
   ask("Which of them merged a pull request?", "Send follow-up");
-  await waitFor(() => expect(sent).toHaveLength(2));
+  await waitFor(() => expect(sent).toHaveLength(3));
   expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
     { path: "/api/ask", method: "POST", query: selectionQuery },
+    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
     { path: "/api/ask", method: "POST", query: selectionQuery },
   ]);
-  expect(sent[1]?.body).toEqual({
+  expect(sent[2]?.body).toEqual({
     question: "Which of them merged a pull request?",
     mode: "scoped",
     previous: firstJob,
   });
+});
+
+// Fails if a row's question joins the open conversation as a follow-up.
+test("a requested question starts a new conversation when one is open", async () => {
+  const sent = replaceFetch((_, index) =>
+    json({ id: index === 0 ? firstJob : secondJob, status: "complete", elapsedMs: 900, answer })
+  );
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText("3 issues are in the selection.");
+  const question = "What did session session-1 on host-a do?";
+  page.request({ selection, question });
+  await page.findByDisplayValue(question);
+  expect(page.queryAllByText("3 issues are in the selection.")).toHaveLength(0);
+  fireEvent.click(page.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]?.body).toEqual({ question, mode: "scoped" });
+});
+
+// Fails if a row's question drops a running question without cancelling it on the server.
+test("a requested question cancels the running question of the conversation it replaces", async () => {
+  const sent = replaceFetch(({ path }) =>
+    json({
+      id: firstJob,
+      status: path === "/api/ask/cancel" ? "cancelled" : "planning",
+      elapsedMs: 0,
+    })
+  );
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByRole("button", { name: "Cancel question" });
+  const question = "What did session session-1 on host-a do?";
+  page.request({ selection, question });
+  await page.findByDisplayValue(question);
+  expect(page.queryAllByRole("button", { name: "Cancel question" })).toHaveLength(0);
+  await waitFor(() =>
+    expect(
+      sent
+        .filter(({ path }) => path === "/api/ask/cancel")
+        .map(({ method, query }) => ({ method, query }))
+    ).toEqual([{ method: "POST", query: { id: firstJob } }])
+  );
 });
 
 // Fails if a follow-up keeps sending an answer that the server no longer has.
@@ -172,6 +237,57 @@ test("a refused question shows the server's message", async () => {
   expect((await page.findByRole("alert")).textContent).toBe(message);
   expect(page.getAllByText("Ask could not start this question.").length).toBeGreaterThan(0);
   expect(page.queryByText("Could not confirm submission.")).toBeNull();
+});
+
+// Fails if a question refused at the start is not put back in the composer.
+test.each([
+  { status: 409, code: "scope_conflict" },
+  { status: 409, code: "window_conflict" },
+  { status: 400, code: "invalid_question" },
+  { status: 415, code: "invalid_content_type" },
+])("a question refused with $status $code goes back to the composer", async ({ status, code }) => {
+  replaceFetch(() => json({ error: { code, message: "Ask refused the question." } }, status));
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByRole("alert");
+  page.getByDisplayValue("How many issues are in scope?");
+});
+
+// Fails if a question that ends without an answer leaves the composer empty.
+test("a question that fails before an answer goes back to the composer", async () => {
+  const message =
+    "The selected scope (DEMO-3 + DEMO-11) holds no LINUX issues. Change the scope or edit the question.";
+  replaceFetch(({ path }) =>
+    path === "/api/ask"
+      ? json({ id: firstJob, status: "planning", elapsedMs: 0 })
+      : json({
+          id: firstJob,
+          status: "failed",
+          elapsedMs: 300,
+          error: { code: "scope_conflict", message },
+        })
+  );
+  const page = renderDrawer({ selection });
+  ask("How many LINUX issues are in scope?");
+  expect((await page.findByRole("alert")).textContent).toBe(message);
+  page.getByDisplayValue("How many LINUX issues are in scope?");
+});
+
+// Fails if a cancelled question leaves the composer empty.
+test("a cancelled question goes back to the composer", async () => {
+  const sent = replaceFetch(({ path }) =>
+    json({
+      id: firstJob,
+      status: { "/api/ask": "planning", "/api/ask/cancel": "cancelled" }[path] ?? "reading",
+      elapsedMs: 300,
+    })
+  );
+  const page = renderDrawer({ selection });
+  ask("Which roles have the most session links?");
+  fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
+  await page.findAllByText("Question cancelled.");
+  expect(sent.filter(({ path }) => path === "/api/ask/cancel")).toHaveLength(1);
+  page.getByDisplayValue("Which roles have the most session links?");
 });
 
 // Fails if a network failure without a response is reported as a refusal.
@@ -234,6 +350,13 @@ test("a query receipt shows the store query ID", () => {
   });
   page.getByText("Store query ID");
   page.getByText(queryId);
+});
+
+// Fails if an answer's receipt does not name the generation that the answer read.
+test("an answer's receipt names the generation it read", () => {
+  const generation = "b1c7f255-81a6-4eb8-86ef-66ba155f1b62";
+  const page = renderAnswer({ ...answer, receipt: { ...receipt, generation } });
+  expect(page.getByText("Generation b1c7f255").getAttribute("title")).toBe(generation);
 });
 
 // Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.

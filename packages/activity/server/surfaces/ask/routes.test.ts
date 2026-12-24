@@ -217,11 +217,8 @@ test("a question process over its memory limit is killed and the question fails"
   const child = children[0];
   if (!child) throw new Error("No Ask process started.");
   child.rss = 3 * 1024 ** 3;
-  let job = await status(handle, started.id);
-  for (let reads = 0; reads < 40 && job.status !== "failed"; reads++) {
-    await Bun.sleep(50);
-    job = await status(handle, started.id);
-  }
+  await child.exited;
+  const job = await status(handle, started.id);
   expect(job).toMatchObject({ status: "failed", error: { code: "memory_limit" } });
   expect(child.killed).toBe(true);
 });
@@ -320,5 +317,36 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
   expect(children[1]?.message?.prior).toEqual({
     question: "Investigate NEXT-3.",
     focus: ["NEXT-3"],
+    sessions: [],
   });
+});
+
+// Fails if a follow-up that names no session reads a session other than the one its previous
+// question named.
+test("a follow-up keeps the session its previous question named", async () => {
+  const model = await readModel();
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
+    [session, time - 3_600_000]
+  );
+  const store: StoreReader = async function* () {};
+  const seen = Promise.withResolvers<string[]>();
+  await answer(
+    { model, store, sources: createSources({}, store) },
+    {
+      type: "run",
+      id: "07859af4-4b77-4007-9390-d7017aaabe11",
+      input: { question: "Show the evidence." },
+      selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
+      prior: { question: `What did session ${session} do?`, focus: [], sessions: [session] },
+      deadline: Date.now() + 60_000,
+    },
+    () => undefined,
+    async (run) => {
+      seen.resolve(run.parsed.sessions);
+      throw new Error("Fixture stop");
+    }
+  ).catch(() => undefined);
+  expect(await seen.promise).toEqual([session]);
 });

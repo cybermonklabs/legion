@@ -24,7 +24,13 @@ export const runMessageSchema = z.strictObject({
   id: askIdSchema,
   input: askInputSchema,
   selection: selectionSchema,
-  prior: z.strictObject({ question: z.string().min(1), focus: z.array(issueKeySchema) }).optional(),
+  prior: z
+    .strictObject({
+      question: z.string().min(1),
+      focus: z.array(issueKeySchema),
+      sessions: z.array(z.string().min(1)),
+    })
+    .optional(),
   deadline: z.number().int().positive(),
 });
 export type RunMessage = z.infer<typeof runMessageSchema>;
@@ -107,7 +113,7 @@ function sessionsInSelection(model: ReadModel, selection: Selection) {
 
 /** A question that names no issue, and does not ask about the whole selection, keeps the
  * previous question's issues. */
-export function focusFor(parsed: ParsedQuestion, prior: RunMessage["prior"]): string[] {
+export function focusFor(parsed: ParsedQuestion, prior: { focus: string[] } | undefined): string[] {
   return parsed.focus.length || parsed.whole || parsed.named.length
     ? parsed.focus
     : (prior?.focus ?? []);
@@ -122,19 +128,23 @@ export async function answer(
   query: typeof runQuery = runQuery
 ): Promise<AskResult> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-  const parsed = parseQuestion(
+  const asked = parseQuestion(
     input.question,
     projectsOf(deps.model),
     Date.now(),
     existing(deps.model)
   );
-  checkQuestion(
-    parsed,
-    selection,
-    inSelection(deps.model, selection),
-    projectsInSelection(deps.model, selection),
-    sessionsInSelection(deps.model, selection)
-  );
+  // A follow-up that names no session keeps the session its previous question named.
+  const parsed =
+    asked.sessions.length || asked.named.length || !prior?.sessions.length
+      ? asked
+      : { ...asked, sessions: prior.sessions };
+  checkQuestion(parsed, selection, {
+    issues: inSelection(deps.model, selection),
+    projects: projectsInSelection(deps.model, selection),
+    sessions: sessionsInSelection(deps.model, selection),
+    dataCut: deps.model.current()?.to ?? Date.now(),
+  });
   let sequence = 0;
   const traces: StoreTrace[] = [];
   const store: StoreReader = (sql, params, decode, querySignal, budget = 30) => {

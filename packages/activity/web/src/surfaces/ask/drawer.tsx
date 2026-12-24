@@ -9,7 +9,15 @@ import {
   Field,
   Textarea,
 } from "@legion/design/ui";
-import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { type AskInput, type AskJob, askInputSchema } from "../../../../shared/ask";
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import { ActivityReadError } from "../../api";
@@ -41,10 +49,22 @@ const STARTERS = [
   "Which pull requests merged in this window?",
 ];
 
+function unanswered(turn: Turn) {
+  return (
+    turn.requestError !== undefined ||
+    turn.unavailable === true ||
+    turn.job?.status === "failed" ||
+    turn.job?.status === "cancelled"
+  );
+}
+
 function updateLast(thread: Thread, patch: Partial<Turn>): Thread {
   const last = thread.turns.at(-1);
   if (!last) return thread;
-  return { ...thread, turns: [...thread.turns.slice(0, -1), { ...last, ...patch }] };
+  const next = { ...last, ...patch };
+  const draft =
+    !thread.draft && unanswered(next) && !unanswered(last) ? next.question : thread.draft;
+  return { ...thread, draft, turns: [...thread.turns.slice(0, -1), next] };
 }
 
 function startOver(thread: Thread): Thread {
@@ -158,11 +178,17 @@ export function AskDrawer({
     );
   }, []);
 
+  const replaceThread = useEffectEvent((question: string) => {
+    const running = thread.turns.at(-1)?.job;
+    // The conversation is gone after this, so a failed cancel has nowhere to show;
+    // the server's deadline still ends the question.
+    if (running && isRunning(running)) cancelAsk(running.id).catch(() => undefined);
+    update(key, () => ({ ...EMPTY_THREAD, draft: question }));
+  });
+
   useEffect(() => {
-    const { question } = request;
-    if (question)
-      update(key, (current) => (current.draft ? current : { ...current, draft: question }));
-  }, [key, request, update]);
+    if (request.question) replaceThread(request.question);
+  }, [request]);
 
   useEffect(() => {
     if (!job || !polling) return;
@@ -242,13 +268,12 @@ export function AskDrawer({
       });
       update(key, (current) => updateLast(current, { job: next }));
     } catch (error) {
-      update(key, (current) => ({
-        ...updateLast(current, {
+      update(key, (current) =>
+        updateLast(current, {
           requestError: failure(error, "Could not submit the question."),
           unconfirmed: error instanceof AskNoResponseError,
-        }),
-        draft: current.draft || turn.question,
-      }));
+        })
+      );
     }
   }
 

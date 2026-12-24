@@ -151,17 +151,40 @@ for (const question of [
   });
 }
 
-test("a paraphrase goes through the planner and still counts only the bound selection", async () => {
+// Fails if an exploratory answer over session rows names no transcript coverage for their hosts.
+test("an exploratory answer over session rows reports transcript coverage for each linked host", async () => {
   const { deps } = fixture();
-  let planned = "";
+  const result = await ask(deps, "How much activity did the linked sessions have?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT sum(events) AS n FROM session_activity" }
+        : { text: "3 events." },
+  });
+  const hosts = result.receipt.coverage
+    .filter(({ source }) => source === "transcripts")
+    .map(({ host }) => host)
+    .sort();
+  expect(hosts).toEqual(["fixture-a", "other-host"]);
+});
+
+// Fails if a count the model chose is labelled verified: the server cannot tell whether that count
+// dropped a condition the question names.
+test("a count the model chose runs as exploratory SQL over the bound selection", async () => {
+  const { deps } = fixture();
+  const planned: string[] = [];
   const result = await ask(deps, "What is the size of this tree?", {
-    complete: async (_system, input) => {
-      planned = input;
-      return { read: "count" };
+    complete: async (system, input) => {
+      planned.push(input);
+      if (system.startsWith("Choose one Activity read")) return { read: "count" };
+      return system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "45 issues." };
     },
   });
-  expect(JSON.parse(planned)).not.toHaveProperty("issueKeys");
-  expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
+  expect(JSON.parse(planned[0] ?? "{}")).not.toHaveProperty("issueKeys");
+  expect(result.kind).toBe("exploratory");
+  expect(result.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
 });
 
 // Fails if a count with a filter takes the fixed whole-selection count.
@@ -169,6 +192,7 @@ test("a count with a filter goes to the planner, not the fixed count", async () 
   const { deps } = fixture();
   for (const question of [
     "How many issues need review?",
+    "How many issues are resolved?",
     "How many issues have a title that mentions initcalls?",
     "How many distinct projects do the issues belong to, and which?",
   ]) {

@@ -241,6 +241,9 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
         <div className="mt-2 space-y-2">
           <AskSelection selection={receipt} focus={focus} />
           <CoverageNotice receipt={receipt} />
+          <p className="text-xs text-text-muted" title={receipt.generation}>
+            Generation {receipt.generation.slice(0, 8)}
+          </p>
           {queries.map((query, index) => (
             <QueryReceipt key={index} query={query} />
           ))}
