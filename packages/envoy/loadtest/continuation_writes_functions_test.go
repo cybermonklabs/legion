@@ -30,7 +30,7 @@ func (f writesFunction) String() string {
 
 var (
 	writesListedFunction = regexp.MustCompile(`\('(pg_catalog|pg_walinspect)', '([a-z_0-9]+)', '([^']*)'\)`)
-	writesCalledFunction = regexp.MustCompile(`:(?:funcid|aggfnoid|winfnoid) (\d+)`)
+	writesCalledFunction = regexp.MustCompile(`:(?:funcid|aggfnoid|winfnoid|opfuncid) (\d+)`)
 	writesFormatVerb     = regexp.MustCompile(`%(?:\[\d+\])?[a-z]`)
 	writesInspectVerb    = regexp.MustCompile(`%(?:\[1\])?s\.pg_get_wal_`)
 	writesQueryWords     = []string{"select", "with", "insert", "update", "delete", "values"}
@@ -38,9 +38,10 @@ var (
 
 // TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall holds the capability list
 // to the write phases' statements: each function a statement calls, as PostgreSQL resolves it in
-// the statement's parse tree (debug_print_parse), is a row of the list's functions, and the list
-// names no other, so the check before any change, and copy_preflight's before a copy's boot,
-// refuse a server that lacks one or a login that may not execute it.
+// the statement's rewritten tree (debug_print_rewritten), which holds each view the statement
+// reads by its own query and each operator by its function (:opfuncid), is a row of the list's
+// functions, and the list names no other, so the check before any change, and copy_preflight's
+// before a copy's boot, refuse a server that lacks one or a login that may not execute it.
 func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *testing.T) {
 	t.Parallel()
 	statements := writesSentStatements(t)
@@ -70,12 +71,12 @@ func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *test
 	called := map[writesFunction][]string{}
 	for _, statement := range statements {
 		text := writesFillVerbs(t, statement, pgx.Identifier{schema}.Sanitize())
-		writesTestExec(t, conn, "set debug_print_parse = on; set client_min_messages = log")
+		writesTestExec(t, conn, "set debug_print_rewritten = on; set client_min_messages = log")
 		mu.Lock()
 		trees = nil
 		mu.Unlock()
 		_, err := conn.PgConn().Prepare(ctx, "", text, nil)
-		writesTestExec(t, conn, "reset client_min_messages; reset debug_print_parse")
+		writesTestExec(t, conn, "reset client_min_messages; reset debug_print_rewritten")
 		if err != nil {
 			t.Fatalf("PostgreSQL does not parse a statement of the write phases: %v\n%s", err, text)
 		}
@@ -87,7 +88,9 @@ func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *test
 				if err != nil {
 					t.Fatal(err)
 				}
-				oids = append(oids, uint32(oid))
+				if oid != 0 {
+					oids = append(oids, uint32(oid))
+				}
 			}
 		}
 		mu.Unlock()
@@ -111,7 +114,7 @@ func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *test
 		}
 	}
 	if len(called) == 0 {
-		t.Fatalf("the parse trees of %d statements named no function: debug_print_parse no longer writes :funcid", len(statements))
+		t.Fatalf("the rewritten trees of %d statements named no function: debug_print_rewritten no longer writes :funcid", len(statements))
 	}
 	listed := map[writesFunction]bool{}
 	for _, m := range writesListedFunction.FindAllStringSubmatch(writesCapabilitiesStatement, -1) {

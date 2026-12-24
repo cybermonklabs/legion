@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,6 +220,54 @@ func TestContinuationWritesSlotCapabilityRefusedBeforeSideChanges(t *testing.T) 
 		if action.Action == "remove-own-slot" {
 			t.Errorf("cleanup reported a slot it never created: %+v", action)
 		}
+	}
+}
+
+// TestContinuationWritesRefusesAMissingPgWalinspectUnderAnInheritedBeforeBootSetting holds that
+// the write phases check their capabilities strictly whatever their session arrives with: a URL
+// whose options set continuation.preflight to before-boot, copy_preflight's credit for what the
+// boot creates, on a database without pg_walinspect is refused by name before any change, and
+// the run writes its failure record and its abort event.
+func TestContinuationWritesRefusesAMissingPgWalinspectUnderAnInheritedBeforeBootSetting(t *testing.T) {
+	w, admin := writesCleanupDatabase(t)
+	writesTestExec(t, admin, "drop extension if exists pg_walinspect")
+	before := writesSideOptions(t, admin)
+	parsed, err := url.Parse(w.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("options", "-c continuation.preflight=before-boot")
+	parsed.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	w.dsn = parsed.String()
+	err = w.run(testwait.Context(t))
+	want := "EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "USAGE on the pg_walinspect schema") {
+		t.Fatalf("a session that arrives with continuation.preflight=before-boot on a database without pg_walinspect: %v, want its refusal naming %q and the schema's USAGE", err, want)
+	}
+	var summary writesSummary
+	raw, err := os.ReadFile(filepath.Join(w.out, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Status != "failed" || !strings.Contains(summary.Error, want) {
+		t.Errorf("the failure record holds status %q and error %q, want failed and the refusal", summary.Status, summary.Error)
+	}
+	sequence, err := os.ReadFile(filepath.Join(w.out, "sequence.jsonl"))
+	if err != nil || !strings.Contains(string(sequence), `"action":"abort"`) {
+		t.Errorf("the run wrote no abort event: %v\n%s", err, sequence)
+	}
+	if after := writesSideOptions(t, admin); !reflect.DeepEqual(before, after) {
+		t.Errorf("the refused run changed side-table options from %v to %v", before, after)
+	}
+	if enabled := writesEnabledTriggers(t, admin); enabled != 2 {
+		t.Errorf("the refused run left %d of the two side triggers enabled", enabled)
+	}
+	if summary.OwnedReplicationSlot != "" {
+		t.Errorf("the refused run made the slot %s", summary.OwnedReplicationSlot)
 	}
 }
 

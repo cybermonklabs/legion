@@ -986,6 +986,13 @@ func (w *continuationWrites) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to the Postgres -pg-file names: %s", w.redact(err.Error()))
 	}
+	// The before-boot credits of continuation-writes-capabilities.sql are copy_preflight's alone: a
+	// value of continuation.preflight that a role, database or URL option gives the session must
+	// credit nothing after the boot, so the session sets its own.
+	if _, err := conn.Exec(ctx, "set continuation.preflight = 'after-boot'"); err != nil {
+		_ = conn.Close(ctx)
+		return nil, fmt.Errorf("set continuation.preflight on the Postgres -pg-file names: %s", w.redact(err.Error()))
+	}
 	return conn, nil
 }
 
@@ -1135,6 +1142,9 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("preflight requires these capabilities before changing the database: %s", strings.Join(missing, "; "))
+	}
+	if meta.Walinspect == nil {
+		return errors.New("pg_walinspect must be installed in the database: the report reads issue_list_times's WAL from its functions")
 	}
 	fmt.Printf("continuation-writes: preflight: PostgreSQL %s, %s; checkpoint_timeout %s, max_wal_size %s\n", meta.ServerVersion, meta.LCCollate, meta.CheckpointTimeout, meta.MaxWALSize)
 	w.sideName, w.inspectSchema = meta.SideName, meta.Walinspect.Schema

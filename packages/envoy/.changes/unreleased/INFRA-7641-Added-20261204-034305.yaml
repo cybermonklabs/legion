@@ -38,9 +38,11 @@ body: |-
   in the dirty state too. Copy runs refuse, before boot, a login that is not a superuser, and for a
   superuser name each unmet need from one list (`continuation-writes-capabilities.sql`) that
   `continuation-writes` checks too, counting tables the head's migrations create as held before
-  the boot; the list names each function the write phases' statements call by its argument types,
-  so an installed `pg_walinspect` 1.0, which lacks `pg_get_wal_block_info`, is refused by name;
-  they print no `psql` or libpq diagnostic of a call that holds the copy's credentials,
+  the boot; the list names each function the write phases' statements call, through views and
+  operators too, by its argument types, so an installed `pg_walinspect` 1.0, which lacks
+  `pg_get_wal_block_info`, is refused by name, and the write phases ignore a before-boot setting
+  their session inherits; they print no `psql` or libpq diagnostic of a call that holds the
+  copy's credentials,
   refuse with status 65, before `psql` runs, a database URL in the forms the README lists that put
   part of a credential into another field, or one that does not parse or whose values a libpq
   service file cannot hold, and measure a second rank index without removing the serving index.
