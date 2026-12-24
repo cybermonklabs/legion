@@ -971,10 +971,7 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
-with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
-box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
-them.
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -999,7 +996,7 @@ for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report` ([What the backend count counts](../../../.github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts)).
+The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report`.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1014,7 +1011,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh`, the `check` of the Go targets [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests) names, converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it so, in the target's sandbox, with no `go` command.
+`database-skips-check.sh` converts the calling Go test target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it in the target's sandbox, with no `go` command.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1027,8 +1024,6 @@ A report that is missing, empty or no test2json stream, one that holds no test o
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
-
-Its CI callers are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
 
 ## forced-order.sh
 
@@ -1111,8 +1106,6 @@ The v2.10.29 target runs `./consumernames/` alone. The session consumers and the
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-`.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
-
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
@@ -2127,13 +2120,13 @@ first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from 
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-`dispatch_release_source` (`defs.bzl`) makes the tar for a full build, and makes those checks
-itself before it fetches anything more: the pin must be a commit of main, and `FLOOR_COMMIT` of
+The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
+and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`dispatch_release_source` makes this tar too). `go build` takes `GOTOOLCHAIN` from the caller,
+(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
 `auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
 a usage error.
 
@@ -2202,20 +2195,16 @@ from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workfl
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
 
-The Go two-build tests read their builds as Bazel outputs. For each pinned commit, `dispatch_release_source`
-(`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
---frozen-lockfile --ignore-scripts`, every `node_modules` directory, with each cyclic bin link Bun
-skipped added by `bazel/bun/finalize-cyclic-bins.mjs`: `release-install-tar.sh`) and its Go modules
-as a `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
-that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
---archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
-no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
-script or the tools change. The fetch is an action, not a repository rule, for the reason
-`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
-holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
-the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_rollback_floor_release`
-and `:dispatch_base_release` are the releases.
+The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
+repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
+without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
+pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
+inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
+the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+files in another output base when the pin, floor, tools and fetch rule match. The release targets
+include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
+`:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
+`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2239,7 +2228,7 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release as an action input before the test runs.
+`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 
 ## capture-stored-formats.sh
 

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -168,6 +168,9 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if len(edits) != 1 || edits[0].quiet || !edits[0].notify || !edits[0].actor.SameAs(alice) {
 		t.Fatalf("the reopen's ask.edited events = %+v, want one move in the name of %+v that wakes the request's agent", edits, alice)
+	}
+	if actor := scanEventActor(t, database, `select actor from events where id = $1`, versionEvent(t, database, f.spec, closed)); !actor.SameAs(alice) {
+		t.Fatalf("the closed issue's settlement wrote version %d in the name of %+v, want %+v, whose edit it holds", closed, actor, alice)
 	}
 
 	review := reviewDocument(t, handler, f.spec, "alice", "approved", "")
