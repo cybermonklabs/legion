@@ -790,10 +790,10 @@ func TestATakeOverBetweenTwoProcessesOfThisBuildRevertsNothing(t *testing.T) {
 				// The head names its build before any send: a row sent under the new form while the hold
 				// names no build is reverted by the next head and stored twice.
 				lead := scene.append(t, 1, 0, 0, 0)
-				firstSend := scene.proxy.WithholdPublishAck(bus.Stream, 1)
+				firstSend := scene.proxy.Withhold("", "lane-event-001-only")
 				first = New(scene.outbox.deps)
 				stop := runOn(t, first)
-				testwait.Receive(t, "the head's first send after its take stored with its answer withheld", firstSend.Held())
+				testwait.Receive(t, "the head's first send after its take held before the server", firstSend.Held())
 				if !holdNamesItsHolder(t, scene.database, first.instance) {
 					t.Fatal("the head's first send after its take went out under a hold that names no build")
 				}
