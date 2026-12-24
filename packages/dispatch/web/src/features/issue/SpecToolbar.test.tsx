@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -15,7 +15,6 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
-import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Version } from "../../api/types";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
@@ -45,8 +44,15 @@ function toolbarView(toolbar: DocumentToolbar) {
   );
 }
 
+function withQueryClient() {
+  const client = createQueryClient();
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+}
+
 function renderToolbar(copied: boolean) {
-  return renderWithQueries(
+  return render(
     toolbarView({
       artifactId: "artifact-1",
       connection: "connected",
@@ -55,7 +61,8 @@ function renderToolbar(copied: boolean) {
       pending: undefined,
       requestNamedVersion: () => {},
       versions: [],
-    })
+    }),
+    { wrapper: withQueryClient() }
   );
 }
 
@@ -108,7 +115,7 @@ test("Name keeps the focus once its dialog closes while the version is named", a
       </>
     );
   }
-  const view = renderWithQueries(<NamingToolbar />);
+  const view = render(<NamingToolbar />, { wrapper: withQueryClient() });
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     const opener = screen.getByRole("button", { name: "Name version" });
