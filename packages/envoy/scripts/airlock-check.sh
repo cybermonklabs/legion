@@ -92,7 +92,8 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-check-$CHECK_ID.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 STACK_STANDS_PID=""
-STACK_FRONT_PID=""
+STACK_BROKER_PID=""
+STACK_BROKER_LOG=""
 EXTRA_BROKER_PIDS=()
 HELPER_PIDS=()
 AWAITING=""
@@ -114,6 +115,9 @@ cleanup() {
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		kill "$STACK_PID" 2>/dev/null || true
 		wait "$STACK_PID" 2>/dev/null || true
+	fi
+	if [ -n "$STACK_PID" ]; then
+		grep -E '^dev-(airlock|broker): stopped while waiting for ' "$STACK_LOG" >&2 || true
 	fi
 	if [ "$KEEP_STACK" = true ]; then
 		echo "airlock-check: work directory kept at $WORK_DIR" >&2
@@ -201,38 +205,38 @@ shape() { printf 'len=%d sha256=%s' "${#1}" "$(digest "$1")"; }
 contains() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 
 
-await() {
-	local log="${5:-$2}"
-	AWAITING="$1; see $log"
-	until grep -qE "$3" "$2" 2>/dev/null; do
-		if ! kill -0 "$4" 2>/dev/null; then
+await_until() {
+	local what="$1" names=() pids=() logs=() i
+	shift
+	while [ "$1" != -- ]; do
+		names+=("$1") pids+=("$2") logs+=("$3")
+		shift 3
+	done
+	shift
+	AWAITING="$what; see ${logs[0]}"
+	until "$@"; do
+		for i in "${!pids[@]}"; do
+			kill -0 "${pids[i]}" 2>/dev/null && continue
 			AWAITING=""
-			echo "airlock-check: $1 exited before it was ready; see $log" >&2
-			tail -n 20 "$log" >&2 || true
+			if [ "${names[i]}" = "$what" ]; then
+				echo "airlock-check: $what exited before it was ready; see ${logs[i]}" >&2
+			else
+				echo "airlock-check: ${names[i]} exited while waiting for $what; see ${logs[i]}" >&2
+			fi
+			tail -n 20 "${logs[i]}" >&2 || true
 			exit 1
-		fi
+		done
 		sleep 0.5
 	done
 	AWAITING=""
 }
 
+await() { await_until "$1" "$1" "$4" "${5:-$2}" -- grep -qsE "$3" "$2"; }
+
 await_intermediate() {
-	AWAITING="$1's proxy intermediate from the stack's CA stand; see $2"
-	until grep -q '"message":"proxy intermediate"' "$2" 2>/dev/null; do
-		if ! kill -0 "$3" 2>/dev/null; then
-			AWAITING=""
-			echo "airlock-check: $1 exited before its proxy intermediate came; see $2" >&2
-			tail -n 20 "$2" >&2 || true
-			exit 1
-		fi
-		if ! kill -0 "$STACK_STANDS_PID" 2>/dev/null; then
-			AWAITING=""
-			echo "airlock-check: the stack's dev-airlock-stands, whose CA stand issues $1's intermediate, exited; see $STACK_LOG" >&2
-			exit 1
-		fi
-		sleep 0.5
-	done
-	AWAITING=""
+	await_until "$1's proxy intermediate from the stack's CA stand" "$1" "$3" "$2" \
+		"the stack's dev-airlock-stands" "$STACK_STANDS_PID" "$STACK_LOG" \
+		-- grep -qs '"message":"proxy intermediate"' "$2"
 }
 
 start_stack() {
@@ -246,7 +250,8 @@ start_stack() {
 	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
 	STACK_STANDS_PID="$(sed -n 's/^  dev-airlock-stands: *pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
-	STACK_FRONT_PID="$(sed -n 's/^  api front: *pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
+	STACK_BROKER_PID="$(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
+	STACK_BROKER_LOG="$(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' "$STACK_LOG" | head -n 1)"
 	STACK_DB_NAME="$(sed -n 's/^dev-airlock: created isolated database \([a-z0-9_]*\).*/\1/p' "$STACK_LOG" | head -n 1)"
 	if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ] && [[ "$DEV_BROKER_POSTGRES_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
 		STACK_DB_URL="${BASH_REMATCH[1]}/${STACK_DB_NAME}${BASH_REMATCH[3]:-}"
@@ -277,23 +282,21 @@ stop_stack() {
 }
 
 broker_env() {
-	local pid
-	pid="$(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
-	broker_env_of "$pid" "$@"
+	broker_env_of "$STACK_BROKER_PID" "$@"
 }
 
 start_extra_broker() {
 	local name="$1"
 	shift
-	local log="$WORK_DIR/broker-$name.log"
-	: >"$log"
+	EXTRA_LOG="$WORK_DIR/broker-$name.log"
+	: >"$EXTRA_LOG"
 	broker_env BROKER_LISTEN_ADDR="127.0.0.1:0" BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" "$@"
-	( with_broker_env "${EXTRA_BROKER_BIN:-$BROKER_BIN}" ) >"$log" 2>&1 &
-	local pid=$!
-	EXTRA_BROKER_PIDS+=("$pid")
-	await "the $name broker" "$log" '"message":"airlock proxy listening"' "$pid"
-	EXTRA_API_ADDR="$(logged_addr 'broker listening' "$log")"
-	EXTRA_PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$log")"
+	( with_broker_env "${EXTRA_BROKER_BIN:-$BROKER_BIN}" ) >"$EXTRA_LOG" 2>&1 &
+	EXTRA_PID=$!
+	EXTRA_BROKER_PIDS+=("$EXTRA_PID")
+	await "the $name broker" "$EXTRA_LOG" '"message":"airlock proxy listening"' "$EXTRA_PID"
+	EXTRA_API_ADDR="$(logged_addr 'broker listening' "$EXTRA_LOG")"
+	EXTRA_PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$EXTRA_LOG")"
 }
 
 front_backends() {
@@ -367,12 +370,20 @@ release_values() {
 	PROXY_PASSWORD="$(printf '%s' "$RELEASE_JSON" | jq -r '.airlock.proxy_password // ""')"
 }
 
+grant_read() {
+	read_exit=0
+	status="$(agent-secrets status "$1" --json 2>"$WORK_DIR/status.err")" || read_exit=$?
+	GRANT_ID="$(printf '%s' "$status" | jq -r '.grant_id // ""' 2>/dev/null)"
+	state="$(printf '%s' "$status" | jq -r '.state // ""' 2>/dev/null)"
+	[ "$read_exit" != 0 ] || [ -n "$GRANT_ID" ] || [ "$state" != pending ]
+}
+
 release_approved() {
 	RELEASE_JSON="" PLACEHOLDER="" PROXY_PASSWORD="" GRANT_ID=""
 	RELEASE_REQUEST="$(agent-secrets request "$1" --ttl "$2" --reason "$3" --json 2>"$WORK_DIR/request.err")"
 	GRANT_ID="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.grant_id // ""' 2>/dev/null)"
 	if [ -z "$GRANT_ID" ]; then
-		local request record status state
+		local request record status read_exit state
 		request="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.request_id // ""' 2>/dev/null)"
 		record="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.approve_url // ""' 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n 1)"
 		[ -n "$request" ] && [ -n "$record" ] || {
@@ -383,25 +394,14 @@ release_approved() {
 			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
 			return 1
 		fi
-		AWAITING="the grant of the request for $1 after its approval"
-		while :; do
-			status="$(agent-secrets status "$request" --json 2>"$WORK_DIR/status.err")"
-			GRANT_ID="$(printf '%s' "$status" | jq -r '.grant_id // ""' 2>/dev/null)"
-			state="$(printf '%s' "$status" | jq -r '.state // ""' 2>/dev/null)"
-			[ -n "$GRANT_ID" ] && break
-			if [ "$state" != pending ]; then
-				[ -z "$state" ] && kill -0 "$STACK_PID" 2>/dev/null && kill -0 "$STACK_FRONT_PID" 2>/dev/null || break
-			fi
-			sleep 1
-		done
-		AWAITING=""
+		await_until "the grant of the request for $1 after its approval" "the stack" "$STACK_PID" "$STACK_LOG" -- grant_read "$request"
+		if [ -z "$GRANT_ID" ] && { [ "$read_exit" != 0 ] || [ -z "$state" ]; }; then
+			echo "airlock-check: the status read of the request for $1 after its approval was refused: agent-secrets status $request exited $read_exit with no state; see $WORK_DIR/status.err: $(cat "$WORK_DIR/status.err")" >&2
+			return 1
+		fi
 	fi
 	[ -n "$GRANT_ID" ] || {
-		if [ -n "$state" ]; then
-			echo "airlock-check: the request for $1 was decided with no grant after its approval: $state" >&2
-		else
-			echo "airlock-check: the status of the request for $1 could not be read after its approval: $(cat "$WORK_DIR/status.err")" >&2
-		fi
+		echo "airlock-check: the request for $1 was decided with no grant after its approval: $state" >&2
 		return 1
 	}
 	release_values "$1"
@@ -2223,7 +2223,7 @@ k47_control_broker() {
 	EXTRA_BROKER_BIN="$binary"
 	start_extra_broker "k47-$1"
 	EXTRA_BROKER_BIN=""
-	await_intermediate "the k47-$1 broker" "$WORK_DIR/broker-k47-$1.log" "${EXTRA_BROKER_PIDS[-1]}"
+	await_intermediate "the k47-$1 broker" "$EXTRA_LOG" "$EXTRA_PID"
 }
 
 k47_log_mark() {
@@ -2282,12 +2282,16 @@ EOF
 }
 
 declare -A K47OUT
+k47_cli() {
+	K47_CLI=(agent-secrets "$2" --ttl "$3" --wait 5m --reason "airlock check k47: $4" -- bash "$WORK_DIR/k47/steps-$1.sh")
+}
 k47_run() {
-	local d="$WORK_DIR/k47" key value
-	agent-secrets "$2" --ttl "$3" --wait 5m --reason "airlock check k47: $4" -- bash "$d/steps-$1.sh" >>"$d/runs.log" 2>>"$d/cli.err"
+	k47_cli "$@"
+	AWAITING="k47's $1 run of agent-secrets to end; see $WORK_DIR/k47/cli.err"
+	"${K47_CLI[@]}" >>"$WORK_DIR/k47/runs.log" 2>>"$WORK_DIR/k47/cli.err"
 	K47_EXIT=$?
-	K47OUT=()
-	while IFS='=' read -r key value; do [ -n "$key" ] && K47OUT["$key"]="$value"; done <"$d/out-$1" 2>/dev/null
+	AWAITING=""
+	k47_read_out "$1"
 }
 
 k47_answer_id() {
@@ -2302,17 +2306,9 @@ k47_await_lines() {
 	for head in "$WORK_DIR/k47/head-$1-"*; do
 		id="$(k47_answer_id "$head")"
 		[ -n "$id" ] || continue
-		AWAITING="the line of broker pid $2 for answer $id of k47's $1 run"
-		until grep -qsF "\"answer_id\":\"$id\"" "$AIRLOCK_DIR"/broker*.log "$WORK_DIR"/broker-*.log; do
-			if ! kill -0 "$2" 2>/dev/null; then
-				AWAITING=""
-				echo "airlock-check: broker pid $2, which answered k47's $1 run, exited before it logged answer $id" >&2
-				exit 1
-			fi
-			sleep 0.2
-		done
+		await_until "the line of broker pid $2 for answer $id of k47's $1 run" "the broker that answered k47's $1 run" "$2" "$3" \
+			-- grep -qsF "\"answer_id\":\"$id\"" "$AIRLOCK_DIR"/broker*.log "$WORK_DIR"/broker-*.log
 	done
-	AWAITING=""
 }
 
 k47_code() {
@@ -2335,8 +2331,6 @@ check_k47() {
 
 	start_stack --one-broker
 	stack_facts
-	local stack_broker
-	stack_broker="$(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
 	local d="$WORK_DIR/k47"
 	mkdir -p "$d"
 	: >"$d/cli.err"
@@ -2369,7 +2363,7 @@ check_k47() {
 		k47_log_mark
 		k47_steps "$label" "$name" all
 		k47_run "$label" "$name" 1h "secret $name sends the Admin API's three allowed requests and three it refuses"
-		k47_await_lines "$label" "$stack_broker"
+		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
 		k47_log_since >"$d/log-$label.jsonl"
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-$label.json"
 		records anthropic-token | jq --argjson n "$exchange_mark" '.[$n:]' >"$d/exchange-$label.json"
@@ -2379,7 +2373,7 @@ check_k47() {
 		api="$(k47_api "$d/api-$label.json" "$d/tokens.json" "$svac")"
 		exchanges="$(k47_exchanges "$d/exchange-$label.json" "$d/identities.json" "$account" "$svac" "$org" "$rule" "$ws")"
 		token="$(jq -r '[.[] | (.header.Authorization // [])[0] // "" | ltrimstr("Bearer ")][0] // ""' "$d/api-$label.json")"
-		release_approved "$name" 1h "airlock check k47: read the release answer of secret $name" >/dev/null 2>&1
+		release_approved "$name" 1h "airlock check k47: read the release answer of secret $name" >/dev/null
 		printf '%s' "$RELEASE_JSON" >"$d/release-$label.json"
 		env_hits="$(k47_hits "$d/env-$label.txt")"
 		release_hits="$(k47_hits "$d/release-$label.json")"
@@ -2436,12 +2430,14 @@ check_k47() {
 	api_mark="$(records_count anthropic)"
 	k47_log_mark
 	k47_steps parent "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" get
+	AWAITING="k47's parent run of agent-secrets to end; see $d/cli.err"
 	after_parent="$(
 		export NO_PROXY="$before_parent" no_proxy="$before_parent"
 		k47_run parent "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 1h "a parent whose NO_PROXY names api.anthropic.com sends (a)'s GET" >/dev/null 2>&1
 		printf '%s|%s' "$NO_PROXY" "$no_proxy"
 	)"
-	k47_await_lines parent "$stack_broker"
+	AWAITING=""
+	k47_await_lines parent "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
 	k47_read_out parent
 	parent_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-parent.json"
@@ -2455,11 +2451,13 @@ check_k47() {
 	api_mark="$(records_count anthropic)"
 	k47_log_mark
 	k47_steps other AIRLOCK_DEMO_TOKEN get
+	AWAITING="k47's other run of agent-secrets to end; see $d/cli.err"
 	(
 		export NO_PROXY="$before_parent" no_proxy="$before_parent"
 		k47_run other AIRLOCK_DEMO_TOKEN 30m "a parent whose NO_PROXY names api.anthropic.com, with a grant of another kind, calls it" >/dev/null 2>&1
 	)
-	k47_await_lines other "$stack_broker"
+	AWAITING=""
+	k47_await_lines other "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
 	k47_read_out other
 	other_lines="$(k47_log_since | jq -Rc 'fromjson? | select(.host == "api.anthropic.com")' | wc -l | tr -d ' ')"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-other.json"
@@ -2475,23 +2473,27 @@ check_k47() {
 	k47_log_mark
 	k47_steps fresh "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" gated
 	rm -f "$d/ready-fresh" "$d/go-fresh"
-	k47_run fresh "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 50m "a new grant whose first call meets an exchange that answers expires_in 3601" &
+	k47_cli fresh "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 50m "a new grant whose first call meets an exchange that answers expires_in 3601"
+	"${K47_CLI[@]}" >>"$d/runs.log" 2>>"$d/cli.err" &
 	pid=$!
 	HELPER_PIDS+=("$pid")
 	AWAITING="k47's fresh run to reach its call; see $d/cli.err"
 	until [ -e "$d/ready-fresh" ] || ! kill -0 "$pid" 2>/dev/null; do
 		sleep 0.5
 	done
-	AWAITING=""
-	[ -e "$d/ready-fresh" ] || echo "airlock-check: k47's fresh run exited before it reached its call; see $d/cli.err" >&2
+	if [ -e "$d/ready-fresh" ]; then
+		AWAITING="k47's fresh run, held at its gate until the exchange stand-in takes the 3601 answer; see $d/answer-3601.json"
+	else
+		AWAITING=""
+		echo "airlock-check: k47's fresh run exited before it reached its call; see $d/cli.err" >&2
+	fi
 	tokens_before="$(curl -sS "$AIRLOCK_ANTHROPIC_TOKENS_URL" | jq length)"
-	AWAITING="k47's fresh run, held at its gate until the exchange stand-in takes the 3601 answer; see $d/answer-3601.json"
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3601}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >"$d/answer-3601.json"
 	: >"$d/go-fresh"
 	AWAITING="k47's fresh run to make its call and end; see $d/cli.err"
 	wait "$pid"
 	AWAITING=""
-	k47_await_lines fresh "$stack_broker"
+	k47_await_lines fresh "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
 	k47_read_out fresh
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3600}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >/dev/null
 	fresh_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"
@@ -2522,7 +2524,7 @@ check_k47() {
 		api_mark="$(records_count anthropic)"
 		k47_steps ctl-kind "$AIRLOCK_ANTHROPIC_KIND_SECRET" messages
 		k47_run ctl-kind "$AIRLOCK_ANTHROPIC_KIND_SECRET" 1h "secret K's POST /v1/messages at a broker that reads a profile's allow alone"
-		k47_await_lines ctl-kind "${EXTRA_BROKER_PIDS[-1]}"
+		k47_await_lines ctl-kind "$EXTRA_PID" "$EXTRA_LOG"
 		front_backends_stack
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-ctl-kind.json"
 		curl -sS "$AIRLOCK_ANTHROPIC_TOKENS_URL" >"$d/tokens.json"
@@ -2544,7 +2546,7 @@ check_k47() {
 		api_mark="$(records_count anthropic)"
 		k47_steps ctl-life "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" get
 		k47_run ctl-life "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 50m "the new grant's GET after a 3601 answer at a broker whose minter takes any lifetime"
-		k47_await_lines ctl-life "${EXTRA_BROKER_PIDS[-1]}"
+		k47_await_lines ctl-life "$EXTRA_PID" "$EXTRA_LOG"
 		front_backends_stack
 		curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3600}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >/dev/null
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-ctl-life.json"
