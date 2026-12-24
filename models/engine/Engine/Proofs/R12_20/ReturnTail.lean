@@ -242,8 +242,6 @@ private theorem noTimedOffer {merge n p e next label}
     | contradiction
   case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case eligibility => cases tag; exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
-  case acceptReady => cases tag; exact selected
-  case recoverReady => cases tag; exact selected
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases tag <;> exact selected
   case duties =>
     cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at tag
@@ -251,6 +249,7 @@ private theorem noTimedOffer {merge n p e next label}
     all_goals cases tag
     all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h) |
       exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
+  all_goals first | exact selected | (cases tag <;> exact selected)
 
 private theorem noIdle {merge n k} (h : NativeChoice.idleScope (point merge n).fleet k) : False := by
   have same := slotKey h.2.1
@@ -428,6 +427,20 @@ theorem returnedTailTemporal (merge : OpaqueMerge.State) : Temporal (returnedTai
   · rfl
 
 #print axioms returnedTailTemporal
+
+/-- Cancellation keeps the owed row and the consumed authoring address; the
+returning child cannot authorize another choice on that exact key. -/
+theorem returnedDutyStillOwedAndCannotReDecide (merge : OpaqueMerge.State) (n : Nat) :
+    let engine := (fleet ((returnedTail merge).state n)).engine
+    engine.owed duty = some ⟨1, 2⟩ ∧
+    engine.parentChoices duty = some ⟨0, 3, 0, .takeWork⟩ ∧
+    ∀ next, ¬ V7.Step engine .agent (.decide duty) next := by
+  refine ⟨rfl, rfl, ?_⟩
+  intro next edge
+  cases edge
+  cases ‹(fleet ((returnedTail merge).state n)).engine.parentChoices duty = none›
+
+#print axioms returnedDutyStillOwedAndCannotReDecide
 
 #print axioms noTimedOffer
 
