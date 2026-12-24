@@ -28,9 +28,9 @@ func readReviewLaunch(ws workspaceProcess, base bool) (reviewLaunch, error) {
 	switch {
 	case !filepath.IsAbs(launch.workspace):
 		return reviewLaunch{}, reviewLaunchVariable(reviewWorkspaceEnv, launch.workspace, "the absolute path of the issue workspace")
-	case !reviewround.IsHead(launch.head):
+	case !reviewround.IsObjectID(launch.head):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewHeadEnv, launch.head, "the full ID of the recorded pull request head")
-	case base && !reviewround.IsHead(launch.base):
+	case base && !reviewround.IsObjectID(launch.base):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewBaseEnv, launch.base, "the full ID of the pull request's base tip")
 	case !filepath.IsAbs(launch.git) || isScript(launch.git):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewGitExecEnv, launch.git, "the absolute path of a compiled Git executable")

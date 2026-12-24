@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -100,7 +98,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
+	if !store.isID(base) || !store.isID(head) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
@@ -226,7 +224,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	for i := range 2 {
 		id := pinned
 		if i == 1 {
-			id = reviewNegotiationTip(filepath.Dir(store.objects))
+			id = reviewNegotiationTip(filepath.Dir(store.objects), store.isID)
 			if id == pinned {
 				break
 			}

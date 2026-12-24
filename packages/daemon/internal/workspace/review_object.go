@@ -66,6 +66,7 @@ type reviewObjectStore struct {
 	shallow  string
 	objects  string
 	repo     ghrepo.Repository
+	format   string
 
 	verified    map[string]bool
 	commits     map[string]reviewCommit
@@ -108,7 +109,11 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 			return nil, fmt.Errorf("review object store path %q is not a directory", path)
 		}
 	}
-	store, err := newReviewStore(ctx, run, reviewStagingRoot)
+	format, err := reviewObjectFormat(ctx, run, gitDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := newReviewStore(ctx, run, reviewStagingRoot, format)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +121,28 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 	return store, nil
 }
 
-func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObjectStore, error) {
+func reviewObjectFormat(ctx context.Context, run Runner, gitDir string) (string, error) {
+	if run == nil {
+		return "", errors.New("review needs a Git runner")
+	}
+	argv := append(slices.Clone(reviewGit), "config", "--file", filepath.Join(gitDir, "config"), "--get", "extensions.objectformat")
+	result, err := run.Run(ctx, Command{Argv: argv, Env: isolatedGitConfig, Dir: gitDir, Timeout: run.Timeout()})
+	if err := answered(argv, result, err); err != nil {
+		return "", err
+	}
+	switch format := strings.TrimSpace(result.Stdout); {
+	case result.ExitCode == 1 && format == "":
+		return "sha1", nil
+	case result.ExitCode != 0:
+		return "", fmt.Errorf("read the clone's object format: %w", commandFailure(argv, result))
+	case format == "sha1" || format == "sha256":
+		return format, nil
+	default:
+		return "", fmt.Errorf("the clone's object format %q is neither sha1 nor sha256", format)
+	}
+}
+
+func newReviewStore(ctx context.Context, run Runner, root, format string) (*reviewObjectStore, error) {
 	if run == nil {
 		return nil, errors.New("review needs a Git runner")
 	}
@@ -125,14 +151,25 @@ func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObject
 		return nil, err
 	}
 	store := &reviewObjectStore{
-		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
+		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"), format: format,
 		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
 	}
-	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
+	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format="+format, metadata); err != nil {
 		store.close()
 		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
 	}
 	return store, nil
+}
+
+func (store *reviewObjectStore) isID(id string) bool {
+	return reviewround.IsHeadIn(store.format, id)
+}
+
+func (store *reviewObjectStore) idBytes() int {
+	if store.format == "sha256" {
+		return 32
+	}
+	return 20
 }
 
 func newReviewStaging(root string) (string, error) {
@@ -169,7 +206,7 @@ func (store *reviewObjectStore) env(objects string) []string {
 		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
 		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
 		"GIT_SHALLOW_FILE=" + store.shallow,
-		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=sha1",
+		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=" + store.format,
 		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
 	}
@@ -213,7 +250,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 		return nil
 	}
 	for _, oid := range oids {
-		if !reviewround.IsHead(oid) {
+		if !store.isID(oid) {
 			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
 		}
 	}

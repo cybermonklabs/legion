@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -199,7 +198,7 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 	}
 	if target.Base != "" {
 		baseCommit := ""
-		if reviewround.IsHead(target.Base) {
+		if store.isID(target.Base) {
 			baseCommit = target.Base
 		}
 		copy.Base, err = store.fetchCheckoutRef(ctx, origin, cred, target.Base, baseCommit)
@@ -280,15 +279,15 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 }
 
 func (store *reviewObjectStore) fetchCheckoutRef(ctx context.Context, origin ReviewOrigin, cred remote, ref, commit string) (string, error) {
-	if !strings.HasPrefix(ref, "refs/") && ref != "HEAD" && !reviewround.IsHead(ref) {
+	if !strings.HasPrefix(ref, "refs/") && ref != "HEAD" && !store.isID(ref) {
 		ref = "refs/heads/" + ref
 	}
-	if ref != "HEAD" && !reviewround.IsHead(ref) {
+	if ref != "HEAD" && !store.isID(ref) {
 		if _, err := store.gitOK(ctx, store.objects, "", "check-ref-format", ref); err != nil {
 			return "", fmt.Errorf("%w: invalid ref %q", runtime.ErrCheckoutMismatch, ref)
 		}
 	}
-	if commit != "" && !reviewround.IsHead(commit) {
+	if commit != "" && !store.isID(commit) {
 		return "", fmt.Errorf("%w: checkout needs a full commit ID", runtime.ErrCheckoutMismatch)
 	}
 	args := append(reviewGit, "--git-dir="+store.metadata, "fetch", "--quiet", "--no-tags", origin.URL, ref)

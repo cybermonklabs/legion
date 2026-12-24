@@ -10,7 +10,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -18,7 +17,7 @@ const reviewRefLimit = 4096
 
 const reviewPackedRefsLimit = 64 << 20
 
-func reviewNegotiationTip(gitDir string) string {
+func reviewNegotiationTip(gitDir string, isID func(string) bool) string {
 	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {
 		return ""
@@ -29,7 +28,7 @@ func reviewNegotiationTip(gitDir string) string {
 		return ""
 	}
 	value := strings.TrimSpace(string(data))
-	if reviewround.IsHead(value) {
+	if isID(value) {
 		return value
 	}
 	ref, ok := strings.CutPrefix(value, "ref: ")
@@ -39,7 +38,7 @@ func reviewNegotiationTip(gitDir string) string {
 	data, err = readReviewRef(fd, ref)
 	if err == nil {
 		value = strings.TrimSpace(string(data))
-		if reviewround.IsHead(value) {
+		if isID(value) {
 			return value
 		}
 		return ""
@@ -55,7 +54,7 @@ func reviewNegotiationTip(gitDir string) string {
 	scan := bufio.NewScanner(io.LimitReader(file, reviewPackedRefsLimit))
 	for scan.Scan() {
 		oid, name, ok := bytes.Cut(scan.Bytes(), []byte{' '})
-		if ok && string(name) == ref && reviewround.IsHead(string(oid)) {
+		if ok && string(name) == ref && isID(string(oid)) {
 			return string(oid)
 		}
 	}
