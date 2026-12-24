@@ -53,6 +53,8 @@ Postgres sorts and deduplicates each kind's keys by the `hashtext` of each lock 
 So two writers of this build never take two owners in opposite orders.
 The Inbox's mark, which takes a document and then an issue, never meets a call of this build over both in the other order.
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
+A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
+Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 

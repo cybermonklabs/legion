@@ -28,16 +28,16 @@ import (
 // too.
 //
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
-// what it takes without a lock, then takes the owner row of every ask of the batch, each once and
-// in ascending owner key (lockAskOwners), and only then locks its rows, in key order, and reads
-// them again under those locks, leaving out a row marked since. A writer of an ask's answer or of
-// its followers takes the ask's owner row before the ask's own rows, and settlement takes it
-// before the room lock, the document's ask rows and the nodes of their authors (createAskBlock),
-// so a batch that locked its asks rows first, in id order and across owners, could hold an
-// approval ask a settlement of its issue goes on to answer while it waited for the node of an
-// author that settlement held, or hold one ask of a document and wait for another that a
-// settlement took in its own order. Holding the owner first, the batch waits for such a writer
-// holding nothing it wants, or the writer waits for it.
+// what it takes without a lock, then takes the owner row of every ask of the batch, each once,
+// documents before issues and each kind in ascending lock key (lockAskOwners), and only then locks
+// its rows, in key order, and reads them again under those locks, leaving out a row marked since.
+// A writer of an ask's answer or of its followers takes the ask's owner row before the ask's own
+// rows, and settlement takes it before the room lock, the document's ask rows and the nodes of
+// their authors (createAskBlock), so a batch that locked its asks rows first, in id order and
+// across owners, could hold an approval ask a settlement of its issue goes on to answer while it
+// waited for the node of an author that settlement held, or hold one ask of a document and wait
+// for another that a settlement took in its own order. Holding the owner first, the batch waits
+// for such a writer holding nothing it wants, or the writer waits for it.
 
 // askRowsOwed is the asks rows the asks pass states (writeAskBatch): each row that names no node,
 // whose node the store holds, and none of whose three documents' addresses is past the store's
@@ -131,9 +131,12 @@ func readAskBatch(ctx context.Context, database *store.Store, read string, args 
 	})
 }
 
-// lockAskOwners takes every ask's owner lock once, in store.LockOwners order, as
-// lockBlockDocuments does. An owner gone since the batch was read has no row to lock,
-// and the read under the locks leaves out its asks.
+// lockAskOwners takes the owner lock of every ask of batch, each once, documents before issues and
+// each kind in ascending lock key (store.LockOwnerRows), the one order over owner locks, which
+// lockBlockDocuments takes a block batch's owners in: a batch over the asks of two issues takes the
+// two issues' locks in key order whatever order its asks' ids put them in. An owner gone since the
+// batch was read is locked all the same, and the read under the locks leaves out its rows, which
+// went with it.
 func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow) error {
 	owners := store.OwnerRows{}
 	for _, row := range batch {

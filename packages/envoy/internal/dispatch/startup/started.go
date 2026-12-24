@@ -85,8 +85,8 @@ type BuildLists struct {
 
 // announceRetry is how long Run waits before its next pass after a pass that left something it
 // could do undone, which no notification will announce the end of: its announce failed, its
-// announce or its publish found another process holding the build-announce lock, or an
-// announcement it could publish is still unpublished because its bus is down or its publish failed.
+// announce or its publish found another process holding the build-announce lock, or an announcement
+// it could publish is still unpublished because its bus is down or its publish failed.
 const announceRetry = 5 * time.Second
 
 // statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
@@ -104,13 +104,6 @@ const defaultPublishTimeout = 10 * time.Second
 // publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
 // publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
-
-// A pass tries the advisory registry's build-announce lock before it announces and again before
-// it publishes, so one process at a time does either: two processes finding the fleet agreeing
-// at once insert one row, and two with a connected bus publish it once. A pass that finds the
-// lock held, when it would announce or when it would publish, does neither and retries
-// (announceRetry): the holder decides only for the commit it serves itself, and a holder that is
-// announcing publishes nothing in that transaction, and nothing at all where its bus is down.
 
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
@@ -240,13 +233,13 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 	}}
 }
 
-// pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
-// from now where its announce failed, where its announce or its publish found another process
-// holding the build-announce lock, or where an announcement this process could publish is still
-// unpublished because its bus is down or its publish failed; else, or sooner, the earliest lapse
-// of a live process's heartbeat, as announce read it; and no time where neither is due. A process
-// with no publisher retries no publish: every process is woken by the announcement's insert, and
-// one whose bus answers publishes it.
+// pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry from
+// now where its announce failed, where its announce or its publish found another process holding
+// the build-announce lock, or where an announcement this process could publish is still unpublished
+// because its bus is down or its publish failed; else, or sooner, the earliest lapse of a live
+// process's heartbeat, as announce read it; and no time where neither is due. A process with no
+// publisher retries no publish: every process is woken by the announcement's insert, and one whose
+// bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -329,20 +322,20 @@ type announced struct {
 	lapse time.Time
 }
 
-// announce reads, in one statement (passRead), the latest announcement, whether any is
-// unpublished, the database's now() and the earliest heartbeat of a live process, and, holding the
+// announce reads, in one statement (passRead), the latest announcement, whether any is unpublished,
+// the database's now() and the earliest heartbeat of a live process, and, holding the
 // build-announce lock, inserts a new announcement when every live process serves one non-empty
 // commit that is this process's own and that the latest does not name: a fleet that serves two
 // builds is mid-roll, a fleet any of whose processes carries no stamp has no build to name, and a
-// fleet still on the announced build has nothing new to say. The commit must be this process's
-// own because the row carries the relation kinds this build writes as tuples: a process whose
-// heartbeat lapsed is no live process, so the fleet can agree on a commit it does not serve, and
-// its row would name that commit with another build's kinds. A rollback to a build announced
-// before is a change too, and is announced again under a new seq. Without the lock it decides
-// nothing. A pass that holds the lock and finds the fleet agreeing on this process's own commit
-// runs Deps.Agreed in the same transaction first, whether or not the latest announcement names
-// that commit, and runs what it answers once the transaction has committed. FleetCommit is
-// updated, and a pass that decided logs fleetRead, once the transaction has committed.
+// fleet still on the announced build has nothing new to say. The commit must be this process's own
+// because the row carries the relation kinds this build writes as tuples: a process whose heartbeat
+// lapsed is no live process, so the fleet can agree on a commit it does not serve, and its row
+// would name that commit with another build's kinds. A rollback to a build announced before is a
+// change too, and is announced again under a new seq. Without the lock it decides nothing. A pass
+// that holds the lock and finds the fleet agreeing on this process's own commit runs Deps.Agreed in
+// the same transaction first, whether or not the latest announcement names that commit, and runs
+// what it answers once the transaction has committed. FleetCommit is updated, and a pass that
+// decided logs fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
 	defer cancel()
@@ -445,11 +438,11 @@ type pending struct {
 // publish publishes every announcement whose published_at is null, oldest first, and sets
 // published_at on each one the stream acknowledges, holding the build-announce lock so one process
 // publishes at a time, and reports whether it held the lock. Its caller holds a publisher that
-// reports a connection. It does nothing when another process holds the lock. The first publish
-// that fails ends the pass, so announcements reach the stream in their order; the acknowledged
-// ones before it are kept. A publish that landed but whose acknowledgement or whose published_at
-// was lost is published again by a later pass, and the stream, which keys a Dispatch envelope by
-// its dedupe key, stores it once.
+// reports a connection. It does nothing when another process holds the lock. The first publish that
+// fails ends the pass, so announcements reach the stream in their order; the acknowledged ones
+// before it are kept. A publish that landed but whose acknowledgement or whose published_at was
+// lost is published again by a later pass, and the stream, which keys a Dispatch envelope by its
+// dedupe key, stores it once.
 func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()

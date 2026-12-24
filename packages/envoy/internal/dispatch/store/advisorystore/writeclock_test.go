@@ -85,8 +85,6 @@ func TestAPartsSIsItsFrontendsFirstWriteSinceItsLatestRead(t *testing.T) {
 	if first.Before(began) || first.After(ended) {
 		t.Fatalf("S is %v after the start of the turn's first write, which took %v; want it inside that write", first.Sub(began), ended.Sub(began))
 	}
-	// The second write starts on a later reading of the clock than the first, so S would move if
-	// that write set it.
 	for !time.Now().After(first) {
 	}
 	write(`select 2`)
@@ -176,7 +174,7 @@ func TestADirectPartTakesNoGoTLSControlRecord(t *testing.T) {
 		name    string
 		version uint16
 		suites  []uint16
-		alert   int // the size of the client's close_notify record
+		alert   int
 	}{
 		{"TLS 1.3", tls.VersionTLS13, nil, 24},
 		{"TLS 1.2 CBC-SHA256", tls.VersionTLS12, []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256}, 69},
@@ -212,7 +210,6 @@ func TestADirectPartTakesNoGoTLSControlRecord(t *testing.T) {
 			if first.Before(began) || first.After(ended) {
 				t.Errorf("S is %v after the start of the opening write, which took %v; want it inside that write", first.Sub(began), ended.Sub(began))
 			}
-			// The tail starts on a later reading of the clock than S, so S would move if it set it.
 			for !time.Now().After(first) {
 			}
 			_, err = peer.client.Write(openingMessages(t))
@@ -225,7 +222,7 @@ func TestADirectPartTakesNoGoTLSControlRecord(t *testing.T) {
 			fresh := &sentPart{arm: clockArm{clock: clock, id: clock.arm()}, attempts: []*attempt{newAttempt(LockIssueRank("TLS-CONTROL"))}}
 			must(t, peer.client.CloseWrite())
 			alert := testwait.Receive(t, "the client's close_notify alert", peer.records)
-			wantType := byte(21) // alert
+			wantType := byte(21)
 			if row.version == tls.VersionTLS13 {
 				wantType = recordTypeApplicationData
 			}
@@ -243,20 +240,14 @@ func TestADirectPartTakesNoGoTLSControlRecord(t *testing.T) {
 	}
 }
 
-// tlsPeer is a Go TLS client connected over loopback to a Go TLS server made for one test. Each
-// transport write of the client after its handshake, one record, arrives on records; the carrier
-// beneath the client's TLS is a clockConn, as installWriteClock's dial makes one.
 type tlsPeer struct {
 	client  *tls.Conn
 	carrier *clockConn
 	records chan []byte
-	server  net.Conn // the server's TCP connection, beneath its TLS
-	keys    []byte   // the server's TLS key log (tls.Config.KeyLogWriter)
+	server  net.Conn
+	keys    []byte
 }
 
-// dialTLSPeer connects a Go TLS client to a Go TLS server of version and, where suites names any,
-// those suites. The server sends no session ticket, so its first record after its handshake is
-// the first that a test writes beneath it (tlsPeer.keyUpdate), and it reads the client to its end.
 func dialTLSPeer(t *testing.T, version uint16, suites []uint16) *tlsPeer {
 	t.Helper()
 	certificate, roots := selfSignedCertificate(t)
@@ -299,10 +290,6 @@ func dialTLSPeer(t *testing.T, version uint16, suites []uint16) *tlsPeer {
 	return peer
 }
 
-// keyUpdate has the server ask the client for a KeyUpdate, lets the client's Read answer it, and
-// answers the client's answer, the record its Read wrote. The request is the server's first
-// record after its handshake, sealed beneath the server's TLS with its first application traffic
-// secret, from its key log (RFC 8446 sections 4.6.3, 5.2, 5.3 and 7.1).
 func (p *tlsPeer) keyUpdate(t *testing.T) []byte {
 	t.Helper()
 	var secret []byte
@@ -331,9 +318,8 @@ func (p *tlsPeer) keyUpdate(t *testing.T) []byte {
 	}
 	aead, err := newAEAD(expandLabel(t, newHash, secret, "key", keySize))
 	must(t, err)
-	// The record's sequence number is 0, so its nonce is the write IV itself.
 	nonce := expandLabel(t, newHash, secret, "iv", aead.NonceSize())
-	request := []byte{24, 0, 0, 1, 1, 22} // key_update, 1 byte: update_requested; inner type handshake
+	request := []byte{24, 0, 0, 1, 1, 22}
 	header := []byte{recordTypeApplicationData, 3, 3, 0, byte(len(request) + aead.Overhead())}
 	_, err = p.server.Write(aead.Seal(bytes.Clone(header), nonce, request, header))
 	must(t, err)
@@ -351,7 +337,6 @@ func (p *tlsPeer) keyUpdate(t *testing.T) []byte {
 	return answer
 }
 
-// expandLabel is TLS 1.3's HKDF-Expand-Label with an empty context (RFC 8446 section 7.1).
 func expandLabel(t *testing.T, newHash func() hash.Hash, secret []byte, label string, length int) []byte {
 	t.Helper()
 	label = "tls13 " + label
@@ -369,8 +354,6 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// selfSignedCertificate is a certificate for advisorystore.test made for one test, and a pool
-// that trusts it.
 func selfSignedCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -389,7 +372,6 @@ func selfSignedCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
 
-// recordingConn sends a copy of each write to records, once records is set.
 type recordingConn struct {
 	net.Conn
 	records chan<- []byte
@@ -402,9 +384,6 @@ func (c *recordingConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// openingMessages are the messages pgconn.ExecBatch writes for a part's opening T0 in
-// QueryExecModeExec: the unnamed Parse, Bind, Describe and Execute of clockSQL, whose rewriter
-// pgx strips (clockArm.RewriteQuery), and here the Sync that ends a batch.
 func openingMessages(t *testing.T) []byte {
 	t.Helper()
 	var b []byte

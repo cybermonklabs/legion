@@ -31,7 +31,6 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 	met := metrics.New()
 	advisorystore.Instrument(met)
 	owner := IssueOwner("TIM-1")
-	// waits is the count and the sum of the owner lock's waits.
 	waits := func() (count int, seconds float64) {
 		t.Helper()
 		const metric = "envoy_dispatch_advisory_lock_wait_seconds"
@@ -49,8 +48,6 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 		}
 		return count, seconds
 	}
-	// write sends the owner's lock and row on tx, behind before, and answers the project the row's
-	// callback read.
 	write := func(ctx context.Context, tx pgx.Tx, before string) (string, error) {
 		var project string
 		b := NewWriteBatch(ctx)
@@ -94,7 +91,6 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The cleanups run last first, so the write's goroutine ends before its transaction rolls back.
 	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
 	pid := waiter.Conn().PgConn().PID()
 	type written struct {

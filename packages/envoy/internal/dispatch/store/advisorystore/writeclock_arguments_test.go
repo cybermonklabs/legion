@@ -84,7 +84,6 @@ func TestAnOpeningClockArgumentReachesNoPartContextState(t *testing.T) {
 	}
 }
 
-// openingClockSender records the opening query before pgx rewriting, without sending it.
 type openingClockSender struct{ opening *pgx.QueuedQuery }
 
 func (s *openingClockSender) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {

@@ -47,7 +47,6 @@ func TestADetachedLeaseSessionEndsItsHoldWhenItCloses(t *testing.T) {
 	}
 }
 
-// leaseHolds is the count of duty-lease holds the hold histogram has observed.
 func leaseHolds(t *testing.T, met *metrics.Registry) int {
 	t.Helper()
 	const prefix = `envoy_dispatch_advisory_lock_hold_seconds_count{lock="duty-lease"} `

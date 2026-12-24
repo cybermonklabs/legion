@@ -64,8 +64,6 @@ func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	}
 }
 
-// recordInto turns the recorder on, into a directory of t's own, and answers that directory. t's
-// cleanup turns it off, and on again into the directory it wrote to before, where it was on.
 func recordInto(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

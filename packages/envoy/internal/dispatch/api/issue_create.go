@@ -802,6 +802,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
+// The create runs it under its dependency locks and before its owner lock.
 func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string

@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+// Lock takes project's board rank lock (advisorystore.IssueRank). A patch's move takes it before
+// its owner locks, but for a move between equal neighbours, which tries its keys after them
+// (TryRankKeys); a create takes it after the project's owner lock and its first write, the update
+// of the project's next_number.
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := advisorystore.LockIssueRank(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)

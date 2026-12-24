@@ -15,10 +15,21 @@ import (
 
 const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 
+// OwnerLockProtocol is the owner lock protocol this build registers in
+// server_processes.owner_lock_protocol (migration 20261115100924, processes.Register) and names in
+// the dashboard_builds row it publishes (migration 20261115200014, dashboard.Publish). An earlier
+// build's rows read those columns' default, 0: that build takes an owner's row first and no
+// advisory lock, so its writers and this build's would not exclude each other's reads, and both
+// inserts refuse 0 (migration 20261221082654). A build at 0 that publishes no dashboard (one
+// before 0136_dashboard_assets, or with no index.html) is first refused at its registration, after
+// its boot has begun writing, and its subcommands, which neither publish nor register, are never
+// refused.
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
 
+// OwnerKind is what an owner lock is taken for: an issue, a project document (keyed by its
+// artifact) or a project.
 type OwnerKind string
 
 const (
@@ -27,8 +38,6 @@ const (
 	OwnerProject  OwnerKind = "project"
 )
 
-// ownerKinds orders the advisory statements of a lock that waits for owners of several kinds:
-// documents, issues, projects. Each statement sorts its kind's keys by hashtext.
 var ownerKinds = [...]OwnerKind{OwnerArtifact, OwnerIssue, OwnerProject}
 
 type Owner struct {
@@ -42,6 +51,9 @@ func ArtifactOwner(id string) Owner { return Owner{Kind: OwnerArtifact, Key: id}
 
 func ProjectOwner(key string) Owner { return Owner{Kind: OwnerProject, Key: key} }
 
+// OwnerOf is the owner that a row's issue key or document id names. A writer reads such a row
+// before it takes the owner's lock only where the row's owner never changes, as putThreadRead's
+// user_threads row and lockArtifactOwner's artifacts row.
 func OwnerOf(issueKey, artifactID *string) *Owner {
 	switch {
 	case issueKey != nil:
@@ -114,10 +126,19 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 	return held, nil
 }
 
+// LockOwner takes owner's lock, an exclusive transaction advisory lock: Dispatch's per-owner
+// serialization. LockOwner, LockOwners, LockOwnersShared and TryLockOwners are how most writers of
+// an owner's rows order themselves against each other, and with each of them the caller reads what
+// the lock guards in later statements. The lock assigns no transaction id, so a write transaction
+// whose read phase takes only advisory locks holds one only from its first write or row lock to
+// its commit.
 func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
 	return LockOwners(ctx, q, owner)
 }
 
+// LockOwners takes the locks of owners in one batch, one statement for each owner kind, whose keys
+// Postgres deduplicates and sorts by hashtext. The batch costs one round trip, and one more first
+// where the connection has not yet prepared all its statements (advisorystore.Batch.Send).
 func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
@@ -126,6 +147,13 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	return err
 }
 
+// lockOwnersAt is every read-phase owner lock. Each of its statements is one call of
+// public.owner_lock, which takes the owners' advisory locks exclusive, shared or tried, and goes
+// out through the registry's take paths: alone through Take.Query, or beside the other kinds'
+// statements and the read they guard through advisorystore.Batch.Send. So a lock that waits lifts
+// the session's default statement_timeout for its wait alone and keeps any bound the transaction
+// set of its own, and the read runs under the bound in force before the lock. A try waits for
+// nothing and runs alone, in one statement, under that bound.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	groups, count := ownerLockKeyGroups(level, owners)
 	if count == 1 && read == nil {
@@ -166,6 +194,10 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	return held, results.Close()
 }
 
+// LockOwnerAndRead takes owner's lock and then runs read, the statement the lock guards, in the
+// lock's round trip, as LockOwnersAndRead does for several owners. The two stay separate
+// statements: under READ COMMITTED a statement's snapshot is taken before it waits, so a read in
+// the lock's own statement would miss a close committed during the wait.
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
 	return LockOwnersAndRead(ctx, tx, []Owner{owner}, read, args, dest...)
 }
@@ -189,6 +221,10 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwner queues owner's lock on b, a write phase's batch, as the registry's take tracked on
+// it (advisorystore.OwnerWrite). Where the read phase took the lock it returns at once; otherwise
+// it waits past the role's default statement_timeout and keeps any bound the transaction set of its
+// own, as every registry take that waits does (advisorystore's lockwait.go).
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }
@@ -251,8 +287,6 @@ func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
 	return nil
 }
 
-// ownerLockKeyGroups gives each blocking statement one kind's keys, in ownerKinds order.
-// A try never waits, so it keeps one statement and the caller's key order.
 func ownerLockKeyGroups(level *ownerLockLevel, owners []Owner) (groups [len(ownerKinds)][]string, count int) {
 	if !level.skips {
 		for i := 1; i < len(owners); i++ {
@@ -293,6 +327,7 @@ func lockKeys(owners []Owner) []string {
 	return keys
 }
 
+// LockOwnersShared takes the owners' locks in shared mode, in LockOwners' order.
 func LockOwnersShared(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
@@ -301,6 +336,8 @@ func LockOwnersShared(ctx context.Context, q OwnerLocker, owners ...Owner) error
 	return err
 }
 
+// TryLockOwners is the advisory form of `skip locked`, for background passes: it takes, without
+// waiting, the locks of the owners no other transaction holds, and answers those owners.
 func TryLockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) ([]Owner, error) {
 	if len(owners) == 0 {
 		return nil, nil

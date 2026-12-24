@@ -48,7 +48,6 @@ import (
 // under a shared hold is a new grant, timed, held and recorded.
 const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 
-// createdSuffix marks the class of a created owner's lock.
 const createdSuffix = " (created)"
 
 // Taken is one class in a record and the call site that took it: the first frame outside this
@@ -81,7 +80,6 @@ func RecordTo(dir string) {
 	}
 }
 
-// recording reports whether takes are recorded.
 func recording() bool {
 	return recorder.on.Load()
 }
@@ -107,7 +105,6 @@ func stopRecording() {
 	}
 }
 
-// recordFile is this process's record file in dir.
 func recordFile(dir string) string {
 	return filepath.Join(dir, fmt.Sprintf("%s-%d.jsonl", filepath.Base(os.Args[0]), os.Getpid()))
 }
@@ -144,9 +141,6 @@ func write(r Record) {
 
 type createdKey struct{}
 
-// createdTake names one row's take of one key, so that marking a key created marks no other row
-// that takes the same text as its key (a document's room and its conditional-edit queue both key
-// by the document's id).
 type createdTake struct {
 	row *Row
 	key string
@@ -182,7 +176,6 @@ func created(ctx context.Context, row *Row, key string) context.Context {
 	return context.WithValue(ctx, createdKey{}, marked)
 }
 
-// classOf is the class of row's take of key under ctx.
 func classOf(ctx context.Context, row *Row, key string) string {
 	if ctx != nil {
 		if marked, _ := ctx.Value(createdKey{}).(map[createdTake]bool); marked[createdTake{row, key}] {
@@ -192,8 +185,6 @@ func classOf(ctx context.Context, row *Row, key string) string {
 	return row.Name
 }
 
-// callSite is the first frame outside the registry and the store's owner-lock and batch wrappers,
-// as "<path from internal/ or cmd/>:<line> <function>". A test file of the registry is a call site.
 func callSite() string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
@@ -216,7 +207,6 @@ func callSite() string {
 	}
 }
 
-// heldClasses is what the connection holds, each class once, in order.
 func (s *connection) heldClasses() []Taken {
 	held := map[Taken]bool{}
 	for _, h := range s.tx {

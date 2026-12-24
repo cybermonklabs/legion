@@ -165,8 +165,7 @@ func TestALockWaitWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *
 	const lockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-test-prepare-blocked')) from prepare_blocker`
 	const boundSQL = `select setting::bigint from pg_settings where name = 'statement_timeout'`
 	for _, row := range []struct {
-		name string
-		// pooled runs the wait on a pooled connection that holds no transaction.
+		name   string
 		pooled bool
 		wait   func(context.Context, LockWaiter) error
 	}{
