@@ -99,8 +99,8 @@ var rebuildWrongBuilds = []wrongBuild{
 		"`select $1::int4 is not null`"}}},
 	// The lock watch cancels no maintenance backend.
 	{"watch-no-giveway", []substitution{{lockWatch,
-		"\t\tif giveWay != nil {\n\t\t\tgiveCtx := queryCtx\n",
-		"\t\tif false && giveWay != nil {\n\t\t\tgiveCtx := queryCtx\n"}}},
+		"\t\tif giveWay != nil && !(cancels && backendSignalled) {\n\t\t\tgiveCtx := queryCtx\n",
+		"\t\tif false && giveWay != nil && !(cancels && backendSignalled) {\n\t\t\tgiveCtx := queryCtx\n"}}},
 	// No pass checks for leftovers.
 	{"no-leftover-check", []substitution{{upkeepWorker,
 		"\tproceed, remaining, err := u.dropLeftovers(ctx, indexes, recorded)\n",
