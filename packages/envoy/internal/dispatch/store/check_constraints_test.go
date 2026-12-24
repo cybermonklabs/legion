@@ -222,6 +222,9 @@ var checkKinds = map[string]checkClass{
 		principalRows),
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
+	"project_privacy_acks.project_privacy_acks_held_check":                              onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
+	"project_privacy_preparations.project_privacy_preparations_revision_check":          numericInvariant,
+	"project_privacy_preparations.project_privacy_preparations_state_check":             onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"session_moves.session_moves_check":                                                 onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                             onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
 	"embedder_active.embedder_active_one_check":                                         singleton,
@@ -328,6 +331,7 @@ var checkKinds = map[string]checkClass{
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                           singleton,
 	"issues.issues_claim_complete":                                                      rowInvariant,
 	"issues.issues_task_progress_complete":                                              rowInvariant,
+	"item_person_mentions.item_person_mentions_check":                                   rowInvariant,
 	"legion_event_cursors.legion_event_cursors_check":                                   rowInvariant,
 	"legion_reads.legion_reads_bytes_check":                                             numericInvariant,
 	"legion_reads.legion_reads_check":                                                   rowInvariant,

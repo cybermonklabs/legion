@@ -213,6 +213,10 @@ The three share one module, which pins their dependency versions, and one image;
   The place adds no meaning slot and no helper connection.
   It exists because a filtered search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few such searches at once would hold every slot.
 
+- A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
+  nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
+  The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
 ## Delegated credentials
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
