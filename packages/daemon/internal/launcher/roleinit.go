@@ -66,6 +66,8 @@ type RoleCover struct {
 	// every namespace built from the cover is given an empty read-only filesystem over (roleAdmin);
 	// "" in a pod with no vwsd.
 	AdminDir string `json:"adminDir"`
+	// ActorKeys is hidden from role and launcher-helper namespaces.
+	ActorKeys string `json:"actorKeys,omitempty"`
 }
 
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
@@ -110,6 +112,13 @@ var roleCoverFlags = []struct {
 		usage:    "the directory vwsd serves its admin socket in, in a virtual-mode pod: every namespace built from the cover is given an empty read-only filesystem over it; empty in a pod with no vwsd",
 		def:      func() string { return "" },
 		at:       func(c *RoleCover) *string { return &c.AdminDir },
+		optional: true,
+	},
+	{
+		flag: "actor-keys", what: "actor keys directory",
+		usage:    "actor key root hidden from role and launcher-helper namespaces",
+		def:      func() string { return "" },
+		at:       func(c *RoleCover) *string { return &c.ActorKeys },
 		optional: true,
 	},
 }
@@ -283,6 +292,9 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: c.RolesDir, kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
+	if c.ActorKeys != "" {
+		replaced = append(replaced, roleReplacement{path: c.ActorKeys, kind: roleHidden})
+	}
 	// vwsd makes its admin directory before workspace-init runs and never removes it, so in a
 	// virtual-mode pod one that is not there is a refusal, as for every required path.
 	if c.AdminDir != "" {
@@ -345,8 +357,9 @@ type RoleInitConfig struct {
 	// MicroVMFlag): the generation runs in a user, mount and IPC namespace of its own with no PID
 	// namespace of its own (roleNamespaceAttr), keeps the container's /proc, and puts its home
 	// layer on a memory filesystem of its own (privateHome). Unset, role-init is a gVisor pod's.
-	MicroVM bool `json:"microVM"`
-	Actor   bool `json:"actor,omitempty"`
+	MicroVM      bool `json:"microVM"`
+	Actor        bool `json:"actor,omitempty"`
+	ActorKeyOnly bool `json:"actorKeyOnly,omitempty"`
 	// Stdout and Stderr are the launcher's own, which the shim inherits, so one container's log
 	// carries every role's output behind its own prefix.
 	Stdout io.Writer `json:"-"`
@@ -488,7 +501,9 @@ func (c RoleInitConfig) validate() error {
 		return errors.New("role-init: no generation")
 	case c.StatusFD < roleStatusFD:
 		return fmt.Errorf("role-init: status descriptor %d is not one the launcher passes", c.StatusFD)
-	case len(c.Argv) == 0:
+	case c.ActorKeyOnly && (!c.Actor || c.ActorKeys == ""):
+		return errors.New("role-init: actor key setup needs an actor credential namespace")
+	case len(c.Argv) == 0 && !c.ActorKeyOnly:
 		return errors.New("role-init: no shim argv")
 	}
 	return nil
@@ -627,6 +642,9 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	if cfg.Actor {
 		argv = append(argv, "--"+ActorFlag)
+	}
+	if cfg.ActorKeyOnly {
+		argv = append(argv, "--actor-key-only")
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

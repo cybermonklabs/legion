@@ -3,7 +3,6 @@ package actors
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -34,6 +33,7 @@ type launcherStream struct {
 	row      store.ActorOwnerRecord
 	hello    shimwire.LauncherHello
 	onDrain  func(store.ActorOwnerRecord)
+	admit    func() bool
 
 	mu        sync.Mutex
 	conn      net.Conn
@@ -70,17 +70,10 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		var row store.ActorOwnerRecord
-		var err error
-		if r.opts.ResolveLauncher != nil {
-			row, err = r.opts.ResolveLauncher(ctx, hello)
-		} else if r.opts.AllowInterimLauncher {
-			// Interim authentication is used only before the Cipher bootstrap is wired.
-			hash := sha256.Sum256([]byte(hello.Token))
-			row, err = r.store.ActorOwnerByStartToken(ctx, r.project, hash[:])
-		} else {
-			return nil, shimwire.LauncherHelloAck{}, "actor launcher authentication is not configured"
+		if r.opts.ResolveLauncher == nil {
+			return nil, shimwire.LauncherHelloAck{}, "actor launcher credentials are not configured"
 		}
+		row, err := r.opts.ResolveLauncher(ctx, hello)
 		role := claim.Role(hello.Role)
 		if err != nil || row.Key.Project != r.project || row.Atespace != r.atespace || row.ActorUID == "" ||
 			row.ActorUID != hello.PodUID || row.ActorName != hello.Sandbox || row.IntendedState == "deleted" ||
@@ -90,7 +83,19 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		s := &launcherStream{registry: &r.launchers, key: launcherKey{row.ActorUID, role}, row: row, hello: hello,
 			ready: make(chan struct{}), done: make(chan struct{}), writeTurn: make(chan struct{}, 1)}
 		s.onDrain = r.opts.LauncherDrain
-		return s, shimwire.LauncherHelloAck{}, ""
+		if r.bootstrap != nil {
+			s.admit = func() bool {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				current, err := r.ActorOwner(ctx, row.Key)
+				if err != nil || current.ActorUID != row.ActorUID || current.LauncherGeneration != row.LauncherGeneration || current.IntendedState == "deleted" {
+					return false
+				}
+				_, _, err = r.store.ActorLauncherBinding(ctx, row.ActorUID, row.LauncherGeneration)
+				return err == nil
+			}
+		}
+		return s, shimwire.LauncherHelloAck{StoreDiagnostics: r.bootstrap != nil && r.bootstrap.Diagnostics}, ""
 	}
 }
 
@@ -101,12 +106,30 @@ func (g *launcherRegistry) signalLocked() {
 	g.changed = make(chan struct{})
 }
 
+func (g *launcherRegistry) fence(uid string, generation int64) {
+	g.mu.Lock()
+	var closing []*launcherStream
+	for key, stream := range g.streams {
+		if key.uid == uid && stream.row.LauncherGeneration == generation {
+			closing = append(closing, stream)
+		}
+	}
+	g.mu.Unlock()
+	for _, stream := range closing {
+		stream.close()
+	}
+}
 func (s *launcherStream) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwire.Writer) {
 	s.mu.Lock()
 	s.conn, s.writer = conn, writer
 	s.mu.Unlock()
 	g := s.registry
 	g.mu.Lock()
+	if s.admit != nil && !s.admit() {
+		g.mu.Unlock()
+		s.close()
+		return
+	}
 	if g.streams == nil {
 		g.streams = make(map[launcherKey]*launcherStream)
 	}
@@ -262,6 +285,10 @@ func responseKey(frame shimwire.Frame) string {
 	case shimwire.LauncherTransitionResult:
 		id, command = f.TransitionID, f.Command
 	case shimwire.LauncherNonceResult:
+		id = f.ID
+	case shimwire.LauncherRoleKeyResult:
+		id = f.ID
+	case shimwire.ActorDiagnosticResult:
 		id = f.ID
 	case shimwire.ReadUnpushedResult:
 		id = f.ID

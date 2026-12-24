@@ -78,6 +78,10 @@ type Config struct {
 	MicroVM          bool
 	Actor            bool
 	RefreshActorRole ActorRefresh
+	actorClient      *actorLauncherClient
+	ActorMetadataDir string
+	ActorActivation  func() (string, error)
+	Build            string
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
 	// container and a microVM controller pod's, since a microVM's pod does not reach the node's
@@ -121,10 +125,7 @@ type Config struct {
 	GHDir string
 	// WatchmanDir is the directory of the pod's watchman's socket, listener, statefile and log
 	// (serveWatchman); "" is WatchmanDir, which the worker image makes. A test names one of its own.
-	WatchmanDir      string
-	ActorActivation  func() (string, error)
-	ActorMetadataDir string
-	actorToken       string
+	WatchmanDir string
 }
 
 // cover is the cover of this launcher's pod (roleCoverFor), which role-init, the trimmer's deleter
@@ -134,7 +135,11 @@ type Config struct {
 // out under it (config refuses one at /vws).
 func (c Config) cover() RoleCover {
 	_, virtual := inVirtualRoot(c.Workspace)
-	return roleCoverFor(c.RolesDir, virtual)
+	cover := roleCoverFor(c.RolesDir, virtual)
+	if c.Actor {
+		cover.ActorKeys = filepath.Join(c.Workspace, ".legion", "keys")
+	}
+	return cover
 }
 
 // reconnectDelay is the pause after the first failure since start or the last accepted connection;
@@ -179,7 +184,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace < 0 {
 		return errors.New("launcher: stop grace must be positive")
 	}
-	if err := readActorGuest(ctx, &cfg); err != nil {
+	if err := readActorGuest(&cfg); err != nil {
 		return err
 	}
 	if err := cfg.validate(); err != nil {
@@ -199,6 +204,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	dial, err := transport.NewDial(network, cfg.StreamCAFile)
+	if err == nil && cfg.Actor {
+		cfg.actorClient, err = openActorLauncher(ctx, cfg)
+	}
 	if err != nil {
 		return fmt.Errorf("launcher: %w", err)
 	}
@@ -504,7 +512,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
 	managers := make([]*manager, 0, len(cfg.Roles))
 	for _, role := range cfg.Roles {
-		token := cfg.actorToken
+		var token string
 		if !cfg.Actor {
 			file := filepath.Join(cfg.RolesDir, role, RoleLauncherDir, LauncherTokenFile)
 			raw, err := os.ReadFile(file)
@@ -593,7 +601,18 @@ func (m *manager) logf(format string, args ...any) {
 // between them. It reports whether the daemon acknowledged the hello, and why the connection
 // ended.
 func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
-	conn, err := dial(ctx, address)
+	var conn net.Conn
+	var proof, token string
+	if m.cfg.actorClient != nil {
+		token, proof, err = m.cfg.actorClient.authorization(ctx, address)
+		if err != nil {
+			return false, err
+		}
+		conn, err = m.cfg.actorClient.dial(ctx, address)
+	} else {
+		token = m.token
+		conn, err = dial(ctx, address)
+	}
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -602,9 +621,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
-		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
+		Token: token, Proof: proof, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: !m.cfg.Actor, ActsAfterGiveUp: true,
 		Freezes: m.actor != nil,
+		Build:   m.cfg.Build,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -687,6 +707,12 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		}
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
+		case shimwire.ActorStoreCheck:
+			answer = m.actorStoreCheck(ctx, ack.StoreDiagnostics, command)
+		case shimwire.ActorRoleRebind:
+			answer = m.actorRoleRebind(ctx, ack.StoreDiagnostics, command)
+		case shimwire.LauncherRoleKey:
+			answer = m.acquireRoleKey(ctx, command)
 		case shimwire.LauncherStart:
 			answer = m.start(ctx, command, next.mark)
 			commands.answered(command.Generation, next.mark)
@@ -1058,7 +1084,8 @@ type child struct {
 	// keeper keeps a Claude Code child's session in the session table, nil for any other child
 	// (claudeKeeper). It saves until the child has exited, then makes its last save before the
 	// proxy closes (wait).
-	keeper *claudeKeeper
+	keeper          *claudeKeeper
+	actorCredential *actorRoleCredential
 	// stopBy is when the stop under way, if any, gives up on the child: the end of its grace
 	// (endGeneration), which bounds the keeper's last save. Guarded by manager.mu.
 	stopBy time.Time
@@ -1381,6 +1408,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return refuse(err)
 	}
+	actorCredential, env, err := m.installActorRole(ctx, command, dir, env)
+	if err != nil {
+		endSession(nil, dir)
+		return refuse(err)
+	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
 	// abandon refuses a start that made the generation's directory, undoing what it made first.
@@ -1524,6 +1556,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		active.user = user
 	}
 	m.child = active
+	active.actorCredential = actorCredential
+	if actorCredential != nil {
+		var renew context.Context
+		renew, actorCredential.cancel = context.WithCancel(ctx)
+		go actorCredential.run(renew, m.logf)
+	}
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
@@ -1769,6 +1807,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	}
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
+	}
+	if active.actorCredential != nil {
+		active.actorCredential.cancel()
 	}
 	if active.group != nil {
 		_ = active.admission.Close()

@@ -42,6 +42,7 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
+	ActorDiagnostics        ActorDiagnostics
 	WorkerStream            http.Handler
 	State                   StateSource
 	StateTransactions       store.TxPool
@@ -141,6 +142,7 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
+	actorDiagnostics          ActorDiagnostics
 	state                     StateSource
 	stateTransactions         store.TxPool
 	stateBound                time.Duration
@@ -252,6 +254,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		awaitStream:              opts.AwaitStream,
 		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
+		actorDiagnostics:         opts.ActorDiagnostics,
 		requestPodUpdate:         opts.RequestPodUpdate,
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,
@@ -384,6 +387,8 @@ type route struct {
 
 func (s *server) routes() []route {
 	return []route{
+		{"POST " + ActorStoreCheckPath, s.operator(func(w http.ResponseWriter, r *http.Request) { s.actorDiagnostic(w, r, false) })},
+		{"POST " + ActorRebindPath, s.operator(func(w http.ResponseWriter, r *http.Request) { s.actorDiagnostic(w, r, true) })},
 		{"GET /legion/v1/state", s.stateReader(s.stateRoute)},
 		{"GET /legion/v1/issues/{key}/record", s.stateReader(s.issueRecordRoute)},
 		{"GET /healthz", s.healthRoute},

@@ -12,6 +12,7 @@ package shimwire
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,8 @@ const (
 	TypeAgentSecretsEnrollmentResult = "agent-secrets-enrollment-result"
 	TypeAgentSecretsToken            = "agent-secrets-token"
 	TypeAgentSecretsTokenResult      = "agent-secrets-token-result"
+	TypeActorBootstrap               = "actor_bootstrap"
+	TypeActorBootstrapAck            = "actor_bootstrap_ack"
 	TypeLauncherHello                = "launcher_hello"
 	TypeLauncherHelloAck             = "launcher_hello_ack"
 	TypeLauncherState                = "launcher_state"
@@ -68,6 +71,8 @@ const (
 	TypeLauncherTransitionResult     = "launcher_transition_result"
 	TypeLauncherNonce                = "launcher_nonce"
 	TypeLauncherNonceResult          = "launcher_nonce_result"
+	TypeLauncherRoleKey              = "launcher_role_key"
+	TypeLauncherRoleKeyResult        = "launcher_role_key_result"
 	// The report an earlier launcher sends, unasked, after it restored a released pod's saved work
 	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
 	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
@@ -217,10 +222,12 @@ type AgentSecretsTokenResult struct {
 // readsWorkspace, and a pod with no such launcher is one whose workspace the daemon cannot read.
 type LauncherHello struct {
 	Token              string `json:"token"`
+	Proof              string `json:"proof,omitempty"`
 	Sandbox            string `json:"sandbox"`
 	Role               string `json:"role"`
 	PodUID             string `json:"podUid"`
 	LauncherID         string `json:"launcherId"`
+	Build              string `json:"build,omitempty"`
 	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
@@ -237,11 +244,39 @@ type LauncherHello struct {
 	Freezes         bool `json:"freezes,omitempty"`
 }
 
+type ActorBootstrap struct {
+	ActorUID   string `json:"actor_uid"`
+	StartToken string `json:"start_token"`
+	Thumbprint string `json:"thumbprint"`
+}
+
+type ActorBootstrapAck struct {
+	BindingID          string `json:"binding_id"`
+	LauncherGeneration int64  `json:"launcher_generation"`
+}
+
+func (f ActorBootstrap) Validate() error {
+	var decoded [32]byte
+	if f.ActorUID == "" || len(f.ActorUID) > 128 {
+		return ErrMalformedFrame
+	}
+	for _, value := range [...]string{f.StartToken, f.Thumbprint} {
+		if len(value) != base64.RawURLEncoding.EncodedLen(len(decoded)) {
+			return ErrMalformedFrame
+		}
+		if n, err := base64.RawURLEncoding.Strict().Decode(decoded[:], []byte(value)); err != nil || n != len(decoded) {
+			return ErrMalformedFrame
+		}
+	}
+	return nil
+}
+
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
 // settings its memory guard and its cache trimmer run by, when this daemon has any to hand it,
 // whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
 // guard's report of a role's own agent.
 type LauncherHelloAck struct {
+	StoreDiagnostics bool `json:"storeDiagnostics,omitempty"`
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
 	// both send no member at all, where a present member whose numbers are zero is settings the
@@ -760,6 +795,24 @@ type LauncherNonceResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+type LauncherRoleKey struct {
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation"`
+}
+
+type LauncherRoleKeyResult struct {
+	ID         string `json:"id"`
+	Thumbprint string `json:"thumbprint,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type LauncherActorBinding struct {
+	ID         string `json:"id"`
+	Owner      string `json:"owner"`
+	Session    string `json:"session"`
+	Generation int64  `json:"generation"`
+}
+
 func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
 func (LauncherAdmissionResult) FrameType() string  { return TypeLauncherAdmissionResult }
 func (LauncherFreeze) FrameType() string           { return TypeLauncherFreeze }
@@ -768,6 +821,18 @@ func (LauncherRestart) FrameType() string          { return TypeLauncherRestart 
 func (LauncherTransitionResult) FrameType() string { return TypeLauncherTransitionResult }
 func (LauncherNonce) FrameType() string            { return TypeLauncherNonce }
 func (LauncherNonceResult) FrameType() string      { return TypeLauncherNonceResult }
+func (LauncherRoleKey) FrameType() string          { return TypeLauncherRoleKey }
+func (LauncherRoleKeyResult) FrameType() string    { return TypeLauncherRoleKeyResult }
+
+func (f LauncherRoleKey) MarshalJSON() ([]byte, error) {
+	type plain LauncherRoleKey
+	return marshalFrame(f.FrameType(), plain(f))
+}
+
+func (f LauncherRoleKeyResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherRoleKeyResult
+	return marshalFrame(f.FrameType(), plain(f))
+}
 
 func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdmission
@@ -838,6 +903,7 @@ type LauncherStart struct {
 	// slot's Secret anew within its sync period. A new pod's Secret was written before
 	// the pod started, so its start omits this field and the child starts without a wait.
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	ActorBinding     *LauncherActorBinding     `json:"actorBinding,omitempty"`
 }
 
 // LauncherGitHubCredential names the credential the gh files of a start's role must hold:
@@ -1312,6 +1378,8 @@ func (AgentSecretsEnrollment) FrameType() string       { return TypeAgentSecrets
 func (AgentSecretsEnrollmentResult) FrameType() string { return TypeAgentSecretsEnrollmentResult }
 func (AgentSecretsToken) FrameType() string            { return TypeAgentSecretsToken }
 func (AgentSecretsTokenResult) FrameType() string      { return TypeAgentSecretsTokenResult }
+func (ActorBootstrap) FrameType() string               { return TypeActorBootstrap }
+func (ActorBootstrapAck) FrameType() string            { return TypeActorBootstrapAck }
 func (LauncherHello) FrameType() string                { return TypeLauncherHello }
 func (LauncherHelloAck) FrameType() string             { return TypeLauncherHelloAck }
 func (LauncherState) FrameType() string                { return TypeLauncherState }
@@ -1419,6 +1487,16 @@ func (f AgentSecretsToken) MarshalJSON() ([]byte, error) {
 func (f AgentSecretsTokenResult) MarshalJSON() ([]byte, error) {
 	type plain AgentSecretsTokenResult
 	return marshalFrame(TypeAgentSecretsTokenResult, plain(f))
+}
+
+func (f ActorBootstrap) MarshalJSON() ([]byte, error) {
+	type plain ActorBootstrap
+	return marshalFrame(TypeActorBootstrap, plain(f))
+}
+
+func (f ActorBootstrapAck) MarshalJSON() ([]byte, error) {
+	type plain ActorBootstrapAck
+	return marshalFrame(TypeActorBootstrapAck, plain(f))
 }
 
 func (f LauncherHello) MarshalJSON() ([]byte, error) {
@@ -2028,6 +2106,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[AgentSecretsToken](trimmed)
 	case TypeAgentSecretsTokenResult:
 		return decodeInto[AgentSecretsTokenResult](trimmed)
+	case TypeActorBootstrap:
+		return decodeInto[ActorBootstrap](trimmed)
+	case TypeActorBootstrapAck:
+		return decodeInto[ActorBootstrapAck](trimmed)
 	case TypeLauncherHello:
 		return decodeInto[LauncherHello](trimmed)
 	case TypeLauncherHelloAck:
@@ -2066,6 +2148,16 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherNonce](trimmed)
 	case TypeLauncherNonceResult:
 		return decodeInto[LauncherNonceResult](trimmed)
+	case TypeLauncherRoleKey:
+		return decodeInto[LauncherRoleKey](trimmed)
+	case TypeLauncherRoleKeyResult:
+		return decodeInto[LauncherRoleKeyResult](trimmed)
+	case TypeActorStoreCheck:
+		return decodeInto[ActorStoreCheck](trimmed)
+	case TypeActorRoleRebind:
+		return decodeInto[ActorRoleRebind](trimmed)
+	case TypeActorDiagnosticResult:
+		return decodeInto[ActorDiagnosticResult](trimmed)
 	case TypeWorkspaceWork:
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:

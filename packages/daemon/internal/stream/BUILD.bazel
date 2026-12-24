@@ -25,6 +25,7 @@ go_test(
     name = "stream_test",
     size = "small",  # keep
     srcs = [
+        "actor_bootstrap_test.go",
         "conn_test.go",
         "helpers_test.go",
         "integration_test.go",

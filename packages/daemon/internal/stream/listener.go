@@ -51,6 +51,7 @@ type Listener struct {
 	ln                net.Listener
 	resolve           HelloResolver
 	launcher          LauncherResolver
+	actorBootstrap    ActorBootstrap
 	timeout           time.Duration
 	log               *slog.Logger
 	events            *eventQueue
@@ -170,6 +171,42 @@ func (l *Listener) SetLauncherResolver(resolver LauncherResolver) {
 	}
 }
 
+type ActorBootstrap func(context.Context, shimwire.ActorBootstrap) (shimwire.ActorBootstrapAck, error)
+
+// SetActorBootstrap enables the one-shot first frame only on the actor's TLS endpoint.
+func (l *Listener) SetActorBootstrap(bootstrap ActorBootstrap) error {
+	if bootstrap == nil || !strings.HasPrefix(l.addr, "wss://") {
+		return errors.New("actor bootstrap requires a WSS worker stream and a registrar")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return ErrListenerClosed
+	}
+	l.actorBootstrap = bootstrap
+	return nil
+}
+
+func (l *Listener) bootstrapActor(nc net.Conn, bootstrap ActorBootstrap, f shimwire.ActorBootstrap) string {
+	if bootstrap == nil || f.Validate() != nil {
+		return "actor bootstrap refused"
+	}
+	// The first-frame read is tightly bounded. After it is authenticated by
+	// the stored token, the volume cleanup Job has its separate bounded wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
+	defer cancel()
+	ack, err := bootstrap(ctx, f)
+	if err != nil || ack.BindingID == "" || ack.LauncherGeneration <= 0 {
+		return "actor bootstrap refused"
+	}
+	if err := nc.SetWriteDeadline(time.Now().Add(l.timeout)); err != nil || shimwire.NewWriter(nc).WriteFrame(ack) != nil {
+		return "connection closed before actor_bootstrap_ack"
+	}
+	return ""
+}
+
+// Conn is the claim's live connection, if it has one. A claim with none — not connected yet, or
+// gone — is an ordinary state, not an error.
 func (l *Listener) Conn(c claim.Token) (runtime.Conn, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -342,7 +379,18 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	if err != nil {
 		return nil, nil, "malformed hello"
 	}
+	l.mu.Lock()
+	bootstrap := l.actorBootstrap
+	l.mu.Unlock()
+	if f, ok := frame.(shimwire.ActorBootstrap); ok {
+		// A successful acknowledgement is the only response this connection gets,
+		// even if the peer already sent another frame.
+		return nil, nil, l.bootstrapActor(nc, bootstrap, f)
+	}
 	if launcherHello, ok := frame.(shimwire.LauncherHello); ok {
+		if bootstrap != nil && launcherHello.Proof == "" {
+			return nil, nil, "actor launcher proof required"
+		}
 		if err := launcherHello.Validate(); err != nil {
 			return nil, nil, "malformed launcher hello"
 		}

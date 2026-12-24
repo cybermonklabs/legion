@@ -131,6 +131,10 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
+	if cfg.ActorKeyOnly {
+		_, err := actorLauncherKey(cfg.ActorKeys)
+		return err
+	}
 	if err := roleWorkspace(stop); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
@@ -375,6 +379,13 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		case roleQueues:
 			return privateQueues(path)
 		case roleHidden:
+			if cfg.Actor && replaced.path == cfg.ActorKeys {
+				own, err := actorRoleKeyDir(cfg.ActorKeys, cfg.Role)
+				if err != nil {
+					return err
+				}
+				return bindMount(own, path)
+			}
 			// The covers are the last mounts made from under them: every role's directories go
 			// behind an empty filesystem, this role's launcher token with them, and so does the
 			// container's view of the home's volumes, which the role now sees at their own paths

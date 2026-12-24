@@ -117,7 +117,7 @@ func newSuspendRig(t *testing.T, freezes, background, parkAck bool, beforeReply 
 	frames := make(chan string, 24)
 	// Exercise the real daemon frame path. The stand-in answers the launcher
 	// seams without needing a delegated cgroup on the PostgreSQL runner.
-	hello := shimwire.LauncherHello{Role: string(claim.RoleController), Sandbox: initial.ActorName, PodUID: initial.ActorUID, LauncherID: "fixture-launcher-build", Freezes: freezes}
+	hello := shimwire.LauncherHello{Role: string(claim.RoleController), Sandbox: initial.ActorName, PodUID: initial.ActorUID, LauncherID: "fixture-launcher-process", Build: "fixture-launcher-build", Freezes: freezes}
 	handler, _, reason := rt.LauncherResolver()(hello)
 	if handler == nil || reason != "" {
 		t.Fatalf("launcher refused: %s", reason)

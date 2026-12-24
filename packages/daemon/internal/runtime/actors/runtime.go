@@ -46,7 +46,6 @@ type Options struct {
 	BuildStart      func(context.Context, store.ActorOwnerRecord, runtime.SpawnSpec) (shimwire.LauncherStart, error)
 	PrepareRole     func(context.Context, store.ActorOwnerRecord, runtime.SpawnSpec, *shimwire.LauncherStart) error
 	ResolveLauncher func(context.Context, shimwire.LauncherHello) (store.ActorOwnerRecord, error)
-	AllowInterimLauncher bool
 	LauncherDrain   func(store.ActorOwnerRecord)
 	Reconcile       func(context.Context, *Runtime, store.ActorOwnerRecord, *ateapi.Actor) (handled bool, err error)
 	Ran             func(string)
@@ -62,6 +61,7 @@ type Runtime struct {
 	launchers         launcherRegistry
 	afterActorSuspend func(context.Context, store.ActorOwnerRecord) error
 	restartActorRoles func(context.Context, store.ActorOwnerRecord) error
+	bootstrap         *ActorBootstrap
 
 	mu       sync.Mutex
 	turns    map[store.ActorOwnerKey]*actorTurn
@@ -292,7 +292,16 @@ func (r *Runtime) ReconcileOnce(ctx context.Context) error {
 		return err
 	}
 	var failed error
+	if r.bootstrap != nil {
+		failed = store.ActorLauncherProofs{Store: r.store}.Sweep(ctx)
+	}
 	for _, row := range rows {
+		if r.bootstrap != nil {
+			if err := r.bootstrap.Reconcile(ctx, row.Key); err != nil {
+				failed = errors.Join(failed, err)
+				continue
+			}
+		}
 		handled, err := r.ReconcileSuspend(ctx, row.Key)
 		if handled || err != nil {
 			failed = errors.Join(failed, err)

@@ -37,6 +37,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		),
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
+		newActorCommand(own),
 		newIntakeCommand(stdout, own),
 		newReopenedReportCommand(stdout, own),
 		newTreeWaitsCommand(stdout),

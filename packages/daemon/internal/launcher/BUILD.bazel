@@ -4,7 +4,10 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "launcher",
     srcs = [
+        "actor.go",
+        "actor_diagnostics.go",
         "actor_guest.go",
+        "actor_role.go",
         "claude.go",
         "drainsignal_linux.go",
         "drainsignal_linux_amd64.s",
@@ -69,7 +72,10 @@ go_library(
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/tlstimeout",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google/externalaccount",
         "@org_golang_x_sys//unix",
@@ -96,6 +102,7 @@ go_test(
     name = "launcher_test",
     size = "large",  # keep
     srcs = [
+        "actor_credential_test.go",
         "childstarts_test.go",
         "claude_opening_test.go",
         "claude_test.go",
@@ -221,6 +228,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",

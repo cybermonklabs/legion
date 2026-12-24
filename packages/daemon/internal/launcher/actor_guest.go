@@ -1,17 +1,14 @@
 package launcher
 
 import (
-	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
-func readActorGuest(ctx context.Context, cfg *Config) error {
+func readActorGuest(cfg *Config) error {
 	if !cfg.Actor {
 		return nil
 	}
@@ -48,26 +45,5 @@ func readActorGuest(ctx context.Context, cfg *Config) error {
 		volume = "/legion"
 	}
 	cfg.Workspace = volume
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		b, err := os.ReadFile(filepath.Join(volume, ".legion", "start-token"))
-		if err == nil {
-			token := strings.TrimSpace(string(b))
-			decoded, err := base64.RawURLEncoding.DecodeString(token)
-			if err != nil || len(decoded) != 32 {
-				return errors.New("the guest actor's start token is malformed")
-			}
-			cfg.actorToken = token
-			return nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read the guest actor's start token: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
+	return nil
 }

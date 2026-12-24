@@ -112,8 +112,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
 	}
+	actorDiagnostics, _ := s.runtime.(api.ActorDiagnostics)
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:            workerStream,
+		ActorDiagnostics:        actorDiagnostics,
 		ActorAttribution:        actorAttribution,
 		State:                   state,
 		ConsumerLag:             consumerLag,

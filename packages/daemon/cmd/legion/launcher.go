@@ -68,7 +68,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
-			Actor: *actor,
+			Actor: *actor, Build: dispatchRelease(),
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,
@@ -145,6 +145,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	actor := flags.Bool(launcher.ActorFlag, false, "run in the actor role's cgroup and PID namespace")
+	actorKeyOnly := flags.Bool("actor-key-only", false, "prepare the role's key inside its actor namespace")
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -156,7 +157,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	})
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		argv, err := afterDash(cmd, args)
-		if err != nil || len(argv) == 0 {
+		if err != nil || (len(argv) == 0 && !*actorKeyOnly) {
 			if err != nil {
 				fmt.Fprintf(own, "legion launcher role-init: %v\n", err)
 			}
@@ -166,6 +167,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
 			Argv: argv, MicroVM: *microVM, Actor: *actor, Stdout: stdout, Stderr: stderr,
+			ActorKeyOnly: *actorKeyOnly,
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cipher",
     srcs = [
+        "actor_binding.go",
         "client.go",
         "jws.go",
         "pane.go",

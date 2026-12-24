@@ -22,7 +22,11 @@ func (l *Launcher) FreezeSupport() (string, bool) {
 			return "no authenticated stream for " + string(role), false
 		}
 		if !s.hello.Freezes {
-			return "no freezer in launcher " + s.hello.LauncherID, false
+			build := s.hello.Build
+			if build == "" {
+				build = "unreported legacy build"
+			}
+			return build, false
 		}
 	}
 	return "", true

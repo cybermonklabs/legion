@@ -240,12 +240,18 @@ func (m *manager) changeFreeze(ctx context.Context, command, id string) error {
 		m.mu.Unlock()
 	case shimwire.TypeLauncherThaw:
 		if requested && active != nil {
-			refresh := m.cfg.RefreshActorRole
-			if refresh == nil {
-				return errors.New("actor role credential refresh is not configured")
-			}
-			if err := refresh(ctx, m.role, active.generation); err != nil {
-				return fmt.Errorf("refresh frozen role %s: %w", m.role, err)
+			if active.actorCredential != nil {
+				if err := active.actorCredential.refresh(ctx); err != nil {
+					return fmt.Errorf("refresh frozen role %s: %w", m.role, err)
+				}
+			} else {
+				refresh := m.cfg.RefreshActorRole
+				if refresh == nil {
+					return errors.New("actor role credential refresh is not configured")
+				}
+				if err := refresh(ctx, m.role, active.generation); err != nil {
+					return fmt.Errorf("refresh frozen role %s: %w", m.role, err)
+				}
 			}
 			if err := active.group.setFrozen(ctx, false); err != nil {
 				return err
