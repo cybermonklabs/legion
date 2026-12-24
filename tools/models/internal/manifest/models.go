@@ -36,6 +36,22 @@ func (m Model) LinkTargets(paths []string) []string {
 	return targets
 }
 
+func (m Model) RebuildsLean(depth string, paths map[string]bool) bool {
+	var inputs []string
+	for _, input := range m.Inputs {
+		if input.Use == "lean-source" && InputAt(input.Depth, depth) {
+			inputs = append(inputs, filepath.Clean(input.Path))
+		}
+	}
+	inputs = append(inputs, m.LinkTargets(inputs)...)
+	for p := range paths {
+		if Within(m.Dir, p) || slices.Contains(inputs, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m Model) NestedLinkTargets() []string {
 	if m.root == "" {
 		return nil

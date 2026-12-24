@@ -978,17 +978,5 @@ func patchTouches(m Model, patch, depth string) bool {
 	if err != nil {
 		return true
 	}
-	var inputs []string
-	for _, input := range m.Inputs {
-		if input.Use == "lean-source" && InputAt(input.Depth, depth) {
-			inputs = append(inputs, filepath.Clean(input.Path))
-		}
-	}
-	inputs = append(inputs, m.LinkTargets(inputs)...)
-	for p := range paths {
-		if Within(m.Dir, p) || slices.Contains(inputs, p) {
-			return true
-		}
-	}
-	return false
+	return m.RebuildsLean(depth, paths)
 }

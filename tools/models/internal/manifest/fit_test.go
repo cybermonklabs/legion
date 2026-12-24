@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -312,5 +313,47 @@ func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
 	f.prop(1)["timeout"], f.prop(2)["timeout"], f.fault()["timeout"] = "10s", "30s", "20s"
 	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 127*time.Second {
 		t.Fatalf("worst case = %s, want 127s: hold 60s, witness 10s, temporal 30s, fault 20s, two 1s transpiles and one 5s patch", got)
+	}
+}
+
+func TestRebuildsLeanReadsTheModelDirectoryTheDepthsLeanSourcesAndTheirLinkTargets(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"models/m/Spec.lean", "shared/Real.lean", "lean/Deep.lean", "go/x.go"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("..", "shared", "Real.lean"), filepath.Join(root, "lean", "Input.lean")); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{Dir: "models/m", root: root, Inputs: []Input{
+		{Path: "lean/Input.lean", Depth: "ci", Use: "lean-source"},
+		{Path: "lean/Deep.lean", Depth: "deep", Use: "lean-source"},
+		{Path: "go/x.go", Depth: "ci", Use: "go-source"},
+	}}
+	for _, c := range []struct {
+		depth string
+		paths []string
+		want  bool
+	}{
+		{"ci", []string{"models/m/Spec.lean"}, true},
+		{"ci", []string{"lean/Input.lean"}, true},
+		{"ci", []string{"shared/Real.lean"}, true},
+		{"ci", []string{"lean/Deep.lean"}, false},
+		{"deep", []string{"lean/Deep.lean"}, true},
+		{"ci", []string{"go/x.go"}, false},
+		{"ci", []string{"models/mother/Spec.lean"}, false},
+		{"ci", nil, false},
+	} {
+		paths := map[string]bool{}
+		for _, p := range c.paths {
+			paths[p] = true
+		}
+		if got := m.RebuildsLean(c.depth, paths); got != c.want {
+			t.Errorf("RebuildsLean(%q, %v) = %v, want %v", c.depth, c.paths, got, c.want)
+		}
 	}
 }
