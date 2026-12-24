@@ -22,6 +22,7 @@ exports_files(
 
 harness_test(
     name = "decision_support_validator_test",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "skills/dispatch-decision-support/scripts",
