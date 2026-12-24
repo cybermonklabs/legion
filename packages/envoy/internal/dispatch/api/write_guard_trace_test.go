@@ -485,7 +485,7 @@ type guardPos token.Pos
 func (p guardPos) Pos() token.Pos { return token.Pos(p) }
 func (p guardPos) End() token.Pos { return token.Pos(p) }
 
-func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockFunction]bool, judgeFor func(*lockFunction) guardJudge) []guardDiagnostic {
+func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockFunction]bool, judgeFor func(*lockFunction) guardJudge, reasons map[guardSite]string) []guardDiagnostic {
 	holders := s.rawTypes()
 	canHold := func(t types.Type) bool {
 		iface, ok := t.Underlying().(*types.Interface)
@@ -534,7 +534,7 @@ func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockF
 				return true
 			}
 			how, at := s.rawEscape(parents, e)
-			if how == "" {
+			if how == "" || strings.TrimSpace(reasons[s.fieldSite(at)]) != "" {
 				return true
 			}
 			origin := originOf(e)
@@ -551,6 +551,30 @@ func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockF
 		})
 	}
 	return out
+}
+
+func (s *writeGuardGraph) fieldSite(at ast.Node) guardSite {
+	call, ok := at.(*ast.CallExpr)
+	if !ok {
+		return guardSite{}
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return guardSite{}
+	}
+	selection := s.info.Selections[sel]
+	if selection == nil || selection.Kind() != types.FieldVal || selection.Obj().Pkg() == nil {
+		return guardSite{}
+	}
+	recv := types.Unalias(selection.Recv())
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = types.Unalias(p.Elem())
+	}
+	named, ok := recv.(*types.Named)
+	if !ok {
+		return guardSite{}
+	}
+	return guardSite{strings.TrimPrefix(selection.Obj().Pkg().Path(), guardDispatch), named.Obj().Name() + "." + selection.Obj().Name()}
 }
 
 func (s *writeGuardGraph) rawTypes() []types.Type {

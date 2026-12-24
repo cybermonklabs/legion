@@ -85,6 +85,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.workflowAt"}:               "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
 	{"store", "AnnounceAccessChange"}:                 "The notification is part of the transaction that changes what someone sees. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"store", "Store.InsertWritingCheckEvent"}:        "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
+	{"store", "ExecLockWaitTag"}:                      "Sends on the caller's transaction the timeout save and lift, one lock-only statement and the restore; all of it ends with that transaction, and a new attempt takes the lock again in its own.",
 	{guardModule + "agentloop", "run.ask"}:            "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
@@ -105,6 +106,7 @@ var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"docs", "Service.coldReadAt"}:                  {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
 	{"docs", "Service.refuseClosedIssueAppend"}:     {"Closes the room for an already closed issue, not for a change made by the attempt; the instance's close mark lets only one close start.", goHandoff},
 	{"docs", "Service.refuseDeletedDocumentAppend"}: {"Closes the room of an already deleted document, not for a change made by the attempt; the instance's delete-close mark lets only one close start.", goHandoff},
+	{"docs", "Service.closeRefusedAppend"}:          {"Fails delivery to a room instance whose append was refused and closes and evicts it, once per instance (refusedAppendClose's compare-and-swap); a repeat on that instance starts nothing, and a new attempt reaches the room loaded again from the store.", goHandoff},
 	{guardModule + "internal/bus", "startBounded"}:  {"Starts the one NATS call that Bounded and its kin wait on, so that their caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
 	{guardModule + "internal/bus", "readWithin"}:    {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
 }
