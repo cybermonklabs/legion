@@ -1118,7 +1118,8 @@ private theorem departedCannotWake (merge : OpaqueMerge.State) (bad : Bool) (tim
 private theorem departedOnlyFailureDue (merge : OpaqueMerge.State) (bad : Bool) (time : Nat) (key : ParentDutyKey)
     (due : NativeTiming.parentDue {} (atClock (readersDeparted merge bad) time).fleet key) :
     key = subjectDuty := by
-  obtain ⟨⟨related, parent, child, parentFound, childFound, parentKey, childKey, _, childNotAdmitted⟩, _, episode, _⟩ := due
+  obtain ⟨⟨related, parent, child, parentFound, childFound, parentKey, childKey, _, childNotAdmitted, generation⟩,
+    _, episode, _⟩ := due
   have links : (world (atClock (readersDeparted merge bad) time)).dispatch.parents =
       put (fun _ : IssueId => none) 0 (some 1) := by
     cases bad <;> funext i <;>
@@ -1155,15 +1156,20 @@ private theorem departedOnlyFailureDue (merge : OpaqueMerge.State) (bad : Bool) 
     rcases episode with zero | ⟨_, _, _, recorded, _⟩
     · exact zero
     · cases bad <;> cases recorded
-  obtain ⟨p, c, reason, ep⟩ := key
+  have firstGeneration : key.linkGeneration = 0 := by
+    rw [generation, childAddress]
+    cases bad <;> rfl
+  obtain ⟨p, c, reason, ep, gen⟩ := key
   change p = subjectDuty.parent at atParent
   change c = subjectDuty.child at atChild
   change reason = .childArchitectFailed at failure
   change ep = 0 at firstEpisode
+  change gen = 0 at firstGeneration
   subst p
   subst c
   subst reason
   subst ep
+  subst gen
   rfl
 
 private theorem enqueueWritesRaw {s t : TimedFleet.State} {key : ParentDutyKey}

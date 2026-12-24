@@ -32,8 +32,7 @@ private def created (merge : OpaqueMerge.State) :=
 private def moved (merge : OpaqueMerge.State) :=
   let s := created merge
   let d := (world s).dispatch
-  capture s reparentEvent (withDispatch s.fleet { d with
-    parents := put d.parents 0 (some 1), issues := put d.issues 0 (some afterRow) })
+  capture s reparentEvent (withDispatch s.fleet (d.reparentIssue 0 1 beforeRow))
 private def applied (merge : OpaqueMerge.State) :=
   let s := moved merge
   let f := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility 0 (some newVerdict.eligibility) }

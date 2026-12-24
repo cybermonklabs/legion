@@ -604,7 +604,10 @@ private theorem startGuard {s t : RuleRunner.State} {part : Part} {id : SessionI
     exact ‹(fleet s).startsOpen›
   rcases closed with notOpen | ⟨ep, queued⟩
   · cases move with
-    | fleet actual _ _ _ _ _ _ => cases actual; exact notOpen (gate (by assumption))
+    | fleet actual _ _ _ _ _ _ =>
+      cases actual <;> first
+      | exact notOpen (gate (by assumption))
+      | cases ‹Audit.MovedParentEvent _ _ _ _›
     | admission actual _ _ _ _ _ _ =>
       cases actual with
       | native edge => exact notOpen (gate edge)
@@ -1005,6 +1008,7 @@ private theorem repeatedFinishOnlyCurrent (merge : OpaqueMerge.State) {n episode
       | staleReleaseCompletion =>
         have wrongFault : skipsDrain.fleet = .staleReleaseCompletion := by assumption
         cases wrongFault
+      | skipMovedParentReconciliation => cases ‹Audit.MovedParentEvent _ _ _ _›
     | admission actual _ _ _ _ _ _ =>
       cases actual with
       | native actual => exact scope actual

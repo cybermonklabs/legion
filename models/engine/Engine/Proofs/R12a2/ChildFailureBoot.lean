@@ -11,7 +11,7 @@ open Engine.V7.Proofs.R12b (atClock settledClockStep)
 
 private abbrev child : EscalationKey := ⟨0, 0⟩
 private abbrev parent : EscalationKey := ⟨1, 0⟩
-private def duty : ParentDutyKey := ⟨parent, child, .childArchitectFailed, 0⟩
+private def duty : ParentDutyKey := ⟨parent, child, .childArchitectFailed, 0, 0⟩
 private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def working : Issue := { todo with row := todo.row.edit .in_progress false }
 private def parentGrant : Admission.Reservation := ⟨8, parent, todo.row.basis, .needsGrant⟩
@@ -205,7 +205,7 @@ theorem linkedIssuesAdmitted (merge : OpaqueMerge.State) :
   refine ⟨.next (.next (.next pPath (childPublishes merge)) (childReserves merge)) (childCommits merge),
     ⟨parentGrant, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
     ⟨childGrant, List.mem_cons_self .., rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
-    rfl, working, working, rfl, rfl, rfl, rfl, .inl rfl, ?_⟩
+    rfl, working, working, rfl, rfl, rfl, rfl, .inl rfl, ?_, rfl⟩
   intro impossible
   cases impossible
 
