@@ -41,6 +41,8 @@ func newRigGitHubCore(t *testing.T, base string) *rigGitHubCore {
 
 func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
 	g.repository = strings.TrimPrefix(repo, "/repos/")
+	routes.HandleFunc("GET /app", g.app)
+	routes.HandleFunc("GET /app/hook/deliveries", g.hookDeliveries)
 	routes.HandleFunc("GET /app/installations", g.installations)
 	routes.HandleFunc("GET "+repo+"/installation", g.installation)
 	routes.HandleFunc("POST /app/installations/{id}/access_tokens", g.accessToken)
@@ -52,6 +54,8 @@ func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
 	routes.HandleFunc("PATCH "+repo+"/git/refs/heads/{branch...}", g.updateRef)
 	routes.HandleFunc("POST "+repo+"/git/refs", g.createRef)
 	routes.HandleFunc("GET "+repo+"/collaborators/{user}/permission", g.permission)
+	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", g.workflow)
+	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}/runs", g.workflowRuns)
 	routes.HandleFunc("/", g.noRoute)
 }
 
@@ -108,6 +112,34 @@ func (g *rigGitHubCore) installations(w http.ResponseWriter, _ *http.Request) {
 
 func (g *rigGitHubCore) installation(w http.ResponseWriter, _ *http.Request) {
 	g.write(w, http.StatusOK, g.installationAnswer())
+}
+
+func (g *rigGitHubCore) app(w http.ResponseWriter, _ *http.Request) {
+	g.write(w, http.StatusOK, map[string]any{"id": 1, "slug": "dispatch-scratch", "name": "Dispatch scratch"})
+}
+
+func (g *rigGitHubCore) hookDeliveries(w http.ResponseWriter, _ *http.Request) {
+	g.write(w, http.StatusOK, []any{})
+}
+
+var rigGitHubWorkflows = map[string]int{".github/workflows/deploy.yaml": 101, ".github/workflows/ci.yaml": 102}
+
+func (g *rigGitHubCore) workflow(w http.ResponseWriter, r *http.Request) {
+	path := r.PathValue("workflow")
+	id, ok := rigGitHubWorkflows[path]
+	if !ok {
+		g.noRoute(w, r)
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"id": id, "path": path, "state": "active"})
+}
+
+func (g *rigGitHubCore) workflowRuns(w http.ResponseWriter, r *http.Request) {
+	if _, ok := rigGitHubWorkflows[r.PathValue("workflow")]; !ok {
+		g.noRoute(w, r)
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 }
 
 func (g *rigGitHubCore) accessToken(w http.ResponseWriter, _ *http.Request) {
