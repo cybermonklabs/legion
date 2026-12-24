@@ -1871,6 +1871,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
+	if slot == launching && l.spec.PrepareBranch != "" {
+		return memo.BundleForPreparation(ctx, l.spec.Issue, l.spec.Role, l.spec.Repository, l.spec.PrepareBranch)
+	}
 	first, planned := l.agentRoles[slot]
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
 		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)

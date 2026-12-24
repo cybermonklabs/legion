@@ -2305,17 +2305,22 @@ func workflowJetStream(t *testing.T, natsURL string) jetstream.JetStream {
 const workflowAppToken = "workflow-test-token"
 
 type workflowTokenRecorder struct {
-	mu      sync.Mutex
-	roles   []appauth.AppRole
-	missing map[string]bool
-	failing map[string]error
+	mu         sync.Mutex
+	roles      []appauth.AppRole
+	missing    map[string]bool
+	failing    map[string]error
+	roleTokens map[appauth.AppRole]string
 }
 
 func (r *workflowTokenRecorder) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.roles = append(r.roles, role)
-	return appauth.Lease{Token: workflowAppToken, ExpiresAt: time.Now().Add(time.Hour), Identity: appauth.GitIdentity{Name: "legion-" + string(role) + "[bot]"}}, nil
+	token := workflowAppToken
+	if selected := r.roleTokens[role]; selected != "" {
+		token = selected
+	}
+	return appauth.Lease{Token: token, ExpiresAt: time.Now().Add(time.Hour), Identity: appauth.GitIdentity{Name: "legion-" + string(role) + "[bot]"}}, nil
 }
 
 func (r *workflowTokenRecorder) AppLogin(_ context.Context, role appauth.AppRole) (string, error) {

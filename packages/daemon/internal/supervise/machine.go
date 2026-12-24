@@ -486,6 +486,7 @@ type Deps struct {
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
 	RoleCommits             plan.RoleCommits
+	BranchPreparation       runtime.BranchPreparation
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)

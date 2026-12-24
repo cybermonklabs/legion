@@ -170,9 +170,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
+	branchPreparation := branchPreparationOf(st)
+	workerSpecs := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	workerSpecs.branchPreparation = branchPreparation
+	conns, specs := stagedSupervision(listener, workerSpecs, sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
@@ -183,6 +184,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerPrompt:            p.workerPrompt,
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
+		BranchPreparation:       branchPreparation,
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
 		Secrets:                 p.secretsEnroller,

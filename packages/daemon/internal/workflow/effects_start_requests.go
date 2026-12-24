@@ -171,27 +171,20 @@ func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
 	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
 		return nil
 	}
-	var implementationRole bool
+	var preparesBranch bool
 	if role != claim.RoleImplementer {
 		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
-		implementationRole = ok && step.Role == string(role) && (step.Type == plan.TypeImplementation || preparesFirst(s))
-		if !implementationRole {
+		preparesBranch = ok && step.Role == string(role) &&
+			(step.Type == plan.TypeImplementation || s.walk.Place.Position == s.plan.PreparesAt(s.walk.Task))
+		if !preparesBranch {
 			return nil
 		}
 	}
 	at := nextChangeStartAt(issue)
 	if at != nil {
-		at.ImplementationRole = implementationRole
+		at.PreparesBranch = preparesBranch
 	}
 	return at
-}
-
-func preparesFirst(s TaskScope) bool {
-	if s.plan == nil || s.walk.Place.Kind != record.PlaceStep || s.walk.Place.Position != 1 {
-		return false
-	}
-	task, ok := s.plan.TaskOf(s.walk.Task)
-	return ok && firstStepPrepares(s.plan, task)
 }
 
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {

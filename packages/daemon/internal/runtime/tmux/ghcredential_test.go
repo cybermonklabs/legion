@@ -375,6 +375,44 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 	}
 }
 
+func TestAPreparingPaneRefreshesItsSecondCredentialUntilTheStepEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	branch, lease := "legion/LEGION-1.join", "first"
+	f := newFakeServerRuntimeWith(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
+		if err == nil && role == claim.RoleImplementer {
+			bundle.Dirs[bundle.Default] = ghconfig.Render("ghs_implement_"+lease, string(appauth.Implement), staticCredentialExpiry)
+		}
+		return bundle, err
+	}, nil, func(o *Options) {
+		o.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) { return branch, nil }
+	})
+	spec := f.spec(t, claim.RoleTester)
+	spec.PrepareBranch = branch
+	if _, err := f.Spawn(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dir := ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
+	check := func(want ghconfig.BranchCredential) {
+		t.Helper()
+		if got := ghconfig.BranchCredentialIn(dir); got != want {
+			t.Errorf("pane's second credential has repository %q, branch %q, and a matching token: %t; want repository %q, branch %q, and a matching token",
+				got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
+		}
+		if got := readHostsToken(t, dir); got != staticOwnerToken(claim.RoleTester, "acme") {
+			t.Error("branch preparation changed the pane's ordinary review token")
+		}
+	}
+	check(ghconfig.BranchCredential{Repository: "acme/widgets", Branch: branch, Token: "ghs_implement_first"})
+	lease = "second"
+	f.refreshGitHubCredentials(ctx)
+	check(ghconfig.BranchCredential{Repository: "acme/widgets", Branch: branch, Token: "ghs_implement_second"})
+	branch = ""
+	f.refreshGitHubCredentials(ctx)
+	check(ghconfig.BranchCredential{})
+}
+
 func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 	t.Parallel()
 	bin := t.TempDir()

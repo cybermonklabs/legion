@@ -123,6 +123,27 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 	return built, nil
 }
 
+// BundleForPreparation adds the implement App token of the task's repository to its role's usual bundle.
+func (b *Bundles) BundleForPreparation(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, branch string) (ghconfig.Bundle, error) {
+	ordinary, err := b.Bundle(ctx, issue, role, repo)
+	if err != nil || branch == "" {
+		return ordinary, err
+	}
+	implement, err := b.Bundle(ctx, issue, claim.RoleImplementer, repo)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	token, err := ghconfig.TokenFromHosts([]byte(implement.Dirs[implement.Default].Hosts))
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	ordinary.Dirs = maps.Clone(ordinary.Dirs)
+	ordinary.Dirs[ordinary.Default] = ordinary.Dirs[ordinary.Default].WithBranchCredential(ghconfig.BranchCredential{
+		Repository: repo.String(), Branch: branch, Token: token,
+	})
+	return ordinary, nil
+}
+
 func ControllerCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) runtime.ControllerCredential {
 	return func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {

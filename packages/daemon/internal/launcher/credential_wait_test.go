@@ -176,6 +176,38 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		testwait.Eventually(t, "the started child to run", c.started)
 	})
 
+	t.Run("the ordinary token is already current but the second credential has not arrived", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		want := credentialFor("ghs_review", time.Hour)
+		rendered := ghconfig.Render("ghs_review", "review", time.Now().Add(time.Hour)).WithBranchCredential(ghconfig.BranchCredential{
+			Repository: "sjawhar/legion", Branch: "legion/LEGION-208.join", Token: "ghs_implement",
+		})
+		want.HostsDigest = shimwire.GitHubTokenDigest(rendered.Hosts)
+		reads := make(chan bool, 1)
+		c.m.credentialRead = func(matched bool) {
+			select {
+			case reads <- matched:
+			default:
+			}
+		}
+		done := make(chan shimwire.LauncherStartResult, 1)
+		go func() {
+			done <- c.start(context.Background(), 1, root, want, startMark{received: time.Now()})
+		}()
+		if testwait.Receive(t, "the start's first read of hosts.yml", reads) {
+			t.Fatal("the launcher accepted the ordinary token before the second credential arrived")
+		}
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(want.HostsFile)), []byte(rendered.Hosts), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := testwait.Receive(t, "the start after both credentials arrive", done); !got.OK {
+			t.Fatalf("the start = %+v, want it started", got)
+		}
+		testwait.Eventually(t, "the started child to run", c.started)
+	})
+
 	t.Run("a start that names no credential", func(t *testing.T) {
 		t.Parallel()
 		c := newCredentialCase(t, Config{})

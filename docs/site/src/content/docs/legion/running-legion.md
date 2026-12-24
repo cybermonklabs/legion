@@ -642,6 +642,7 @@ Each role App installation can give a role's bundle a credential for that accoun
 does not have to name a repository of the account. The implementer, the merger and each plan
 role of type `implementation` use the implement App. Other roles use the review App. The
 controller uses a read-only credential.
+The first step of a task without implementation that prepares a branch also uses the implement App to create and push that branch and open its pull request.
 Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
 next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the

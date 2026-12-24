@@ -1901,10 +1901,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the workflow, the claim's suspension is held, as any launching claim's is, and the next try
   suspends the claim instead of launching it; when the issue is its tree's root and the tree's
   cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
-  If the task needs its own pull request and lacks an implementation step, ask the architect to add
-  the [preparation step](/legion/legion/concepts/#the-plan-of-an-issue). If the task is already running,
-  the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
-  steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
+  If the task's pull request is missing, ask the architect to send the task back to the step that
+  prepares it ([the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue)). In a task
+  with no implementer that neither merges nor joins several inputs, no step opens a pull request:
+  ask the architect to add the built-in `implementer` before the reviewer. If the task is already
+  running, the architect stops it before registering the revised plan.
   Otherwise, a transient launch wait needs no action.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row

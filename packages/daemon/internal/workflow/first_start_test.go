@@ -26,7 +26,7 @@ func TestAnAttestersFirstStartIsAStartNotARejoin(t *testing.T) {
 		t.Fatalf("C after A passed = %+v; want its first step reading head-a, no wait, no restart attempt or pass counted", c)
 	}
 	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "c"); len(starts) != 1 ||
-		strings.Contains(starts[0].Task, "Check that the recorded pull request's head contains every pinned input commit.") {
+		strings.Contains(starts[0].Task, "Your task's pinned input commits changed;") {
 		t.Fatalf("C's first starts = %+v, want one fresh start and no restart instructions", starts)
 	}
 }

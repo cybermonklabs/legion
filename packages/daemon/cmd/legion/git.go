@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -29,6 +31,8 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
 
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
+const gitPushCredentialVar = "LEGION_GIT_PUSH_CREDENTIAL"
+
 func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
@@ -37,8 +41,14 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	sub := gitSubcommand(gitArgs)
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
+	if os.Getenv(gitPushCredentialVar) != "" {
+		env = withVariable(env, gitPushCredentialVar, "")
+	}
 	if args[0] == "--real" {
 		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
+			if gitArgs[sub] == "push" {
+				env = gitBranchPushEnvironment(ctx, args[1], gitArgs, sub, env)
+			}
 			var err error
 			env, err = workspace.GitPushEnvironment(env)
 			if err != nil {
@@ -61,6 +71,9 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return 127
 	}
 	env = withVariable(env, wrappedGitAt, pick.chain.String())
+	if sub >= 0 && gitArgs[sub] == "push" {
+		env = gitBranchPushEnvironment(ctx, pick.run, gitArgs, sub, env)
+	}
 	if !commit || pick.reentry {
 		return execWrapped("legion git", pick.run, gitArgs, env, nil, stderr)
 	}
@@ -74,6 +87,53 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	reader := gitReader{path: helper, globals: gitArgs[:sub], env: withVariable(os.Environ(), wrappedGitAt, readChain.String())}
 	return runCommit(pick.run, stashOnStandardInput, reader, gitArgs[sub+1:], env, stderr)
+}
+
+func gitBranchPushEnvironment(ctx context.Context, git string, args []string, sub int, env []string) []string {
+	credential := ghconfig.BranchCredentialIn(ghRoutedDir(env))
+	if credential.Branch == "" || credential.Token == "" {
+		return env
+	}
+	var remote, branch string
+	for i := sub + 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--all" || arg == "--branches" || arg == "--tags" || arg == "--mirror" || arg == "--delete" || arg == "-d" || arg == "--dry-run" || arg == "-n":
+			return env
+		case arg == "--repo" && i+1 < len(args):
+			i++
+			remote = args[i]
+		case strings.HasPrefix(arg, "--repo="):
+			remote = strings.TrimPrefix(arg, "--repo=")
+		case (arg == "--receive-pack" || arg == "--exec" || arg == "--push-option" || arg == "-o") && i+1 < len(args):
+			i++
+		case strings.HasPrefix(arg, "-"):
+		case remote == "":
+			remote = arg
+		case branch != "":
+			return env
+		default:
+			arg = strings.TrimPrefix(arg, "+")
+			if _, to, explicit := strings.Cut(arg, ":"); explicit {
+				arg = to
+			}
+			if arg != credential.Branch && arg != "refs/heads/"+credential.Branch {
+				return env
+			}
+			branch = credential.Branch
+		}
+	}
+	if branch == "" {
+		cmd := exec.CommandContext(ctx, git, append(slices.Clone(args[:sub]), "symbolic-ref", "--short", "HEAD")...)
+		cmd.Env = env
+		if out, err := cmd.Output(); err == nil {
+			branch = strings.TrimSpace(string(out))
+		}
+	}
+	if branch != credential.Branch {
+		return env
+	}
+	return withVariable(env, gitPushCredentialVar, branch)
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {

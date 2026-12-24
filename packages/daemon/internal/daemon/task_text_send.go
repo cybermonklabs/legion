@@ -137,11 +137,11 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			var own *record.PullRequest
 			branch := active.BranchOf(issue.Key)
 			if step, ok := record.StepAt(steps, place); ok {
-				ownMerge := step.Type == stepplan.TypeImplementation && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue)
-				unpreparedCheck := stepplan.RunsAs(step.Role) == phase.Step && step.Type != stepplan.TypeImplementation &&
-					(place.Position <= slices.IndexFunc(steps, func(next record.PlanStep) bool {
-						return next.Role == string(claim.RoleImplementer)
-					}) || len(active.Needs) == 1 && !stored.Implements(taskID))
+				preparesAt := stored.PreparesAt(taskID)
+				prepares := step.Type == stepplan.TypeImplementation || place.Position == preparesAt
+				ownMerge := prepares && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue)
+				unpreparedCheck := stepplan.RunsAs(step.Role) == phase.Step && !prepares &&
+					(place.Position < preparesAt || preparesAt == 0 && len(active.Needs) == 1 && !stored.Implements(taskID))
 				switch {
 				case ownMerge:
 					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)

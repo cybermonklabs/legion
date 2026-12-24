@@ -57,12 +57,12 @@ func TestOnlyTheStepThatPreparesTheNextChangeGetsBranchPreparation(t *testing.T)
 	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
 		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
 	}
-	custom.StartAt.ImplementationRole = true
+	custom.StartAt.PreparesBranch = true
 	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
 		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
 	}
-	preparing := Delivery{Phase: phase.Step, Task: "test the next change on its prepared branch", StartAt: nextChangeAt}
-	preparing.StartAt.ImplementationRole = true
+	preparing := Delivery{Phase: phase.Testing, Task: "test the next change on its prepared branch", StartAt: nextChangeAt}
+	preparing.StartAt.PreparesBranch = true
 	if sent, _ := preparing.message(Claim{Role: claim.RoleTester}); !opensWith(sent, startLine) {
 		t.Errorf("the tester that prepares its task's branch was sent %q, want the branch preparation command", sent)
 	}

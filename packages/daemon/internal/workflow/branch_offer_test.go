@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -78,8 +79,33 @@ func TestTheFirstStepOfAMergingTaskWithNoImplementerPreparesItsBranch(t *testing
 	taskAfterCopyOffer(t, "tester", tester,
 		"Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n",
 		"`legion working-copy --branch legion/LEGION-208.b --from head-a`")
+	holds(t, "tester", tester, "push the result. If legion/LEGION-208.b has no open pull request, open one with `gh pr create --head legion/LEGION-208.b` in this working copy.")
 	lacks(t, "tester", tester, "read-only inspection")
-	lacks(t, "reviewer", branchOfferText(t, issue, stored, stepPlace(2)), "legion working-copy")
+	if strings.Count(tester, "Input revisions:") != 1 {
+		t.Errorf("the tester's brief %q names the input revisions %d times, want once", tester, strings.Count(tester, "Input revisions:"))
+	}
+	reviewer := branchOfferText(t, issue, stored, stepPlace(2))
+	holds(t, "reviewer", reviewer, "Input revisions: a at `head-a`.")
+	lacks(t, "reviewer", reviewer, "legion working-copy", "gh pr create")
+}
+
+func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToPrepare(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Generation: 1, NextChange: 1, DefaultBranch: "main", Repo: "acme/widgets",
+		NextChangeStart: record.Merge{Number: 7, Head: "merged-head", Base: "main"}}
+	stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "tester reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Tasks[1].Branch = ""
+	row, _ := stored.TaskOf("b")
+	s := scopeOfTask(issue, stored, row, "b")
+	s.walk.Place = stepPlace(1)
+	want := record.StartAt{Bookmark: "legion/LEGION-208", Base: "main", MergedHead: "merged-head", PreparesBranch: true}
+	if at := startAtOf(s, claim.RoleTester); at == nil || *at != want {
+		t.Errorf("the tester's start at step 1 of b = %+v, want %+v", at, want)
+	}
+	s.walk.Place = stepPlace(2)
+	if at := startAtOf(s, claim.RoleReviewer); at != nil {
+		t.Errorf("the reviewer's start at step 2 of b = %+v, want none", at)
+	}
 }
 
 func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {

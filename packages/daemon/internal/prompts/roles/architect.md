@@ -117,7 +117,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 - **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
 - **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
 - **Notices that need an act.** On `pull-request-missing`, send its recovery steps to the implementer. Its request to open a pull request does not apply to a next change that corrected only a record outside the repository after a retained merge: arrange independent recorded results, not an empty pull request.
-- **A reviewer finds no pull request, or a pull request without a commit of an input task.** Send the task back to the step that prepares its pull request: its implementer, or its first step if it has no implementer. That step prepares the pull request again from the input commits that its brief names. Do not cancel the attestations of the input tasks. The next reviewer attests this task, not its inputs.
+- **A reviewer finds no pull request, or a pull request without a commit of an input task.** Send the task back to the step that prepares its pull request: its implementer, or its first step if it has no implementer. That step prepares the pull request again from the input commits that its brief names.
 - **The controller acts on agents and on the backlog.** Ask it with the `legion` tool's `escalate`, with the evidence.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
 
