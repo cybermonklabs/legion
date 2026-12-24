@@ -103,6 +103,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands, so a sign-out never waits on a push service, and a sender that stops mid-send leaves the delivery to be sent again once the claim lapses.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
