@@ -42,14 +42,22 @@ changed as (
      or (b.removed_at is null and (cb.removed_at is not null or cb.text_sha256 is distinct from b.text_sha256))
      or (b.removed_at is not null and cb.removed_at is null)
 ),
+-- One aggregate per post, joined by its id: a subquery per post would read all of changed for
+-- each post, a time that grows with the square of the posts.
+listed as (
+  select k.message_id,
+         jsonb_agg(jsonb_build_object('block_id', k.block_id, 'text_sha256', k.text_sha256) order by k.block_id) as blocks
+  from changed k
+  group by k.message_id
+),
 planned as (
-  select s.message_id, s.body_sha256, s.owed_at, s.windows_owed_at, cs.revision as stood_revision,
+  select s.message_id, s.body_sha256, s.owed_at, s.windows_owed_at, cs.revision as stood_revision, l.blocks,
          case
            when cs.comment_id is null then
              case when s.body_sha256 is not null or exists (select from message_blocks b where b.message_id = s.message_id)
                   then 1 else 0 end
            when (s.body_sha256 is not null and cs.body_sha256 is distinct from s.body_sha256)
-                or exists (select from changed k where k.message_id = s.message_id) then cs.revision + 1
+                or l.message_id is not null then cs.revision + 1
            else greatest(cs.revision, case when s.body_sha256 is not null then 1 else 0 end)
          end as revision,
          greatest(coalesce(cs.next_block, 1),
@@ -59,6 +67,7 @@ planned as (
                                 from comment_blocks b where b.comment_id = s.message_id), 0)) as next_block
   from source s
   left join comment_block_state cs on cs.comment_id = s.message_id
+  left join listed l on l.message_id = s.message_id
 ),
 written as (
   insert into comment_block_state as c (comment_id, revision, next_block, body_sha256, owed_at, windows_owed_at)
@@ -72,9 +81,7 @@ written as (
   returning c.comment_id
 )
 insert into comment_block_texts_owed (comment_id, revision, body_sha256, blocks)
-select p.message_id, p.revision, encode(sha256(convert_to(m.body, 'UTF8')), 'hex'),
-       coalesce((select jsonb_agg(jsonb_build_object('block_id', k.block_id, 'text_sha256', k.text_sha256) order by k.block_id)
-                 from changed k where k.message_id = p.message_id), '[]'::jsonb)
+select p.message_id, p.revision, encode(sha256(convert_to(m.body, 'UTF8')), 'hex'), coalesce(p.blocks, '[]'::jsonb)
 from written w
 join planned p on p.message_id = w.comment_id
 join messages m on m.id = p.message_id
