@@ -146,7 +146,7 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 	if inputs := handleInputs(); len(inputs) != 1 || !strings.Contains(inputs[0], "/runs/503") {
 		t.Fatalf("the tester handle does not link the rerun's failing job: %s", inputs)
 	}
-	record(first, 506)
+	record(first, 504)
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where target='session:assigned-tester'`).Scan(&notes); err != nil || notes != 1 {
 		t.Errorf("a second rerun of the current job produced another failure message: %d (%v)", notes, err)
 	}
@@ -154,7 +154,7 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 		t.Errorf("the architect got the same check and revision %d times, want once", got)
 	}
 	pushHead(t, rig.database, repo, 70, first, second, rig.issue, time.Now())
-	record(first, 504)
+	record(first, 506)
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where target='session:assigned-tester'`).Scan(&notes); err != nil || notes != 1 {
 		t.Fatalf("a superseded head generated an extra notification: %d (%v)", notes, err)
 	}
