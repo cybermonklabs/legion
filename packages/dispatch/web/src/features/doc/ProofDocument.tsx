@@ -31,13 +31,7 @@ import {
 import { artifactBlocksQuery, issueAsksQuery, type SignedInUser } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  Ask,
-  AskWithTrees,
-  RequirementCoverage,
-  Version,
-} from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
