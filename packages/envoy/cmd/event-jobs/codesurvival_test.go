@@ -1202,7 +1202,7 @@ func TestCodeSurvivalGitHubClientSendsNothingOffItsBase(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var next string
-	var elsewhere []string
+	var reads, elsewhere []string
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		elsewhere = append(elsewhere, r.URL.String()+" "+r.Header.Get("Authorization"))
@@ -1210,9 +1210,12 @@ func TestCodeSurvivalGitHubClientSendsNothingOffItsBase(t *testing.T) {
 		fmt.Fprint(w, "[]")
 	}))
 	t.Cleanup(other.Close)
-	base := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	base := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		w.Header().Set("Link", "<"+next+`>; rel="next"`)
+		reads = append(reads, r.URL.RawQuery+" "+r.Header.Get("Authorization"))
+		if !r.URL.Query().Has("page") {
+			w.Header().Set("Link", "<"+next+`>; rel="next"`)
+		}
 		mu.Unlock()
 		fmt.Fprint(w, `[{"number":1,"updated_at":"2026-01-02T00:00:00Z"}]`)
 	}))
@@ -1221,11 +1224,17 @@ func TestCodeSurvivalGitHubClientSendsNothingOffItsBase(t *testing.T) {
 	for _, page := range []string{other.URL, "http://" + strings.TrimPrefix(base.URL, "https://")} {
 		address := page + "/repos/" + survivalRepo + "/pulls?page=2"
 		mu.Lock()
-		next = address
+		next, reads = address, nil
 		mu.Unlock()
-		if _, err := client.mergedPulls(context.Background(), survivalRepo, survivalT0); err == nil || !strings.Contains(err.Error(), "GitHub GET "+address+": refused") {
-			t.Errorf("a Link to %s: %v, want the client to refuse it", address, err)
+		if _, err := client.mergedPulls(context.Background(), survivalRepo, survivalT0); err != nil {
+			t.Fatalf("a Link to %s: %v", address, err)
 		}
+		want := []string{"direction=desc&per_page=100&sort=updated&state=closed Bearer test-token", "direction=desc&page=2&per_page=100&sort=updated&state=closed Bearer test-token"}
+		mu.Lock()
+		if !slices.Equal(reads, want) {
+			t.Errorf("a Link to %s: the client's base read %q, want %q", address, reads, want)
+		}
+		mu.Unlock()
 	}
 	if len(elsewhere) > 0 {
 		t.Fatalf("a server off the client's base got %v", elsewhere)
@@ -1247,7 +1256,7 @@ func TestCodeSurvivalGitHubClientDoesNotFollowAChangedOrigin(t *testing.T) {
 			fmt.Fprint(w, `[]`)
 			return
 		}
-		if r.URL.Path == "/control" {
+		if strings.HasPrefix(r.URL.Path, "/repos/"+survivalRepo+"/commits/") {
 			http.Redirect(w, r, "/same-origin", http.StatusTemporaryRedirect)
 			return
 		}
@@ -1258,9 +1267,30 @@ func TestCodeSurvivalGitHubClientDoesNotFollowAChangedOrigin(t *testing.T) {
 	if _, err := client.mergedPulls(t.Context(), survivalRepo, survivalT0); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("redirect to another port: %v; want a refusal", err)
 	}
-	var pulls []listedPull
-	if _, err := client.get(t.Context(), base.URL+"/control", &pulls); err != nil {
+	if _, err := client.commitPull(t.Context(), survivalRepo, strings.Repeat("a", 40)); err != nil {
 		t.Fatalf("same-origin redirect: %v; want success", err)
+	}
+}
+
+func TestCodeSurvivalGitHubClientFollowsTenRedirectsOnItsOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		redirects int
+		follows   bool
+	}{{10, true}, {11, false}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Count(r.URL.Path, "/x") < row.redirects {
+				http.Redirect(w, r, r.URL.Path+"/x", http.StatusFound)
+				return
+			}
+			fmt.Fprint(w, "[]")
+		}))
+		t.Cleanup(server.Close)
+		client := newGitHubClient(server.URL, "", server.Client().Transport)
+		_, err := client.mergedPulls(t.Context(), survivalRepo, survivalT0)
+		if row.follows && err != nil || !row.follows && (err == nil || !strings.Contains(err.Error(), "redirect limit")) {
+			t.Errorf("a chain of %d redirects: %v; want it followed %t", row.redirects, err, row.follows)
+		}
 	}
 }
 

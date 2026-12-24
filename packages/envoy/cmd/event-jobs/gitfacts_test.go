@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -638,14 +643,128 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
 		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
 	}
-	now := time.Now()
-	for _, header := range []http.Header{
-		{"Retry-After": {"7200"}},
-		{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)}},
+}
+
+func TestRateLimitWaitReadsGitHubsAnswer(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	in := func(d time.Duration) string { return strconv.FormatInt(now.Add(d).Unix(), 10) }
+	const secondary = `{"message":"You have exceeded a secondary rate limit.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`
+	const primary = `{"message":"API rate limit exceeded"}`
+	const refused = `{"message":"Resource not accessible by integration"}`
+	for _, row := range []struct {
+		name    string
+		status  int
+		header  http.Header
+		body    string
+		wait    time.Duration
+		limited bool
+	}{
+		{"a primary limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit answered 429", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit whose reset is past", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(-time.Minute)}}, primary, time.Second, true},
+		{"a primary limit three hours out", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(3 * time.Hour)}}, primary, maxRateLimitWait, true},
+		{"a primary limit with no reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, 0, false},
+		{"a secondary limit's Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"30"}}, secondary, 30 * time.Second, true},
+		{"a secondary limit's reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(2 * time.Minute)}}, secondary, 121 * time.Second, true},
+		{"a secondary limit naming no wait", http.StatusForbidden, http.Header{}, secondary, 0, false},
+		{"a 429 with Retry-After and a body of text", http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}, "You have exceeded a secondary rate limit", 7 * time.Second, true},
+		{"a Retry-After of two hours", http.StatusTooManyRequests, http.Header{"Retry-After": {"7200"}}, "", maxRateLimitWait, true},
+		{"a Retry-After past any duration", http.StatusTooManyRequests, http.Header{"Retry-After": {"10000000000"}}, "", maxRateLimitWait, true},
+		{"a primary limit whose reset is past any duration", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1000000000000"}}, primary, maxRateLimitWait, true},
+		{"a 403 naming no limit", http.StatusForbidden, http.Header{}, refused, 0, false},
+		{"a 403 with requests left", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(time.Minute)}}, refused, 0, false},
+		{"a 503 with Retry-After", http.StatusServiceUnavailable, http.Header{"Retry-After": {"7"}}, "", 0, false},
 	} {
-		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxReserveWait {
-			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxReserveWait)
+		request := httptest.NewRequest(http.MethodGet, "/repos/"+survivalRepo+"/pulls", nil)
+		err := github.CheckResponse(&http.Response{StatusCode: row.status, Header: row.header, Body: io.NopCloser(strings.NewReader(row.body)), Request: request})
+		if wait, limited := rateLimitWait(err, now); wait != row.wait || limited != row.limited {
+			t.Errorf("%s: rateLimitWait(%v) = %v, %t; want %v, %t", row.name, err, wait, limited, row.wait, row.limited)
 		}
+	}
+	if wait, limited := rateLimitWait(context.DeadlineExceeded, now); limited {
+		t.Errorf("control: a failure with no answer waits %v", wait)
+	}
+}
+
+func TestGitHubClientStopsWaitingAtItsCaps(t *testing.T) {
+	t.Parallel()
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "You have exceeded a secondary rate limit", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	var waits []time.Duration
+	client.reserve.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	for read := 1; read <= 2; read++ {
+		_, err := client.openPulls(t.Context(), survivalRepo)
+		if err == nil || !strings.Contains(err.Error(), "still rate limited after 3 waits") || sends.Load() != int32(4*read) || len(waits) != 3*read {
+			t.Fatalf("read %d = %v after %d sends and the waits %v; want a failure at its fourth send, after its third wait of an hour", read, err, sends.Load(), waits)
+		}
+	}
+	_, err := client.pullRequest(t.Context(), survivalRepo, 1)
+	if err == nil || !strings.Contains(err.Error(), "cap of 6h0m0s") || sends.Load() != 9 || len(waits) != 6 {
+		t.Fatalf("the read after six hours of waits = %v after %d sends and the waits %v; want a failure at its first refusal, with no wait", err, sends.Load(), waits)
+	}
+	for _, wait := range waits {
+		if wait != time.Hour {
+			t.Fatalf("the waits %v, want an hour each, Retry-After's", waits)
+		}
+	}
+}
+
+func TestGitHubClientReadsEveryPageOfAList(t *testing.T) {
+	t.Parallel()
+	list := "/repos/" + survivalRepo + "/pulls"
+	var mu sync.Mutex
+	var reads []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("page"))
+		page = max(1, page)
+		if page < 3 {
+			query.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, server.URL, r.URL.Path, query.Encode()))
+		}
+		if strings.HasSuffix(r.URL.Path, "/reviews") {
+			fmt.Fprintf(w, `[{"id":%d,"state":"APPROVED"}]`, page)
+			return
+		}
+		fmt.Fprintf(w, `[{"number":%d,"state":"open","created_at":%q}]`, page, factsAt(-float64(page)).Format(time.RFC3339))
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	open, err := client.openPulls(t.Context(), survivalRepo)
+	if err != nil || len(open) != 3 || open[0].Number != 1 || open[2].Number != 3 {
+		t.Fatalf("openPulls = %+v, %v; want #1, #2 and #3, one from each page", open, err)
+	}
+	reviews, err := client.pullReviews(t.Context(), survivalRepo, 7)
+	if err != nil || len(reviews) != 3 || reviews[0].ID != 1 || reviews[2].ID != 3 {
+		t.Fatalf("pullReviews = %+v, %v; want reviews 1, 2 and 3, one from each page", reviews, err)
+	}
+	since, err := client.pullsCreatedSince(t.Context(), survivalRepo, factsAt(-1.5))
+	if err != nil || len(since) != 1 || since[0].Number != 1 {
+		t.Fatalf("pullsCreatedSince = %+v, %v; want #1 alone, from the first page", since, err)
+	}
+	want := []string{
+		list + "?per_page=100&state=open", list + "?page=2&per_page=100&state=open", list + "?page=3&per_page=100&state=open",
+		list + "/7/reviews?per_page=100", list + "/7/reviews?page=2&per_page=100", list + "/7/reviews?page=3&per_page=100",
+		list + "?direction=desc&per_page=100&sort=created&state=all", list + "?direction=desc&page=2&per_page=100&sort=created&state=all",
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(reads, want) {
+		t.Fatalf("GitHub read %q, want %q: the list of creations stops at the page that reaches back past since", reads, want)
 	}
 }
 

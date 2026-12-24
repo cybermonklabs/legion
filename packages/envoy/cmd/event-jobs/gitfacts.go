@@ -210,7 +210,7 @@ func parseBackfillPRs(value string) (map[string][]uint64, error) {
 	for entry := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		repository, number, ok := strings.Cut(entry, "#")
 		n, err := strconv.ParseUint(number, 10, 64)
-		if _, pathErr := repositoryPath(repository); !ok || err != nil || n == 0 || pathErr != nil {
+		if _, _, pathErr := splitRepository(repository); !ok || err != nil || n == 0 || pathErr != nil {
 			return nil, fmt.Errorf("EVENT_JOBS_GIT_BACKFILL_PRS: %q is not owner/name#number", entry)
 		}
 		repository = strings.ToLower(repository)

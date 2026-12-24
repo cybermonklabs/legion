@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The code-survival and git-facts event jobs stop waiting out GitHub's rate limits at two caps:
+  they send one read again at most 3 times, and in one run they wait at most 6 hours in all for
+  answers that a rate limit holds a read back, so a read that GitHub keeps refusing fails with an
+  error that names the cap. Before, they sent the read again after each wait, of up to an hour,
+  until the run's own end. They also wait for `X-RateLimit-Reset` on a secondary rate limit's
+  answer that gives no `Retry-After`. Both jobs now read GitHub through go-github, with the same
+  endpoints, parameters and pages as before; they still follow a redirect only to the origin of
+  `GITHUB_API_URL`, read `GITHUB_TOKEN_FILE` again at each request, and leave
+  `EVENT_JOBS_GITHUB_RESERVE` calls to GitHub's other users.
+time: 2026-12-24T03:03:23Z
+custom:
+  Issue: INFRA-979
