@@ -235,6 +235,20 @@ var routes = compile([]route{
 			"performed_via_github_app": map[string]int{"id": appID},
 		})
 	}},
+	// The fake keeps no labels: an add answers the labels it was asked to add, and a removal answers
+	// none left.
+	{method: "POST", pattern: "/repos/{owner}/{repo}/issues/{number}/labels", answer: func(c *call) answer {
+		var added struct {
+			Labels []string `json:"labels"`
+		}
+		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&added)
+		labels := make([]map[string]string, len(added.Labels))
+		for i, name := range added.Labels {
+			labels[i] = map[string]string{"name": name}
+		}
+		return jsonAnswer(http.StatusOK, labels)
+	}},
+	{method: "DELETE", pattern: "/repos/{owner}/{repo}/issues/{number}/labels/{name}", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}", answer: func(c *call) answer {
 		id, err := strconv.ParseInt(c.params["id"], 10, 64)
 		if err != nil {

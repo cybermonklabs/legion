@@ -485,6 +485,17 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the comment answered %+v; want an id and the body posted", comment)
 				}
 			}},
+		{name: "a label's add", class: "POST /repos/{owner}/{repo}/issues/{number}/labels", method: "POST", path: "/repos/acme/widgets/issues/7/labels", token: "installation",
+			body: map[string][]string{"labels": {"merge-window:held"}}, status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				labels := decode[[]struct {
+					Name string `json:"name"`
+				}](t, body)
+				if len(labels) != 1 || labels[0].Name != "merge-window:held" {
+					t.Errorf("the add answered %s; want the label added", body)
+				}
+			}},
+		{name: "a label's removal", class: "DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}", method: "DELETE", path: "/repos/acme/widgets/issues/7/labels/merge-window:held", token: "installation", status: 200, check: emptyList},
 		{name: "a check run", class: "GET /repos/{owner}/{repo}/check-runs/{id}", method: "GET", path: "/repos/acme/widgets/check-runs/42", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
@@ -625,6 +636,9 @@ const ciRecordRead = "no GitHub route: it reads Dispatch's CI record from Postgr
 var wholeRepositoryHoles = map[string]string{
 	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
 		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
+	"cmd/dispatch.startupState.startGitHubLoops": "each repository of the merge window's CI gate " +
+		"(DISPATCH_MERGE_WINDOW_CI_GATE), which newMergeWindowLabels hands to brokertokens.Probe and whose whole " +
+		"name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
 }
 
 const proxyREST = "internal/dispatch/githubapi.proxyREST"

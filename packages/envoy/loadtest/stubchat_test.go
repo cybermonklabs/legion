@@ -467,7 +467,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 	}
 	for _, record := range records {
 		started := time.Now()
-		rewritten, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, record, reviewer.Answer{}, nil)
+		rewritten, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, record, reviewer.Answer{}, "", nil)
 		if err != nil || rewritten.NotApplied != nil || !reflect.DeepEqual(rewritten.Text, record.Text) {
 			t.Fatalf("the %s's rewrite is %+v (%v), want its text as it stands, applied", record.Text.Kind, rewritten, err)
 		}
@@ -479,7 +479,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 		}
 	}
 	started := time.Now()
-	refine, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, ask, reviewer.Answer{Question: "What does the store drop?", Text: "The store drops the rows written in its last second."}, nil)
+	refine, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, ask, reviewer.Answer{Question: "What does the store drop?", Text: "The store drops the rows written in its last second."}, "", nil)
 	if err != nil || refine.NotApplied != nil || !reflect.DeepEqual(refine.Text, ask.Text) {
 		t.Fatalf("the refine is %+v (%v), want the ask's text as it stands, applied", refine, err)
 	}
@@ -508,7 +508,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 		t.Errorf("the stand-in's calls drew %s, want three rewrites at 80ms, a refine at 120ms and a Define at 60ms", logged.String())
 	}
 
-	_, err = reviewer.Rewrite(ctx, stubGatewayModel(server.URL, "another-key"), reviewer.DefaultRules, ask, reviewer.Answer{}, nil)
+	_, err = reviewer.Rewrite(ctx, stubGatewayModel(server.URL, "another-key"), reviewer.DefaultRules, ask, reviewer.Answer{}, "", nil)
 	var failed *reviewer.ModelError
 	if !errors.As(err, &failed) || failed.Status != http.StatusUnauthorized {
 		t.Errorf("a call with another key gave %v, want the provider's 401", err)
