@@ -334,21 +334,6 @@ func storedOwners(authors string) string {
 // every session that wrote a decision, a reading or an ask the store names an author of
 // (storedAuthors).
 //
-// A delivery attempt is read twice: as its row and as the taken comment.delivery or
-// message.delivery receipt its settle appends when it records the session
-// (api's settleRelayIntent). The outbox also records the
-// session a comment mention reached (outbox.mentionReached). The receipt keeps the reached
-// state and session id whatever becomes of the attempt or its post, including a later failure,
-// so that session still owes its node. A fallback copy's row carries no foreign key to its
-// comment, and it holds its session as the attempt's receipt does.
-//
-// R14 counts an attempt as taken only in the two states that mean it
-// (model.DeliveryTakenStatesSQL), on its current row or on any receipt, the same test the
-// writers bind too (graphstore.QueueReached, outbox.mentionReached). A pending attempt or a
-// failed receipt alone proves no reach, but a later failure cannot undo the taken receipt's
-// evidence. A queued attempt later answered is read by the same test before and after, so the
-// flip to sent owes no node the settle did not already write.
-//
 // Only the comments the store holds name a session here (commentWriters), for the reason
 // commentWriterPeople binds the same: a comment left out of the store records no author at all.
 // The author of a run going_requests holds is a session here where the row's author is one, and
