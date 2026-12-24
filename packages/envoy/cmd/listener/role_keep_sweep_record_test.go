@@ -104,9 +104,15 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 		return client.Connection().Status().String(), client.Connected()
 	})
 
-	t.Run("control: a read of the kept prefix from past the first block's kept messages walks the closed blocks", func(t *testing.T) {
-		if _, err := client.NextStoredMessage(testwait.Context(t), bus.KeptTopicPrefix+">", before+1); err == nil {
-			t.Fatalf("the read of %s> from %d answered, want it to fail on a closed block", bus.KeptTopicPrefix, before+1)
+	t.Run("control: the stuck copies read at their sequences, and a read of the kept prefix from past the first block's kept messages does not reach them", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		for _, held := range []laneCopy{stuckNotice, stuckLetter} {
+			if stored, err := client.StoredMessageAt(ctx, held.sequence); err != nil || stored.Sequence != held.sequence {
+				t.Fatalf("read the stuck copy at %d: %+v, %v; want it, from the last block, which is not closed", held.sequence, stored, err)
+			}
+		}
+		if stored, err := client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", before+1); err == nil {
+			t.Fatalf("the read of %s> from %d answered %d, want it to fail on a closed block or answer no message there", bus.KeptTopicPrefix, before+1, stored.Sequence)
 		}
 	})
 
