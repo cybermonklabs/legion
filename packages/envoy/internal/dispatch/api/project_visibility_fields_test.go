@@ -519,16 +519,22 @@ func (f visibilityFieldsFixture) accessRowsAndChanges(t *testing.T, keys ...stri
 	return "lists [" + rows + "], changes [" + changes + "]"
 }
 
-func (f visibilityFieldsFixture) holdRequests(t *testing.T, what string, requests ...*http.Request) ([]<-chan *httptest.ResponseRecorder, func()) {
+func (f visibilityFieldsFixture) heldServerB(t *testing.T, what string, set func(*testServerOptions)) (http.Handler, func()) {
 	t.Helper()
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
-	b := f.startServerBWith(t, func(options *testServerOptions) {
+	b, _ := f.startServerBWith(t, func(options *testServerOptions) {
 		options.floorUnwaited = true
-		options.tracer = heldCallerReads{}
+		set(options)
 	})
 	if _, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, what+": B's start raise", (<-chan struct{})(nil)); ok {
 		t.Fatalf("%s: B's start raise ended without waiting on AA's owner lock, which the test holds", what)
 	}
+	return b, hold.Release
+}
+
+func (f visibilityFieldsFixture) holdRequests(t *testing.T, what string, requests ...*http.Request) ([]<-chan *httptest.ResponseRecorder, func()) {
+	t.Helper()
+	b, release := f.heldServerB(t, what, func(options *testServerOptions) { options.tracer = heldCallerReads{} })
 	resolved := make([]*atomic.Bool, len(requests))
 	answers := make([]<-chan *httptest.ResponseRecorder, len(requests))
 	for i, request := range requests {
@@ -553,7 +559,7 @@ func (f visibilityFieldsFixture) holdRequests(t *testing.T, what string, request
 	if early != nil {
 		t.Fatalf("%s: a held request answered (%d %.400s) while B's start raise waits on AA's owner lock", what, early.Code, early.Body.String())
 	}
-	return answers, hold.Release
+	return answers, release
 }
 
 type heldCallerKey struct{}
@@ -628,28 +634,26 @@ func newVisibilityFieldsFixture(t *testing.T) visibilityFieldsFixture {
 	}
 }
 
-const heldStartRaiseWait = 10 * time.Minute
-
 func visibilityFieldsOptions(t *testing.T, issuer *serviceTokenIssuer, registry *metrics.Registry) testServerOptions {
 	t.Helper()
 	return testServerOptions{
 		admins: []string{accessAdmin}, oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, metrics: registry,
-		startRaiseWait: heldStartRaiseWait,
 	}
 }
 
 func (f visibilityFieldsFixture) startServerB(t *testing.T, floorUnwaited bool) http.Handler {
 	t.Helper()
-	return f.startServerBWith(t, func(options *testServerOptions) { options.floorUnwaited = floorUnwaited })
+	handler, _ := f.startServerBWith(t, func(options *testServerOptions) { options.floorUnwaited = floorUnwaited })
+	return handler
 }
 
-func (f visibilityFieldsFixture) startServerBWith(t *testing.T, set func(*testServerOptions)) http.Handler {
+func (f visibilityFieldsFixture) startServerBWith(t *testing.T, set func(*testServerOptions)) (http.Handler, *server) {
 	t.Helper()
 	options := visibilityFieldsOptions(t, f.issuer, metrics.New())
 	options.store = f.database
 	set(&options)
-	handler, _, _, _ := newRegisteredTestServer(t, options)
-	return handler
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	return handler, served
 }
 
 func (f visibilityFieldsFixture) answersOf(t *testing.T, handler http.Handler, key string) []visibilityFieldsAnswer {

@@ -391,9 +391,10 @@ type Deps struct {
 	// these waits end on the wall clock.
 	PollClock clock.Clock
 	// StartRaiseWait is how long a request that answers a visibility revision (the access record's
-	// reads and writes, and the membership read) waits for this process's start raise before it
-	// answers 503 VISIBILITY_NOT_READY with Retry-After. Zero is 2 seconds, as a deployment leaves
-	// it; a test that holds the raise longer than that sets more.
+	// reads and writes, and the membership read) waits for this process's start raise, and how long
+	// a read waits for a project's owner lock to raise the project's row above the floor, before it
+	// answers 503 VISIBILITY_NOT_READY with Retry-After. Zero is startRaiseWait, as a deployment
+	// leaves it; a test that holds the raise longer than that sets more.
 	StartRaiseWait time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks

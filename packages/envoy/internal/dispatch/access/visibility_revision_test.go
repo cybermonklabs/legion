@@ -288,23 +288,26 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
-		if err := served.Await(ended); err != nil {
-			t.Errorf("Await of a nil ServedRevisions = %v, want nil: it is ready", err)
+		if err := served.Ready(ended); err != nil {
+			t.Errorf("Ready of a nil ServedRevisions = %v, want nil: it is ready", err)
 		}
 	})
 
-	t.Run("Await answers the first of End and MarkReady", func(t *testing.T) {
+	t.Run("Ready answers the first of End and MarkReady, or ErrRaisePending past its wait", func(t *testing.T) {
 		ended := NewServedRevisions(time.Minute)
 		ended.End()
 		ended.MarkReady()
-		if err := ended.Await(ctx); !errors.Is(err, ErrStartRaiseEnded) {
-			t.Errorf("Await after End and then MarkReady = %v, want ErrStartRaiseEnded: the start raise ended before it was done", err)
+		if err := ended.Ready(ctx); !errors.Is(err, ErrStartRaiseEnded) {
+			t.Errorf("Ready after End and then MarkReady = %v, want ErrStartRaiseEnded: the start raise ended before it was done", err)
 		}
 		ready := NewServedRevisions(time.Minute)
 		ready.MarkReady()
 		ready.End()
-		if err := ready.Await(ctx); err != nil {
-			t.Errorf("Await after MarkReady and then End = %v, want nil: the start raise was done before it ended", err)
+		if err := ready.Ready(ctx); err != nil {
+			t.Errorf("Ready after MarkReady and then End = %v, want nil: the start raise was done before it ended", err)
+		}
+		if err := NewServedRevisions(time.Millisecond).Ready(ctx); !errors.Is(err, ErrRaisePending) {
+			t.Errorf("Ready of a start raise that has not settled, past a wait of 1ms = %v, want ErrRaisePending", err)
 		}
 	})
 

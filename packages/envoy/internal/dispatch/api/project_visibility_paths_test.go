@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 		run  func(t *testing.T, path visibilityAnswerPath)
 	}{
 		{"wait", anAnswerWaitsForTheStartRaise}, {"raise", anAnswerBelowTheFloorRaisesTheRow}, {"record", anAnswerIsRecordedAsServed},
-		{"bound", anAnswerPastItsWaitIsRefused},
+		{"bound", anAnswerPastItsWaitIsRefused}, {"repair", aRepairPastItsWaitIsRefused},
 	} {
 		for _, path := range visibilityAnswerPaths {
 			t.Run(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
@@ -201,15 +202,8 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	const margin = 5 * time.Second
 	f := newPathFixture(t, "AA")
-	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
-	b := f.startServerBWith(t, func(options *testServerOptions) {
-		options.floorUnwaited = true
-		options.startRaiseWait = 0
-	})
-	if _, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", (<-chan struct{})(nil)); ok {
-		t.Fatal("step 1: B's start raise answered without waiting on AA's owner lock, which the test holds")
-	}
-	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
+	b, release := f.heldServerB(t, "step 1", func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
+	rows := f.accessRowsAndChanges(t, "PRIV")
 
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
@@ -220,17 +214,14 @@ func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 			what, startRaiseWait+margin, apicode.VisibilityNotReady.Name(), startRaiseWait)
 	}
 	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
-	if retry := response.Header().Get("Retry-After"); retry != "1" {
-		t.Errorf("step 2: %s answered Retry-After %q, want 1, the start raise's retry", what, retry)
+	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
+		t.Errorf("step 2: %s answered Retry-After %q, want %d, the start raise's retry", what, retry, startRaiseRetryAfter)
 	}
 	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
 		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused request writes nothing", after, what, rows)
 	}
-	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
-		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused request raises nothing", after, what, state)
-	}
 
-	hold.Release()
+	release()
 	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once B's start raise can end", func() (*httptest.ResponseRecorder, bool) {
 		response := httptest.NewRecorder()
 		b.ServeHTTP(response, path.request(t, f, "PRIV"))
@@ -238,6 +229,55 @@ func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	})
 	if answer, ok := visibilityAnswerOf(t, "step 3: "+what+" sent again once B's start raise could end", again); ok {
 		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
+	}
+}
+
+func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
+	const margin = 5 * time.Second
+	f := newPathFixture(t)
+	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
+	floor := storetest.ClockMicros(t, f.database) + 60_000_000
+	served.revisions.Served("PRIV", floor)
+	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+
+	request := path.request(t, f, "PRIV")
+	what := "B's " + request.Method + " " + request.URL.String() + ", with B's floor for PRIV a minute past the database clock"
+	sent := testwait.Now()
+	answered := startResultRequest(b, request)
+	if path.name == "write" {
+		testwait.Quiet(t, "step 2: "+what, answered, startRaiseWait+margin, "a write keeps its wait for PRIV's owner lock, which "+
+			"the test holds; the test reads no state of that wait inside B")
+		hold.Release()
+		if answer, ok := visibilityAnswerOf(t, "step 3: "+what+", once PRIV's owner lock is free", awaitResponse(t, answered)); ok {
+			wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
+		}
+		return
+	}
+	response, ok := testwait.Within(answered, startRaiseWait+margin)
+	if !ok {
+		t.Fatalf("step 2: %s has not answered %s after it was sent, while the test holds PRIV's owner lock; want 503 %s once a deployment's wait of %s passed",
+			what, startRaiseWait+margin, apicode.VisibilityNotReady.Name(), startRaiseWait)
+	}
+	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
+		t.Errorf("step 2: %s answered Retry-After %q, want %d", what, retry, startRaiseRetryAfter)
+	}
+	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
+		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused read writes nothing", after, what, rows)
+	}
+	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
+		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
+	}
+
+	hold.Release()
+	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once PRIV's owner lock is free", func() (*httptest.ResponseRecorder, bool) {
+		response := httptest.NewRecorder()
+		b.ServeHTTP(response, path.request(t, f, "PRIV"))
+		return response, response.Code != http.StatusServiceUnavailable
+	})
+	if answer, ok := visibilityAnswerOf(t, "step 3: "+what+" sent again once PRIV's owner lock was free", again); ok {
+		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
 	}
 }
 

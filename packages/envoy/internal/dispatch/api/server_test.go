@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -288,6 +289,8 @@ type testServerOptions struct {
 
 const testTakeoverWindow = 750 * time.Millisecond
 
+const testStartRaiseWait = 10 * time.Minute
+
 const takeOverWaitBound = 2 * time.Second
 
 const shortTakeoverWindow = 125 * time.Millisecond
@@ -536,7 +539,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
-	deps.StartRaiseWait = options.startRaiseWait
+	deps.StartRaiseWait = cmp.Or(options.startRaiseWait, testStartRaiseWait)
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -594,11 +597,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 
 func awaitStartRaise(t testing.TB, served *server) {
 	t.Helper()
-	testwait.Returns(t, "the start raise of every project's visibility revision", func() {
-		if err := served.revisions.Await(context.Background()); err != nil {
-			t.Errorf("the start raise of every project's visibility revision: %v", err)
-		}
+	settled := testwait.Until(t, "the start raise of every project's visibility revision", func() (error, bool) {
+		err := served.revisions.Ready(context.Background())
+		return err, !errors.Is(err, access.ErrRaisePending)
 	})
+	if settled != nil {
+		t.Errorf("the start raise of every project's visibility revision: %v", settled)
+	}
 }
 
 var processDefaultLogger = slog.Default()

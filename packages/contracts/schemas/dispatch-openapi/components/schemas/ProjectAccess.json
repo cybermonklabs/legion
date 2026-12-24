@@ -61,7 +61,7 @@
       "type": "string"
     },
     "visibility_revision": {
-      "description": "An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project, also after a restore of the database, apart from the stored first answer that a keyed write's repeat returns.",
+      "description": "An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project before the request's read, also after a restore of the database, apart from the stored first answer that a keyed write's repeat returns.",
       "format": "int64",
       "type": "integer"
     },

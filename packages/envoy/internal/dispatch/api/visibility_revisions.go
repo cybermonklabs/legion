@@ -16,6 +16,8 @@ const startRaiseRetry = time.Second
 
 const startRaiseWait = 2 * time.Second
 
+const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
+
 const closingGaugeReadBound = 2 * time.Second
 
 const closingGaugeReadInterval = 15 * time.Second
@@ -30,7 +32,8 @@ type closingGaugesRead struct {
 }
 
 func (s *server) startServedRevisions() {
-	s.revisions = access.NewServedRevisions(cmp.Or(s.deps.StartRaiseWait, startRaiseWait))
+	wait := cmp.Or(s.deps.StartRaiseWait, startRaiseWait)
+	s.revisions = access.NewServedRevisions(wait)
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		s.revisions.MarkReady()
 		return
@@ -48,8 +51,8 @@ func (s *server) startServedRevisions() {
 			if s.lifetime.Err() != nil {
 				return
 			}
-			s.log().Error("dispatch: the start raise of every project's visibility revision failed; the answers that state a project's visibility wait until it succeeds",
-				"retry_in", startRaiseRetry, "error", err)
+			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, each request that answers a project's visibility revision is refused 503 VISIBILITY_NOT_READY once it has waited request_wait",
+				"retry_in", startRaiseRetry, "request_wait", wait, "error", err)
 			if polls.Sleep(s.lifetime, startRaiseRetry) != nil {
 				return
 			}

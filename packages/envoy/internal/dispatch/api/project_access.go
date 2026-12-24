@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -261,8 +260,8 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 }
 
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, access.ErrStartRaisePending) {
-		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: err.Error(), retryAfter: int(startRaiseRetry / time.Second)})
+	if errors.Is(err, access.ErrRaisePending) {
+		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: err.Error(), retryAfter: startRaiseRetryAfter})
 		return
 	}
 	for _, refusal := range []struct {

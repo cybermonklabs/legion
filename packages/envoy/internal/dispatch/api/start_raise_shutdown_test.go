@@ -53,7 +53,7 @@ func TestAStartRaiseThatNeverSucceedsHoldsNoShutdown(t *testing.T) {
 		t.Fatalf("the server's stop has not returned 30 seconds after it began, want a start raise that ends unfinished to release every write waiting on it")
 	}
 	refused := httptest.NewRecorder()
-	served.writeHandlerError(refused, newDispatchRequest(t, http.MethodPut, target, nil, accessOwner), access.ErrStartRaiseEnded)
+	served.writeAccessError(refused, newDispatchRequest(t, http.MethodPut, target, nil, accessOwner), access.ErrStartRaiseEnded)
 	wantCode, _ := refusalOf(t, refused)
 	for _, write := range writes {
 		response, ok := testwait.Within(write.answered, 30*time.Second)
