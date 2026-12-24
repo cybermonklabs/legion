@@ -146,7 +146,6 @@ test("agent-turn-reasoning: a live turn's reasoning draws every form but a quest
   ]);
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const reasoning = frontLiveView(page).getByTestId("agent-reasoning");
-  await reasoning.getByTestId("agent-reasoning-toggle").click();
   await expectReadsReferences(reasoning, world, "link");
 });
 

@@ -10,26 +10,79 @@ import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
+/** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
+ *  by events. */
 export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
 }
 
+/** Whether a query reads GitHub (`meta.github`, `GITHUB` in `api/queries.ts`): no Dispatch event
+ *  changes its answer, so the whole-cache refresh passes it by. */
 export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
 
+/** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
+ *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
   return query.state.error instanceof ApiError && query.state.error.status === 404;
 }
 
+/**
+ * The one refresh scheduler: what happens to the queries an event batch names (`api/event-feed.ts`
+ * asks, `api/event-refresh.ts` decides which), and to the reads an owner of a query asks for
+ * (`ownQuery`). It never cancels a request, and it fetches one query at most once a second:
+ *
+ * - an inactive query is marked stale only, and fetches when something mounts it; a query an
+ *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a
+ *   static query, and a search whose last answer was that it ran past the server's bound
+ *   (`heldAfterSearchTimeout` in `api/query-client.ts`), is marked stale only, and is never
+ *   fetched here, so such a search is never sent again on its own and fetches when the reader
+ *   asks for it again;
+ * - a query already fetching is fetched again once that fetch settles, so the answer composed
+ *   after the event is the one shown, and the response already on its way is never discarded;
+ * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
+ *   start plus the interval;
+ * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
+ *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
+ *   again fetches each such query once, under these same rules. This holds for every fetch this
+ *   scheduler starts, an owner's read among them;
+ * - any other query is fetched now.
+ *
+ * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
+ * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
+ * one this scheduler starts, a mount's, a mutation's - pays it, except for a read of an infinite
+ * query's next or previous page (`fetchNextPage`, TanStack's `fetchMore`). That read does not
+ * refresh pages already held. A new comment thread can precede the cursor while the Conversation
+ * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
+ * first page can read it. The live-owned queries
+ * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
+ */
+
+/** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
 
+/**
+ * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,
+ * with `when`, only those whose answer it accepts. `when` runs against the query's data at the
+ * flush, and against `undefined` for a query that holds none and is not fetching (an error, a
+ * query never fetched); the query itself is beside it, for a test on the answer rather than the
+ * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
+ * out - a first load or a refetch - it runs on the response that lands, not on the data that
+ * response replaces, which is then fetched again if `when` accepts it; a body composed after the
+ * event is not.
+ */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
   readonly when?: RefreshCheck;
 }
 
+/** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
+ *  refresh runs on, which `refreshQueries` always hands it; a test called apart from a refresh may
+ *  be handed none. A check may do more than answer: it may wait on that client for another
+ *  query's answer, and then ask for a refresh of its own (`refreshQueries`), after the refresh
+ *  that called it has ended. */
 export type RefreshCheck = (data: unknown, query: Query, client?: QueryClient) => boolean;
 
 interface DeferredCheck {
@@ -37,8 +90,16 @@ interface DeferredCheck {
   readonly when: readonly RefreshCheck[];
 }
 
+// Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
+// `fetch` action), the moment each owed refresh was asked for, the timer that will start a
+// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
+// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed,
+// but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
+// `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
+// and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
+  readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
@@ -48,6 +109,9 @@ interface SchedulerState {
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
+/** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
+ *  (a deferred check): its data may then be older than an event already asked for, though no
+ *  stale mark says so, since a fetch begun before the event clears that mark when it lands. */
 export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryHash">): boolean {
   const state = schedulers.get(queryClient);
   return (
@@ -55,6 +119,9 @@ export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryH
   );
 }
 
+/** How many reads this scheduler owes a fetch it has not started (`owe`): each held back by the
+ *  one-a-second rule, by a fetch of it still out, or by a hidden page. The test build's activity
+ *  reading counts them (`api/query-activity.ts`): each starts a read with no further event. */
 export function owedRefreshes(queryClient: QueryClient): number {
   return schedulers.get(queryClient)?.owed.size ?? 0;
 }
@@ -69,11 +136,13 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
+    settled: new Map(),
     timers: new Map(),
     unhold: undefined,
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
+  // One subscription for the client, not one per query, so nothing can be stranded.
   cache.subscribe((change) => {
     const query = change.query;
     const hash = query.queryHash;
@@ -81,6 +150,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
+      state.settled.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
       return;
@@ -90,12 +160,22 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
+      // A next or previous page's read starts no fetch of the pages the query holds.
       if (action.meta?.fetchMore === undefined) {
         state.started.set(hash, Date.now());
       }
       return;
     }
+    if (
+      query.meta?.refreshAfterSettle === true &&
+      (action.type === "error" || (action.type === "success" && action.manual !== true))
+    ) {
+      state.settled.set(hash, Date.now());
+    }
     if (action.type === "error") {
+      // A first load that failed has no body to judge: the query shows its error and retries on
+      // its own terms. A refetch that failed leaves the data it would have replaced on screen,
+      // which is judged instead.
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
       const data = query.state.data;
@@ -114,6 +194,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         }
       }
     }
+    // A query that owes a refresh settled: drive it, outside this notification, since the cache
+    // is still dispatching the action that settled it.
     if (query.state.fetchStatus === "idle" && state.owed.has(hash) && !state.timers.has(hash)) {
       driveAfter(state, queryClient, hash, 0);
     }
@@ -121,15 +203,38 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   return state;
 }
 
+/**
+ * Starts recording when each query's fetches begin, so the first refresh after a page's own loads
+ * already keeps the interval. `useEventFeed` calls it once it subscribes; `refreshQueries`
+ * starts it too, for any caller that has not.
+ */
 export function trackQueryFetches(queryClient: QueryClient): void {
   schedulerFor(queryClient);
 }
 
+/** An owner's hold on one query (`ownQuery`). */
 export interface QueryOwner {
+  /** Asks for a fetch begun from now, under the scheduler's rules: now, when the fetch out
+   *  settles, or when the second since the last fetch began ends. It announces no refresh. */
   readonly read: () => void;
+  /** Lets the query go, once: no listener call after it, and a read it asked for that is still
+   *  waiting is dropped, unless another owner still holds the query or an enabled observer
+   *  renders it. Its holder calls `read` no more after it, as the Steps tab clears its timers in
+   *  the same cleanup. */
   readonly stop: () => void;
 }
 
+/**
+ * Hands the query `queryKey` names exactly to an owner that reads it on its own terms, until
+ * `stop`. `onRefresh` runs each time a refresh reaches the query - a target naming it exactly or
+ * by a prefix, or a refresh of the whole cache - which the query's state cannot tell the owner: a
+ * query already marked stale takes the mark again with no change to announce. The refresh itself
+ * fetches nothing for a query no enabled observer renders; the owner's `read` does, through the
+ * same rules as every other fetch this scheduler starts, so its reads too never cancel a request
+ * and come at most once a second. The catch-up of the steps read is that owner
+ * (`features/steps/steps-catch-up.ts`), for the Steps tab, the history in Details and the Plan
+ * view.
+ */
 export function ownQuery(
   queryClient: QueryClient,
   queryKey: QueryKey,
@@ -139,6 +244,7 @@ export function ownQuery(
   const hash = hashKey(queryKey);
   const owners = state.owners.get(hash) ?? new Set<() => void>();
   state.owners.set(hash, owners);
+  // A listener of this hold's own, so two holds that pass one function stay two.
   const listener = () => onRefresh();
   owners.add(listener);
   return {
@@ -156,6 +262,10 @@ export function ownQuery(
   };
 }
 
+/** Marks a query stale and, while something renders it or a fetch of it is out, records that it
+ *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
+ *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
+ *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
 function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   query.invalidate();
   if (
@@ -169,6 +279,8 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
+/** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
+ *  it. */
 function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
   const requestedAt = state.owed.get(hash);
   const query = queryClient.getQueryCache().get(hash);
@@ -177,10 +289,12 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   }
   const started = state.started.get(hash);
   if (started !== undefined && started > requestedAt) {
+    // A fetch begun after the request already answers it, whoever started it.
     forgive(state, hash);
     return;
   }
   if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
+    // In flight: the cache subscription drives it again when it settles. Or already scheduled.
     return;
   }
   if (
@@ -188,21 +302,26 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     query.isStatic() ||
     heldAfterSearchTimeout(query)
   ) {
+    // Nothing renders it and no owner holds it, or it was left while it waited: the fetch that
+    // settled since the request cleared its stale mark, so it is marked stale again and fetches
+    // when it mounts. Nor is a static query fetched here, or a search whose fetch out at the
+    // request answered that it ran past the server's bound (`heldAfterSearchTimeout`), which
+    // fetches when the reader asks for it again.
     forgive(state, hash);
     query.invalidate();
     return;
   }
   if (!focusManager.isFocused()) {
+    // The page is hidden: the query keeps its debt, and the page shown again fetches it.
     holdUntilShown(state, queryClient);
     return;
   }
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
+  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
+  const wait = Math.min(
+    MIN_REFETCH_INTERVAL_MS,
+    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+  );
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
@@ -211,6 +330,8 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 
+/** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
+ *  shown again drops the subscription and drives every query that still owes a fetch. */
 function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
   if (state.unhold !== undefined) {
     return;
@@ -227,6 +348,9 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
   });
 }
 
+/** Drops the fetch a query owes, and with the last one the subscription the hidden page held
+ *  (`holdUntilShown`), so no client stays subscribed to the page's visibility once it owes no
+ *  fetch. */
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
@@ -235,6 +359,7 @@ function forgive(state: SchedulerState, hash: string): void {
   }
 }
 
+/** Schedules `drive` for a query `ms` from now, holding its timer until then. */
 function driveAfter(
   state: SchedulerState,
   queryClient: QueryClient,
@@ -250,13 +375,37 @@ function driveAfter(
   );
 }
 
+export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, delay: number): void {
+  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") return;
+  const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+  const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+  if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) return;
+  const state = schedulerFor(queryClient);
+  const hash = query.queryHash;
+  if (state.owed.has(hash)) return;
+  owe(state, query, Date.now());
+  if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
+}
+
+/**
+ * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
+ * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
+ * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
+ * the rest, each part in the order it was reached.
+ */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
   const cache = queryClient.getQueryCache();
   const requestedAt = Date.now();
+  // One entry per query, however many targets reach it: `true` when one reaches it whatever its
+  // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
+      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
+      // GitHub query's own interval while the page is shown read it, rather than every incomplete
+      // replay.
       if (isGitHubQuery(query)) {
         continue;
       }
@@ -264,6 +413,8 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     }
   } else {
     for (const target of targets) {
+      // Each check is handed this client, whenever it runs: at once below, or on the response of
+      // a fetch out, which the cache's subscription judges it by.
       const { when } = target;
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
@@ -276,12 +427,15 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       }
     }
   }
+  // Judge all checks ready now before any mark or fetch, so this refresh's marks decide none.
+  // A check with a fetch out is judged on its answer, after this refresh's marks.
   const accepted: Query[] = [];
   for (const [query, condition] of reached) {
     if (isLiveQuery(query)) {
       continue;
     }
     if (condition !== true) {
+      // A fetch is out: its response replaces the data here, so the test waits for it.
       if (query.state.fetchStatus !== "idle") {
         const pending = state.deferred.get(query.queryHash);
         state.deferred.set(query.queryHash, {
@@ -296,6 +450,8 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     }
     accepted.push(query);
   }
+  // A refresh's reads may be sent a few at a time, in the order it owes them: what the reader sees
+  // goes first. The sort is stable, so each part keeps its order.
   accepted.sort(
     (first, second) =>
       Number(queryScreenState(queryClient, second.queryHash) === "on") -

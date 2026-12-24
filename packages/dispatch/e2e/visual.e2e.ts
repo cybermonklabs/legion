@@ -108,35 +108,37 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       }
 
       const heights: number[] = [];
-      let held = false;
-      try {
-        let height = await settledPageHeight(page);
-        heights.push(height);
-        for (let read = 1; read <= TOUCH_HEIGHT_READS; read++) {
-          await page.setViewportSize({ width: touchViewport.width, height });
-          const grown = await settledPageHeight(page);
-          heights.push(grown);
-          if (grown === height) {
-            held = true;
-            break;
+      if (route.phoneCapture !== "scroll") {
+        let held = false;
+        try {
+          let height = await settledPageHeight(page);
+          heights.push(height);
+          for (let read = 1; read <= TOUCH_HEIGHT_READS; read++) {
+            await page.setViewportSize({ width: touchViewport.width, height });
+            const grown = await settledPageHeight(page);
+            heights.push(grown);
+            if (grown === height) {
+              held = true;
+              break;
+            }
+            height = grown;
           }
-          height = grown;
+          if (held) await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
+        } finally {
+          await page.setViewportSize(touchViewport);
         }
-        if (held) await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
-      } finally {
-        await page.setViewportSize(touchViewport);
-      }
-      if (held) {
-        test.info().annotations.push({
-          description: `${name}: heights ${heights.join(", ")} px; one shot of the whole page`,
-          type: "touch shot",
-        });
-        continue;
+        if (held) {
+          test.info().annotations.push({
+            description: `${name}: heights ${heights.join(", ")} px; one shot of the whole page`,
+            type: "touch shot",
+          });
+          continue;
+        }
       }
       const pageHeight = await settledPageHeight(page);
       const screens = Math.ceil(pageHeight / touchViewport.height);
       test.info().annotations.push({
-        description: `${name}: heights ${heights.join(", ")} px did not hold; ${screens} screens of a ${pageHeight} px page`,
+        description: `${name}: ${heights.length ? `heights ${heights.join(", ")} px did not hold; ` : ""}${screens} screens of a ${pageHeight} px page`,
         type: "touch shot",
       });
       if (screens > TOUCH_SCREENS) {

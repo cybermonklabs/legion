@@ -97,9 +97,10 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 
 func TestCarryTypeScript(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 
 	t.Run("git", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
@@ -122,6 +123,7 @@ func TestCarryTypeScript(t *testing.T) {
 	})
 
 	t.Run("git_empty_reads", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap(nil))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
@@ -142,6 +144,7 @@ func TestCarryTypeScript(t *testing.T) {
 		{"jj_not_colocated", "--no-colocate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testrepo.RequireJJ(t)
 			h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 			gitClone := t.TempDir()

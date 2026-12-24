@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// TestProdRunRehearsalLive uses a fresh Dispatch issue and the real architect's plan tool. The
-// protected-merge acceptance run must not use this local GitHub fixture.
 func TestProdRunRehearsalLive(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: rigModelGateway, dispatch: true})
 	const project = "PRODRUN"

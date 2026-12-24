@@ -53,6 +53,7 @@ import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AgentPodRow,
   BroadcastCreated,
   CreateBroadcastInput,
   IssueSummary,
@@ -206,6 +207,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
+  pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
@@ -214,6 +216,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
+  pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -229,6 +232,7 @@ function renderAgents({
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listAgentPods = spyOn(api, "listAgentPods").mockResolvedValue(pods);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators()
@@ -331,6 +335,7 @@ function renderAgents({
         });
     },
     listAgentMessages,
+    listAgentPods,
     listAgents,
     listen: (answer: ListenerAnswer) => {
       answerRegistry(answer, registry);
@@ -356,6 +361,7 @@ function renderAgents({
       listUsers.mockRestore();
       listIssues.mockRestore();
       listAgentMessages.mockRestore();
+      listAgentPods.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
       getSessionAskCounts.mockRestore();
@@ -860,6 +866,73 @@ test("a row's hover names the pod a labelled session runs in, where its name dif
     expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
     expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
     expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a bound session without a machine label shows its pod telemetry", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: 26_402_816,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: "2026-12-22T17:00:03Z",
+    logs_url: "https://console.cloud.google.com/logs/query;query=example-pod-a",
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 3,
+    session_id: pod.session_id,
+    spend_read_at: "2026-12-22T17:00:00Z",
+    spend_usd: 804.28,
+    state: "killed_for_memory",
+    turns_read_at: "2026-12-22T17:01:00Z",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Reviewer" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(page.listAgentPods).toHaveBeenCalledWith(expect.arrayContaining([pod.session_id]));
+    expect(line.getAttribute("data-agent-pod")).toBe("example-pod-a");
+    expect(line.querySelector("[data-pod-state]")?.textContent).toBe(
+      "killed for memory · 3 restarts"
+    );
+    expect(line.querySelector("[data-pod-last-turn]")?.textContent).toStartWith("last turn ");
+    expect(line.querySelector("[data-pod-cpu]")?.textContent).toBe("CPU 0.40/4.00 cores");
+    expect(line.querySelector("[data-pod-memory]")?.textContent).toBe("memory 0.64/16.0 GiB");
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk 0.02/50.0 GiB");
+    expect(line.querySelector("[data-pod-spend]")?.textContent).toBe("spend $804.28");
+    expect(line.querySelector("[data-pod-logs]")?.getAttribute("href")).toBe(row.logs_url);
+    expect(card(region, "Planner").querySelector("[data-agent-pod]")).toBe(null);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a failed pods read says so once for the page, and draws no pod line", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const page = renderAgents({ listedAgents: [agents[0], pod] });
+  page.listAgentPods.mockRejectedValue(new Error("this Dispatch reads no pods"));
+
+  try {
+    const notice = await screen.findByTestId("agent-pods-error");
+    expect(notice.textContent).toBe(
+      "Could not read the pods' state, use, spend and logs: this Dispatch reads no pods"
+    );
+    const region = await screen.findByRole("region", { name: "Agents" });
+    expect(card(region, "Reviewer").querySelector("[data-agent-pod]")).toBe(null);
   } finally {
     page.view.unmount();
     page.restore();

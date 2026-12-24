@@ -1,9 +1,8 @@
 diff --git a/packages/dispatch/web/src/features/project/IssuesTable.tsx b/packages/dispatch/web/src/features/project/IssuesTable.tsx
-index 18f3cf2f6c68458d51f183cf476e173b829c1850..2c9d0005c9ceaf1f7b0ab38a6fd4265c4aaec763 100644
 --- a/packages/dispatch/web/src/features/project/IssuesTable.tsx
 +++ b/packages/dispatch/web/src/features/project/IssuesTable.tsx
-@@ -447,7 +447,10 @@
-   );
+@@ -620,7 +620,10 @@
+   // not decide draws: every other column, and Claimed by's Nobody.
    const registryPending = wantsFree && !registry.known && !registry.isError;
    const filterCounted = (column: string, value: string) =>
 -    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
@@ -12,5 +11,5 @@ index 18f3cf2f6c68458d51f183cf476e173b829c1850..2c9d0005c9ceaf1f7b0ab38a6fd4265c
 +    !registry.isError &&
 +    (column !== "claim" || value === NOBODY_FACET || registry.known);
    const visibleColumns = table.getVisibleLeafColumns().length + (rowActions ? 1 : 0);
-   useEffect(() => {
-     if (!loaded) setOpenFilter(undefined);
+   // A column filter's panel hangs off its header and goes with the table: it is closed then, as
+   // a panel whose anchor has left the page closes (`AnchoredPanel`), so the table coming back

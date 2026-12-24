@@ -100,9 +100,9 @@ test("the body names either the rows with what the page drew in each or the list
     dismiss_through: AS_OF,
     kind: ["reply", "agent"],
   });
-  expect(inboxDismissBody({ filters: { type: ["comment"] }, through: AS_OF })).toEqual({
+  expect(inboxDismissBody({ filters: { type: ["reply"] }, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
 });
 
@@ -290,7 +290,7 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
       .querySelector(`[data-inbox-row="${id}"] [data-inbox-kind]`)
       ?.getAttribute("aria-label");
   expect(kindOf("reply:a1")).toBe("Approval");
-  expect(kindOf("reply:c1")).toBe("Comment");
+  expect(kindOf("reply:c1")).toBe("Threads");
   await user.click(dismissOf("reply:c1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   await user.click(dismissOf("reply:a1"));
@@ -1008,19 +1008,12 @@ async function moveAllToInbox(
 
 test.each([
   ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
-  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
-  ["the legacy Reply address", "/?show=done&type=reply", ["reply:c1"], ["comment", "message"]],
+  ["Type = Threads", "/?show=done&type=reply", ["reply:c1"], ["comment", "message", "agent"]],
   [
-    "Type = Question and Comment",
-    "/?show=done&type=question,comment",
-    ["reply:c1", "reply:ask-1"],
-    ["question", "comment"],
-  ],
-  [
-    "the legacy Question and Reply address",
+    "Type = Question and Threads",
     "/?show=done&type=question,reply",
     ["reply:c1", "reply:ask-1"],
-    ["question", "comment", "message"],
+    ["question", "comment", "message", "agent"],
   ],
 ] as const)(
   "Select all in Done under %s moves only the drawn types back",
@@ -1069,7 +1062,7 @@ test.each([
   }
 );
 
-test("Select all in Done under Comment sends the narrowing by type", async () => {
+test("Select all in Done under Threads sends all three server types", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
@@ -1085,7 +1078,7 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
       ]),
     ],
   });
-  renderInbox(client, "/?show=done&type=comment");
+  renderInbox(client, "/?show=done&type=reply");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -1097,7 +1090,7 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
     restore: true,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
   expect(byKind).not.toHaveBeenCalled();
 });
@@ -1122,7 +1115,7 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
       ]),
     ],
   });
-  renderInbox(client, "/?show=done&type=comment");
+  renderInbox(client, "/?show=done&type=reply");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);

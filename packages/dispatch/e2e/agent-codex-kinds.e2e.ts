@@ -357,7 +357,10 @@ async function settledThread(
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
   await openFolds(rows, `${when}: the thread`);
   const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(rows.locator("[data-markdown-pending]"), parsing).toHaveCount(0);
+  await expect(
+    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
+    parsing
+  ).toHaveCount(0);
   return settledValue(`${when}: the thread`, () => readRows(rows));
 }
 

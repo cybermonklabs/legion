@@ -9,7 +9,7 @@ output=${output:-e2e/test-results/e2e_verified_github}
 playwright=(bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
 
 ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
-cache=(e2e/github-snippet-cache.multiprocess.e2e.ts)
+cache=(e2e/github-snippet-cache.multiprocess.e2e.ts e2e/verification-ci.multiprocess.e2e.ts)
 
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
 pids=()

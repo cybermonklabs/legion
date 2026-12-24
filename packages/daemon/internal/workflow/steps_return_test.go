@@ -246,9 +246,6 @@ func assertWalksAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// A failed step returns the task's work to the step of the type implementation before it, read
-// from the type the plan's rows record for each step (record.PlanStep.Type), and no count stops a
-// task: each return counts and tells as today, on the task.
 func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requests changes returns to the implementer, the same agents on", func(t *testing.T) {
@@ -364,13 +361,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
-// again, with its implementer step's stored type set to review before the review rejects. No step
-// before the reviewer is of the type implementation, so nothing can take the work back, and the
-// task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
-// the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
-// (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
-// assertion of that review, that the issue stands in implementing, fails on it.
 func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -453,14 +443,6 @@ func assertRefusedReturnTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 	}
 }
 
-// A failed step's report can name the step of its task that the task returns to (returnTo):
-// any earlier step of the same task, not only the step of the type implementation that the
-// steps' types give, and the agent of that step gets the report. A report that names the failed
-// step itself or a later one, or a place no step of the task holds, is refused and moves
-// nothing, so the agent reports again (RETURN_REFUSED), as a backward move that no row serves is
-// refused today. An issue at admitted with no plan rows has no step to name: a report naming one
-// is refused. An issue that ran with no plan rows takes the default plan at the upgrade (seedAt),
-// and its tester's report naming no step returns it to implementing as today.
 func TestReturnToNamesAnEarlierStep(t *testing.T) {
 	t.Parallel()
 	planned := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -563,13 +545,6 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 	})
 }
 
-// A tester's fail can arrive after a later version of the plan took its step off the task's line:
-// the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
-// the task again at its implementer. The fail is a report of a run the daemon ended without it
-// (the workflow core's leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
-// with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
-// is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
-// the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.
 func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -612,12 +587,6 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	}
 }
 
-// The scope takes the task its read names (Engine.scopeOf), and for a read that names none the
-// plan's one task (firstScope). Read for one task of a plan of two it is that task's walk, whose
-// line holds Legion's retro and merge only where the task is the one that no task needs
-// (Walk.Merges). A read for a task the plan does not hold is no scope. The control is the same
-// issue with its plan of one task, which walks it, retro and merge after its steps. Each scope is
-// read in a transaction of its own and with no boot pass, which would read the same walk first.
 func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
