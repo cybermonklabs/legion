@@ -391,11 +391,13 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		impostorSession = "session-of-SEEN-0002"
 		hiddenPod       = "example-pod-hidden"
 	)
+	// Each registration lists its verified projects: a record with none shows no current fields while
+	// a project is private (access.RosterFieldsClause).
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"` + sightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300},` +
-			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100}]`))
+			`{"session_id":"` + sightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300,"projects":["` + sightHidden + `"]},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200,"projects":["` + sightSeen + `"]},` +
+			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100,"projects":["` + sightSeen + `"]}]`))
 	}))
 	testcleanup.Add(t, listener.Close)
 	reader := &fakePodReader{bindings: map[string]podview.Binding{

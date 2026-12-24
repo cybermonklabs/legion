@@ -995,6 +995,12 @@ func (s *server) finishIssueListing(
 					return
 				}
 			}
+		}, claimants: func(yield func(string) bool) {
+			for i := range issues {
+				if !yield(issueClaimSession(issues[i].Claim)) {
+					return
+				}
+			}
 		}}
 		if listed != nil {
 			roster = *listed
