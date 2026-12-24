@@ -386,6 +386,20 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 	`, fromID)
 }
 
+// MentionsUnexcerptedAt is a select of the to_kind and to_id of each mention row the document
+// whose uuid the SQL expression source names writes that is stamped at the SQL expression version
+// with no excerpt: excerpt_version is version and excerpt_text is null. A record of version leaves
+// a mention so where no block of version's text holds it (RecordExcerpts), and so does a
+// build that reads version's text as holding no block. It reads the document's rows through
+// refs_pkey, a probe of the one document. It is declared here, beside the writers of a row's
+// excerpt state (RecordExcerpts, ClearExcerpts, MarkStaleExcerpts), so that docs' roll-forward
+// step reads that state without naming the columns that hold it.
+func MentionsUnexcerptedAt(source, version string) string {
+	return `select r.to_kind, r.to_id from refs r
+		where r.from_kind = 'artifact' and r.from_id = ` + source + `::text
+		  and r.excerpt_version = ` + version + ` and r.excerpt_text is null`
+}
+
 const staleExcerptsBatch = 100
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"

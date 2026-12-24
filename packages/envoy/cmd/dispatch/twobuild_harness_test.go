@@ -33,6 +33,13 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
+// releaseBeforeBuildVariable names the directory build-dispatch-build.sh --previous-release wrote
+// for the release this tree follows, where DISPATCH_PREVIOUS_BUILD is a build of main: the
+// content-versions migration row boots it once on its fresh database, to migrate it, and stops it
+// before this tree boots (openReleaseBeforeBuild). Unset, the previous build migrates that
+// database first.
+const releaseBeforeBuildVariable = "DISPATCH_RELEASE_BEFORE_BUILD"
+
 var previousBuildParts = []struct {
 	path string
 	dir  bool
@@ -68,6 +75,13 @@ func openRankFirstBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
 }
 
+// openReleaseBeforeBuild reads DISPATCH_RELEASE_BEFORE_BUILD (lookupBuild), and answers false when
+// it is unset.
+func openReleaseBeforeBuild(t *testing.T) (previousBuild, bool) {
+	t.Helper()
+	return lookupBuild(t, releaseBeforeBuildVariable, "--previous-release")
+}
+
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + release
@@ -81,10 +95,22 @@ func openPinnedBuild(t *testing.T, variable, release, what, pin string) previous
 
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
-	dir, set := os.LookupEnv(variable)
+	build, set := lookupBuild(t, variable, buildArguments)
 	if !set {
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
 			variable, buildArguments, variable)
+	}
+	return build
+}
+
+// lookupBuild reads the build the variable names, and answers false when the variable is unset.
+// It fails the test when the variable is set but empty, or when the directory it names lacks any
+// part a row reads, naming each part it lacks.
+func lookupBuild(t *testing.T, variable, buildArguments string) (previousBuild, bool) {
+	t.Helper()
+	dir, set := os.LookupEnv(variable)
+	if !set {
+		return previousBuild{}, false
 	}
 	if dir == "" {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
@@ -111,7 +137,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
+	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}, true
 }
 
 func (b previousBuild) path(parts ...string) string {
@@ -136,8 +162,15 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
+	return migratedDatabase(t, key, func(url string) { migrateLaneDatabase(t, url, earlier, later) })
+}
+
+// migratedDatabase is a clone of a template made once per key in the test binary, which migrate
+// brings to its schema by booting builds on its empty database.
+func migratedDatabase(t *testing.T, key string, migrate func(url string)) *store.Store {
+	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateLaneDatabase(t, url, earlier, later)
+		migrate(url)
 		return nil
 	})
 }

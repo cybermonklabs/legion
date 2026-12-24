@@ -215,6 +215,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_display_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep

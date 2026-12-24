@@ -72,8 +72,7 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { relaxAskContentCheck } from "./ask-content";
-import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { brokenAskInputGuards, keepHeldAndAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
 import {
@@ -92,6 +91,7 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { relaxContentChecks } from "./content-shapes";
 import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
@@ -602,7 +602,7 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks)
+    .use(keepHeldAndAskBlocks)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     .use(cellLineWidthsPlugin)
@@ -656,7 +656,7 @@ async function theConstruction(
   opts.beforeBuild?.(view);
 
   const collabService = editor.ctx.get(collabServiceCtx);
-  relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  relaxContentChecks(editor.ctx.get(schemaCtx), opts.blockSchema);
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({

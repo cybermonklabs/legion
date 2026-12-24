@@ -47,7 +47,11 @@ export function remarkLiveTypedBlocks(
   validateBlockSchema(blockSchema);
   let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
   return (tree: MdastNode, file: { toString(): string }): void => {
-    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema, written));
+    decide ??= remarkDecideTypedBlocks(
+      getSchema(),
+      acceptedTypedBlock(blockSchema, written),
+      written
+    );
     decide(tree, file);
   };
 }

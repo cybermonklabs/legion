@@ -199,7 +199,7 @@ function moveSelectedItems(
       Math.max(0, from - start),
       Math.min(container.content.size, to - start),
       (node, pos) => {
-        if (node.type.name === "ask") return false;
+        if (container.type.name === "ask" && isList(node)) return false;
         if (isList(node)) {
           visitList(node, pos + 1, depth + 1);
         } else if (countsTowardNesting(node)) {

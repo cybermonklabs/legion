@@ -144,16 +144,17 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
+// blockContentRules is each content rule a typed block may declare, narrowest first: children that
+// keep one keep each rule after it. A node whose children keep more than one wider rule its type
+// declares is the content element of the first (contentElement), so an entry a later release adds
+// for a wider rule leaves the element of a shape a narrower entry already names as it was.
+var blockContentRules = []BlockContentRule{BlockContentParagraphs, BlockContentParagraphsOptionalBulletList, BlockContentBlocks}
+
 func validBlockContentRule(rule BlockContentRule) bool {
-	switch rule {
-	case BlockContentParagraphs, BlockContentBlocks, BlockContentParagraphsOptionalBulletList:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(blockContentRules, rule)
 }
 
 func normalizeSchemaDefaults(value *BlockSchema) error {

@@ -59,6 +59,12 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 			holds:        "\nThe read returns 200.\n\nAnd within a second.\n:::\n",
 			requirement:  "The read succeeds.",
 		},
+		{
+			name:     "a heading in a requirement, whose widened rule holds it",
+			anchor:   "The read succeeds.",
+			markdown: "## Latency",
+			holds:    ":::requirement{#r1}\nThe read succeeds.\n\n## Latency\n:::\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler := newTestHandler(t)
@@ -94,12 +100,6 @@ func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 		name, anchor, markdown string
 		wants                  []string
 	}{
-		{
-			name:     "a heading in a requirement",
-			anchor:   "The read succeeds.",
-			markdown: "## Latency",
-			wants:    []string{"operation 0", `requirement block "r1"`, "paragraph+", "a heading", `after: "block:r1"`},
-		},
 		{
 			name:     "a paragraph after an ask's options",
 			anchor:   "- NATS\n- HTTP",
@@ -288,39 +288,28 @@ func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T)
 	}
 }
 
-func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
+func TestAMovedHeadingLandsInsideTheRequirementItsAnchorNames(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, field, anchor string
-		wants               []string
+		name, field, anchor, holds string
 	}{
 		{
-			name: "a heading after a requirement's paragraph, by its block", field: "after", anchor: "block:The read succeeds.",
-			wants: []string{`operation 0: move after "block:`, `lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`},
+			name: "after a requirement's paragraph, by its block", field: "after", anchor: "block:The read succeeds.",
+			holds: ":::requirement{#r1}\nThe read succeeds.\n\n## Latency\n:::\n",
 		},
 		{
-			name: "a heading before a requirement's paragraph, by a quote of it", field: "before", anchor: "read succeeds",
-			wants: []string{`operation 0: move before "read succeeds" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (before: "block:r1") to land the block beside it`},
+			name: "before a requirement's paragraph, by a quote of it", field: "before", anchor: "read succeeds",
+			holds: ":::requirement{#r1}\n## Latency\n\nThe read succeeds.\n:::\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			issue := createInteractionIssue(t, handler, "TYPED", "Refused move", typedMoveSpec)
-			before, versions := documentMarkdown(t, handler, issue.PrimaryArtifactID), len(documentVersions(t, handler, issue.PrimaryArtifactID))
-			status, code, refusal := moveBeside(t, handler, issue.PrimaryArtifactID, "## Latency", test.field, test.anchor)
-			if status != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" {
-				t.Fatalf("move of a heading %s %q: status=%d code=%q error=%q, want 400 INSERT_DOES_NOT_FIT", test.field, test.anchor, status, code, refusal)
+			issue := createInteractionIssue(t, handler, "TYPED", "Moved heading", typedMoveSpec)
+			if status, code, refusal := moveBeside(t, handler, issue.PrimaryArtifactID, "## Latency", test.field, test.anchor); status != http.StatusOK {
+				t.Fatalf("move of a heading %s %q: status=%d code=%q error=%q, want 200", test.field, test.anchor, status, code, refusal)
 			}
-			for _, want := range test.wants {
-				if !strings.Contains(refusal, want) {
-					t.Fatalf("refusal = %q, want it to say %q", refusal, want)
-				}
-			}
-			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
-				t.Fatalf("document after the refused move = %q, want %q unchanged", after, before)
-			}
-			if after := len(documentVersions(t, handler, issue.PrimaryArtifactID)); after != versions {
-				t.Fatalf("versions after the refused move = %d, want %d", after, versions)
+			if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.Contains(markdown, test.holds) || strings.Count(markdown, "## Latency") != 1 {
+				t.Fatalf("document after the move = %q, want the requirement to hold the heading once: %q", markdown, test.holds)
 			}
 		})
 	}

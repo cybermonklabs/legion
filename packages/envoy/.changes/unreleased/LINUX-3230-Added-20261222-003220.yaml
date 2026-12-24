@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  On the document page a person makes bullet (`- `), ordered (`1. `) and task (`- [ ] `) lists in
+  a requirement, a check, a plan task and a reading, as in a decision, with the same list
+  commands, Tab and Shift-Tab, and the issue page's editor boxes take them too. The page keeps its
+  unsent edits in an IndexedDB database of its own, `dispatch-pending-rows`, which the previous
+  release's page never opens, so a reload onto that page after a rollback restores no edit that
+  holds a list, and it still sends the rows the previous release's page left in
+  `dispatch-pending-edits`.
+time: 2026-12-22T00:32:20Z
+custom:
+    Issue: LINUX-3230

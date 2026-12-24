@@ -1605,6 +1605,34 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 	}
 }
 
+// The references route answers the block it is asked about with its whole current text, read
+// from the block index: a requirement whose body is a nested list answers it from its opening line
+// to its closing fence, every item at every depth and in order, the last nested item's word among
+// them, where a mention's excerpt of it stops at its bound (TestAnExcerptOfABlockHoldingAListKeepsItsBound).
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
+func TestTheReferencesBlockReadKeepsEveryWordOfANestedList(t *testing.T) {
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	markdown, body := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	restore := createStaged(t)
+	issue := createInteractionIssue(t, handler, "REFL", "A listed requirement", markdown)
+	restore()
+
+	read := graphEdges(t, handler, url.Values{"to": {"dispatch://" + issue.Key + "/spec#b-r-nested-list"}})
+	if read.Node.Kind != "block" || read.Node.BlockID != "r-nested-list" {
+		t.Fatalf("the node read = %#v, want the block r-nested-list", read.Node)
+	}
+	opening, _, _ := strings.Cut(markdown, "\n")
+	lines := strings.Split(read.Node.Text, "\n")
+	if len(lines) < 3 || lines[0] != opening || lines[len(lines)-1] != ":::" ||
+		listWords(strings.Join(lines[1:len(lines)-1], "\n")) != listWords(body) || !strings.Contains(read.Node.Text, "late-requirement-3") {
+		t.Fatalf("r-nested-list's text = %q, want its opening line, every item's words in order and its closing fence, as %q holds them", read.Node.Text, markdown)
+	}
+	if stored := storedBlockText(t, database, issue.PrimaryArtifactID, "r-nested-list"); read.Node.Text != stored {
+		t.Errorf("r-nested-list's text = %q, want the block index's %q", read.Node.Text, stored)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()

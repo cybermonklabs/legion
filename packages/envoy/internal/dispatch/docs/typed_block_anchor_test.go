@@ -98,15 +98,17 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 		}
 	})
 
-	t.Run("what the requirement cannot hold is refused", func(t *testing.T) {
+	t.Run("a heading lands beside a paragraph of the requirement", func(t *testing.T) {
 		for _, test := range []struct {
 			name string
 			op   func(t *testing.T, tree *pmdoc.Node) model.EditOp
+			// top is the document's blocks after the op.
+			top []string
 		}{
-			{name: "an insert of a heading whose before quotes B", op: func(*testing.T, *pmdoc.Node) model.EditOp {
+			{name: "an insert of a heading whose before quotes B", top: []string{"heading", "Outside paragraph O.", "requirement"}, op: func(*testing.T, *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", Before: "Inner paragraph B.", Markdown: "## A heading"}
 			}},
-			{name: "a move of the heading before block:B", op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+			{name: "a move of the heading before block:B", top: []string{"Outside paragraph O.", "requirement"}, op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Repro: an anchor inside a typed block"), Before: "block:" + blockIDOfText(t, tree, "Inner paragraph B.")}
 			}},
 		} {
@@ -115,16 +117,13 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = applyAlone(tree, test.op(t, tree))
-				if err == nil {
-					t.Fatalf("the op answered no error, want a refusal")
+				next, err := applyAlone(tree, test.op(t, tree))
+				if err != nil {
+					t.Fatalf("%s answered %v, want the heading in the requirement", test.name, err)
 				}
-				t.Logf("refusal: %s", err)
-				if !strings.Contains(err.Error(), "a heading") || !strings.Contains(err.Error(), "paragraph+") {
-					t.Fatalf("the refusal %q names no rule and no heading", err)
-				}
-				if markdown, err := renderTree(tree); err != nil || markdown != typedBlockAnchorRepro {
-					t.Fatalf("the document reads %q (%v), want it unchanged", markdown, err)
+				inner := []string{"Inner paragraph A.", "heading", "Inner paragraph B."}
+				if top, requirement := blockShape(next), typedBlockShape(t, next, "requirement"); !slices.Equal(top, test.top) || !slices.Equal(requirement, inner) {
+					t.Fatalf("%s left the document's blocks %q and the requirement's %q, want %q and %q", test.name, top, requirement, test.top, inner)
 				}
 			})
 		}
@@ -168,18 +167,18 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 		}
 	})
 
-	t.Run("an insert of a table into a check's body is refused", func(t *testing.T) {
+	t.Run("an insert of a table into a check's body lands in the check", func(t *testing.T) {
 		const check = ":::check{#c-1 run=\"r\" when=\"before_merge\"}\nThe check body.\n:::\n"
 		tree, err := parseInput(check)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = applyAlone(tree, model.EditOp{Op: "insert", Before: "The check body.", Markdown: "| a |\n| - |\n| b |"})
-		if err == nil || !strings.Contains(err.Error(), "a table") || !strings.Contains(err.Error(), "paragraph+") {
-			t.Fatalf("the insert answered %v, want a refusal naming the table and the check's rule", err)
+		next, err := applyAlone(tree, model.EditOp{Op: "insert", Before: "The check body.", Markdown: "| a |\n| - |\n| b |"})
+		if err != nil {
+			t.Fatalf("the insert answered %v, want the table in the check", err)
 		}
-		if markdown, err := renderTree(tree); err != nil || markdown != check {
-			t.Fatalf("the document reads %q (%v), want it unchanged", markdown, err)
+		if shape, want := typedBlockShape(t, next, "check"), []string{"table", "The check body."}; !slices.Equal(shape, want) {
+			t.Fatalf("the check holds %q, want %q", shape, want)
 		}
 	})
 }
@@ -209,12 +208,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 			default:
 				t.Fatalf("%s's content rule %q is one this test builds no block for: give it the blocks the rule holds", typ.Name, typ.Content)
 			}
-			block := ":::" + typ.Name + "{#" + typedID + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n"
-			holder, holderID := typ.Name, typedID
-			if len(typ.Parents) > 0 {
-				holder, holderID = typ.Parents[0], "p-1"
-				block = "::::" + holder + "{#" + holderID + "}\nThe parent's own paragraph.\n\n" + block + "::::\n"
-			}
+			block, holder, holderID := typedBlockMarkdown(typ, typedID, first, last, list)
 			document := outside + "\n\n" + block + "\n" + closing + "\n"
 			inner := func(blocks ...string) []string { return append(blocks, listShape...) }
 			movedInto := func(id string) string { return id + " paragraph: moved into " + typ.Name + " " + typedID }
@@ -338,9 +332,10 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 				}
 				op := model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, first), Markdown: "## A heading"}
 				next, outcome, err := routeAnswer(tree, op)
-				if typ.Content == pmdoc.BlockContentBlocks {
+				widened := pmdoc.Element{Kind: pmdoc.ContentElement, Block: typ.Name, Name: string(pmdoc.BlockContentBlocks)}
+				if typ.Content == pmdoc.BlockContentBlocks || pmdoc.ContentCreatable(widened) {
 					if err != nil {
-						t.Fatalf("%s holds any block, and the heading answered %v", typ.Name, err)
+						t.Fatalf("%s's rule, or a wider one this build creates, holds a heading, and the heading answered %v", typ.Name, err)
 					}
 					if typed := typedBlockShape(t, next, typ.Name); !outcome.Changed || !slices.Equal(typed, inner("heading", first, last)) {
 						t.Fatalf("changed = %v and %s holds %q, want the heading before A", outcome.Changed, typ.Name, typed)
@@ -358,6 +353,60 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// typedBlockMarkdown is a block of typ, id id, holding the paragraphs first and last and then
+// list, and the type and id of the block that stands at the document's level. A type that names
+// parents stands only at the end of one, after that block's own content (BlockTypeSchema.Parents):
+// it is written as the last block of its first parent, which stands at the document's level where
+// every other type does.
+func typedBlockMarkdown(typ pmdoc.BlockTypeSchema, id, first, last, list string) (block, holder, holderID string) {
+	block = ":::" + typ.Name + "{#" + id + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n"
+	if len(typ.Parents) == 0 {
+		return block, typ.Name, id
+	}
+	holder, holderID = typ.Parents[0], "p-1"
+	return "::::" + holder + "{#" + holderID + "}\nThe parent's own paragraph.\n\n" + block + "::::\n", holder, holderID
+}
+
+// A build that creates no widened content - the shipped manifest with every content_versions
+// entry's creatable_since null (useUncreatableShapes) - holds each type a wider content rule widens
+// to its own rule: a heading inserted before block:A of such a block, written as
+// TestEveryAnchorInsideATypedBlockLandsBesideIt writes it, is refused naming the type's rule, with
+// the document unchanged, for every such type the installed schema declares.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
+func TestABuildThatCreatesNoWidenedContentRefusesAHeadingInEachWidenedType(t *testing.T) {
+	useUncreatableShapes(t)
+	const first, last = "Inner paragraph A.", "Inner paragraph B."
+	widened := 0
+	for _, typ := range installedSchema(t).Types {
+		if len(typ.ContentVersions) == 0 {
+			continue
+		}
+		widened++
+		t.Run(typ.Name, func(t *testing.T) {
+			block, _, _ := typedBlockMarkdown(typ, "t-1", first, last, "")
+			tree, err := parseInput(block)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = routeAnswer(tree, model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, first), Markdown: "## A heading"})
+			if err == nil || !strings.Contains(err.Error(), "a heading") || !strings.Contains(err.Error(), string(typ.Content)) {
+				t.Fatalf("the heading answered %v, want a refusal naming %s's rule %q", err, typ.Name, typ.Content)
+			}
+			if after, err := renderTree(tree); err != nil || after != before {
+				t.Fatalf("the document reads %q (%v), want it unchanged", after, err)
+			}
+		})
+	}
+	if widened == 0 {
+		t.Fatal("the installed schema declares no type a wider content rule widens")
 	}
 }
 

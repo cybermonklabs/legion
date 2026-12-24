@@ -463,8 +463,23 @@ func displayContentFit(name string, children []string) (fill, fits bool) {
 	for len(content) > 0 && AdmitsAfterContent(name, content[len(content)-1]) {
 		content = content[:len(content)-1]
 	}
+	if fill, fits := displayRuleFit(typ.Content, content, children); fits {
+		return fill, true
+	}
+	for _, rule := range active.Load().contentRules[name] {
+		if fill, fits := displayRuleFit(rule, content, children); fits && !fill {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// displayRuleFit is displayContentFit by one content rule, rule: whether content, the blocks a
+// typed block holds ahead of those it closes with, fit it once filled, and whether that fill opens
+// them with an empty paragraph. children is all the block holds.
+func displayRuleFit(rule BlockContentRule, content, children []string) (fill, fits bool) {
 	empty := len(content) == 0 && len(children) > 0
-	switch typ.Content {
+	switch rule {
 	case BlockContentBlocks:
 		for _, child := range content {
 			if !isBlockNodeType(child) {

@@ -97,6 +97,27 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
+// ageTokenUses puts every personal token's last use more than a minute back and drops the tokens'
+// entries from the identity cache, so the next request that presents a token looks it up and stamps
+// its use (lookUpPersonalToken), as each one does on a tour slow enough to pass that minute.
+func ageTokenUses(t *testing.T, tour *routeTour) {
+	t.Helper()
+	for _, table := range personalTokenTables {
+		rows, err := tour.database.Pool.Query(context.Background(),
+			`update `+pgx.Identifier{table}.Sanitize()+` set last_used_at = now() - interval '2 minutes' returning id::text`)
+		if err != nil {
+			t.Fatalf("age the last use of the tokens in %s: %v", table, err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the aged tokens of %s: %v", table, err)
+		}
+		for _, id := range ids {
+			tour.served.deps.IdentityCache.ForgetToken(id)
+		}
+	}
+}
+
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {

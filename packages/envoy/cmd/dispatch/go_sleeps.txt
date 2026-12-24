@@ -21,5 +21,5 @@ stream_owner_multiprocess_test.go 1 pending
 twobuild_nodes_test.go 1 pending
 twobuild_owner_lock_test.go 1 pending
 twobuild_previous_cli_test.go 3 pending
-twobuild_transition_test.go 4 pending
+twobuild_transition_test.go 3 pending
 write_cost_test.go 1 pending

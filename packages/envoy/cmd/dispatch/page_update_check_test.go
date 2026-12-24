@@ -42,6 +42,11 @@ const (
 	checkedPagePredecessorText = "Predecessor."
 )
 
+// checkedPageParkedChild is the element the parked update puts into the predecessor's requirement:
+// a bare list item, which stands outside every rule of a requirement, its wider content rule
+// included, so no version admits it there.
+const checkedPageParkedChild = "list_item"
+
 func checkedPageLogBuild(t *testing.T, label string, p *dispatchProcess) {
 	t.Helper()
 	t.Logf("%s /healthz: %s", label, strings.TrimSpace(string(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK))))
@@ -122,7 +127,7 @@ func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 		t.Fatalf("the predecessor's requirement is not the document's last block: %s", invalidWriter.GetXmlFragment("prosemirror").ToXML())
 	}
 	invalid := docspeer.Transact(invalidWriter, func(txn *crdt.Transaction) {
-		target.InsertElement(txn, target.Len(), crdt.NewYXmlElement("bullet_list"))
+		target.InsertElement(txn, target.Len(), crdt.NewYXmlElement(checkedPageParkedChild))
 	})
 	validWriter := checkedPageCopy(t, base, checkedPageValidClient)
 	text := crafted.FirstText(validWriter.GetXmlFragment("prosemirror"))
@@ -133,12 +138,12 @@ func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 	}
 	parked := checkedPageCopy(t, base, checkedPageControlClient)
 	checkedPageApply(t, parked, mixed)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
+	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, checkedPageParkedChild) || !strings.Contains(xml, checkedPageValidPart) {
 		t.Fatalf("without P the mixed frame should integrate its valid part alone: %s", xml)
 	}
 	checkedPageApply(t, parked, predecessor)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
-		t.Fatalf("with P the unchecked apply should land the list: %s", xml)
+	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, checkedPageParkedChild) {
+		t.Fatalf("with P the unchecked apply should land the list item: %s", xml)
 	}
 	return checkedPageParking{predecessor: predecessor, invalid: invalid, valid: valid, mixed: mixed}
 }

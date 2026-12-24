@@ -774,6 +774,10 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		case "delivery_intents":
 			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
 				'next_attempt_at'] as written from delivery_intents i) t`
+		default:
+			if slices.Contains(personalTokenTables, table) {
+				rows = `(select to_jsonb(p) - 'last_used_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` p) t`
+			}
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -787,6 +791,9 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	return fingerprint
 }
+
+// personalTokenTables are the two tables of personal tokens, each with its use stamp last_used_at.
+var personalTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
 	t.Helper()

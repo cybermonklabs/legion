@@ -789,6 +789,9 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
 	}
+	if element, made := uncreatableContent(block, d.doc); made {
+		return nil, nil, uncreatableRefusal(active.Load(), element)
+	}
 	if err := validateNode(block, len(path)); err != nil {
 		return nil, nil, err
 	}

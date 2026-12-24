@@ -14,6 +14,12 @@ import (
 
 func registerServerProcess(t *testing.T, database *store.Store, commit string, startedAgo, heartbeatOffset time.Duration) string {
 	t.Helper()
+	return registerServerProcessAt(t, database, commit, startedAgo, heartbeatOffset, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
+}
+
+// registerServerProcessAt is registerServerProcess with the schema versions the process registers.
+func registerServerProcessAt(t *testing.T, database *store.Store, commit string, startedAgo, heartbeatOffset time.Duration, schemaVersion, schemaCreatable int) string {
+	t.Helper()
 	var id string
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
@@ -21,10 +27,16 @@ func registerServerProcess(t *testing.T, database *store.Store, commit string, s
 		values (gen_random_uuid(), $1, 'dashboard-build', '{fingerprint}', now() - make_interval(secs => $2),
 			now() + make_interval(secs => $3), $4, $5, 'embedder', true, $6)
 		returning instance::text`, commit, startedAgo.Seconds(), heartbeatOffset.Seconds(),
-		pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&id); err != nil {
+		schemaVersion, schemaCreatable, store.OwnerLockProtocol).Scan(&id); err != nil {
 		t.Fatalf("register a server process on commit %q: %v", commit, err)
 	}
 	return id
+}
+
+// thisBuild is a serverProcess registered at this build's schema versions, as registerServerProcess
+// registers it.
+func thisBuild(id, commit string) serverProcess {
+	return serverProcess{ID: id, Commit: commit, SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable()}
 }
 
 func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
@@ -34,7 +46,7 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 	newest := registerServerProcess(t, database, "", time.Minute, pastTheRun)
 	oldest := registerServerProcess(t, database, "same-commit", 3*time.Minute, pastTheRun)
 	middle := registerServerProcess(t, database, "same-commit", 2*time.Minute, pastTheRun)
-	want := []serverProcess{{ID: oldest, Commit: "same-commit"}, {ID: middle, Commit: "same-commit"}, {ID: newest, Commit: ""}}
+	want := []serverProcess{thisBuild(oldest, "same-commit"), thisBuild(middle, "same-commit"), thisBuild(newest, "")}
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -48,8 +60,8 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 				t.Fatalf("GET %s: %+v, want all three live processes oldest first: %+v", target, body, want)
 			}
 			for _, item := range decodeBody[page[map[string]json.RawMessage]](t, response).Items {
-				if len(item) != 2 || item["id"] == nil || item["commit"] == nil {
-					t.Fatalf("GET %s exposed %v, want only id and commit", target, item)
+				if len(item) != 4 || item["id"] == nil || item["commit"] == nil || item["schema_version"] == nil || item["schema_creatable"] == nil {
+					t.Fatalf("GET %s exposed %v, want only id, commit, schema_version and schema_creatable", target, item)
 				}
 			}
 		})
@@ -58,6 +70,30 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 	var remains bool
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from server_processes where instance = $1::uuid)`, expired).Scan(&remains); err != nil || !remains {
 		t.Fatalf("expired row %s is gone (exists %v, error %v); want it kept in the table and left out of the answer", expired, remains, err)
+	}
+}
+
+// A check after a deploy reads from this route whether every live process reads a given schema
+// version, so each process is answered with the versions it registered, not this build's: two
+// processes of the fleet registered at different versions answer different versions.
+func TestServerProcessesAnswerEachProcessSchemaVersions(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	earlier := registerServerProcessAt(t, database, "earlier", 2*time.Minute, pastTheRun, 18, 16)
+	later := registerServerProcessAt(t, database, "later", time.Minute, pastTheRun, 19, 16)
+	want := []serverProcess{
+		{ID: earlier, Commit: "earlier", SchemaVersion: 18, SchemaCreatable: 16},
+		{ID: later, Commit: "later", SchemaVersion: 19, SchemaCreatable: 16},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/server-processes"
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+		}
+		if body := decodeBody[page[serverProcess]](t, response); !slices.Equal(body.Items, want) {
+			t.Errorf("GET %s answered %+v, want each process at the versions it registered: %+v", target, body.Items, want)
+		}
 	}
 }
 
@@ -73,9 +109,9 @@ func TestServerProcessesHonorsExplicitPageBounds(t *testing.T) {
 			limit  int
 			offset int
 		}{
-			{"?limit=1", []serverProcess{{ID: oldest, Commit: "oldest"}}, 1, 0},
-			{"?limit=1&offset=1", []serverProcess{{ID: newest, Commit: "newest"}}, 1, 1},
-			{"?offset=1", []serverProcess{{ID: newest, Commit: "newest"}}, 2, 1},
+			{"?limit=1", []serverProcess{thisBuild(oldest, "oldest")}, 1, 0},
+			{"?limit=1&offset=1", []serverProcess{thisBuild(newest, "newest")}, 1, 1},
+			{"?offset=1", []serverProcess{thisBuild(newest, "newest")}, 2, 1},
 			{"?limit=100000&offset=2", []serverProcess{}, 100000, 2},
 		} {
 			t.Run(version+row.query, func(t *testing.T) {

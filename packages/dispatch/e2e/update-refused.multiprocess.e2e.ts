@@ -836,10 +836,8 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
       const Text = words.constructor as new () => Y.XmlText;
       sync.doc.transact(() => {
-        const list = new Element("bullet_list");
-        requirement.insert(requirement.length, [list]);
         const item = new Element("list_item");
-        list.insert(0, [item]);
+        requirement.insert(requirement.length, [item]);
         const line = new Element("paragraph");
         item.insert(0, [line]);
         const listed = new Text();

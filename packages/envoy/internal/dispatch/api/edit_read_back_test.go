@@ -106,11 +106,12 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 		t.Fatalf("move out of the requirement: changed = %v, written = %q, want it to hold %q", out.Changed, out.Written, want)
 	}
 
-	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "insert", "before": "block:" + last, "markdown": "## A heading"}},
+	asked := createIssueDocument(t, handler, issue.Key, "ask.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich paragraph?\n:::\n")
+	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+asked.ID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "insert", "after": "block:" + paragraphIDOf(t, handler, asked.ID, "Which paragraph?"), "markdown": "## A heading"}},
 	}, "alice")
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" || !strings.Contains(text, "paragraph+") {
-		t.Fatalf("insert of a heading in the requirement: status %d, code %q, %q; want 400 INSERT_DOES_NOT_FIT naming the rule", refused.Code, code, text)
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" || !strings.Contains(text, "paragraph+ bullet_list?") {
+		t.Fatalf("insert of a heading in the ask: status %d, code %q, %q; want 400 INSERT_DOES_NOT_FIT naming the rule", refused.Code, code, text)
 	}
 
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md",

@@ -32,12 +32,14 @@ import (
 )
 
 const (
-	taskMetadataWriter       = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
-	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	schemaVersion19Migration = 20261220103500
-	schemaVersion20Migration = 20261222135642
-	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
+	taskMetadataWriter             = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter            = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter            = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schemaVersion19Migration       = 20261220103500
+	schemaVersion20Migration       = 20261222135642
+	schemaVersion19Writer          = `{"kind": "system", "id": "block-schema-version-19"}`
+	contentVersionsWriter          = `{"kind": "system", "id": "block-schema-content-versions"}`
+	contentVersionsCreatableWriter = `{"kind": "system", "id": "block-schema-content-versions-creatable"}`
 )
 
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
@@ -67,7 +69,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
+	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer, contentVersionsWriter, contentVersionsCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
@@ -194,7 +196,8 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter,
+		taskWorkspaceWriter, contentVersionsWriter, contentVersionsCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {

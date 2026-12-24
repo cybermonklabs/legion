@@ -12,8 +12,8 @@ import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-b
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import { relaxAskContentCheck } from "./ask-content";
 import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./block-schema";
+import { relaxContentChecks } from "./content-shapes";
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkPlugins } from "./dispatch-marks";
 import { blockIdSchemas } from "./editor/schema/block-ids";
@@ -90,7 +90,7 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
     marks[DISPLAY_HIGHLIGHT_MARK] = { toDOM: options.searchHighlightToDOM };
   }
   const schema = new Schema({ nodes: nodes as never, marks: marks as never });
-  relaxAskContentCheck(schema);
+  relaxContentChecks(schema, options.blockSchema);
   return schema;
 }
 

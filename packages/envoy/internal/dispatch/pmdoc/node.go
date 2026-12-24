@@ -204,7 +204,12 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
+		// A list item's rule is fixed, unless the manifest declares a wider one for list_item, which
+		// its children may keep instead (widerRuleKept), as a typed block's do (typedContentError).
 		if contentBreak(listItemContentRule, n.Children) != "" {
+			if _, kept := manifest.widerRuleKept(n.Type, n.Children); kept {
+				break
+			}
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -326,6 +331,9 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	}
 	content, _ := TypedContent(n)
 	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if _, kept := active.Load().widerRuleKept(n.Type, content); kept {
 		return nil
 	}
 	if err := misplacedBlock(content); err != nil {
@@ -463,7 +471,11 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
 		return rule, ""
 	}
-	return ContentBreak(parent, children())
+	written := children()
+	if rule, broken = ContentBreak(parent, written); broken != "" && creatableRuleKept(parent.Type, written) {
+		return rule, ""
+	}
+	return rule, broken
 }
 
 type RuleBreak struct {
