@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -23,7 +22,7 @@ const DispatchCIDurable = "dispatch-ci"
 // It differs from the combined intake's key so both versions can run during a rollout.
 const DispatchCICopiesPosition = "dispatch-ci-copies"
 
-const DispatchCINotificationsDurable = consumernames.DispatchCINotificationsDurable
+const DispatchCINotificationsDurable = "dispatch-ci-notifications"
 
 func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
