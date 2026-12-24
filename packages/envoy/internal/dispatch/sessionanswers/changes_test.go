@@ -511,7 +511,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility, forms,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility, forms}
+	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any

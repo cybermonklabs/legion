@@ -586,40 +586,32 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	forms, err := readDispatchForms(ctx, database.Pool, session)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const index = "events_person_words_destinations"
 	for _, statement := range []struct {
 		name, sql                      string
 		args                           []any
 		serverEvidence, memberEvidence bool
 	}{
-		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility, forms}, true, false},
+		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
 		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
-			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`, forms}, false, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility, forms}, false, false},
+			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
+		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
 			t.Fatal(err)
 		}
 		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
-		scans := map[string]int{}
+		scans := 0
 		ownerRead := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Index == index && node.Loops > 0 {
-				arm, rows := "published_destinations @>", 1.0
-				if strings.Contains(node.IndexCond, "published_destinations &&") {
-					arm, rows = "published_destinations &&", 0
-				}
-				scans[arm]++
-				if node.Loops != 1 || node.Rows != rows ||
-					!strings.Contains(node.IndexCond, arm) ||
+				scans++
+				if node.Loops != 1 || node.Rows != 1 ||
+					!strings.Contains(node.IndexCond, "published_destinations @>") ||
 					!strings.Contains(node.IndexCond, "created_at >=") ||
 					!strings.Contains(node.IndexCond, "created_at <=") {
-					t.Errorf("%s did not read %v matching row(s) by %s under both bounds: %+v", statement.name, rows, arm, node)
+					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
 				}
 			}
 			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
@@ -627,8 +619,8 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 				t.Errorf("the publication evidence read %s (%g loops)", node.Relation, node.Loops)
 			}
 		}
-		if scans["published_destinations @>"] != 1 || scans["published_destinations &&"] != 1 {
-			t.Fatalf("%s should scan %s once by each arm, got %v:\n%s",
+		if scans != 1 {
+			t.Fatalf("%s should scan %s once, got %d:\n%s",
 				statement.name, index, scans, explaintest.Outline(t, plan))
 		}
 		if statement.memberEvidence && !ownerRead {
@@ -737,12 +729,6 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	if pages == 0 || visible != pages {
 		t.Fatalf("the seed left %d of message_deliveries' %d pages all-visible, want every one", visible, pages)
 	}
-	const session, topic = "session-1", "notifications.agent.session-1"
-	forms, err := readDispatchForms(ctx, database.Pool, session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	formsLiteral := "'{" + strings.Join(forms, ",") + "}'"
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -759,8 +745,9 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 
 	since := time.Now().Add(-72 * time.Hour)
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility, forms), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility, forms), "capable custom plan")
+	const session, topic = "session-1", "notifications.agent.session-1"
+	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -772,21 +759,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, topic, serverVisibility, forms)
+	broad := explain(control, session, since, topic, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb, text[]) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`', `+formsLiteral+`)`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb, text[]) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`', `+formsLiteral+`)`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"capable generic plan")
 }
 
