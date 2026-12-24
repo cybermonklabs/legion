@@ -182,10 +182,15 @@ func (o *retryObserver) read(t *testing.T, proof []retryProgress, output string)
 	return proof
 }
 
+// eventRetries says, of each event the rig drives, whether the open it drives comes again as an
+// attempt the database records (the outbox's), two of which a run that lacks the store holds for
+// (retryObserver). A copy reference the relay could not resolve comes again as the server's
+// redelivery, which no database records.
 var eventRetries = map[string]bool{
 	"role-routed-outbox":   true,
 	"ci-verification-read": false,
 	"ci-state-recreated":   false,
+	"ci-copy-reference":    false,
 	"reconnect":            false,
 }
 
