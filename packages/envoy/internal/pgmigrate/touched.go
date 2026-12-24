@@ -217,33 +217,17 @@ func indexMatches(code string) []string {
 		if !r.keyword("index") {
 			continue
 		}
-		if name := indexName(r, drop); name != "" {
+		if drop {
+			r.keyword("concurrently")
+		}
+		if r.keyword("if") && !r.keyword("exists") {
+			r.at--
+		}
+		if name := readLockName(&r); name != "" {
 			out = append(out, name)
 		}
 	}
 	return out
-}
-
-func indexName(r headReader, drop bool) string {
-	at := r.at
-	if drop && r.keyword("concurrently") {
-		if next := r; next.at < len(next.tokens) && !next.punctuation(";") {
-			return indexNameAfterIfExists(r)
-		}
-		r.at = at
-	}
-	return indexNameAfterIfExists(r)
-}
-
-func indexNameAfterIfExists(r headReader) string {
-	at := r.at
-	if r.keyword("if") {
-		if r.keyword("exists") {
-			return readLockName(&r)
-		}
-		r.at = at
-	}
-	return readLockName(&r)
 }
 
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {

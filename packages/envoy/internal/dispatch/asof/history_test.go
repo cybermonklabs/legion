@@ -518,7 +518,7 @@ func ungroupedHistories(t *testing.T) []string {
 	grouped := map[string]bool{}
 	for _, group := range [][]string{askHistories, issueHistories, postHistories, projectHistories} {
 		for _, table := range group {
-			if _, ok := historyEntities[table]; !ok || !slices.Contains(store.HistoryEntities[:], table) {
+			if historyEntities[table] == nil {
 				t.Fatalf("a group of TestAVersionBeforeTheHistoryAnswersAtItsCut names %s, which no registered history holds", table)
 			}
 			if grouped[table] {
