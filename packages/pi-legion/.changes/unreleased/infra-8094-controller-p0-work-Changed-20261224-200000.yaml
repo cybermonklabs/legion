@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The skill-scenario rig does less work in each controller-p0 run. `rig.sh batch-scored` runs the
+    label's world, launch and plan-check tests before the runs only for a scenario whose runs read
+    the label's world or plan texts (scored-scenarios.ts `worldTexts`); controller-p0, forward-only
+    and forward-owner build those tests without running them.
+time: 2026-12-24T20:00:00Z
+custom:
+    Issue: infra-8094-controller-p0-work

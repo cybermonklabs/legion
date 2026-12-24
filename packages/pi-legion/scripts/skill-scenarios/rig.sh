@@ -57,6 +57,11 @@
 #                                                  case on the plain stand-in through this same path.
 #                                                  It stores smoke.json under smoke/, never a
 #                                                  normal row, and fails on a missing launch stage.
+#                                                  It builds each label's text tests, and runs
+#                                                  them once only for a scenario whose runs read
+#                                                  the label's world or plan texts
+#                                                  (scored-scenarios.ts worldTexts,
+#                                                  build_label_texts).
 #
 #   rig.sh restore-stored <scenario>               each run of the scenario whose row an earlier
 #                                                  pod of the Job stored (RT_STORE): the pack its
@@ -3217,7 +3222,11 @@ run_forward() {
 }
 
 build_label_texts() {
-  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] || [ "$world_texts" = no ]; then
+    label_texts build --compile
+  else
+    label_texts build
+  fi
 }
 
 cmd_forward_cell() {
@@ -3435,9 +3444,9 @@ decode_plans_answer() {
 
 scored_scenario() {
   local row
-  row=$("$bun_bin" "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures 2>&1) ||
+  row=$("$bun_bin" "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures worldTexts 2>&1) ||
     fail "$row"
-  read -r case_var case_reader run_command cell_command quota arms gateway_429 label_features <<<"$row"
+  read -r case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts <<<"$row"
   case $quota in
   scored | eligible) ;;
   *) fail "$1's row of scored-scenarios.ts counts its quota by '$quota', which is neither scored nor eligible" ;;
@@ -3813,7 +3822,7 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features
+  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
   scored_names=$("$bun_bin" "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
   local cell_count_re='^cell ('"$scored_names"') ([A-Za-z0-9_-]+) ([A-Za-z0-9-]+): .* count ([0-9]+)[;,]'
@@ -4068,7 +4077,7 @@ cmd_source_features() {
 
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
-  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
+  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
   scored_scenario "$scenario"
   [[ $count =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "the count '$count' is not a whole number from 1 to 999999999"
@@ -4135,7 +4144,7 @@ cmd_rows() {
 
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
-  local case_var case_reader run_command cell_command quota arms gateway_429 label_features
+  local case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
   scored_scenario "$1"
   [ "$cell_command" != - ] || fail "$1's cells are decided by rig.sh forward-cell"
   "$cell_command" "$2" "$3" "$4"
@@ -4170,7 +4179,7 @@ cmd_evidence() {
 }
 
 cmd_score() {
-  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features
+  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
   if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
@@ -4227,7 +4236,7 @@ run_deadline() {
 
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features world_texts
   export run_deadline_given=${LEGION_PROOF_DEADLINE_MS:+1}
   run_deadline
   load_label "$label"

@@ -271,6 +271,25 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
+test("batch-scored runs the label's text tests once only for a scenario whose runs read the label's world texts, and the path check builds them alone", () => {
+  const built = bash(
+    [
+      "set -euo pipefail",
+      ...["fail", "scored_scenario", "build_label_texts"].map(fn),
+      "here=$1",
+      'label_texts() { printf "%s\\n" "$*"; }',
+      'for scenario in owner-walk controller-p0; do scored_scenario "$scenario"; build_label_texts; done',
+      "SKILL_SCENARIOS_PATH_CHECK=1 && scored_scenario owner-walk && build_label_texts",
+    ].join("\n"),
+    [import.meta.dir]
+  );
+  expect(built).toEqual({
+    code: 0,
+    stdout: "build\nbuild --compile\nbuild --compile\n",
+    stderr: "",
+  });
+});
+
 describe("safe_url", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   test("safe_url drops the password of a URL and keeps the rest", () => {
