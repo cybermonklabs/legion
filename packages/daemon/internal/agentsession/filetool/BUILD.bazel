@@ -26,7 +26,8 @@ go_test(
         "patch_fuzz_test.go",
         "safety_test.go",
     ],
-    deadline = 60,
+    # deadline would wrap the binary in a rule the control runner cannot invoke.
+    timeout = "short",  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         ":filetool",

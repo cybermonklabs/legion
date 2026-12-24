@@ -42,7 +42,7 @@ _TESTS = {
     "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
     "e2e_tooluser_files": struct(label = _HARNESS + "e2e:e2e_tooluser_files_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "filetool": struct(label = _HARNESS + "filetool:filetool_test_inner", attrs = {}),
+    "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion_harness_config": struct(label = _LEGION_HARNESS + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
