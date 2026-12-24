@@ -23,13 +23,16 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 	for _, tc := range []struct {
 		name                                          string
 		summaryRefuses, newWindowRefuses, noAlternate bool
-		method                                        event.Method
-		end                                           event.TurnCode
+		// repairFails leaves every method short: no route may write the summary, no shake frees enough.
+		repairFails bool
+		method      event.Method
+		end         event.TurnCode
 	}{
-		{"different provider summarizes", false, false, false, event.MethodSoft, event.CodeDone},
-		{"summary refuses, configured shake recovers", true, false, false, event.MethodShake, event.CodeDone},
-		{"repaired window refuses and ends", true, true, false, event.MethodShake, event.CodeHistoryRefused},
-		{"no other provider, configured shake", false, false, true, event.MethodShake, event.CodeDone},
+		{"different provider summarizes", false, false, false, false, event.MethodSoft, event.CodeDone},
+		{"summary refuses, configured shake recovers", true, false, false, false, event.MethodShake, event.CodeDone},
+		{"repaired window refuses and ends", true, true, false, false, event.MethodShake, event.CodeHistoryRefused},
+		{"no other provider, configured shake", false, false, true, false, event.MethodShake, event.CodeDone},
+		{"no method repairs, the refused window is not sent again", false, false, true, true, "", event.CodeContextOverflow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, rigOptions{})
@@ -90,7 +93,12 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 				"fake":      {API: agentloop.AnthropicMessages, BaseURL: listen("fake"), TokenFile: token},
 				"alternate": {API: agentloop.AnthropicMessages, BaseURL: listen("alternate"), TokenFile: token},
 			}
-			config := func(c *Config) { c.Deployment.Providers, c.Model = providers, nil }
+			config := func(c *Config) {
+				c.Deployment.Providers, c.Model = providers, nil
+				if tc.repairFails {
+					c.ShakeMinSavings = 1 << 30
+				}
+			}
 			_, stop := r.start("first-driver", config)
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}, Workspace: r.ws})
 			r.send(sid, "first", "first question")
@@ -117,13 +125,21 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 			_, stopNext := r.start("second-driver", config)
 			r.send(sid, "third", "third question")
 			end = decode[event.TurnEnded](t, r.await(sid, "turn after recovery to end", turnEnded(3)))
-			stopNext()
 			if end.Code != tc.end {
 				t.Fatalf("turn 3 ended %q, want %q", end.Code, tc.end)
 			}
+			var fourth event.TurnEnded
+			if tc.repairFails {
+				// The repair failed once: the next turn neither repairs again nor sends the refused window.
+				r.send(sid, "fourth", "fourth question")
+				fourth = decode[event.TurnEnded](t, r.await(sid, "turn after the failed repair to end", turnEnded(4)))
+			}
+			stopNext()
 			var checkpoint *event.Checkpoint
+			failures := 0
 			for _, ev := range r.events(sid) {
-				if ev.Kind == event.KindCheckpoint {
+				switch ev.Kind {
+				case event.KindCheckpoint:
 					cp := decode[event.Checkpoint](t, ev)
 					if cp.HistoryRefusalSeq == refusedSeq {
 						if checkpoint != nil {
@@ -131,24 +147,48 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 						}
 						checkpoint = &cp
 					}
+				case event.KindCompactionFailed:
+					if decode[event.CompactionFailed](t, ev).HistoryRefusalSeq == refusedSeq {
+						failures++
+					}
 				}
-			}
-			if checkpoint == nil || checkpoint.Method != tc.method || len(checkpoint.WindowItems) == 0 ||
-				len(checkpoint.WindowItems[0].Content) == 0 || checkpoint.WindowItems[0].Content[0].Text != event.HistoryRecoveryNotice {
-				t.Fatalf("checkpoint = %+v, want one marked %q recovery checkpoint", checkpoint, tc.method)
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if len(posts) < 4 {
+				t.Fatalf("made %d HTTP calls, want at least 4 (two initial, two for the refusal)", len(posts))
+			}
+			if !strings.Contains(posts[2].body, "bad-signature") || strings.Contains(posts[3].body, "bad-signature") ||
+				!strings.Contains(posts[3].body, "first answer") {
+				t.Fatal("the same-turn retry did not remove only opaque history")
+			}
+			for i, p := range posts[4:] {
+				if p.provider == "fake" && !strings.Contains(p.body, event.HistoryRecoveryNotice) {
+					t.Fatalf("HTTP call %d sent the refused window to the provider that refused it again", i+5)
+				}
+			}
+			if tc.repairFails {
+				if checkpoint != nil || failures != 1 {
+					t.Fatalf("checkpoint = %+v, %d failed repairs; want no recovery checkpoint and one failed repair", checkpoint, failures)
+				}
+				if fourth.Code != event.CodeHistoryRefused {
+					t.Fatalf("turn 4 ended %q, want history_refused", fourth.Code)
+				}
+				if len(posts) != 4 {
+					t.Fatalf("made %d HTTP calls, want 4 (two initial, two for the refusal, none after the failed repair)", len(posts))
+				}
+				return
+			}
+			if failures != 0 || checkpoint == nil || checkpoint.Method != tc.method || len(checkpoint.WindowItems) == 0 ||
+				len(checkpoint.WindowItems[0].Content) == 0 || checkpoint.WindowItems[0].Content[0].Text != event.HistoryRecoveryNotice {
+				t.Fatalf("checkpoint = %+v, %d failed repairs; want one marked %q recovery checkpoint", checkpoint, failures, tc.method)
+			}
 			want := 6
 			if tc.noAlternate {
 				want = 5
 			}
 			if len(posts) != want {
 				t.Fatalf("made %d HTTP calls, want %d (two initial, two for the refusal, and a bounded recovery)", len(posts), want)
-			}
-			if !strings.Contains(posts[2].body, "bad-signature") || strings.Contains(posts[3].body, "bad-signature") ||
-				!strings.Contains(posts[3].body, "first answer") {
-				t.Fatal("the same-turn retry did not remove only opaque history")
 			}
 			if !tc.noAlternate && (posts[4].provider != "alternate" || !strings.Contains(posts[4].body, "You write the summary")) {
 				t.Fatal("the summary went to the provider that refused the history")

@@ -55,6 +55,9 @@ func (s *session) callModel(e core.CallModel) error {
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
+	if err := s.repairRefusedHistory(); err != nil {
+		return err
+	}
 	if err := s.compactIfFull(); err != nil {
 		return err
 	}
@@ -169,6 +172,50 @@ func (s *session) stillCalling(e core.CallModel) bool {
 	st := s.state
 	return !st.Lost && !s.stopping && st.Phase == core.Running && st.Cancel == core.CancelNone &&
 		st.Calling && st.Turn == e.Turn && st.Step == e.Step
+}
+
+// repairRefusedHistory starts the compaction that opens a new window when a route of the session
+// refused this window's history for good: a plain history refusal, which ended an earlier turn
+// after Client.Call's one retry without opaque items. The next request to that route would be
+// refused again, so the session compacts by its order before the turn's model call. The summary
+// runs on the routes that did not refuse (none leaves only methods with no model call), and the
+// new window opens with a notice that tells the model why. A compaction that finds nothing to
+// compact, or that fails, is recorded against the refusal, so the repair runs once per refusal;
+// Client.Call then sends the window to no route that refused it.
+func (s *session) repairRefusedHistory() error {
+	if s.state.Compacting {
+		return nil
+	}
+	var refusedSeq int64
+	summaryRoutes := []modelcall.Route{}
+	for _, route := range s.routes {
+		refused := s.window.RefusedHistory(reqctx.RouteTarget(route))
+		if refused.Seq == 0 {
+			summaryRoutes = append(summaryRoutes, route)
+		} else if !refused.RepairFailed {
+			refusedSeq = max(refusedSeq, refused.Seq)
+		}
+	}
+	if refusedSeq == 0 {
+		return nil
+	}
+	for _, eff := range s.apply(core.ContextFull{}) {
+		var err error
+		switch e := eff.(type) {
+		case core.Compact:
+			err = s.compactWithOptions(e, compactionOptions{summaryRoutes: summaryRoutes,
+				notice: event.HistoryRecoveryNotice, refusedReplySeq: refusedSeq})
+		case core.CompactSkipped:
+			err = s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
+				Reason: e.Reason, HistoryRefusalSeq: refusedSeq})
+		default:
+			err = s.do(eff)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // modelFinished takes a model call's end: a call no route answered ends its turn at its last
@@ -596,6 +643,7 @@ func (s *session) compactFinished(r modelResult) error {
 			return err
 		}
 		cp.Attempts, cp.Usage, cp.Totals = attempts, c.best.usage, f.totals
+		cp.HistoryRefusalSeq = c.options.refusedReplySeq
 		cp.ChildEnd = f.childEnd
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
@@ -612,8 +660,12 @@ func (s *session) compactFinished(r modelResult) error {
 	if order == nil {
 		order = []event.Method{}
 	}
-	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: c.attempts, Usage: c.spent,
-		Reason: reason})
+	failed := event.CompactionFailed{Order: order, Attempts: c.attempts, Usage: c.spent, Reason: reason}
+	// A cancel that stopped a repair is no failure of it: the next turn tries the repair again.
+	if !r.run.cancelled.Load() {
+		failed.HistoryRefusalSeq = c.options.refusedReplySeq
+	}
+	return s.write(event.KindCompactionFailed, failed)
 }
 
 func (s *session) largestRouteWindow() int {

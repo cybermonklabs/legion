@@ -518,6 +518,18 @@ func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
 		strings.Index(got, event.HistoryRecoveryNotice) >= strings.Index(got, "resumed") {
 		t.Fatalf("live client got %q; want refusal and compaction notices before the next answer", got)
 	}
+	third := c.prompt(sid, "again", "history-repair-fails")
+	again := r.waitInput(sid, "history-repair-fails")
+	r.startTurn(sid, 3, again)
+	r.write(sid, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
+		Order: []event.Method{event.MethodShake}, Attempts: []event.Attempt{}, Reason: "no method of the order produced a checkpoint",
+		HistoryRefusalSeq: refused,
+	}))
+	r.endTurn(sid, 3, event.CodeContextOverflow, again)
+	third.wait(t)
+	if got := strings.Join(c.texts(sid, "agent"), "\n"); !strings.Contains(got, "could not repair the refused context") {
+		t.Fatalf("live client got %q; want the failed repair notice", got)
+	}
 }
 
 // Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
