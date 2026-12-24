@@ -43,6 +43,7 @@ go_test(
         "sweep_lease_test.go",
         "sweep_test.go",
         "sweep_wait_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":redeliver"],
