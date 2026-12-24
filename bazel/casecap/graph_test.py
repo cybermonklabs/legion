@@ -23,7 +23,13 @@ def rows(*lines):
 
 
 def test_rule(
-    label, *, source="//bazel/go:wrapper.sh", cap=None, fragment=None, runner=None
+    label,
+    *,
+    source="//bazel/go:wrapper.sh",
+    cap=None,
+    fragment=None,
+    runner=None,
+    tags=(),
 ):
     data = ["//bazel/casecap:check"]
     if fragment:
@@ -31,13 +37,14 @@ def test_rule(
     env = {"LEGION_CASE_CAP_TARGET": label}
     if cap is not None:
         env["LEGION_CASE_CAPS"] = cap
-    tags = ["bun-runner"] if runner == "bun" else []
+    tags = [*tags, *(["bun-runner"] if runner == "bun" else [])]
     return json.dumps(
         {
             "type": "RULE",
             "rule": {
                 "name": label,
                 "ruleClass": "sh_test",
+                "ruleInput": data,
                 "attribute": [
                     {"name": "srcs", "stringListValue": [source]},
                     {"name": "data", "stringListValue": data},
@@ -135,6 +142,62 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertIn(want, "\n".join(errors))
                 else:
                     self.assertEqual(errors, [])
+
+    def test_shards_share_their_tests_fragment(self):
+        shard = "//a:test_shard_2"
+        label = "//bazel/casecap/fragments:a/test.tsv"
+        own = "//bazel/casecap/fragments:a/test_shard_2.tsv"
+        reference = f"$(rlocationpath {label})"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            for name, keyed, cap, fragment, reader, want in (
+                ("shared", A, reference, label, None, None),
+                (
+                    "own fragment",
+                    A,
+                    f"$(rlocationpath {own})",
+                    own,
+                    None,
+                    f"cap fragment must be {label}",
+                ),
+                ("default", A, "default", None, None, "missing exception fragment"),
+                ("shard row", shard, reference, label, None, f"key them by {A}"),
+                (
+                    "other test",
+                    A,
+                    reference,
+                    label,
+                    label,
+                    f"{B}: reaches {label}, reserved for {A}",
+                ),
+            ):
+                with self.subTest(name=name):
+                    graph = RuleGraph(
+                        [
+                            test_rule(
+                                A, cap=reference, fragment=label, tags=["go-case-cap"]
+                            ),
+                            test_rule(
+                                shard, cap=cap, fragment=fragment, tags=["go-case-cap"]
+                            ),
+                            test_rule(B, cap="default", fragment=reader),
+                        ]
+                    )
+                    errors = []
+                    declarations(
+                        graph,
+                        {A: 122, shard: 122, B: 60},
+                        rows(row(keyed)),
+                        root,
+                        errors,
+                    )
+                    if want:
+                        self.assertIn(want, "\n".join(errors))
+                    else:
+                        self.assertEqual(errors, [])
 
     def test_case_scan_scope_keeps_launch_changes_full(self):
         self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())
