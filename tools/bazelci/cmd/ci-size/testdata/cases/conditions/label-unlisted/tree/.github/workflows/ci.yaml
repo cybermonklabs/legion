@@ -1,7 +1,0 @@
-on: [pull_request, merge_group]
-jobs:
-  gate:
-    if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'other-hold')
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo gate
