@@ -112,7 +112,6 @@ function passages(item: Conversation): readonly Passage[] {
   }
 }
 
-/** Keep loaded words in the page for Find without mounting answer forms or reference reads. */
 export function StaticConversationTurn({ item }: { readonly item: Conversation }): ReactNode {
   return (
     <li

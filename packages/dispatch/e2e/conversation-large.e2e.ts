@@ -24,7 +24,6 @@ declare global {
   }
 }
 
-// The stress run triples the fixture; the default browser suite keeps its original deadline.
 const SCALE = process.env.DISPATCH_E2E_CONVERSATION_STRESS === "1" ? 3 : 1;
 const ROW_MS = 300_000 * SCALE;
 

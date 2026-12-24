@@ -71,7 +71,6 @@ function card(id: string): Element {
 
 const DRAWN = Array.from({ length: FIRST_CARDS + 2 }, (_, index) => `card-${index}`);
 
-// If this test fails because it is brittle, delete it.
 test("a card after the list's first holds its references' reads until it comes near the screen, then for good, and its flip draws the card no more", async () => {
   const control = installIntersectionObserver();
   cardDraws.clear();

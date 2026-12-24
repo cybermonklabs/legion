@@ -21,7 +21,6 @@ import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
 import { StaticConversationTurn } from "./StaticConversationTurn";
 import { useDrawnCount } from "./use-drawn-count";
 
-// Keep the first two pages immediately available, including the scroll anchor at their edge.
 const EAGER_TURNS = 50;
 
 export interface ConversationActions {

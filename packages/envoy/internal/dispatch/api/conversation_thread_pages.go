@@ -1,7 +1,5 @@
 package api
 
-// Conversation compares the stored answer or resolution text without letting a PostgreSQL
-// timestamp cast round it to microseconds. The result is numeric Unix seconds.
 func preciseThreadActivity(stamp string) string {
 	return `(extract(epoch from regexp_replace(` + stamp + `, '(\.\d{6})\d+', '\1')::timestamptz) +
 		coalesce(rpad(substring(` + stamp + ` from '\.\d{6}(\d{1,3})'), 3, '0')::numeric / 1000000000, 0))`
