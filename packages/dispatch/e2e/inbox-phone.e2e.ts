@@ -187,7 +187,6 @@ test("on a phone an opened item's strip hides on scroll and steps through the li
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
 
-    // The arrows step through the rows in the order the list draws them, each in place.
     const order = await drawnIds(page);
     const next = strip.getByRole("button", { exact: true, name: "Next item" });
     const previous = strip.getByRole("button", { exact: true, name: "Previous item" });
@@ -657,8 +656,6 @@ test("on a phone a marked question another session withdraws while the reader's 
       expect(committed.ok(), "SETUP: the server committed the held Reply").toBe(true);
       await expect(send, "SETUP: the Reply is out").toHaveText("Sending…");
       const more = bar.getByRole("button", { exact: true, name: "More" });
-      // Each read follows a key press whose focus move the browser makes before the press
-      // resolves, and the line after the loop reads the focus again and fails with its holder.
       for (let pressed = 0; pressed < 80 && !(await holdsFocus(more)); pressed += 1) {
         await page.keyboard.press("Shift+Tab");
       }

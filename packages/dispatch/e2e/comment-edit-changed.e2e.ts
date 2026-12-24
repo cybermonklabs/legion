@@ -1,6 +1,4 @@
-/** A save of a comment edit never lands over a body its editor did not read, and keeps the id of
- *  each block it carries (dispatch://INFRA-7699, R5 (2)).
- *  @stack real both rows read back what the server decides: its refusal of a save whose If-Match
+/** @stack real both rows read back what the server decides: its refusal of a save whose If-Match
  *  names a revision the comment has left (409 PRECONDITION_FAILED) with the stored body kept, and
  *  the id each block of a saved body takes from the ids the save carries, which a reply that cites
  *  a block reads */
