@@ -160,7 +160,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(time.Hour),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -176,17 +176,12 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			reported := make(chan struct{})
-			report := sync.OnceFunc(func() { close(reported) })
-			release := make(chan struct{})
-			endLife := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(endLife)
-			held := func() { report(); <-release }
-			lifeOf(conn).reportTaken.Store(&held)
+			life := lifeOf(conn)
+			dropped := life.current()
 			hold.Cut()
-			testwait.Receive(t, "the drain to take nats.go's report of the drop", reported)
-			if life := followedLife(conn); life == nil || !lifeCurrent(life) || !connecting(conn) {
-				t.Fatal("the connection does not read reconnecting with the life the drop ended still current: the row proves nothing")
+			testwait.Receive(t, "the drain to end the life at nats.go's report of the drop", dropped)
+			if !lifeCurrent(life.current()) || !connecting(conn) {
+				t.Fatal("the connection does not read reconnecting with the life after the drop current: the row proves nothing")
 			}
 			refuse := make(chan struct{})
 			started := make(chan struct{})
@@ -204,7 +199,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			testwait.Receive(t, "the call's watch to be read", watched)
 			var err2 error
 			if row.lifeFirst {
-				endLife()
+				life.end(nats.RECONNECTING)
 				err2 = testwait.Receive(t, "the call whose life ended before its refusal", answers)
 				close(refuse)
 				if !errors.Is(err2, ErrRequestLostWithConnection) {
@@ -213,7 +208,6 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			} else {
 				close(refuse)
 				err2 = testwait.Receive(t, "the call refused before its life ended", answers)
-				endLife()
 				if !errors.Is(err2, nats.ErrReconnectBufExceeded) || errors.Is(err2, ErrRequestLostWithConnection) {
 					t.Fatalf("the call refused before its life ended answered %v, want nats.go's refusal and not the loss", err2)
 				}

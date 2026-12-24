@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -22,6 +24,27 @@ const (
 	ciEachHeadH2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
+
+func TestCIReadBoundHasDeadline(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	deadline := fake.Now().Add(10 * time.Second)
+	bound, cancel := directServer(Deps{Clock: fake}).ciReadBound(context.Background())
+	defer cancel()
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
+		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s",
+			armed, fake.Now(), deadline)
+	}
+	fake.Set(deadline.Add(-time.Nanosecond))
+	if err := bound.Err(); err != nil {
+		t.Fatalf("ciReadBound ended with %v at %s, a nanosecond before its deadline %s", err, fake.Now(), deadline)
+	}
+	fake.Set(deadline)
+	testwait.Receive(t, "ciReadBound to end once the server's clock reaches its deadline", bound.Done())
+	if err := bound.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ciReadBound ended at its deadline with %v, want %v", err, context.DeadlineExceeded)
+	}
+}
 
 const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
 	"The server builds at the head.\n" +
