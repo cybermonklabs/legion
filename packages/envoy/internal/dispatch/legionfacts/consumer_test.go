@@ -953,6 +953,21 @@ func TestCursorAgeAnswersTheOldestCursor(t *testing.T) {
 // 10 s after the start of the one before it would take about twice the bound.
 const loopLatencyBound = 5 * time.Second
 
+type passObserver struct {
+	slog.Handler
+	finished chan<- slog.Record
+}
+
+func (o passObserver) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == "dispatch: Legion facts pass" {
+		select {
+		case o.finished <- record:
+		default:
+		}
+	}
+	return nil
+}
+
 // TestAnEventAfterTheBootPassMovesItsRowAtOnce: the loop as the server runs it (run, under its
 // lease), woken by hand as the hub wakes it. An event of an open issue written once the boot pass
 // ended wakes the pass that moves the issue's row within loopLatencyBound of the event's commit,
@@ -961,12 +976,12 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 	c := newConsumer(t, 2)
 	c.at = c.at.Add(10 * time.Minute)
 	open := c.fixture.Open[0]
-	recorder := &logtest.Recorder{}
-	logtest.SetDefault(t, recorder)
+	passes := make(chan slog.Record, 2)
 	wake := make(chan struct{}, 1)
 	deps := c.deps
 	deps.Leases = storetest.Leases(t, c.database.Pool)
 	deps.Events = wake
+	deps.Logger = slog.New(passObserver{Handler: &logtest.Recorder{}, finished: passes})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -977,29 +992,18 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 		cancel()
 		<-done
 	})
-	// ran is how many passes have run: duty.Exclusive logs each one that ran under the lease, as
-	// it ends.
-	ran := func() int {
-		n := 0
-		for _, record := range recorder.Records() {
-			if record.Message != "dispatch duty: leased pass ran" {
-				continue
+	awaitPass := func(what string) time.Time {
+		t.Helper()
+		record := testwait.Receive(t, what, passes)
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "failed" && attr.Value.Bool() {
+				t.Fatalf("%s failed: %v", what, record.Message)
 			}
-			record.Attrs(func(attr slog.Attr) bool {
-				if attr.Key == "lease" && attr.Value.String() == Lease {
-					n++
-					return false
-				}
-				return true
-			})
-		}
-		return n
+			return true
+		})
+		return record.Time
 	}
-	testwait.Until(t, "the loop's boot pass to end", func() (int, bool) {
-		n := ran()
-		return n, n >= 1
-	})
-	booted := time.Now()
+	booted := awaitPass("the loop's boot pass")
 
 	before := c.rows(t)[open]
 	c.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, c.at.Add(-time.Minute))
@@ -1008,19 +1012,17 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 	case wake <- struct{}{}:
 	default:
 	}
-	moved := testwait.Until(t, "the pass the event of "+open+" woke to move its row", func() (time.Time, bool) {
-		if sameRow(c.rows(t)[open], before) {
-			return time.Time{}, false
-		}
-		return time.Now(), true
-	})
+	moved := awaitPass("the pass the event of " + open + " woke")
+	if sameRow(c.rows(t)[open], before) {
+		t.Fatalf("the pass the event of %s woke did not move its row", open)
+	}
 	latency := moved.Sub(committed)
 	if latency > loopLatencyBound {
 		t.Errorf("the event of %s, committed %s after the boot pass ended, moved its row %s after its commit, want within %s",
 			open, committed.Sub(booted).Round(time.Millisecond), latency.Round(time.Millisecond), loopLatencyBound)
 	}
-	t.Logf("the event of %s, committed %s after the boot pass ended, moved its row %s after its commit (bound %s), in the loop's pass %d",
-		open, committed.Sub(booted).Round(time.Millisecond), latency.Round(time.Millisecond), loopLatencyBound, ran())
+	t.Logf("the event of %s, committed %s after the boot pass ended, moved its row within %s (bound %s)",
+		open, committed.Sub(booted).Round(time.Millisecond), latency.Round(time.Millisecond), loopLatencyBound)
 }
 
 // TestAPassHoldsTheFreshnessRequirement: a stored row stands no more than Freshness behind the
