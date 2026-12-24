@@ -351,6 +351,74 @@ func TestReleaseOneLeavesAMovedPostsAttemptToTheBaseWhileItIsLive(t *testing.T) 
 	}
 }
 
+// TestReleaseOneTakesWhatItLeftAnEarlierBuildOnceItEnds: while a process of a build before release 1
+// is live, the intent pass leaves that build a message intent it committed and a carried attempt
+// with no intent. No notice comes when that process ends, so the pass arms its relay timer and its
+// adoption timer to read the earlier build's liveness again within a live window
+// (processes.LiveWindow), and once no such process is live, the pass those timers start adopts the
+// carried attempt and relays both, each once under the message's key. With nothing left to the
+// earlier build, it arms neither timer for it. A pass that armed the adoption at the 48 h bound
+// and the relay not at all would leave both until then.
+func TestReleaseOneTakesWhatItLeftAnEarlierBuildOnceItEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const direct, carried = "s-left-direct", "s-left-carried"
+	listener := newStandInListener(t, map[string]string{direct: answersStored, carried: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	box := holding(t, rig.releaseOneDeps(t))
+	removed := earlierBuildLive(t, rig.database)
+	if due := box.nextIntentPass(ctx, false, time.Time{}); due.relaying || due.adopting {
+		t.Fatalf("the next intent pass is %+v with nothing left to the earlier build, want no timer", due)
+	}
+
+	message := rig.baseDirectMessage(t, direct, "A message the base committed while it serves.")
+	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
+	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+		t.Fatalf("publish the base message's event: %v", err)
+	}
+	var post string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$1)
+		returning id::text`, carried).Scan(&post); err != nil {
+		t.Fatalf("write a base message: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
+		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, post); err != nil {
+		t.Fatalf("write its pending attempt: %v", err)
+	}
+	keys := map[string]string{message: model.MessageIdempotencyKey(message, "steer"), post: model.MessageIdempotencyKey(post, "steer")}
+
+	_, failed, fenced, adoption := box.relayDueIntents(ctx, unfenced{}, true)
+	if failed || fenced {
+		t.Fatalf("the pass while the earlier build is live failed=%v fenced=%v", failed, fenced)
+	}
+	for _, key := range keys {
+		if sends := listener.sendsUnder(key); len(sends) != 0 {
+			t.Fatalf("the pass sent %v under %s while the earlier build is live, want it left to that build", sends, key)
+		}
+	}
+	if intents := intentsOfPost(t, rig.database, post); len(intents) != 0 {
+		t.Fatalf("the pass adopted the carried attempt %+v while the earlier build is live, want it left to that build", intents)
+	}
+	due := box.nextIntentPass(ctx, false, adoption.at)
+	if !due.relaying || due.relay > processes.LiveWindow || !due.adopting || due.adopt > processes.LiveWindow {
+		t.Fatalf("the next intent pass is %+v while it leaves the earlier build a message intent and a carried attempt, "+
+			"want its relay and its adoption armed within a live window (%s): no notice comes when that build's process ends",
+			due, processes.LiveWindow)
+	}
+
+	removed()
+	if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, true); failed || fenced {
+		t.Fatalf("the pass once no earlier build is live failed=%v fenced=%v", failed, fenced)
+	}
+	for post, key := range keys {
+		if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].answered != sendStored {
+			t.Errorf("the pass once no earlier build is live sent %v under %s's key %s, want one stored send", sends, post, key)
+		}
+	}
+}
+
 // heldHold is a publisher hold whose loss deadline is an hour away, for a pass a test drives
 // itself.
 type heldHold struct{}

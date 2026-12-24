@@ -204,6 +204,14 @@ func leftToEarlierBuildOf(row string) string {
 // itself, within the duplicate window, so the listener still drops a repeat of that build's send.
 const earlierBuildHold = 48 * time.Hour
 
+// earlierBuildRecheck is the longest the intent pass waits before it reads again whether a live
+// process of a build before release 1 writes messages, while it leaves that build an intent or a
+// carried attempt (leftToEarlierBuildOf, readOwedAttempts). Nothing notifies the pass when that
+// build's last process ends, and the read stops counting a process a live window
+// (processes.LiveWindow) after its last heartbeat, so the pass takes what it left at most one live
+// window after that rather than at earlierBuildHold.
+const earlierBuildRecheck = 15 * time.Second
+
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
@@ -629,9 +637,10 @@ func (o *Outbox) resolveIntentPassRoles(ctx context.Context, intents []model.Del
 // intentPassDue is when the holder's intent pass is next worth running, as nextIntentPass reads
 // it: relay, the wait until the back-off of the earliest pending intent the pass can take runs
 // out, and adopt, the wait until the earliest attempt an older build left becomes one the
-// adoption can take. Each is set only while something waits on it, and the pass arms a timer of
-// its own for each, so the pass the adoption's moment starts is the one that adopts
-// (intentPasses).
+// adoption can take, each at most earlierBuildRecheck while the pass leaves a build before
+// release 1 an intent or an attempt of that kind. Each is set only while something waits on it,
+// and the pass arms a timer of its own for each, so the pass the adoption's moment starts is the
+// one that adopts (intentPasses).
 type intentPassDue struct {
 	relay    time.Duration
 	relaying bool
@@ -639,12 +648,14 @@ type intentPassDue struct {
 	adopting bool
 }
 
-// nextIntentPass reads, in one statement on the database's clock, the two moments nothing
-// notifies the intent pass of: the earliest back-off of a pending delivery intent the pass can
-// take, and the earliest attempt an older build left becoming one the adoption can take, which
-// is its sender's claim lapsing (nextAdoptableAttemptSQL, R3: the relay finishes once each
-// attempt an old build left). A pass that failed is tried again retry.BaseDelay later and reads
-// neither.
+// nextIntentPass reads, in one statement on the database's clock, the moments nothing notifies
+// the intent pass of: the earliest back-off of a pending delivery intent the pass can take, the
+// earliest attempt an older build left becoming one the adoption can take, which is its sender's
+// claim lapsing (nextAdoptableAttemptSQL, R3: the relay finishes once each attempt an old build
+// left), and the end of the last live process of a build before release 1, while the pass leaves
+// that build an intent or a carried attempt: it caps the relay's and the adoption's wait at
+// earlierBuildRecheck then, since no notice comes when that process ends. A pass that failed is
+// tried again retry.BaseDelay later and reads none of them.
 //
 // A back-off already past is no wait at all, and the pass arms retry.BaseDelay for it instead: a
 // pass reads those intents and may settle none of them - an attempt another sender holds, a key
@@ -684,6 +695,7 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 		return intentPassDue{relay: retry.BaseDelay, relaying: true}
 	}
 	var relayMicros, adoptMicros *int64
+	var relayLeft, adoptLeft bool
 	if err := o.deps.intentStore().Pool.QueryRow(ctx, `
 		select
 			(extract(epoch from (
@@ -692,8 +704,16 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 				  and not `+leftToEarlierBuildOf("d")+eligibility+`
 			) - now()) * 1000000)::bigint,
 			(extract(epoch from (`+nextAdoptableAttemptSQL+`
-			) - now()) * 1000000)::bigint
-	`, since, earlier, earlierBuildHold.Seconds()).Scan(&relayMicros, &adoptMicros); err != nil {
+			) - now()) * 1000000)::bigint,
+			exists (select 1 from delivery_intents d where d.state = 'pending' and `+leftToEarlierBuildOf("d")+`),
+			exists (
+				select 1 from comment_deliveries d
+				join comments c on c.id = d.comment_id
+				where $2::boolean and d.state = 'pending' and c.moved
+				  and d.created_at > now() - make_interval(secs => $3)
+				  and not `+attemptHasIntentSQL+`
+			)
+	`, since, earlier, earlierBuildHold.Seconds()).Scan(&relayMicros, &adoptMicros, &relayLeft, &adoptLeft); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read when the intent pass is next due", "instance", o.instance, "error", err)
 		}
@@ -712,6 +732,12 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 			due.adopt = retry.BaseDelay
 		}
 	}
+	if relayLeft && (!due.relaying || due.relay > earlierBuildRecheck) {
+		due.relay, due.relaying = earlierBuildRecheck, true
+	}
+	if adoptLeft && (!due.adopting || due.adopt > earlierBuildRecheck) {
+		due.adopt, due.adopting = earlierBuildRecheck, true
+	}
 	return due
 }
 
@@ -720,17 +746,19 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 // back). A pass at once, then one on each wake - a dispatch_delivery_intents notice, every batch
 // that got as far as its record, a new LISTEN connection (Outbox.signalIntents) - and one on
 // each of its own two timers, armed to the moments nothing notifies it of (nextIntentPass): a
-// pending intent's back-off running out, and an attempt an older build left becoming one the
-// adoption can take. It is a goroutine of its own so that a send a listener holds for its window
-// delays no event publish, and no scan delays a direct message's or a Retry's relay, which a
-// person's request waits a second for (spec R5).
+// pending intent's back-off running out, an attempt an older build left becoming one the
+// adoption can take, and the end of a build before release 1 that the pass leaves work to. It is
+// a goroutine of its own so that a send a listener holds for its window delays no event publish,
+// and no scan delays a direct message's or a Retry's relay, which a person's request waits a
+// second for (spec R5).
 //
 // The adoption runs in the pass of this hold's first turn, where what an older build left is
 // already there to be found, and in the pass its own timer starts - the moment an attempt
-// becomes one it can take, or retry.BaseDelay after an ordinary pass read one already waiting -
-// and in no other. A pass a notice or a batch woke runs it not at all: its read goes over the
-// pending rows of both attempt tables and the posts behind them, and a write of this build
-// leaves nothing for it to find (relayDueIntents, adoptOldBuildAttempts, nextIntentPass).
+// becomes one it can take, retry.BaseDelay after an ordinary pass read one already waiting, or
+// earlierBuildRecheck while it leaves a build before release 1 a carried attempt - and in no
+// other. A pass a notice or a batch woke runs it not at all: its read goes over the pending rows
+// of both attempt tables and the posts behind them, and a write of this build leaves nothing for
+// it to find (relayDueIntents, adoptOldBuildAttempts, nextIntentPass).
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
