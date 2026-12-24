@@ -126,7 +126,8 @@ type CopyWriter struct {
 	refusedThrough protocol.Position
 	// held are the copies the rebuild under way takes as stored, each sequence by copy id
 	// (Recovery.held); nil outside a rebuild.
-	held map[string]uint64
+	held          map[string]uint64
+	rebuildOwning uint64
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
 	tips map[string]mailboxTip
@@ -206,18 +207,24 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
 // from src's stated sender (native.StatedSender), its publication id (native.SourcePublicationID)
 // of its position in the stream that first stored it (firstStored) and that subject, read for the
-// digest alone. A marker is write's registration or repository_withheld marker. A stopped owner
-// stores nothing and answers its stop.
+// digest alone. A marker is write's registration or repository_withheld marker. src owns the
+// write: a nonce key the write needs settles with it, or, during a rebuild, past the rebuild's end
+// (recordNonce, Recovery). A stopped owner stores nothing and answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
+	return w.storeOwned(ctx, write, src, src.Seq)
+}
+
+func (w *CopyWriter) storeOwned(ctx context.Context, write protocol.Write, src protocol.Source, owning uint64) (uint64, error) {
 	switch write.Kind {
 	case protocol.WriteCopy:
 		mw, err := w.copyOf(ctx, write, src)
 		if err != nil {
 			return 0, err
 		}
+		mw.owning = owning
 		return w.store(ctx, mw)
 	case protocol.WriteMarker:
-		return w.StoreMarker(ctx, markerOf(write))
+		return w.storeMarker(ctx, markerOf(write), owning)
 	}
 	return 0, fmt.Errorf("store: a %s write goes to no session mailbox", write.Kind)
 }
@@ -259,8 +266,13 @@ func markerOf(write protocol.Write) Marker {
 // its kind's inputs and its mailbox, so a marker stored again is the same message, and answers the
 // sequence of ENVOY_MAILBOXES that holds it. A registration marker names ENVOY_NOTIFICATIONS'
 // identity in the writer's chain of recovery records as the one its pair was resolved under. A
-// stopped owner stores nothing and answers its stop.
+// stopped owner stores nothing and answers its stop. No source owns the marker: a nonce key it
+// needs settles one above the checkpoint in force, or, during a rebuild, past the rebuild's end.
 func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) {
+	return w.storeMarker(ctx, m, 0)
+}
+
+func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (uint64, error) {
 	in := native.FanoutMarker{
 		Kind:                 m.Kind,
 		MailboxSubject:       m.Mailbox,
@@ -286,19 +298,10 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 	if err != nil {
 		return 0, err
 	}
-	// A registration marker and a repository_withheld marker name a source of
-	// ENVOY_NOTIFICATIONS; another marker names none a nonce can settle with.
-	var source uint64
-	switch m.Kind {
-	case native.MarkerRegistration:
-		source = m.Registration.Seq
-	case native.GapKindRepositoryWithheld:
-		source = m.Gap.Seq
-	}
 	return w.store(ctx, mailboxWrite{
 		mailbox: m.Mailbox,
 		id:      markerID,
-		source:  source,
+		owning:  owning,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutMarkerHeader(in)
@@ -311,12 +314,12 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 }
 
 // mailboxWrite is one copy or marker the writer stores: its mailbox, its id, the source of
-// ENVOY_NOTIFICATIONS it names (0 for none), its header for an identity, a mailbox-fence sequence
-// and a nonce ("" for none), its body, and whether a stored message is this write.
+// ENVOY_NOTIFICATIONS that owns it (0 for none), its header for an identity, a mailbox-fence
+// sequence and a nonce ("" for none), its body, and whether a stored message is this write.
 type mailboxWrite struct {
 	mailbox string
 	id      string
-	source  uint64
+	owning  uint64
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
 	ours    func(msg bus.SubjectMessage) bool
@@ -361,7 +364,6 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 	return mailboxWrite{
 		mailbox: write.Mailbox,
 		id:      copyID,
-		source:  write.Source.Seq,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutCopyHeader(in)
@@ -392,7 +394,11 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
 		return seq, err
 	}
-	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), mw.source); err != nil {
+	owning := mw.owning
+	if w.rebuildOwning != 0 {
+		owning = w.rebuildOwning
+	}
+	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
 		return 0, err
 	}
 	return w.storeUnder(ctx, mw, nonce)

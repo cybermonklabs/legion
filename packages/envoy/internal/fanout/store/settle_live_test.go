@@ -54,16 +54,16 @@ func TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration(t *testin
 	w.requireBackfillLog(t, mailbox, copyAt(notifications, b), native.MarkerRegistration)
 }
 
-// A copy a rebuild in place stores again under a nonce settles past the rebuild, not with the
-// source it copies: a commit during the rebuild names the source the owner had reached, which the
-// restore still owes. Partition 1's routed owner, on a storage connection that reconnects, applies
-// a registration and copies s1; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and commits it,
-// then copies s3. The stream is restored from the snapshot under a new identity, the role-service
-// stand-in stores a foreign message under the id of s2's copy, and the owner recovers in place. Its
-// rebuild stores s2's copy again under a nonce whose key it creates, and a commit step then moves
-// the checkpoint to s3: the key stays, settled past s3. The owner stops there, and the owner that
-// takes the partition over rebuilds s2's copy under the recorded nonce: the mailbox holds each copy
-// once.
+// A copy or marker a rebuild in place stores again under a nonce settles past the rebuild, not with
+// the source it names: a commit during the rebuild names the source the owner had reached, which
+// the restore still owes. Partition 1's routed owner, on a storage connection that reconnects,
+// applies a registration and copies s1; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and
+// commits it, then copies s3. The stream is restored from the snapshot under a new identity, the
+// role-service stand-in stores a foreign message under the id of s2's copy and one under the id of
+// the rebuild's stream_replaced marker, and the owner recovers in place. Its rebuild stores that
+// marker and s2's copy again, each under a nonce whose key it creates, and a commit step then moves
+// the checkpoint to s3: both keys stay, settled past s3. The owner stops there, and the owner that
+// takes the partition over rebuilds both under their recorded nonces: the mailbox holds each once.
 func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world, reconnecting()...)
@@ -86,8 +86,12 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 	}
 	s3 := r.publish(t, restoreTopic, bus.Stream)
 	o.decide(t, s3)
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
-	r.roleCopy(t, r.roleService(t, 1), raw)
+	const restored = "mailboxes-restored"
+	link := r.restore(t, native.MailboxStream, snap, restored, "restore-mailboxes-1")
+	gap := markerIDOf(t, native.FanoutMarker{Kind: native.GapKindStreamReplaced, MailboxSubject: mailbox, GapStreamID: restored, GapFirstSeq: link.RestoredThrough + 1})
+	role := r.roleService(t, 1)
+	r.roleCopy(t, role, raw)
+	r.roleCopy(t, role, native.FanoutMsgIDPrefix+gap)
 	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
@@ -110,8 +114,10 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 	if got, ok := r.checkpoint(t, 1); !ok || got.SourceSeq != s3 {
 		t.Fatalf("after a commit step during the rebuild in place, partition 1's checkpoint is %+v (present %t), want s3's, %d", got, ok, s3)
 	}
-	if n, ok := r.nonceKeys(t, 1)[id]; !ok || n.SettleSeq <= s3 {
-		t.Fatalf("once the checkpoint names s3 at %d during the rebuild in place, the nonce key of s2's rebuilt copy is %+v (present %t); want it kept, settled past s3", s3, n, ok)
+	for what, key := range map[string]string{"s2's rebuilt copy": id, "the rebuild's stream_replaced marker": gap} {
+		if n, ok := r.nonceKeys(t, 1)[key]; !ok || n.SettleSeq <= s3 {
+			t.Fatalf("once the checkpoint names s3 at %d during the rebuild in place, the nonce key of %s is %+v (present %t); want it kept, settled past s3", s3, what, n, ok)
+		}
 	}
 
 	o.owner.Close()

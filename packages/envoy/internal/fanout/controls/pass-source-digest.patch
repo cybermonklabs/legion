@@ -6,7 +6,7 @@ It must fail TestTheCopyDigestIsRecomputedOverAValidLookingSourceDigest:
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
 @@ -332,7 +332,18 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src protocol.Source) (mailboxW
- 		source:  write.Source.Seq,
+ 		id:      copyID,
  		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
  			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 -			return native.BuildFanoutCopyHeader(in)
