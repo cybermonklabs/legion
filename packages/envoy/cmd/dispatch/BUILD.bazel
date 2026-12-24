@@ -443,6 +443,18 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
         ),
     ),
+    dict(
+        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
+        rule = dict(
+            name = "dispatch_ci_repair_wiring_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = ["//packages/envoy:go_tree"],
+            deadline = 60,
+            shared = True,
+        ),
+    ),
 ]
 
 go_test(
