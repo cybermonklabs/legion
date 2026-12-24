@@ -300,7 +300,9 @@ A function that two or more tests take gets a layer: a state on the seed in whic
 A test that calls it reaches it in its own fixpoint, which is flow-insensitive, and the flows are monotone, so the first solution of the test's own fixpoint holds every fact of the layer; the test's own state on the layer therefore settles to the fixpoint its own state on the seed settles to.
 A test whose function got no layer, or that calls none, starts on the seed.
 Each layer reads its own bodies, and the seed's bodies whose seed read does not stand on it, the way the seed reads its bodies, and a test takes a layer's read, else the seed's, where no state above that read's own added to what it consulted.
-The binary's progress line names its layers, the bodies they hold, how many tests take one, and the live heap after and before them.
+A layer is built when the first test that takes it starts, and dropped when the last one ends.
+The tests run grouped by their layer, those on the seed first, so only the layers of the tests in flight are alive at once, and each test's result keeps its own place in the report.
+The binary's progress line names its layers, the bodies they held, the most alive at once, and how many tests take one.
 The tables of locations and values they still fill are shared under locks, and the answers are taken in the tests' order, so a run gives the same bytes as one that takes the tests one at a time.
 
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
