@@ -424,12 +424,12 @@ Sign in, then open **Settings**:
   pipeline has no such step, and the route then answers no timing for it), and the PR-checks
   workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
   list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form. Every save, of any field,
-  starts the delivery import over: what is already stored stays on the page, the freshness line
-  reads "never checked" until the next five-minute pass, that pass lists the last 28 days from
-  GitHub again, and two re-listings walk those 28 days a day per pass, about 28 passes in all:
-  one of each run's branch and event, and one of each deploy run's creation time, which decides
-  the deploy a pull request is credited to.
+  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
+  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
+  Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
+  The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
+  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -591,11 +591,11 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour (below).
-- `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
+  and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. Each pass also runs the
+  nowhere, which no event reaches. The webhook redelivery sweep recovers missed merge and
+  deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
@@ -666,8 +666,8 @@ The second kind is a part of its read that a loop gives up:
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
 - The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the deploy
-  and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
+  reads GitHub fails (partial pull requests, pull request heads, the PR-checks workflow runs, or
+  the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
