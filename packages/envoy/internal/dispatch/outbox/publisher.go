@@ -371,7 +371,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subjectnames.OldForm(subject)] = struct{}{}
+			delivered[recordedKey(subject)] = struct{}{}
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -1309,7 +1309,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[subjectnames.OldForm(dest.subject)]; ok {
+	if _, ok := d.mentions.held[recordedKey(dest.subject)]; ok {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1467,7 +1467,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[subjectnames.OldForm(action.destination)] = struct{}{}
+				selected.mentions.held[recordedKey(action.destination)] = struct{}{}
 			}
 		}
 		if !performed {
@@ -2112,7 +2112,7 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 }
 
 func reachedIn(delivered map[string]struct{}, subject string) bool {
-	_, ok := delivered[subjectnames.OldForm(subject)]
+	_, ok := delivered[recordedKey(subject)]
 	return ok
 }
 

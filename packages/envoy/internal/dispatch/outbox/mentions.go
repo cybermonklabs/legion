@@ -141,7 +141,10 @@ type mentionDeliveries struct {
 	// lowest session, should its attempts name several), which a fallback copy keyed by that
 	// target carries (publishFallbackCopies).
 	targetFallbackKeys map[string]string
-	held               map[string]struct{}
+	// held holds each destination of the comment a fallback row owns (comment_fallback_copies):
+	// the fallback pass publishes or settles it, and the event's own publish skips it
+	// (destinations.addDestination).
+	held map[string]struct{}
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -898,7 +901,7 @@ type mentionAction struct {
 // mentionHolds.named rather than of the state read here, the two readings differing by the fold
 // this one keeps (unpinnedRoleMentions.resendingUnnamed).
 func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnamed bool) copyHold {
-	if _, ok := d.mentions.held[subjectnames.OldForm(destination)]; ok {
+	if _, ok := d.mentions.held[recordedKey(destination)]; ok {
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
@@ -1421,7 +1424,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if strings.HasPrefix(held.destination, contracts.AgentTopicPrefix) && !sendableSessionSubject(held.destination) {
+		if refusedAgentSubject(held.destination) {
 			deps.held.forget(held)
 			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 			continue
@@ -1494,6 +1497,17 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 func sendableSessionSubject(subject string) bool {
 	session, ok := subjectnames.AgentSession(subject)
 	return ok && subjectnames.OldForm(subject) == subject && native.ValidSubjectToken(session)
+}
+
+func refusedAgentSubject(subject string) bool {
+	return strings.HasPrefix(subject, contracts.AgentTopicPrefix) && !sendableSessionSubject(subject)
+}
+
+func recordedKey(subject string) string {
+	if refusedAgentSubject(subject) {
+		return subject
+	}
+	return subjectnames.OldForm(subject)
 }
 
 type fallbackDecision int
