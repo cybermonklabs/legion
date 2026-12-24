@@ -853,6 +853,15 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
+	for name, values := range held.headers {
+		if canonical := http.CanonicalHeaderKey(name); canonical != name {
+			if prior := held.headers[canonical]; len(prior) != 0 {
+				values = append(prior, values...)
+			}
+			held.headers[canonical] = values
+			delete(held.headers, name)
+		}
+	}
 	hopheader.Remove(held.headers)
 	return held, true, nil
 }

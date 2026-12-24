@@ -7,9 +7,9 @@ body: |-
   the answer without `Connection`, each header `Connection` names, `Keep-Alive`,
   `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
   `Transfer-Encoding` and `Upgrade` (RFC 9110 section 7.6.1), and a replay leaves them out of a
-  row stored before this fix too. The first answer itself still carries them, and every other
-  stored header is replayed as before. The set is the new public package `hopheader`, which the
-  broker's proxy now reads in place of its own copy of the same set, so what it forwards and
+  row stored before this fix too, even when a stored field name uses a different case. The first
+  answer itself still carries them, and every other stored header is replayed. The new `hopheader`
+  package also replaces the broker proxy's copy of the same set, so what it forwards and
   caches does not change.
 time: 2026-12-15T05:52:53Z
 custom:

@@ -214,6 +214,24 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 			t.Fatalf("the replay sent %v, want %v, as before the row held them", got, want)
 		}
 	})
+
+	t.Run("a row with mixed-case connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set headers = $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"connection": {"close, X-Foo"}, "CoNnEcTiOn": {"x-bar"},
+			"x-FOO": {"1"}, "X-bAR": {"2"}, "keep-alive": {"timeout=5"}, "TE": {"trailers"},
+			"Content-Type": {"application/json"}, "location": {"/test/a/writes/1"},
+			"Idempotency-Key": {"located"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v; field names are case-insensitive", got, want)
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
