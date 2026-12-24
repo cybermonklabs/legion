@@ -134,7 +134,7 @@ func (p *PgPasskeys) UseCeremony(ctx context.Context, ceremony UsedCeremony) err
 // The caller has checked the admin's authority and the email's invitation and Workspace rule.
 func MakeLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email, madeBy string) (madeAt, expiresAt time.Time, err error) {
 	login := fold.Login(email)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey links:' || $1, 0))`, login); err != nil {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey links:' || $1, 0))`, login); err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("lock the person's enrollment links: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `delete from passkey_links where email = $1 and used_at is null`, login); err != nil {
@@ -206,7 +206,7 @@ func (p *PgPasskeys) LockAccountTx(ctx context.Context, tx pgx.Tx, email string)
 }
 
 func lockPasskeyAccountTx(ctx context.Context, tx pgx.Tx, email string) (PasskeyAccount, bool, error) {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey account:' || $1, 0))`, email); err != nil {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey account:' || $1, 0))`, email); err != nil {
 		return PasskeyAccount{}, false, fmt.Errorf("lock the person's passkey account: %w", err)
 	}
 	return readPasskeyAccount(ctx, tx, email, "for update")
