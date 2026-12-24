@@ -1939,7 +1939,8 @@ test("readiness and the admission hook use the same supported ps host identity",
     }),
   )
   spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
-  const proc = processReads.proc
+  const { hasProc, proc } = processReads
+  processReads.hasProc = false
   processReads.proc = join(options.stateDirectory, "no-proc")
   try {
     const psHost = {
@@ -1973,6 +1974,7 @@ test("readiness and the admission hook use the same supported ps host identity",
       ),
     ).toBe(true)
   } finally {
+    processReads.hasProc = hasProc
     processReads.proc = proc
   }
 })
