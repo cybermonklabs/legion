@@ -636,6 +636,9 @@ func TestTargetOfMarksEachCallThatReadsAgainUntilSomethingEnds(t *testing.T) {
 		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, true},
 		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, true},
 		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=false"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--web"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--help"}, false},
+		{[]string{"run", "watch", "5", "--help"}, false},
 		{[]string{"pr", "checks", "1", "-R", "acme/widgets"}, false},
 		{[]string{"run", "view", "5", "-R", "acme/widgets", "--exit-status"}, false},
 	} {

@@ -119,7 +119,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
 			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
 		} else if err == nil && target.Watches {
-			err = ghWatchRefusal(target.Command)
+			err = ghroute.WatchRefusal(target.Command)
 		}
 		args = expanded
 		if target.RewrittenArgs != nil {

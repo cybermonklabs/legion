@@ -26,7 +26,7 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 		"PATH":              ghWrapperDir(t) + ":" + os.Getenv("PATH"),
 	}
-	const runTopic, checksTopic = "notifications.github.<owner>.<repo>.job.<run_id>.completed", "notifications.github.<owner>.<repo>.pr.<n>.checks"
+	const runTopic, checksTopic = "notifications.github.<owner>.<repo>.workflow.<file>.completed", "notifications.github.<owner>.<repo>.pr.<n>.checks"
 	for _, tc := range []struct {
 		name  string
 		args  []string
