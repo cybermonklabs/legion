@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -43,6 +44,13 @@ func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
+	inc, err := r.log.RegisterExecutor(testwait.Context(t), sessionlog.Executor{
+		ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.BindRegistration(inc)
 	r.e = e
 	r.run("poison", "printf original")
 	r.awaitLog("after panic")
