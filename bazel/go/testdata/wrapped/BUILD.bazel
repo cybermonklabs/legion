@@ -74,7 +74,6 @@ sh_test(
     ],
     data = [
         ":case_cap_clock_test_inner",
-        ":test_files",
         "//:bazel_pins",
         "//bazel/casecap:check",
         "//bazel/go:wrapper.sh",

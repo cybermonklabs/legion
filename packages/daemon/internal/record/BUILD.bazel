@@ -418,7 +418,6 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
     data = [],
-    package_test_files = False,
 )
 
 # keep
@@ -431,6 +430,5 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
     data = [],
-    package_test_files = False,
     services = ["postgres"],
 )

@@ -375,13 +375,20 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_test.tsv",
-    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
+    # TestTheReferencePageListsEveryColumn reads the reference page.
     # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
     # TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and the
     # shared outbox key fixture; dispatch_record_golden_test.go holds the dispatch-record case to the
     # outbox's events.
-    data = [
+    data = glob([
+        "testdata/one-record/design-gate/**",
+        "testdata/one-record/dispatch-record/**",
+        "testdata/one-record/github-rate/**",
+        "testdata/one-record/worker-events/**",
+    ]) + [
         "REFERENCE.md",
+        "testdata/ci_lane_examples/github_rate.json",
+        "testdata/github-use/fixture.json",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
         "//packages/contracts:fixtures/daemon-api/worker-events.json",
         "//packages/contracts:fixtures/dedupe-keys.json",
@@ -446,6 +453,31 @@ _PART_CASE_CAPS = {
     ]
 }
 
+_GITHUB_RATE_CASE = glob(["testdata/one-record/github-rate/**"])
+
+_DAEMON_STATE_CASE = glob(["testdata/one-record/daemon-state/**"])
+
+_ONE_RECORD_CASES = glob(["testdata/one-record/**"])
+
+_GITHUB_USE_HAND_COUNT = ["testdata/github-use/fixture.json"] + glob(["testdata/github-use/hand-count/*.tsv"])
+
+_PART_FIXTURES = {
+    "telemetry_containers_1_test": _ONE_RECORD_CASES + ["testdata/github-use/fixture.json"],
+    "telemetry_containers_2_test": _DAEMON_STATE_CASE + glob(["testdata/one-record/ci-job/**"]),
+    "telemetry_containers_3_test": _GITHUB_USE_HAND_COUNT,
+    "telemetry_containers_4_test": _GITHUB_USE_HAND_COUNT,
+    "telemetry_containers_6_test": _GITHUB_RATE_CASE,
+    "telemetry_containers_github_rate_contract_test": _GITHUB_RATE_CASE,
+    "telemetry_containers_github_rate_visibility_test": _GITHUB_RATE_CASE,
+    "telemetry_containers_github_use_volume_test": [
+        "testdata/github-use/history-edges.sql",
+        "testdata/github-use/history.sql",
+        "testdata/github-use/views-before-the-aggregate.sql",
+    ],
+    "telemetry_containers_one_record_test": _ONE_RECORD_CASES + glob(["testdata/refused-message-end/**"]),
+    "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
+}
+
 # Each part runs a ClickHouse and a JetStream service. Tests run the pinned reader
 # binary after their migrations, and stop or restart it where the case requires it.
 # Each part holds REFERENCE.md, which TestTheReferencePageListsEveryColumn reads.
@@ -472,7 +504,7 @@ _PART_CASE_CAPS = {
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
+        data = ["REFERENCE.md"] + _PART_FIXTURES.get(name, []) + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",

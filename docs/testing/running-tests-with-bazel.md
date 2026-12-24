@@ -48,12 +48,11 @@ Every test target declares its non-source reads in `data`.
 A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
 A target that requires dependencies to resolve inside the copy extracts the same archive there.
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
-Set `package_test_files = False` when the target's `data` names all the files it opens.
+A Go test gets no package files by default. List the files it opens at runtime in `data`, including any Go source it reads as text.
 A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
-One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
+A test that lists its working directory should look for the files it actually reads, such as `filepath.Glob("*.go")` when it examines Go sources, and declare that same set in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.

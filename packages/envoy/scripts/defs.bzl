@@ -133,6 +133,7 @@ def dispatch_build_test(
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
+        files += native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True)
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)

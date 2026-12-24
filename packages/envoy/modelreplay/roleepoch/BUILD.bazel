@@ -58,7 +58,6 @@ with_tools_test(
     ],
     data = _REPLAY.data + [
         ":roleepoch_test_inner",
-        ":test_files",
         "//:bazel_pins",
         "//bazel/go:test2json",
         "//tests/models:manifest.json",

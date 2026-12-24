@@ -121,7 +121,6 @@ with_tools_test(
     ],
     data = _GO_REPLAY.data + [
         ":mergestate_test_inner",
-        ":test_files",
         "//bazel/go:test2json",
         "//tests/models:model_reads",
         "//tests/models:stall_notice_envoy",
