@@ -85,8 +85,12 @@ private theorem authors (merge : OpaqueMerge.State) :
           have same : stamp = effect := Option.some.inj written
           subst effect
           exact ⟨rfl, rfl, row, rfl, (by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩
-        · have apart : (0 : Nat) ≠ i := Ne.symm root
-          simp only [put, if_pos rfl, Option.any, decide_eq_false apart, Bool.and_false, Bool.false_eq_true, if_false] at written
+        · have notHere : (put (fun _ => none) 30 (some ask) 30).any
+              (fun a => decide (a.key.issue = i)) = false := by
+            change decide ((0 : IssueId) = i) = false
+            exact decide_eq_false (Ne.symm root)
+          rw [notHere] at written
+          cases written
       · have apart : decide (30 = id ∧ (none : Option PersonAsk) = none) = false :=
           decide_eq_false (fun h => atId h.1.symm)
         rw [apart] at written
@@ -283,7 +287,7 @@ private theorem attemptOffers (merge : OpaqueMerge.State) (n : Nat) : NativeAtte
   · intro _ _ _ move
     cases move; expose_names
     exact noOpenWork merge n _ _ duty openDuty
-  · intro _ _ move
+  · intro id _ move
     cases move; expose_names
     have same : attempt.key = key := by
       rw [attempts] at found
