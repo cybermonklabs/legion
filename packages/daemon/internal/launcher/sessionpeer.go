@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -62,7 +63,7 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: peerProc}
 	agent, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return nil, err

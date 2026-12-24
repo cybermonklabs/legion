@@ -242,7 +242,7 @@ func newGuestHarness(t *testing.T, proc, cgroupDir string, classes map[int]Class
 	t.Helper()
 	h := &guestHarness{t: t, clock: newFakeClock(), log: &lineLog{}}
 	h.g = NewGuest(GuestConfig{
-		Proc: proc, Cgroup: cgroupDir, Logf: h.log.logf, Clock: h.clock,
+		Proc: proc, Cgroup: cgroupDir, Logf: h.log.logf, Clock: h.clock, Self: fakeSelf,
 		Classify: func(*Table) map[int]Class { return classes },
 		Sink: func(k Kill) {
 			h.mu.Lock()

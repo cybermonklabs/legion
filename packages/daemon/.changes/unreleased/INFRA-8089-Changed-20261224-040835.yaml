@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The memory guard, the guest watch and the process census take the PID of their own process from a
+  new `Self` field of `memoryguard.Config`, `GuestConfig` and `CensusConfig`, and the launcher's
+  classifiers and session peer check take the launcher's from an unexported field of its `Config`.
+  Each is a test seam: its zero value keeps today's `os.Getpid()`, and no production path sets it.
+  The fake `/proc` tests of `internal/launcher` and `internal/memoryguard` set it to a PID no kernel
+  assigns, so they no longer skip when the test binary's PID equals one of their fake processes.
+time: 2026-12-24T04:08:35Z
+custom:
+    Issue: INFRA-8089
