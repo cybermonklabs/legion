@@ -259,6 +259,26 @@ module protocol {
     keepCheckpoint, keepCrashes, keepGhost,
   }
 
+  // afterFailedRun: the submitting driver reconciles a lost Run and the executor reports
+  // no record. A missing record is not a new permission to run the same call in this epoch.
+  // The liveness instance takes this transition in addition to the safety replay's step.
+  action settleLostRun(d: str, c: str): bool = all {
+    drvPhase.get(d) == "active",
+    val e = drvEpoch.get(d)
+    all {
+      fenceOk(e), drvSent.get(d).contains(c),
+      planned(c), not(startedIn(c)), not(finished(c)),
+      not(inbox.exists(m => m.kind == "run" and m.call == c and m.epoch == e)),
+      busyCall != c, records.get(c) == "none",
+      noteWrite(e),
+    },
+    results' = results.set(c, results.get(c) + 1),
+    statuses' = statuses.set(c, Set("may_have_run")),
+    unreachableSettled' = unreachableSettled,
+    keepGw, keepLease, keepDrivers, keepEx, keepInputs, keepTurns, keepPlans, keepStarted,
+    keepCheckpoint, keepCrashes, keepGhost,
+  }
+
   action startTurn(d: str): bool = all {
     drvPhase.get(d) == "active",
     fenceOk(drvEpoch.get(d)),

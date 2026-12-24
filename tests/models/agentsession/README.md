@@ -116,9 +116,11 @@ Keep each list on one line.
 
 ## Turn liveness
 
-[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs. It includes `settleUnreachable`; the safety sampler and its action census are unchanged.
+[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs.
 
-Weak fairness means a continuously enabled protocol progress step or retry of a known bad session cannot be postponed forever. The finite lease model assumes a healthy active turn does not lose its last available epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or an unbounded number of crashes.
+Client cancellation is possible but not fair: a client need never request one. A continuously enabled progress step cannot starve. Progress includes a process exiting or its executor being reported unreachable. The model also assumes that an orphan tool wrapper eventually observes its closed gate, a known bad session gets retried, and a healthy active turn does not lose its last available lease epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or unbounded crashes.
+
+`settleLostRun` models `afterFailedRun` only in the liveness instance. The safety sampler, its action census and its inductive obligations use the original transition set. That set does not cover the production path in `driver/effects.go`: after a lost `Run`, a missing executor record can lead the driver to write `may_have_run` for a planned call with no `tool_started`. The safety model's `InvCalls` and `MayHaveRunOnlyWithoutRecord` require a prior start for this result and therefore do not cover that production path.
 
 Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --jobs 4 --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
 

@@ -27,9 +27,20 @@ module liveness {
           all { P::acked.contains("u1"), P::startTurn("d1") },
         },
       },
-      all { P::running != 0, P::progress },
+      all {
+        P::running != 0,
+        any { P::driverStep, P::executorStep, P::expireOrphan, lostRunResult },
+      },
     },
     keepSupervision,
+  }
+  // The single delivery was already acknowledged at startup. The only client action
+  // left is cancellation, which is possible but is not subject to fairness.
+  action clientCancel = all { failures == 0, P::gwCancel, keepSupervision }
+  action lostRunResult = all {
+    nondet d = P::DRIVERS.oneOf()
+    nondet c = P::CALLS.oneOf()
+    P::settleLostRun(d, c),
   }
   action protocolFault = all {
     failures == 0, P::running != 0, P::fault, keepSupervision,
@@ -43,11 +54,18 @@ module liveness {
     P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost,
   }
   action retryResume = all { failures > 0, failedResume }
+  // After the executor dies, the orphan wrapper eventually sees the closed gate.
+  action toolwrapCloses = all {
+    failures == 0, P::running != 0,
+    nondet c = P::CALLS.oneOf()
+    P::toolwrapGateClosed(c),
+    keepSupervision,
+  }
   action stutter = all {
     keepSupervision,
     P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost,
   }
-  action step = any { advance, protocolFault, failedResume, stutter }
+  action step = any { advance, clientCancel, protocolFault, failedResume, stutter }
 
   val vars = (
     P::pending, P::toAck, P::acked, P::sends, P::cancelSent, P::leaseEpoch, P::leaseLive,
@@ -65,9 +83,10 @@ module liveness {
   temporal stableLastLease = always(
     (P::running != 0 and failures == 0 and P::leaseEpoch == 2) implies P::leaseLive
   )
-  // Taking steps (including the executor reporting an unreachable tool) and retrying a known
-  // bad session do not starve forever. We do not assume that an arbitrary turn-ending action runs.
-  temporal fair = weakFair(advance, vars) and weakFair(retryResume, vars) and stableLastLease
+  // Progress includes available driver work, process exit and settling unreachable tools.
+  // A continuously enabled orphan-gate close or retry of a known bad session also cannot starve.
+  temporal fair = weakFair(advance, vars) and weakFair(toolwrapCloses, vars)
+    and weakFair(retryResume, vars) and stableLastLease
   // Ending and starting are distinct protocol transitions, so reaching an idle state
   // discharges the obligation for the particular turn that was running.
   temporal TurnEventuallyEnds = fair implies
