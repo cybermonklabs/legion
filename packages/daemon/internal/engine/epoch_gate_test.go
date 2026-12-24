@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sentTrace keeps the text of each statement and batch a pool sends.
 type sentTrace struct {
 	mu   sync.Mutex
 	sent []string
@@ -31,7 +30,6 @@ func (s *sentTrace) add(text string) {
 	s.sent = append(s.sent, strings.ToLower(text))
 }
 
-// holding is each text sent so far that holds part.
 func (s *sentTrace) holding(part string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -58,7 +56,6 @@ func (s *sentTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, b pgx.Trac
 func (*sentTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (*sentTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
-// roundFailures is a log handler that sends each "pump round failed" record's error on its channel.
 type roundFailures chan string
 
 func (roundFailures) Enabled(context.Context, slog.Level) bool { return true }
@@ -81,11 +78,6 @@ func (r roundFailures) Handle(_ context.Context, record slog.Record) error {
 func (r roundFailures) WithAttrs([]slog.Attr) slog.Handler { return r }
 func (r roundFailures) WithGroup(string) slog.Handler      { return r }
 
-// Every write the engine sends is a gated write. On a pool that holds the project's leader gate,
-// before the boot's epoch take, a queued task, a task under Alone, and the pump's delivery of a due
-// message with its backoff are each refused before anything of them is sent. After the take the
-// same writes commit. Once another boot of the project takes a newer epoch, a task commits nothing
-// and the pool reports its deposal.
 func TestEveryEngineWriteIsAGatedWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

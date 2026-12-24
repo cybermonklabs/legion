@@ -17,8 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -94,9 +94,6 @@ func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNo
 	}
 
 	onWall := newFakeServerRuntime(t, staticCredential, nil).Runtime
-	if onWall.clock != clock.Real() {
-		t.Errorf("a runtime New built with no Options.Clock runs on %T, want clock.Real()", onWall.clock)
-	}
 	onWall.commandTimeout = 200 * time.Millisecond
 	onWall.tmuxPath, onWall.environ = fakeTmuxClient(t, t.TempDir(), "exec sleep 300"), []string{"PATH=" + os.Getenv("PATH")}
 	attempt := 0

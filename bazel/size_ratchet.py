@@ -1,10 +1,12 @@
 """Check exceptional Bazel test budgets against the graph and the change base."""
 
+import json
 import os
 import re
 import shlex
 import subprocess
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from bazel_patterns import values
@@ -17,6 +19,116 @@ SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
 SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
+MODELS = Path("tests/models/manifest.json")
+MODEL_LIMIT = 300
+MODEL_WRAPPER = "//bazel/tools:with-tools.sh"
+MODEL_CHECKOUT = "//bazel/sh:checkout.sh"
+MODEL_BINARY = "//tools/models/cmd/models"
+MODEL_ARGS = (
+    "--",
+    "bash",
+    "tests/models/matrix-leg.sh",
+    "run",
+    f"$${{TEST_SRCDIR}}/_main/$(rootpath {MODEL_BINARY})",
+)
+DURATION_PART = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
+DURATION_NANOS = {
+    "ns": 1,
+    "us": 1000,
+    "µs": 1000,
+    "μs": 1000,
+    "ms": 1000000,
+    "s": 1000000000,
+    "m": 60000000000,
+    "h": 3600000000000,
+}
+
+
+def within_model_limit(limit):
+    if not isinstance(limit, str):
+        return False
+    remaining = limit.removeprefix("+")
+    nanos = 0
+    while remaining:
+        part = DURATION_PART.match(remaining)
+        if part is None:
+            return False
+        count, unit = part.groups()
+        nanos += int(Fraction(count) * DURATION_NANOS[unit])
+        if nanos > MODEL_LIMIT * DURATION_NANOS["s"]:
+            return False
+        remaining = remaining[part.end() :]
+    return nanos > 0
+
+
+def fast_model_legs():
+    try:
+        manifest = json.loads(MODELS.read_bytes())
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1:
+        return set()
+    allowed = set()
+    models = manifest.get("models")
+    if not isinstance(models, list):
+        return allowed
+    for model in models:
+        if not isinstance(model, dict) or not isinstance(model.get("id"), str):
+            continue
+        model_id = model["id"]
+        depths = model.get("depths")
+        ci = depths.get("ci") if isinstance(depths, dict) else None
+        if not isinstance(ci, dict) or not within_model_limit(ci.get("limit")):
+            continue
+        legs = ci.get("legs")
+        if legs is None:
+            allowed.add(model_id)
+        elif isinstance(legs, list):
+            allowed.update(
+                f"{model_id}/{leg['name']}"
+                for leg in legs
+                if isinstance(leg, dict) and isinstance(leg.get("name"), str)
+            )
+    return allowed
+
+
+def holds_model_fast_check(rule, budget, legs):
+    if (
+        rule.kind != "sh_test"
+        or budget.size != "small"
+        or budget.timeout != "moderate"
+        or (budget.deadline or 0) > MODEL_LIMIT
+    ):
+        return False
+    srcs = values(rule.attrs.get("srcs"))
+    args = values(rule.attrs.get("args"))
+    data = values(rule.attrs.get("data"))
+    env = {
+        entry.get("key"): entry.get("value")
+        for entry in rule.attrs.get("env", {}).get("stringDictValue", ())
+    }
+    if env.get("LEGION_WRAPPED_TEST") != f"$(rlocationpath {MODEL_CHECKOUT})":
+        return False
+    if MODEL_CHECKOUT not in data or f"{MODEL_BINARY}:models" not in data:
+        return False
+    if budget.deadline is None:
+        if srcs != (MODEL_WRAPPER,):
+            return False
+    else:
+        if (
+            srcs != ("//bazel/sh:deadline.sh",)
+            or MODEL_WRAPPER not in data
+            or args[:2] != (str(budget.deadline), f"$(rootpath {MODEL_WRAPPER})")
+        ):
+            return False
+        args = args[2:]
+    if args[-1:] == ("ci",):
+        args = args[:-1]
+    return (
+        len(args) == len(MODEL_ARGS) + 1
+        and args[:-1] == MODEL_ARGS
+        and args[-1] in legs
+    )
 
 
 @dataclass(frozen=True)
@@ -246,7 +358,7 @@ def compare(head, budgets, before, caps, problems):
             compare_budget(label, budgets[label], old.budget, caps, problems)
 
 
-def files_at(base, scratch):
+def files_at(base, scratch, extra_paths=()):
     result = subprocess.run(
         [
             "bash",
@@ -256,6 +368,7 @@ def files_at(base, scratch):
             str(scratch),
             str(EXCEPTIONS),
             str(RC),
+            *extra_paths,
         ],
         capture_output=True,
         text=True,
@@ -296,7 +409,7 @@ def base_exceptions(base, files):
     )
 
 
-def check(graph, scratch):
+def check(graph, scratch, *, check_cases=None):
     problems = []
     budgets = graph_budgets(graph, problems)
     head = caps = None
@@ -311,6 +424,7 @@ def check(graph, scratch):
         problems.append(str(error))
     if head is not None:
         expected = set()
+        model_legs = fast_model_legs()
         for label, budget in budgets.items():
             try:
                 shards = shard_count(graph.rules[label])
@@ -318,6 +432,12 @@ def check(graph, scratch):
                 problems.append(f"{label}: {error}")
                 continue
             if not budget.exceptional() and shards <= 1:
+                continue
+            if (
+                shards <= 1
+                and label not in head
+                and holds_model_fast_check(graph.rules[label], budget, model_legs)
+            ):
                 continue
             expected.add(label)
             shown = ", ".join(budget.fields())
@@ -346,14 +466,18 @@ def check(graph, scratch):
             problems.append(
                 f"{label}: stale exception; no runnable test with an exceptional budget"
             )
+    base = None
+    files = None
     try:
         base = change_base()
         if not base:
             print(
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
-        elif head is not None and caps is not None:
-            files = files_at(base, scratch)
+        else:
+            extra = ("bazel/casecap/graph.py",) if check_cases else ()
+            files = files_at(base, scratch, extra) if extra else files_at(base, scratch)
+        if base and head is not None and caps is not None:
             old_caps = limits(files / RC)
             for category in TIMEOUTS:
                 if caps[category] > old_caps[category]:
@@ -375,3 +499,21 @@ def check(graph, scratch):
     )
     if summary is not None:
         print(f"test size ratchet: {summary}")
+    if check_cases and caps is not None:
+        ceilings = {
+            label: min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
+            for label, budget in budgets.items()
+        }
+        case_problems = []
+        check_cases(
+            graph,
+            Path("."),
+            ceilings,
+            base if files is not None else None,
+            files,
+            case_problems,
+        )
+        (scratch / "test-case-problems").write_text(
+            "".join(f"{problem}\n" for problem in case_problems)
+        )
+    return base if files is not None else None

@@ -74,7 +74,7 @@ const makeRoot = temporaryDirectories(ROOT_PREFIX, {
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
-})
+}, 150_000)
 const WAIT_MS = 60_000
 const ASSIGNMENT = "SUBAGENT-ASSIGNMENT: report that you are done."
 const SUBAGENT_PROMPT = "Run a subagent."
@@ -83,7 +83,7 @@ const DISPATCH_TOKEN = fixtureSecret("dsp")
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 type Block =
   | { readonly type: "text"; readonly text: string }

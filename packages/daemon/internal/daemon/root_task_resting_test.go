@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root architect's start task names no root that rests on the root's approval: a resting root
-// holds neither the root's sign-off nor its close, so the narrowed held task (the daemon's
-// rootTask) reads the same whether such a root is in the workflow or done. A task left naming no
-// decision is retired where it is of no entry and names no kept approval, and otherwise is sent
-// naming the approval it kept and, where the task is of an entry, the first act.
 func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 	t.Parallel()
 	const resting = "LEGION-320"

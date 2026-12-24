@@ -10,18 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// A retired candidate whose create may still be in flight stays in the record until it can no
-// longer land: Cleanup drops a retired name the server does not hold only once a read finds it
-// absent the create's own bound (Config.CreateBound, recorded in the operation) after it was
-// abandoned. The reviewer's reproduction: a registration's Ensure reserves a candidate and sends its
-// create, which the server holds in flight past the settle age; a second process's Cleanup settles
-// the open create (Step 0 abandons the candidate) and reads the candidate absent; then the create
-// lands, the first process's publish loses its compare-and-set, and its Ensure goes on to a fresh
-// name. The landed consumer is still named in the record's retired names, and the next Cleanup
-// deletes it. Before, the first Cleanup dropped the candidate, and the landed consumer was named by
-// no record and deleted by no cleanup: an orphan holding a slot of the stream. The control is a
-// candidate whose create never lands: a Cleanup within the bound keeps it, and one past the bound
-// drops it.
 func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 	const key = "ses-1"
 	ctx := context.Background()

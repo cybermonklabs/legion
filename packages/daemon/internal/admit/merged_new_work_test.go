@@ -33,7 +33,7 @@ const (
 
 var mnwMerged = record.Merge{Number: 11, Head: "head-11", SHA: "merge-11", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-24 * time.Hour)}
 
-var mnwFrom = record.BranchFrom{Base: "main", MergedHead: "head-11"}
+var mnwStartMerge = record.Merge{Number: 11, Base: "main", Head: "head-11"}
 
 func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, generation uint64) record.Issue {
 	issue := record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -225,48 +225,6 @@ func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	return count
 }
 
-func mnwBranches(t *testing.T, pool *pgxpool.Pool, key string) []record.IssueBranch {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'issue_branch' order by id`, key)
-	if err != nil {
-		t.Fatalf("read the branch rows of %s: %v", key, err)
-	}
-	defer rows.Close()
-	var got []record.IssueBranch
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		var branch record.IssueBranch
-		if err := json.Unmarshal(payload, &branch); err != nil {
-			t.Fatalf("decode a branch row of %s: %v", key, err)
-		}
-		got = append(got, branch)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
-func mnwBranchedFrom(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) []record.IssueBranch {
-	t.Helper()
-	rows := mnwBranches(t, pool, key)
-	var current []record.IssueBranch
-	for _, row := range rows {
-		if row.Generation == generation {
-			current = append(current, row)
-		}
-	}
-	for i, row := range current {
-		if row.From == nil || *row.From != mnwFrom {
-			t.Fatalf("%s's branch row %d of %d at generation %d starts from %+v, want %+v", key, i+1, len(current), generation, row.From, mnwFrom)
-		}
-	}
-	return current
-}
-
 func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	got := maybeIssue(t, pool, key)
@@ -340,10 +298,9 @@ func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64,
 	if got.Tree != tree || !sameParent(got.Parent, parent) {
 		t.Fatalf("%s's next change runs in tree %s under %v, want tree %s under %v", key, got.Tree, deref(got.Parent), tree, deref(parent))
 	}
-	if from := record.IssueBranchOf(got).From; from == nil || *from != mnwFrom {
-		t.Fatalf("%s's branch row would start from %+v, want %+v", key, from, mnwFrom)
+	if got.NextChangeStart != mnwStartMerge {
+		t.Fatalf("%s's next change starts from %+v, want %+v", key, got.NextChangeStart, mnwStartMerge)
 	}
-	mnwBranchedFrom(t, pool, key, generation)
 	requests := mnwRequests(t, pool, key)
 	if len(requests) != 1 || requests[0].carriedBy != generation || requests[0].role != role {
 		t.Fatalf("the requests of %s = %+v, want one of %s carried by generation %d", key, requests, role, generation)
@@ -1440,22 +1397,49 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	}
 }
 
-func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
+func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 	t.Parallel()
-	branched := func(t *testing.T, pool *pgxpool.Pool, key string) {
+	keptMerge := func(t *testing.T, pool *pgxpool.Pool, key string, want record.Merge) {
 		t.Helper()
-		generation := issue(t, pool, key).Generation
-		if current := mnwBranchedFrom(t, pool, key, generation); len(current) == 0 {
-			t.Fatalf("%s holds the branch rows %+v and none of generation %d, want its next change's", key, mnwBranches(t, pool, key), generation)
+		got := issue(t, pool, key)
+		if !record.OnNextChange(got) || got.NextChangeStart != want {
+			t.Fatalf("%s at generation %d has change %d starting from %+v, want an open next change starting from %+v",
+				key, got.Generation, got.NextChange, got.NextChangeStart, want)
+		}
+	}
+	workerStart := func(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, generation uint64, want *record.StartAt) {
+		t.Helper()
+		var matched []record.SuperviseRequest
+		for _, start := range taskedStarts(t, pool, key) {
+			if start.Role == role && start.Generation == generation && start.Phase != "" {
+				matched = append(matched, start)
+			}
+		}
+		if len(matched) != 1 {
+			t.Fatalf("%s's %s starts at generation %d = %+v, want one", key, role, generation, matched)
+		}
+		if got := matched[0].StartAt; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s's %s starts its working copy at %+v, want %+v", key, role, got, want)
 		}
 	}
 	t.Run("the ordinary root", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, false, false)
+		startMerge := record.Merge{Number: 12, Base: "release/v2", Head: "head-12"}
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutPullRequest(t.Context(), tx, record.PullRequest{
+				Issue: mnwRoot, Generation: 1, Repo: "acme/widgets", Number: 12, Branch: "legion/" + mnwRoot,
+				State: record.PullRequestMerged, Base: "release/v2", HeadSHA: "head-12", MergeSHA: "merge-12",
+				MergedAt: mnwMerged.MergedAt.Add(time.Hour), MergedAsOwn: true, Failing: []string{},
+			}); err != nil {
+				t.Fatalf("seed the retained merge row: %v", err)
+			}
+		})
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-		tick(t, pool, admission, "mnw-branch-pass")
-		branched(t, pool, mnwRoot)
+		tick(t, pool, admission, "mnw-start-pass")
+		keptMerge(t, pool, mnwRoot, startMerge)
+		workerStart(t, pool, mnwRoot, claim.RolePlanner, 2, nil)
 		if task := mnwArchitectTask(t, pool, mnwRoot); !strings.Contains(task, workflow.RequestInstructionLabel) {
 			t.Fatalf("the promoted architect's start task = %q, want the request's instruction", task)
 		}
@@ -1465,16 +1449,16 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 		admission := quiet(t, 4)
 		mnwPlacements()[3].seed(t, pool, false)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
-		tick(t, pool, admission, "mnw-branch-pass")
-		branched(t, pool, mnwChild)
+		tick(t, pool, admission, "mnw-start-pass")
+		keptMerge(t, pool, mnwChild, mnwStartMerge)
 	})
 	t.Run("the handed root", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwPlacements()[4].seed(t, pool, false)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
-		tick(t, pool, admission, "mnw-branch-pass")
-		branched(t, pool, mnwChild)
+		tick(t, pool, admission, "mnw-start-pass")
+		keptMerge(t, pool, mnwChild, mnwStartMerge)
 	})
 	t.Run("the stranded child", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1487,9 +1471,10 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 		todo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person")
 		todo.HandedOver = false
 		mnwMoves(t, pool, admission, todo, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-		tick(t, pool, admission, "mnw-branch-pass")
-		tick(t, pool, admission, "mnw-branch-pass-2")
-		branched(t, pool, mnwChild)
+		tick(t, pool, admission, "mnw-start-pass")
+		tick(t, pool, admission, "mnw-start-pass-2")
+		keptMerge(t, pool, mnwChild, mnwStartMerge)
+		workerStart(t, pool, mnwChild, claim.RolePlanner, 2, nil)
 	})
 	t.Run("a member on its own next change in the promotion's member loop", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1497,12 +1482,14 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 		mnwClosedRoot(t, pool, true, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
-		member.NextChangeStart = record.Merge{Number: mnwMerged.Number, Base: mnwMerged.Base, Head: mnwMerged.Head}
+		startMerge := record.Merge{Number: 10, Base: "release/v1", Head: "head-10"}
+		member.NextChangeStart = startMerge
 		putIssue(t, pool, member)
 		mnwSnapshot(t, pool, mnwMember)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-		tick(t, pool, admission, "mnw-branch-pass")
-		branched(t, pool, mnwMember)
+		tick(t, pool, admission, "mnw-start-pass")
+		keptMerge(t, pool, mnwMember, startMerge)
+		workerStart(t, pool, mnwMember, claim.RoleImplementer, 2, &record.StartAt{Bookmark: "legion/" + mnwMember, Base: "release/v1", MergedHead: "head-10"})
 	})
 }
 
@@ -1777,7 +1764,9 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 			if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || requests[1].carriedBy != 3 || requests[1].role != record.RequesterPerson {
 				t.Fatalf("the requests of %s = %+v, want the later one a person's, carried by generation 3", mnwRoot, requests)
 			}
-			mnwBranchedFrom(t, pool, mnwRoot, 3)
+			if got.NextChangeStart != mnwStartMerge {
+				t.Fatalf("%s's second change starts from %+v, want %+v", mnwRoot, got.NextChangeStart, mnwStartMerge)
+			}
 		})
 	}
 }

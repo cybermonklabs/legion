@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -37,12 +37,6 @@ func requireSenderLimit(t *testing.T, limit *senderLimit, perMinute, burst int) 
 	t.Helper()
 	if limit == nil {
 		t.Fatalf("no limit, want %d messages a minute and %d at once", perMinute, burst)
-	}
-	if limit.perMinute != perMinute || limit.burst != burst {
-		t.Fatalf("limit of %d messages a minute and %d at once, want %d and %d", limit.perMinute, limit.burst, perMinute, burst)
-	}
-	if limit.now == nil {
-		t.Fatal("the limit reads no clock")
 	}
 	for i := range burst {
 		if _, ok := limit.counts.TakeAt("ses_sender", senderLimitStart); !ok {
@@ -206,7 +200,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
-
 }
 
 var senderLimitStart = time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)

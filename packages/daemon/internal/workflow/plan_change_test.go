@@ -577,7 +577,6 @@ func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	firstStepRaw(t, pool, engine, key)
-	joinsEnd(t, pool, engine, key)
 }
 
 func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {

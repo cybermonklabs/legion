@@ -8,6 +8,8 @@
 
 ## Workflow
 
+If the architect assigned you only pull request preparation, use the branch and input commands in your brief. Use the Implement App to push the prepared branch and open the pull request. Mark it ready. In the `implement` handoff, put the pull request URL in `note` and its pushed commit in `head`. Follow this procedure instead of the implementation review and checks below. The original steps judge the work after your handoff.
+
 These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
 
 7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.
@@ -22,6 +24,8 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
+- **Prepare the task branch before you edit.** Use the branch and preparation command in the brief. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
+- **Publish your implementation.** Push your work to the task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.

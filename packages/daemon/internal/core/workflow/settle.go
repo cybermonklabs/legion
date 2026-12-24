@@ -21,8 +21,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.joinCarried()
 	st.returnLacking()
+	st.resumeLegacyStarts()
 	return st.s, st.effects
 }
 
@@ -115,13 +115,6 @@ func signOffHeld(s State) bool {
 	return holds
 }
 
-// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
-// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
-// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
-// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
-// completion, which the save then deletes from the store, so a completed row of the acceptance t
-// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
-// loader reads its pull request for that move.
 func SignedOff(s State, t Task) bool {
 	step, ok := stepAt(t, t.At)
 	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
@@ -214,19 +207,43 @@ func reportAt(s State, t Task, place int64) Handoff {
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
-func (st *stepping) joinCarried() {
+func (st *stepping) resumeLegacyStarts() {
 	if st.s.Lingers {
 		return
 	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
-			continue
+	for ti, t := range st.s.Tasks {
+		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin && !t.AgentHeldByChildren {
+			st.startCarriedTask(ti, t)
 		}
-		t.JoinUnqueued = false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true}})
 	}
+}
+
+func (st *stepping) startCarriedTask(ti int, t Task) {
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !st.s.Attests {
+		ready = true
+		for _, id := range t.Needs {
+			if need, ok := taskOf(st.s.Tasks, id); !ok || need.State != TaskDone && need.State != TaskVerifying {
+				ready = false
+				break
+			}
+		}
+	}
+	if !ready && !implements(t) {
+		return
+	}
+	if !ready {
+		t.Wait = ""
+		t.At = 0
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		return
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, withInputSnapshot(t, inputs))
+	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
+}
+
+func withInputSnapshot(t Task, inputs []Input) Task {
+	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
+	t.ReadCompared, t.ReadComparedKnown = nil, false
+	return t
 }

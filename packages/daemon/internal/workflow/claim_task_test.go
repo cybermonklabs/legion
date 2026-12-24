@@ -41,12 +41,6 @@ func phaseWorkerTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, token c
 	return task
 }
 
-// A phase worker level with its entry, owing its phase, up between turns and holding no task is
-// answered its phase's resume task (PhaseWorkerTask), and the read writes nothing: no start row,
-// no notice. Another claim of the role is answered nothing.
-//
-// Its control: once a start of that text is queued for the worker, it is answered nothing, since
-// a start of the daemon's is on its way to it (queuedStartActs).
 func TestALevelPhaseWorkerBetweenTurnsIsAnsweredItsResumeTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -74,10 +68,6 @@ func TestALevelPhaseWorkerBetweenTurnsIsAnsweredItsResumeTask(t *testing.T) {
 	}
 }
 
-// The answer is the step's resume task alone on every change: on a next change, whose starts carry
-// the start at the issue's branch, it carries no `legion working-copy` start line, since the daemon
-// decides nothing about where a task starts. Its control: the same worker with no next change is
-// answered the same resume task.
 func TestALevelPhaseWorkerOfANextChangeIsAnsweredNoStartLine(t *testing.T) {
 	t.Parallel()
 	const merged = "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29"
@@ -100,11 +90,6 @@ func TestALevelPhaseWorkerOfANextChangeIsAnsweredNoStartLine(t *testing.T) {
 	}
 }
 
-// A worker the rule passes over is answered nothing: one in a turn, one that
-// holds a task it still works, one a start is already queued for, one whose completion of the
-// entry was accepted, one behind the entry its run names (admission's owed-entry repair sends it
-// that entry's own work), one whose role does not work the issue's phase, one of a tree that
-// lingers, and one of an issue whose run has moved on.
 func TestAPhaseWorkerTheRepairPassesOverIsAnsweredNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -133,12 +118,6 @@ func TestAPhaseWorkerTheRepairPassesOverIsAnsweredNothing(t *testing.T) {
 	}
 }
 
-// At a join two steps of one task are open at once, each under its own claim (record.RunningStep:
-// each step of a join stands at the join's place, here the tester+reviewer of the default steps).
-// Each claim, up between turns with no task and level with the entry its step's start gave it,
-// asks for its task and is answered its own step's resume task, the one its step's scope composes
-// (ScopeOfStep, ResumeTask); the two differ; and a claim asking as the other step's role is
-// answered nothing, since that step's worker is the other claim.
 func TestEachClaimAtAJoinIsAnsweredItsOwnStepsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -204,13 +183,6 @@ func ownersStepTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 	return task
 }
 
-// The issue's own architect, up between turns, owing the owner step of an acceptance whose
-// owner-step reached no turn, is answered that step's text (OwnersStepTask), the acceptance's
-// resume task, and the read queues nothing. Another claim is answered nothing.
-//
-// Its control: the owner step the workflow tells (tellOwedStep) carries the same text as its
-// owner-step's reason, and while that owner-step is queued the owner is answered nothing, since
-// it is on its way to the owner.
 func TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,7 +217,6 @@ func TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep(t *testing.T) {
 	}
 }
 
-// An owner in a turn is answered nothing.
 func TestAnOwnerInATurnIsAnsweredNoOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

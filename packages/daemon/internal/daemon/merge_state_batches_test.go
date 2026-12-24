@@ -20,8 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -728,8 +728,6 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	}
 }
 
-// A GitHub read can recover a retarget whose edit event was never applied. Its unknown
-// result is followed on the new base without an extra REST request.
 func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

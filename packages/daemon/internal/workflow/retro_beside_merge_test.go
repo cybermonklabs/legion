@@ -481,8 +481,6 @@ func exhaustMergerLaunch(t *testing.T, r *retroRig, key string) record.Run {
 	return run
 }
 
-// An exhausted merger launch neither makes the retro undeliverable nor prevents its report.
-// The operator retries the same merger entry without opening another retro.
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerNeedsRetry(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

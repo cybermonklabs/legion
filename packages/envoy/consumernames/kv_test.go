@@ -150,10 +150,6 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 	}
 }
 
-// A read no server answers tells nothing of the bucket: on a server with no JetStream every API
-// request meets no responders, and the store's read is a failed read, never a missing store, so a
-// fixed-mode listener never reads it as no marker. The control is a JetStream server with no
-// bucket, whose stream-not-found answer is the missing store.
 func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -172,11 +168,6 @@ func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 	}
 }
 
-// A write no server answers tells nothing of the bucket either, as a read: on a server with no
-// JetStream every request meets no responders, and the store's write (Write, WriteSentinel) is a
-// failed write wrapping nats.ErrNoResponders, never a missing store (IsSelectionStateLost false), so
-// the caller counts it as an error and retries rather than reporting the selection refused. The
-// control is the same write's answer on a JetStream server that holds the bucket: written.
 func TestAWriteNoServerAnswersIsNoMissingStore(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
 	if _, err := live.store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); err != nil {
@@ -257,9 +248,6 @@ func TestTheKVStoreWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	}
 }
 
-// The sentinel round-trips through the bucket: what the operator writes (the cutover, replay_from
-// and its orphans, the stream's identity) reads back, and EndReplay, which rewrites it, clears only
-// replay_from and the orphans.
 func TestReplayModeEndsOnlyWhenNoListedOrphanIsHeld(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, ReplayFrom: 4, Orphans: []string{"s-a", "session~b"}, StreamID: "stream-1"})
 	ctx := context.Background()
@@ -407,13 +395,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	}
 }
 
-// On a grant with no direct get of the bucket (the listener beside Dispatch holds none), KVStore
-// still reads and writes: it reads only from the stream's leader (STREAM.MSG.GET) and writes only
-// on the key's expected last sequence, never nats.go's kvs.Get or kvs.Create. Two writers racing on
-// one key at one revision end with one write and one ErrConflict. The control is nats.go's
-// kvs.Create on the same grant: over a key whose last message is a delete, its refused first write
-// falls back to a read of that marker (kv.go's Create) by direct get, which the grant refuses, so it
-// fails where the same call on a full grant recreates the key.
 func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	seed, public := testnats.User(t)
 	stream := "KV_" + SessionBucket
@@ -513,10 +494,6 @@ func awaitClusteredSessionBucket(t *testing.T, cluster *testnats.Cluster, conn *
 	cluster.AwaitBucket(t, SessionBucket)
 }
 
-// On a bucket of three copies a stale conditional write is a conflict as on one copy. nats.go
-// reads a wrong last sequence as either 10071 or 10164 (jetstream's
-// JSErrCodeStreamWrongLastSequenceConstant, which it says a replicated stream can answer);
-// nats-server v2.15.1 answered 10071 to both subtests' expected-last-subject-sequence write.
 func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testing.T) {
 	for _, replicas := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d copies", replicas), func(t *testing.T) {
@@ -561,10 +538,6 @@ func (r answeringRequester) Request(context.Context, *natsgo.Msg) (*natsgo.Msg, 
 	return &natsgo.Msg{Data: []byte(r.reply)}, nil
 }
 
-// A replicated stream answers a conditional write that meets another in flight on the same key with
-// 10164, "wrong last sequence" (nats-server's checkMsgHeadersPreClusteredProposal), where one copy
-// answers 10071: both mean the record changed under the write, so both are ErrConflict, and Names
-// reads the record again. The control is another refusal, which stays an error of its own.
 func TestTheKVStoreReadsEitherWrongLastSequenceAnswerAsAConflict(t *testing.T) {
 	for code, description := range map[int]string{10071: "wrong last sequence: 5", 10164: "wrong last sequence"} {
 		store := NewKVStore(answeringRequester{fmt.Sprintf(`{"error":{"code":400,"err_code":%d,"description":%q}}`, code, description)})
@@ -578,8 +551,6 @@ func TestTheKVStoreReadsEitherWrongLastSequenceAnswerAsAConflict(t *testing.T) {
 	}
 }
 
-// Two writers racing on one key of a three-copy bucket, at the revision both read, end each round
-// with one write and one ErrConflict, whichever of the server's two answers the loser gets.
 func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	ctx := context.Background()
@@ -630,10 +601,6 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	}
 }
 
-// On a real nats-server, a consumer created at deliver policy new reports a delivered stream
-// sequence one before the first message it delivers, so the start NativeFirstCreate's publish saves
-// is the first message published after the create. The boundary is set to 1 and the stream holds
-// earlier messages, none of which the consumer delivers.
 func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
 	ctx := context.Background()
@@ -671,19 +638,6 @@ func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
 	}
 }
 
-// On a cluster a bucket's stream answers nobody for a moment after its create (no leader yet, or
-// its interest not yet on the member the client is on), and a write then is answered "no
-// responders". CreateSessionBucket writes the sentinel only once the stream answers, so on a
-// three-server cluster, at one copy and at three, every create writes its sentinel. Each round
-// creates a bucket of its own (createBucket, the session bucket's create under another name)
-// through the next member, since one round wins the race most of the time; a bucket deleted and
-// created again under one name races the delete's own clean-up instead (10049). The round reads the
-// sentinel back as createBucket reads its stream (untilAnswered): a just-created stream that has
-// answered a read and taken the write can still be answered "stream not found" for a moment, by a
-// meta leader that has not yet applied the create (jetstream_api.go :3932-3944).
-//
-// The three-copy case keeps the same 60 rounds, but runs four groups so Bazel can give each
-// independent cluster a separate test shard.
 func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelOneCopy(t *testing.T) {
 	checkClusterBucketSentinel(t, 1, 0, 60)
 }

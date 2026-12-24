@@ -167,22 +167,18 @@ type goingItemRead struct {
 	query, args string
 }
 
-// IssueChip is the issue's status and title.
 func (r *goingAnswerItems) IssueChip(key string) (string, string, bool) {
 	var status, title string
 	found := r.read(goingAnswerIssueQuery, []*string{&status, &title}, key)
 	return status, title, found
 }
 
-// DocumentName is the name of the document or file of owner with slug.
 func (r *goingAnswerItems) DocumentName(owner, slug string) (string, bool) {
 	var name string
 	found := r.read(goingAnswerDocumentQuery, []*string{&name}, owner+"/"+slug)
 	return name, found
 }
 
-// ItemText is the question of the ask, or the body of the comment or of the message on issue,
-// stored under id.
 func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
 	var written string
 	var found bool

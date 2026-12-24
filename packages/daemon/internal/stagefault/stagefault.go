@@ -1,44 +1,3 @@
-// Package stagefault is the fault seam of a staging candidate build of the daemon. The staging
-// check of the Legion plugin's ask for its agent's task (v-silence-sweep of dispatch://INFRA-3570)
-// needs a daemon that loses the first task prompt of two named agents and launches a third on an
-// older plugin pair, and no production daemon may do either. Only internal/daemon's
-// stagefault_on.go, built with the tag legion_stagefault, imports this package, so a build without
-// the tag links none of it. The worker image's go stage passes its LEGION_GO_TAGS argument to the
-// build, empty by default.
-//
-// The faults are a JSON file the staging run writes, which FileVariable names in the daemon's
-// environment (Faults). The seam reads it again at each decision it makes, so the run writes the
-// issue's key once it has created the issue, with no restart of the daemon, and a daemon that boots
-// before the file exists applies no fault until it does.
-//
-//   - drop_first_task names plan tasks of an issue. The first task delivery of a named plan task
-//     the daemon sends a claim reaches the agent with its text withheld, at every send of it
-//     (Seam.Conns): the send goes to the session under its own delivery id carrying WithheldPrompt
-//     in place of the task, so the turn it starts confirms the delivery and ends with the task
-//     unread. The daemon holds the task, delivered and confirmed, while its agent sits between
-//     turns without it, as a turn that lost its task would leave it; a send that went nowhere would
-//     not, since the daemon sends again a task whose turn does not start. Each target loses its own
-//     first task alone, and a later task of the same claim reaches the agent.
-//   - lose_task names plan tasks of an issue too. Every send of the first task delivery of a named
-//     plan task to a claim fails on its way to the session (ErrLost), as a send the transport lost:
-//     the daemon charges such a send nothing and keeps the task pending and unconfirmed, to send
-//     again at the next hello, sweep, turn end or ready (supervise.Delivery.SendFailures), each of
-//     which is lost the same way. The session never sees the task, and the daemon still holds it
-//     outstanding: the request the Legion plugin's ask is answered with, under its own delivery id
-//     (claims/task rule D3). A plan task names the claim's next request where an earlier task of
-//     the same keyed agent came first. A target is in one of drop_first_task and lose_task.
-//   - plugin_pins names plan tasks, or agents of a key, with a plugin pair. Every launch of a named
-//     plan task's claim, or of the named agent's (`agent`, plan.Agent.ID's `key:<key>`, whose claim
-//     works each task of its key and names none at its launch), loads that pair in place of the
-//     daemon's (Seam.Specs), its fresh agent included: a pod
-//     installs it (runtime.SpawnSpec.Plugins), and a tmux pane, which installs nothing, runs under
-//     the OMP profile the pin names (OMP_PROFILE), into which the run installed the pair. The
-//     daemon reads the claim as one no install moves (Seam.Pinned), so it neither relaunches the
-//     claim onto its own pair nor refuses its calls as a stale plugin's: the claim stays on the older
-//     plugin, as an agent an earlier release launched would be, until a daemon with no seam takes it.
-//
-// A claim's plan task is the plan task of the delivery it holds, or else that of its agent when the
-// agent is a step's with no key (plan.Agent.ID's `step:<place>:<task>`).
 package stagefault
 
 import (
@@ -61,41 +20,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// FileVariable names the faults file in a staging candidate daemon's environment. A daemon whose
-// environment names none applies no fault and reads no file.
 const FileVariable = "LEGION_STAGE_FAULTS_FILE"
 
-// The seam's log lines, which the staging run's controller reader reads back as evidence of what
-// the seam did.
 const (
-	// DroppedLine is a send of a target's first task that the seam passed on with its text
-	// withheld (WithheldPrompt).
 	DroppedLine = "stagefault: sent a task's prompt with its text withheld"
-	// LostLine is a send of a target's first task that the seam failed as the transport losing it
-	// (ErrLost).
-	LostLine = "stagefault: lost a send of a task on its way to the session"
-	// PinnedLine is a launch that installs a pinned pair.
-	PinnedLine = "stagefault: the launch installs the pinned plugin pair"
-	// ReadLine is the faults file read as it changed.
-	ReadLine = "stagefault: read the faults file"
-	// RefusedLine is a faults file the seam could not read as faults.
+	LostLine    = "stagefault: lost a send of a task on its way to the session"
+	PinnedLine  = "stagefault: the launch installs the pinned plugin pair"
+	ReadLine    = "stagefault: read the faults file"
 	RefusedLine = "stagefault: the faults file is refused, so no fault applies"
 )
 
-// Target names one plan task of one issue, by the issue's key and the task's block id.
 type Target struct {
 	Issue    string `json:"issue"`
 	PlanTask string `json:"plan_task"`
 }
 
-// Pin is the plugin pair every launch of a target's claim loads: each of PiLegion and PiEnvoy is a
-// source a pod's install takes (runtime.PluginInstall), and Contract is the daemon API contract the
-// installed pi-legion declares, which that install checks. OMPProfile, where set, is the Oh My Pi
-// profile a tmux pane of the claim runs under (OMP_PROFILE), which holds that pair: the tmux runtime
-// installs no pair, and the daemon's boot gate reads no profile but its own environment's. A pin
-// names its claim by exactly one of PlanTask and Agent: Agent is the claim's agent
-// (supervise.Claim.SessionAgent, `key:<key>` for an agent of a key, which names no plan task at its
-// launch).
 type Pin struct {
 	Issue      string `json:"issue"`
 	PlanTask   string `json:"plan_task,omitempty"`
@@ -117,16 +56,12 @@ func (p Pin) names(c supervise.Claim) bool {
 	return task != "" && task == p.PlanTask
 }
 
-// Faults is the faults file: one JSON object with these three lists, any of them absent.
 type Faults struct {
 	DropFirstTask []Target `json:"drop_first_task"`
 	LoseTask      []Target `json:"lose_task"`
 	PluginPins    []Pin    `json:"plugin_pins"`
 }
 
-// Parse reads a faults file: exactly one JSON object of Faults' keys alone, each target naming an
-// issue and a plan task, and each pin both plugins and a contract above zero. It refuses the whole
-// file, naming why, rather than apply part of it.
 func Parse(data []byte) (Faults, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -181,7 +116,6 @@ func (t Target) check() error {
 	return nil
 }
 
-// Seam applies the faults file at its path to the daemon's sends and launches.
 type Seam struct {
 	path string
 	log  *slog.Logger
@@ -204,7 +138,6 @@ type firstOf struct {
 	claim  claim.Token
 }
 
-// New is the seam over the faults file at path, which need not exist yet.
 func New(path string, log *slog.Logger) *Seam {
 	return &Seam{path: path, log: log, first: map[firstOf]string{}}
 }
@@ -247,12 +180,8 @@ func planTask(c supervise.Claim) string {
 	return ""
 }
 
-// ClaimReader is the daemon's read of a claim as its machine last published it, which never waits
-// on the decision in flight (supervise.Machine.Published): a send asks it on the send's own
-// goroutine.
 type ClaimReader func(claim.Token) (supervise.Claim, bool)
 
-// Conns is inner with every connection's Prompt passing through the seam's drops.
 func (s *Seam) Conns(inner runtime.Conns, claims ClaimReader) runtime.Conns {
 	return droppingConns{inner: inner, seam: s, claims: claims}
 }
@@ -271,8 +200,6 @@ func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	return droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}, true
 }
 
-// WithheldPrompt is the text a target's first task is sent with in place of its own: a turn it
-// starts confirms the delivery and reads no task.
 const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
 
 type droppingConn struct {
@@ -282,8 +209,6 @@ type droppingConn struct {
 	claims ClaimReader
 }
 
-// ErrLost is the error of a send the seam lost: no refusal of the agent's, so the daemon reads it as
-// the transport's loss (supervise's sendOutcome) and charges it nothing.
 var ErrLost = errors.New("stagefault: the send of this task was lost on its way to the session")
 
 func (c droppingConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
@@ -358,11 +283,6 @@ func (s *Seam) pin(c supervise.Claim) (Pin, bool) {
 	return Pin{}, false
 }
 
-// Specs is inner with the pinned pair on every Oh My Pi launch of a pinned claim: the pair a pod
-// installs, marked as a launch whose fresh agent installs it (runtime.SpawnSpec.InPlaceOfResume), so
-// that its first Spawn into the issue's kept pod installs it too, and the profile a tmux pane runs
-// under (OMPProfileVariable), where the pin names one. A Claude Code launch loads no Oh My Pi plugin,
-// so none is pinned.
 func (s *Seam) Specs(inner supervise.Specs) supervise.Specs {
 	return pinningSpecs{inner: inner, seam: s}
 }
@@ -394,12 +314,8 @@ func (p pinningSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime
 	return spec, nil
 }
 
-// OMPProfileVariable is the variable that selects the Oh My Pi profile a pane runs under, which a
-// pin's OMPProfile sets in a tmux launch's environment (internal/ompdirs' profileOf reads it).
 const OMPProfileVariable = "OMP_PROFILE"
 
-// Pinned is whether a pin names c, by c's plan task or by c's agent (Pin.names): such a claim is
-// one no install of the daemon's own pair moves (internal/daemon's noPluginInstall).
 func (s *Seam) Pinned(c supervise.Claim) bool {
 	_, ok := s.pin(c)
 	return ok

@@ -488,14 +488,6 @@ func seedReturningParent(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	return putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 }
 
-// The wait on an issue's open children retires its worker with no stop mark
-// (supervise.Claim.RetireNoStop, the store's upsertClaim), so the stop rule ends no start of that
-// worker the issue owes, whichever of the two was written first, while an operator's stop still
-// ends such a start. Every claim write here is the store's own.
-//
-// The negative controls are the wait's retirement taking a mark (the start written first is then
-// ended), the stop of a claim the wait retired stamping none (the return's start then survives the
-// stop), and the stop rule exempting the return's start (the stop of a live claim then loses).
 func TestTheWaitsRetirementIsNoStop(t *testing.T) {
 	t.Parallel()
 	t.Run("the wait retires the claim, then the return writes its start", func(t *testing.T) {

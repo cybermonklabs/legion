@@ -1,0 +1,13 @@
+["TestAFailedFetchKeepsTheCacheReady"]	300
+["TestAFailedRepackLeavesNoPartialPack"]	300
+["TestAFetchRepacksTheCloneOnceARepackIsDue"]	300
+["TestAFreshFillKeepsServingTheSnapshotCheckedBefore"]	300
+["TestAPacksAnswerIsWrittenBeforeANarrowingDropsItsSet"]	300
+["TestBucketAPIAndWorkloadIdentity"]	300
+["TestCacheDoesNotPublishAMarkerBeforeValidatingTheClone"]	300
+["TestCacheDoesNotServeAnOldFullVolumeBeforeNarrowing"]	300
+["TestCachePreservesAUnicodeWhitespaceDefaultBranch"]	300
+["TestTarServesTheCheckedSnapshotUntilTheNewOneIsChecked"]	300
+["TestTarStreamsTheBareRepositorysRefsAndPacks"]	300
+["TestTheCacheVouchesForNoHistoryThatIsNotWhole"]	300
+["TestTheLastRepackOutlivesTheProcess"]	300

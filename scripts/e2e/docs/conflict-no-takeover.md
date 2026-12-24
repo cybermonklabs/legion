@@ -1,13 +1,15 @@
 # conflict-no-takeover.sh
 
-A confirmed conflict does not replace a running tester's assignment. The tester submits its report at the head it tested, and the issue advances to reviewing.
+A confirmed conflict does not replace a running tester's assignment.
+The tester submits its report at the head it tested, and the issue advances to reviewing.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/conflict-no-takeover.sh
 ```
 
-The script runs `TestAConflictKeepsThePhaseAndTakesNoTurnOverLive` with `-tags e2e`. It has the same PostgreSQL, tool and broker requirements as [`conflict-merger.sh`](./conflict-merger.md).
+The script runs `TestAConflictKeepsThePhaseAndTakesNoTurnOverLive` with `-tags e2e`.
+It has the same PostgreSQL, tool and broker requirements as [`conflict-merger.sh`](./conflict-merger.md).
 
 | Step | What the driver observes |
 | --- | --- |
@@ -16,4 +18,5 @@ The script runs `TestAConflictKeepsThePhaseAndTakesNoTurnOverLive` with `-tags e
 | `step3-the-second-read-tells-the-tester-once` | The second read confirms the conflict. The tester receives one informational notice, and its turn continues. |
 | `step4-the-tester-completes-at-the-head-it-tested` | The daemon takes the report, advances to reviewing, and does not request a base merge. |
 
-The driver uses the daemon's HTTP routes, worker stream and GitHub event handlers with test stand-ins for external services. `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR` keeps the driver transcript, NATS log and daemon log.
+The driver uses the daemon's HTTP routes, worker stream and GitHub event handlers with test stand-ins for external services.
+`CONFLICT_NO_TAKEOVER_EVIDENCE_DIR` keeps the driver transcript, NATS log and daemon log.

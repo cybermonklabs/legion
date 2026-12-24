@@ -1737,7 +1737,7 @@ func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if err != nil {
 		l.run.t.Fatal(err)
 	}
-	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", nil, nil)
+	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", "", nil)
 }
 
 func (l *roleProfileLeg) composed(paths []string) string {

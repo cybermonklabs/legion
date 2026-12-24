@@ -105,8 +105,6 @@ func TestPublishedNonemptyWorkingCopyIsNotUnpushedWork(t *testing.T) {
 	}
 }
 
-// The ordinary read cannot call a pod clean when it cannot learn which tags the clone fetched from
-// origin. The failure reaches the caller instead of becoming an empty list.
 func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	runner := newLocalRunner(t)

@@ -36,7 +36,8 @@ The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition,obsolete-holds`.
-`readers` and `obsolete-holds` are available. `obsolete-holds` runs alone; it does not select the reader manifest or the separate `upgrade` case.
+`readers` and `obsolete-holds` are available.
+`obsolete-holds` runs alone; it does not select the reader manifest or the separate `upgrade` case.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
@@ -102,7 +103,8 @@ The older plan cases use separate archives: `7a5969af083f634b7d189a758c6760cabd0
 The retro-before-merge fixture calls the old run writer to select that historical line before it drives the review that produces the hold.
 No fixture creates a held row with SQL.
 
-The standalone capture is independent of the final integration commits. Use `pg_dump` from the test server's major PostgreSQL version or later:
+The standalone capture is independent of the final integration commits.
+Use `pg_dump` from the test server's major PostgreSQL version or later:
 
 ```sh
 bash scripts/e2e/composed-workflows.sh \
@@ -119,7 +121,10 @@ bash scripts/e2e/composed-workflows.sh --capture-early --evidence-dir "$OUT/earl
 
 The early route transfers one job-owned pair of databases from the pre-plan writer `0031d91331fc7f175b75e08c1b4aee00248d3620` to the planner writer and then to `7a5969af083f634b7d189a758c6760cabd0dbead`.
 It uses the original project throughout and copies the stopped databases for the earlier controller's paused arm.
-Each root an early writer records with its design gate open stands on a spec approved in that release's Dispatch, so the candidate's default design gate, which reads the spec's approval in Dispatch before a merger starts, finds it standing. The issue's owner writes the spec when Dispatch files the issue, and the person approves version 1 through Dispatch's review route. The pre-plan writer's overlay does this before it records each root at admitted with its gate open on that spec. The planner and `7a5969af` writers' own rigs already do it.
+Each root an early writer records with its design gate open stands on a spec approved in that release's Dispatch, so the candidate's default design gate, which reads the spec's approval in Dispatch before a merger starts, finds it standing.
+The issue's owner writes the spec when Dispatch files the issue, and the person approves version 1 through Dispatch's review route.
+The pre-plan writer's overlay does this before it records each root at admitted with its gate open on that spec.
+The planner and `7a5969af` writers' own rigs already do it.
 The candidate proof runs this early cohort separately from the holds and agent-wait fixtures.
 The standalone receipt is `v87-early-capture.json`; the five earlier writer operations and the paused copy each have a separate driver log.
 
@@ -154,18 +159,21 @@ The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete
 The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
-An unentered terminal place gets no wait on the children: the candidate starts it once, at the same task, generation and place, while the real child is still open.
+An unentered terminal place gets no wait on the children:
+the candidate starts it once, at the same task, generation and place, while the real child is still open.
 The check fails if the child is already closed when the place starts, since that start would show nothing about a wait.
 The isolated project pause stays in force through the migration, the migration's way back run by `psql -X -v ON_ERROR_STOP=1` and the integrated predecessor's boot.
 Reapplication keeps one pending delivery and the candidate delivers it after resume.
 Separately, the early paused copy runs the ordered ways back and boots the released `legion-v28.13.1` executable while its original controller pause stays active.
 That is the `legion` of the release's `legion-linux-amd64.tar.gz`, whose sha256 `e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c` and `legion version` the driver checks, and whose running process it reads from `/proc`.
 It runs `legion config check` and `legion start` on the tmux runtime that release ships, beside the archived v28.13.1 Dispatch, and reads its `/healthz` and `/legion/v1/state`.
-For 30 seconds after it serves, the driver reads each claim's recorded process and the panes of the daemon's tmux server: a new process or a pane is a launch, and `v87-earlier-boot-launches.json` must list none.
+For 30 seconds after it serves, the driver reads each claim's recorded process and the panes of the daemon's tmux server:
+a new process or a pane is a launch, and `v87-earlier-boot-launches.json` must list none.
 Its schema comparison uses a fresh database migrated by that archive, and adds to that reference alone a fixed, checked-in list of what the migrations after that release that carry no way back (`v87NoWayBackShapes` in `composed_workflows_v87_rollback_live_test.go`) and `step_starts.sign_off_placeholder` add or replace (`v87NoWayBackAdded` and `v87NoWayBackReplaced` in `composed_workflows_v87_no_way_back_definitions_live_test.go`), never those migrations' SQL as the candidate embeds it.
 The way back fails when the migrations it left without a way back are any other set.
 After the migrations, every record the seven tables held before is still there, by its key (an issue, claim, pause, stored plan or plan task) or by its issue (a step start or a phase).
-So is every record of the seven evidence tables main holds (`task_attestations`, `defects`, `check_states`, `check_state_sets`, `close_reads`, `close_comments` and `production_checks`), by its primary key, after the migrations and again after the first candidate boot; an attestation is read by its key before `20261222161400_attestation_block_identity`, which adds `task_block_id` and `attester_block_id` to it.
+So is every record of the seven evidence tables main holds (`task_attestations`, `defects`, `check_states`, `check_state_sets`, `close_reads`, `close_comments` and `production_checks`), by its primary key, after the migrations and again after the first candidate boot;
+an attestation is read by its key before `20261222161400_attestation_block_identity`, which adds `task_block_id` and `attester_block_id` to it.
 Only `defects`, `close_reads` and `production_checks` exist in the earlier releases' schema, and the writers' seed writes no row to any of the seven; a real-copy seed can.
 While `dispatch read` still shows the legacy parent's child open, the parent stands in `awaiting_children`, its wait on the child holding the start of implementing.
 The person then closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
@@ -174,9 +182,11 @@ Each owner gives its plan versions with `dispatch artifact --force` in its own s
 Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
 After rollback, reapplication and resume, the ordinary repair renders its tester prompt, delivers the same entry once, and closes that obligation.
-That delivery sets the tester claim's given entry to the entry and leaves its served entry where the history left it (`0` for `textless-behind`): a served entry moves only when a confirmed task retires.
+That delivery sets the tester claim's given entry to the entry and leaves its served entry where the history left it (`0` for `textless-behind`):
+a served entry moves only when a confirmed task retires.
 The migration releases each reviewer fixture as a completed step: it writes no start, obligation or point for the reviewer.
-The booted daemon starts and launches no reviewer: it advances the current-head approval to accepting, and leaves the undecided round and the newer unapproved head in review.
+The booted daemon starts and launches no reviewer:
+it advances the current-head approval to accepting, and leaves the undecided round and the newer unapproved head in review.
 Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
 The plan cases pin main's behaviour.
@@ -188,7 +198,8 @@ The grandfathered plan reaches done; the second unattested plan, whose change no
 The planner-block case keeps each original block under one default task.
 The `planner-blocks` writer predates role profiles, and the textless writer opens its tester's run with no launch profile, so the candidate's first launch of that implementer or tester ends the stored run and starts the same step again under the same claim and entry (a relaunch on another role profile).
 The stored-entry check accepts that later run only when each run from the stored one is ended at the same claim, entry and entry text, and the daemon's log names that many relaunches on another role profile of the place.
-`TestComposedWorkflowsObsoleteHoldsKeptEntry` (`-tags e2e`, PostgreSQL only) checks this rule. With `LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL=kept-entry-no-split-log` (no relaunch line) or `kept-entry-changed-text` (another entry text on the second start), it must fail with `obsolete-holds stored plan did not keep its implementing entry`.
+`TestComposedWorkflowsObsoleteHoldsKeptEntry` (`-tags e2e`, PostgreSQL only) checks this rule.
+With `LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL=kept-entry-no-split-log` (no relaunch line) or `kept-entry-changed-text` (another entry text on the second start), it must fail with `obsolete-holds stored plan did not keep its implementing entry`.
 The receipt and archive records identify the loaded commits and executable digests.
 
 ### The seed: `--seed writers|real-copy`
@@ -201,11 +212,26 @@ The names and the records of either never reach a tracked file, a commit, a pull
 The script refuses `real-copy` in a hosted run (`GITHUB_ACTIONS=true`), writes `PRIVATE-DO-NOT-UPLOAD` into the evidence directory, and the receipts say `"private": true`; keep that evidence in the private Job's output.
 The route runs in this order, and no statement of the harness writes a row of the daemon's database:
 
-1. The Dispatch of `0031d913`, the oldest release that serves the copy, imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order. A number the copy holds no issue at is an issue of its own, which the import closes.
-2. Each named case the copy cannot carry is written by the oldest release whose own writer produced it in production. `0031d913` writes the four pre-plan forms into the copy's project: the walk takes each to done on the stand-in GitHub, which serves the walk's own repository alone, so no issue of the copy, whose repositories are real, can be one of them. `a1d9a820` writes the planner's blocks with no parent into the plan document of the scratch Dispatch's copy of that issue.
+1. The Dispatch of `0031d913`, the oldest release that serves the copy, imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order.
+   A number the copy holds no issue at is an issue of its own, which the import closes.
+
+2. Each named case the copy cannot carry is written by the oldest release whose own writer produced it in production.
+   `0031d913` writes the four pre-plan forms into the copy's project:
+   the walk takes each to done on the stand-in GitHub, which serves the walk's own repository alone, so no issue of the copy, whose repositories are real, can be one of them.
+   `a1d9a820` writes the planner's blocks with no parent into the plan document of the scratch Dispatch's copy of that issue.
+
 3. `legion-v28.13.1`'s own `Store.Migrate` brings the copy to that release's schema, and its Dispatch migrates the scratch Dispatch's database (`TestComposedWorkflowsSealV87` with seal `migrate`).
-4. Each document a design gate of the copy's own issues names comes from the Dispatch dump under its own id, at its stored approval. Dispatch draws a new document's id itself, so its routes cannot keep the id a gate names. The run first writes the owner's limits for this step into its log. `pg_restore -t` restores only the dump's three document tables (`artifacts`, `artifact_versions`, `artifact_reviews`), never the whole dump, into a scratch schema in a database of the Job's own. The harness then copies into the scratch Dispatch's database, in one transaction, the rows of those documents alone (each document, its versions and its reviews), and drops the scratch schema. The run fails where a table's columns differ from the scratch Dispatch's (no column is adapted), where the scratch Dispatch's own constraints refuse a row (such as a review that names an approval ask, which the copy does not take), or where the dump holds none of the documents. `legion-v28.13.1`'s Dispatch then serves each document to a person at the version the dump stores.
-5. That release's own writers add what it produces: the two unattested plans, and each boundary issue and claim state the copy lacks. A boundary issue of the copy counts where the checks can read it as one (its phase, generation 1, no plan and no step start).
+
+4. Each document a design gate of the copy's own issues names comes from the Dispatch dump under its own id, at its stored approval.
+   Dispatch draws a new document's id itself, so its routes cannot keep the id a gate names.
+   The run first writes the owner's limits for this step into its log.
+   `pg_restore -t` restores only the dump's three document tables (`artifacts`, `artifact_versions`, `artifact_reviews`), never the whole dump, into a scratch schema in a database of the Job's own.
+   The harness then copies into the scratch Dispatch's database, in one transaction, the rows of those documents alone (each document, its versions and its reviews), and drops the scratch schema.
+   The run fails where a table's columns differ from the scratch Dispatch's (no column is adapted), where the scratch Dispatch's own constraints refuse a row (such as a review that names an approval ask, which the copy does not take), or where the dump holds none of the documents.
+   `legion-v28.13.1`'s Dispatch then serves each document to a person at the version the dump stores.
+
+5. That release's own writers add what it produces: the two unattested plans, and each boundary issue and claim state the copy lacks.
+   A boundary issue of the copy counts where the checks can read it as one (its phase, generation 1, no plan and no step start).
 
 `v87-copy-writers.json` names, for each case, the commit whose writer put it into the copy, or `copy` where the copy holds it; it holds no key, title or row of the copy.
 `v87-copy-census.json`, which is private, also holds the copy's keys, the number of imported issues, the counts of the gated documents step 4 took and of their approval states as Dispatch serves them, and the count of the copy's own issues in each phase, which every step carries and the record and claim checks read but the walk does not take to done.
@@ -239,4 +265,5 @@ Each control requires an observed failure at the listed assertion and writes no 
 For the last three controls, supply `--control-patch FILE` with the single production fault against the exact candidate revision.
 For `v87-drop-owner-hint`, that file is `scripts/e2e/controls/composed-workflows/v87-drop-owner-hint.patch`.
 The script applies the patch to a disposable candidate archive and records its digest.
-A capture-only receipt does not substitute for a candidate run. A positive candidate run does not count as a negative-control result.
+A capture-only receipt does not substitute for a candidate run.
+A positive candidate run does not count as a negative-control result.

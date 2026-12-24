@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 

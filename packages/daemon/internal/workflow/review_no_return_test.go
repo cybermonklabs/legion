@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A review's request for changes on a task with no step of the type implementation before its
-// reviewer runs the review again, by the rule the workflow core
-// applies to a tester's fail (its returnPlace): the reviewer's run ends failed and returns to its
-// own step, the task counts one return and stands running at the review, and the reviewer is owed
-// a new entry, marked moved back. No task stops: the issue is not held, no process of the
-// reviewer is stopped, and the owner is sent no task-stopped notice. The engine's review round
-// makes this move (review.go's settleReview, the transition of TriggerReviewRejected), which the
-// test calls as the round does.
 func TestAReviewerRejectionWithNoImplementationStepRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := reviewerRejection(t, true)
@@ -47,8 +39,6 @@ func TestAReviewerRejectionWithNoImplementationStepRunsAgain(t *testing.T) {
 	assertReviewerEnded(t, pool, root.Key, 3)
 }
 
-// The control: the same rejection where the implementer's step stands before the reviewer, and the
-// work returns to that step, as every other return does.
 func TestAReviewerRejectionReturnsToTheImplementationStepBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := reviewerRejection(t, false)

@@ -2,12 +2,263 @@ package workspace
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 )
+
+// WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.
+type WorkingCopyStart struct {
+	Branch, From, Base, MergedHead string
+}
+
+// Prepare ensures the branch exists on origin. For the issue's first or next change it also
+// starts the issue workspace; task workspaces are provisioned separately.
+// A failed create reports whether the server said the ref already exists.
+func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
+	issue, err := locationOf(dir)
+	if err != nil {
+		return StartedAt{}, err
+	}
+	task, err := taskLocation(issue, s.Branch)
+	if err != nil {
+		return StartedAt{}, err
+	}
+	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
+		return StartedAt{}, err
+	}
+	if s.Base != "" {
+		if err := checkStartMergedHead(dir, s.Branch, s.MergedHead); err != nil {
+			return StartedAt{}, err
+		}
+	}
+	gitDir := filepath.Join(issue.Clone, ".git")
+	inGit := func(args ...string) (string, error) {
+		return run(append([]string{git, "--git-dir=" + gitDir}, args...)...)
+	}
+	ref := "refs/heads/" + s.Branch
+	startRef := "HEAD"
+	if s.Base != "" {
+		startRef = "refs/heads/" + s.Base
+	}
+	old, at, err := originStartTips(inGit, ref, startRef)
+	if err != nil {
+		return StartedAt{}, err
+	}
+	if old != "" && s.Base == "" {
+		return StartedAt{}, nil
+	}
+	if old == "" && s.From != "" {
+		at = s.From
+		if !commitid.Valid(at) {
+			at, err = inGit("rev-parse", "--verify", "--end-of-options", s.From+"^{commit}")
+			if err != nil {
+				return StartedAt{}, fmt.Errorf("resolve --from %q: %w", s.From, err)
+			}
+		}
+	}
+	base := s.Base
+	if at == "" && base != "" {
+		base, at, err = fallbackStartTip(inGit, startRef)
+		if err != nil {
+			return StartedAt{}, err
+		}
+	}
+	if at == "" {
+		return StartedAt{}, fmt.Errorf("origin has no %s to start %s from", startRef, ref)
+	}
+
+	var prepare func() error
+	if old == "" {
+		prepare = func() error {
+			if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+				return err
+			}
+			alreadyExists, err := create(issue.Repo.String(), ref, at)
+			if err == nil {
+				return nil
+			}
+			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
+			if !alreadyExists {
+				return refusal
+			}
+			winner, _, err := originStartTips(inGit, ref, "")
+			if err != nil {
+				return fmt.Errorf("%w\nConfirm the ref on origin: %w", refusal, err)
+			}
+			if winner == "" {
+				return fmt.Errorf("%w\nOrigin still has no %s.", refusal, ref)
+			}
+			if s.Base == "" && winner != at {
+				return fmt.Errorf("%w\nOrigin has %s at %s instead of the start revision %s.", refusal, ref, winner, at)
+			}
+			return nil
+		}
+	} else if old != at {
+		move, err := mergedBranchTip(inGit, old, s.MergedHead)
+		if err != nil {
+			return StartedAt{}, err
+		}
+		if move {
+			prepare = func() error {
+				if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+					return err
+				}
+				return moveOriginBranch(inGit, ref, old, at)
+			}
+		}
+	}
+	if s.Base == "" {
+		if task.Dir != issue.Dir {
+			return StartedAt{}, prepare()
+		}
+		return startAtBranch(run, jj, dir, s.Branch, "", at, at, prepare)
+	}
+	started, err := startAtBranch(run, jj, dir, s.Branch, base, s.MergedHead, at, prepare)
+	if err == nil {
+		started.Base = base
+	}
+	return started, err
+}
+
+func originStartTips(git func(args ...string) (string, error), ref, startRef string) (old, at string, err error) {
+	args := []string{"ls-remote", "origin", ref}
+	if startRef != "" {
+		args = append(args, startRef)
+	}
+	refs, err := git(args...)
+	if err != nil {
+		return "", "", fmt.Errorf("read origin refs %s: %w", strings.Join(args[2:], " and "), err)
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		if line == "" {
+			continue
+		}
+		id, name, ok := strings.Cut(line, "\t")
+		if !ok || !commitid.Valid(id) {
+			return "", "", fmt.Errorf("git ls-remote returned an invalid ref record")
+		}
+		if name == ref {
+			old = id
+		}
+		if name == startRef {
+			at = id
+		}
+	}
+	return old, at, nil
+}
+
+func fallbackStartTip(git func(args ...string) (string, error), missingRef string) (base, at string, err error) {
+	const trackingPrefix = "refs/remotes/origin/"
+	recorded, err := git("for-each-ref", "--format=%(symref)", trackingPrefix+"HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("read the recorded default branch: %w", err)
+	}
+	args := []string{"ls-remote", "--symref", "origin", "HEAD"}
+	branch, isTrackingBranch := strings.CutPrefix(recorded, trackingPrefix)
+	recordedRef := "refs/heads/" + branch
+	if isTrackingBranch && branch != "" && recordedRef != missingRef {
+		args = append(args, recordedRef)
+	} else {
+		recordedRef = ""
+	}
+	refs, err := git(args...)
+	if err != nil {
+		return "", "", fmt.Errorf("read the default branch on origin: %w", err)
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		value, ref, ok := strings.Cut(line, "\t")
+		if !ok || (ref != "HEAD" && ref != recordedRef) {
+			continue
+		}
+		if ref == "HEAD" {
+			if target, symbolic := strings.CutPrefix(value, "ref: "); symbolic {
+				if name, isBranch := strings.CutPrefix(target, "refs/heads/"); isBranch {
+					base = name
+				}
+				continue
+			}
+		}
+		if !commitid.Valid(value) {
+			return "", "", fmt.Errorf("git ls-remote returned an invalid ref record for %s", ref)
+		}
+		if ref == recordedRef {
+			return branch, value, nil
+		}
+		at = value
+	}
+	return base, at, nil
+}
+
+func checkBranchOrigin(git func(args ...string) (string, error), issue Workspace, gitDir string) error {
+	configured, err := git("config", "--get", "remote.origin.url")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSuffix(configured, ".git") == GitHubURL(issue.Repo) {
+		return nil
+	}
+	marker, err := os.ReadFile(filepath.Join(gitDir, originBaseName))
+	if err != nil {
+		return fmt.Errorf("origin does not name the GitHub repository %s", issue.Repo)
+	}
+	base, err := ParseGitBaseURL(strings.TrimSpace(string(marker)))
+	if err != nil || configured != (GitOrigin{Base: base}).URL(issue.Repo) {
+		return fmt.Errorf("origin does not name the GitHub repository %s or its configured Git origin", issue.Repo)
+	}
+	return nil
+}
+
+func mergedBranchTip(git func(args ...string) (string, error), old, mergedHead string) (bool, error) {
+	if old == mergedHead {
+		return true, nil
+	}
+	for _, id := range []string{old, mergedHead} {
+		if err := needOriginCommit(git, id); err != nil {
+			return false, err
+		}
+	}
+	descendant, err := git("--no-replace-objects", "rev-list", "-1", "--ancestry-path="+old, old+".."+mergedHead)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s is in the ancestry of %s: %w", old, mergedHead, err)
+	}
+	return descendant != "", nil
+}
+
+func moveOriginBranch(git func(args ...string) (string, error), ref, old, at string) error {
+	if err := needOriginCommit(git, at); err != nil {
+		return err
+	}
+	fetchURL, err := git("remote", "get-url", "origin")
+	if err != nil {
+		return err
+	}
+	pushURL, err := git("remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return err
+	}
+	if fetchURL != pushURL {
+		return fmt.Errorf("cannot move %s: origin pushes to a different destination than it reads", ref)
+	}
+	if _, err := git("push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+old, "origin", at+":"+ref); err != nil {
+		return fmt.Errorf("move %s from %s to %s on origin: %w", ref, old, at, err)
+	}
+	return nil
+}
+
+func needOriginCommit(git func(args ...string) (string, error), id string) error {
+	if _, err := git("cat-file", "-e", id+"^{commit}"); err == nil {
+		return nil
+	}
+	if _, err := git("fetch", "--no-tags", "--no-write-fetch-head", "origin", id); err != nil {
+		return fmt.Errorf("fetch commit %s from origin: %w", id, err)
+	}
+	return nil
+}
 
 const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).join(",")`
 
@@ -18,17 +269,23 @@ type StartedAt struct {
 	From       string
 	At         string
 	BehindBase bool
+
+	Base string
 }
 
 const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 
-func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (StartedAt, error) {
+func checkStartMergedHead(workspace, bookmark, mergedHead string) error {
 	if mergedHead == "" {
-		return StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
+		return fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
 	}
 	if !commitid.Valid(mergedHead) {
-		return StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
+		return fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
 	}
+	return nil
+}
+
+func startAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, keptHead, target string, prepare func() error) (StartedAt, error) {
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
 		return StartedAt{}, err
@@ -37,11 +294,23 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if !ok || !commitid.Valid(from) {
 		return StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
 	}
-	left, err := run(jj, "log", "-r", leftBehindRevset(mergedHead), "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
+	left, err := run(jj, "log", "-r", leftBehindRevset(keptHead), "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
 		return StartedAt{}, err
 	}
-	if _, err := run(jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "--ignore-working-copy", startFetchKeeps, "-R", workspace); err != nil {
+	if prepare != nil {
+		if work := OutputLines(left); parents != target && len(work) > 0 {
+			return StartedAt{}, leftBehind(workspace, work)
+		}
+		if err := prepare(); err != nil {
+			return StartedAt{}, err
+		}
+	}
+	fetch := []string{jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark)}
+	if base != "" && base != bookmark {
+		fetch = append(fetch, "--branch", exactName(base))
+	}
+	if _, err := run(append(fetch, "--ignore-working-copy", startFetchKeeps, "-R", workspace)...); err != nil {
 		return StartedAt{}, err
 	}
 	printed, err := run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
@@ -76,7 +345,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
 			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark)))
 	case !local.present:
-		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name. The working copy did not move. Use your brief's working-copy command to prepare the branch, then start again.", bookmark, workspace)
 	case !origin.present:
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
 			"The working copy of %s did not move. Push the bookmark, then start again.", bookmark, local.added[0], workspace)
@@ -88,19 +357,22 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	}
 	at := rows.local.added[0]
 
-	ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+byCommitID(at),
-		"--limit", "1", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
-	if err != nil {
-		return StartedAt{}, err
+	started := StartedAt{From: from, At: at}
+	if base != "" {
+		ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+byCommitID(at),
+			"--limit", "1", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
+		if err != nil {
+			return StartedAt{}, err
+		}
+		started.BehindBase = ahead != ""
 	}
-	started := StartedAt{From: from, At: at, BehindBase: strings.TrimSpace(ahead) != ""}
 	if parents == at {
 		return started, nil
 	}
 	if work := OutputLines(left); len(work) > 0 {
 		return StartedAt{}, leftBehind(workspace, work)
 	}
-	again, err := run(jj, "log", "-r", sinceFirstRead(mergedHead, parents), "--no-graph", "-T", `commit_id ++ "\n"`, "--color=never", "-R", workspace)
+	again, err := run(jj, "log", "-r", sinceFirstRead(keptHead, parents), "--no-graph", "-T", `commit_id ++ "\n"`, "--color=never", "-R", workspace)
 	if err != nil {
 		return StartedAt{}, err
 	}

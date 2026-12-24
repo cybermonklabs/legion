@@ -1,35 +1,3 @@
-// Package indexwriters holds the register of the passes that write a projected table or the
-// node and tuple store: every function or package-level variable of a non-test Go file of
-// internal/dispatch or cmd that writes document_blocks, block_refs, comments, graph_nodes or
-// graph_tuples, by a statement of its own or through one of graphstore's writers
-// (graphstoretest.WriteFunctions), is a key of IndexPasses, with what that pass reads to decide
-// what it writes; and each key still names such a pass.
-//
-// A pass that reads the thing itself - a document's render, a request's body, a batch of events -
-// is a writer; one that reads a projected table or the store to decide what to write into the
-// other is a repair, and no such pass may exist (TestTheIndexPassesAreStoreWritersAndNoRepairExists,
-// internal/dispatch/docs/block_index_writers_test.go, proves the two block-index passes write all
-// three in one transaction). The register keeps that question asked: a pass added to the tree and
-// not named fails until someone says what it reads, and its message names the sides of a
-// projection its own statements read (a projected table, the store, or neither), so a reader sees
-// whether it is a writer or a repair. A key that names no writer any more is refused too, so the
-// register stays the list it says it is.
-//
-// A statement is read as package sqltext folds it, in any case and over any whitespace. A
-// constant, or a package-level variable whose value is text, is no pass: sqltext folds its
-// statement into the function that names it, which is found there. Any other package-level value
-// that holds a statement, such as a slice or a map literal a function runs through an index or a
-// range, is folded into no function, so the value is the pass. A use of the store's writer is a
-// selector, called or passed on as a value, that names one of graphstore's package-level functions
-// graphstoretest.WriteFunctions lists, whatever name the file imports graphstore under;
-// graphstore's own statements are read as statements. A pass is a function or a method, or a
-// package-level variable whose value holds a statement no function folds or names one of the
-// store's writers. A key is the file, from internal/dispatch where it lives under it and from the
-// module otherwise, a '#', and the pass's own name (a method's without its receiver, and a
-// declaration's of several names with one value its names joined by ", "). The rule is judged in
-// each package's own pass: an unlisted pass at its statement or selector, a stale key at its pass's
-// declaration, or the file's package clause where the pass is gone, or the package clause of the
-// package's first file where the file is gone.
 package indexwriters
 
 import (
@@ -50,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each pass of a non-test file of internal/dispatch or cmd, a function or a
-// package-level variable, that writes a projected table or the store and that IndexPasses does not
-// name, and each key of IndexPasses that names none.
 var Analyzer = &analysis.Analyzer{
 	Name:     "indexwriters",
 	Doc:      "reports a function or a package-level variable of a non-test file of internal/dispatch or cmd that writes document_blocks, block_refs, comments, graph_nodes or graph_tuples, by a statement or through a writer of graphstore, and that indexwriters.IndexPasses does not name, and a key that names no such function or variable",
@@ -75,12 +40,6 @@ var (
 
 var writeFunctions = graphstoretest.WriteFunctions()
 
-// IndexPasses is every pass that writes document_blocks, block_refs, comments, graph_nodes or
-// graph_tuples, by a statement of its own or through the store's writer (graphstore.Write and the
-// calls beside it), keyed by the file and the function or package-level variable the statement or
-// the use lives in, with what that pass reads to decide what it writes. A pass that reads the thing
-// itself is a writer; one that reads a projected table or the store to decide what to write into
-// the other is a repair, and no such pass exists.
 var IndexPasses = map[string]string{
 	"api/comment_actions.go#commentActionAs":                   "the request naming the action and the comment it acts on",
 	"api/comment_actions.go#reopenCommentAs":                   "the reopen request",

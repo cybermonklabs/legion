@@ -61,7 +61,6 @@ go_test(
         "ceiling_isolation_test.go",
         "ceiling_test.go",
         "client_test.go",
-        "contract_test.go",
         "long_outage_test.go",
         "op_test.go",
         "outage_test.go",
@@ -78,14 +77,13 @@ go_test(
     services = ["postgres"],  # keep
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/testexec",

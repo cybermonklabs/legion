@@ -84,30 +84,6 @@ const (
 
 const decidedForm = noRowNoPhase
 
-// The owner's sign-off of a task whose first step is the owner's acceptance accepts no step's
-// report, so the core's sign-off pass moves the task on with an empty report (core/workflow's
-// acceptedReport) and owes the start of its next place, the retro, with that report and no reason.
-// The core's retry of that same place where no run of it was entered owes its start with an empty
-// report too, and the retry's reason. The carrier tells both starts no row and no phase, a start no
-// step reported (carry.go's reportOf reads unreported before it reads any report), which is what
-// the engine told this start before the core took the sign-off.
-//
-// Both sides run on the same plan, whose one task has the owner's acceptance as its one step, the
-// line the loader gives it ending with the retro and the merge (putAcceptanceFirstPlan), each
-// through the real runner and store. The sign-off's side: the issue seeded at accepting, the task
-// running there, signed off (workflow.NewSignOff). The retry's side: the issue seeded at the retro,
-// the task running there on a run the seed opened with no entry, retried by its worker with the
-// engine's reason (workflow.NewRetry, operatorRetryReason). Each start's report is read through the
-// store as the carrier composes it (StartReportOf). On the sign-off, each form is a named case:
-// decidedForm must be the start's, and the other must not; on the retry, the start must carry no
-// row and no phase.
-//
-// The faults it catches: a reportOf that reads the acceptance-first move before the start no step
-// reported (the merge's provisional firstAcceptanceMove clause, or a literal reorder of
-// acceptanceHandoff before unreported), under which the sign-off's start carries the architect's
-// row at accepting, so the case noRowNoPhase fails on the row it reads and the case
-// architectAtAccepting fails on carrying it; and a reportOf that reads every empty report as the
-// acceptance's, which cannot tell the two starts apart and fails the retry's case.
 func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t *testing.T) {
 	t.Parallel()
 

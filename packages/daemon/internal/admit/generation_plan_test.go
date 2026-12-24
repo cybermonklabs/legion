@@ -653,26 +653,6 @@ func passedOver(t *testing.T, key, root string) string {
 		string(architectClaim(t, root)) + ". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."
 }
 
-// A re-admission copies no plan of an earlier generation whose two tasks no task needs, a and b,
-// which intake refuses (plan.Supported) and only rows an earlier release wrote hold: no task of it
-// takes the issue's merge (record.MergingTaskOf), so each task would run to its last step and the
-// issue would derive done with no merge. The root's re-admission (readmit, not carried) opens
-// generation 2, whose first step runs the project's default steps from planning instead and tells
-// the architect the plan it did not take, and the rows at generation 1 stay. So does a plan whose
-// task a stood at its merge with b done, since the copy starts each task from its start, where no
-// task stands at its merge. A carried orphan whose run walks such a plan is re-admitted without its
-// run: generation 2 holds no plan and starts no step, and once its design gate opens its first step
-// runs the default steps. Its task a ran a step at generation 1, which is work, yet the first step
-// keeps no plan for it: the architect gets the one plan-not-taken notice of a plan not taken, the
-// group's where the orphan is drawn into the group that runs the default steps, and no notice that
-// Legion kept the plan, no owner-plan mark of the group is written, and the rows at generation 1
-// stay. Each control is the same path where b needs a, whose plan is copied: the root's from its
-// start, a running at its first step and b waiting, and the orphan's with each task where it stood.
-//
-// Before, the root's first step copied each such plan from its start and started a and b, and the
-// orphan carried it with its run. After the carry was refused, the first step still chose the
-// orphan's plan to keep for task a's work: it ran the default steps and also told the architect it
-// kept that plan, and in the group it marked the owner's plan as chosen.
 func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) {
 	t.Parallel()
 	done := record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}

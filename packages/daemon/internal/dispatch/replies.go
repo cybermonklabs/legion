@@ -41,13 +41,6 @@ func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target strin
 	}{Actor: sessionActor(session), Target: target, Attempt: attempt, Body: body}, nil)
 }
 
-// ReplyToDirectPost answers a delivery attempt of a post of a direct conversation, or of a carried
-// post to a role that no session owns yet, as session (POST
-// /api/v2/comments/{id}/direct-replies), naming the attempt's target, `session:<id>` or
-// `role:<name>`. The body holds only the members the delegated operation direct-reply allows, so
-// the same request serves under the session's delegated token. Dispatch keeps one reply per
-// attempt: it answers 201 with the reply it stored, and a repeat 200 with that first reply, so a
-// re-post after a restart posts nothing.
 func (c *HTTPClient) ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error {
 	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/direct-replies", struct {
 		Actor   actor  `json:"actor"`

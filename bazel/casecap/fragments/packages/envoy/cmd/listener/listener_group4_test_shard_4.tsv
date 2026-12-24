@@ -1,0 +1,13 @@
+["TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead"]	270
+["TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker"]	270
+["TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError"]	270
+["TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest"]	270
+["TestARefusalThatCannotNameTheLastRegistrationSaysSo"]	270
+["TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing"]	270
+["TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait"]	270
+["TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore"]	270
+["TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted"]	270
+["TestAnEdgeListenersClientRunsTheConsumerNamingMode"]	270
+["TestListenerLogsFromOtherPackagesKeepTheirHandlers"]	270
+["TestSessionConsumerUnsubscribeShrinksTheFilter"]	270
+["TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent"]	270

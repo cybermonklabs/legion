@@ -49,10 +49,10 @@ func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPasse
 				t.Fatalf("A after its pass again at head-a = %+v; want it passed at head-a", a)
 			}
 			m := tasks["m"]
-			if m.State != record.TaskRunning || m.Place != stepPlace(1) || m.StepWait != record.StepWaitJoin ||
+			if m.State != record.TaskRunning || m.Place != stepPlace(1) || m.StepWait != record.StepWaitNone ||
 				m.Counts.Pass != before.Counts.Pass+1 || m.JoinAttempt != before.JoinAttempt+1 || m.PassedHead != before.PassedHead {
 				t.Fatalf("M (%s), after A passed again at head-a: state %s, place %+v, wait %q, pass %d (was %d), join attempt %d (was %d), "+
-					"passed head %q (was %q); want it joined again: running at its first attesting place %+v, waiting for its join at the next "+
+					"passed head %q (was %q); want it restarted at its first attesting place %+v on the next "+
 					"attempt, one pass counted, its passed head unchanged", name, m.State, m.Place, m.StepWait, m.Counts.Pass, before.Counts.Pass,
 					m.JoinAttempt, before.JoinAttempt, m.PassedHead, before.PassedHead, stepPlace(1))
 			}

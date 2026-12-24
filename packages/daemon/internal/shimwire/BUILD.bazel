@@ -45,4 +45,5 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shimwire/shimwire_test.tsv",
 )

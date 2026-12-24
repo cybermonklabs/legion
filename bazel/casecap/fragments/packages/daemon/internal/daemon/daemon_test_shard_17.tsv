@@ -1,0 +1,13 @@
+["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
+["TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart"]	120
+["TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole"]	120
+["TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain"]	120
+["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
+["TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound"]	120
+["TestFailedPassAndRecoveryBothCountInNextRest"]	120
+["TestOwedStartFailureIsVisibleDuringItsRealRetry"]	120
+["TestRetiredTurnOutcomeMatchesBeforeAndAfterEviction"]	120
+["TestSupervisorEvictsEachCleanRetirement"]	120
+["TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi"]	120
+["TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange"]	120
+["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]	120

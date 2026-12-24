@@ -192,9 +192,4 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-exports_files(
-    ["src/theme.css"],
-    visibility = ["//packages/envoy:__pkg__"],
-)
-
 all_files()

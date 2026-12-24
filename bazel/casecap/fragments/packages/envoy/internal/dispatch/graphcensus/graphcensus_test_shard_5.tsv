@@ -1,0 +1,14 @@
+["TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon"]	300
+["TestAFailingKindHoldsBackNoOtherKind"]	300
+["TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive"]	300
+["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]	300
+["TestDelegatedCommentOwnerCensusAndSizing"]	300
+["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
+["TestTheBackfillHorizonPollKeepsItsSchedule"]	300
+["TestTheBackfillRefusesToRunWithoutItsIndexes"]	300
+["TestTheBackfillsWalksReadOnlyTheirBatch"]	300
+["TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved"]	300
+["TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers"]	300
+["TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn"]	300
+["TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements"]	300
+["TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot"]	300

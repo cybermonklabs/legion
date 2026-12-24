@@ -1,0 +1,17 @@
+["TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose"]	120
+["TestAClimbsFirstReadTakesTheIssueOutOfItsBase"]	120
+["TestACloseReadOfAnIssueNothingReadsEndsWithoutACall"]	120
+["TestAFollowOwedForOneIssueReadsAnotherAskedForWhileItIsOwed"]	120
+["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]	120
+["TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight"]	120
+["TestAStartThatWaitsOnThePodOpensARoundAtOnce"]	120
+["TestAStatusRowWaitsForAnAcceptanceOfItsIssue"]	120
+["TestAStepThatReadsAPullRequestWaitsForAnImplementer"]	120
+["TestBlockerMergeRefutesProvisionalSlotAfterReopenLive"]	120
+["TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead"]	120
+["TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry"]	120
+["TestTheOwnersAcceptanceUpgradeGoesOn"]	120
+["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120
+["TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns"]	120
+["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120
+["TestThreeTasksOfOneRoleRunAtOneTime"]	120

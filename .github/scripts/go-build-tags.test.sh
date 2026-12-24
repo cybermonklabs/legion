@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Tests for go_build_tags.py's cross-platform tag sets, the vet commands of bazel/go/defs.bzl's
-# go_vet_darwin and go_code_rules_vet, and the local code-rule vet's cache key.
-#
-# Each case runs the real helper or vet command over a miniature module.
-#
-# Run from anywhere: .github/scripts/go-build-tags.test.sh
-# CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -42,6 +35,7 @@ printf '//go:build probe_\xce\xb2\n\npackage lib\n\nfunc Beta() {}\n' > "$root/m
 printf '// +build legacy,!probe\n\npackage lib\n\nfunc Legacy() {}\n' > "$root/mod/lib/legacy.go"
 printf '//go:build !probe\n\npackage lib\n\nfunc NoProbe() {}\n' > "$root/mod/lib/noprobe.go"
 printf '//go:build odatrace\n\npackage lib\n\nconst Hooked = true\n' > "$root/mod/lib/hooked.go"
+printf '//go:build leanlink && cgo\n\npackage lib\n\nconst Linked = true\n' > "$root/mod/lib/linked.go"
 sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
 check "prints every application tag, then the set without probe" \
   "$(is "$sets" $'-tags=hidden,legacy,probe,probe_\xce\xb2\n-tags=hidden,legacy,probe_\xce\xb2')"
@@ -249,10 +243,6 @@ PY
 check "six required sets need no more listings than the 32 possible tag choices" \
   "$(is "$cost" '6 True')"
 
-# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the vets run, and
-# <root>/<target>.sh for go_vet_darwin and code_rules_vet, which runs the command that macro of
-# bazel/go/defs.bzl gives its test for that directory. The module's cmd/code-rules,
-# which go_code_rules_vet's command builds, stands in for packages/envoy's: it runs cmd/vet.
 vet_fixture() {
   local root=$1 vet
   mkdir -p "$root/.github/scripts" "$root/deep/module/cmd/code-rules" "$root/tmp"
@@ -312,11 +302,6 @@ for target in go_vet_darwin code_rules_vet; do
   check "$target names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
 done
 
-# go-vet-tool.sh keeps the tag set out of the cache key of each package's vet (that script says
-# how). -x prints the vet.cfg of each run of the vet tool, which go vet writes only on a miss of
-# that key (cmd/go/internal/work/exec.go, vet) and which names the package's directory; it prints
-# a `cd` only where the directory changes, so a compile before the vet can hide the vet's.
-# Each command gets a different import path so it cannot reuse the other's vet results.
 echo "case: each vet command vets a package that both tag sets build alike once"
 vets() { grep -c -x -F "$(printf '\t"Dir": "%s",' "$1")" <<<"$loop" || true; }
 for target in go_vet_darwin code_rules_vet; do
@@ -347,7 +332,6 @@ excluded_go() { printf '//go:build darwin\n\npackage p\n// %s\n' "${1:-}" > "$mo
 excluded_go
 printf '// fixture\n' > "$module/p/g_darwin.s"
 
-# The tool speaks Go's vet protocol and reports only the marker in the fixture package.
 cat > "$module/cmd/code-rules/main.go" <<'GO'
 package main
 

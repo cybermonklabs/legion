@@ -1,0 +1,16 @@
+["TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension"]	120
+["TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart"]	120
+["TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance"]	120
+["TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey"]	120
+["TestALateChangesRequestLeavesTheNewerParkedDecision"]	120
+["TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain"]	120
+["TestARetainedEventKeepsTheSessionFenceOfItsActor"]	120
+["TestARootWaitingOnItsGateAtDeployKeepsItsRow"]	120
+["TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStands"]	120
+["TestATeardownWaitsForTheReleasesWorkspaceCheck"]	120
+["TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder"]	120
+["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
+["TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead"]	120
+["TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot"]	120
+["TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession"]	120
+["TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep"]	120

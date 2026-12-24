@@ -23,9 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -171,17 +171,6 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	return key
 }
 
-// Under dispatch_token_broker a fresh Oh My Pi pane gets a Dispatch identity of its own before it
-// opens: the launch writes a key of the pane's own into a key directory of the pane's own under
-// the state directory, which only the daemon's user enters with no pane user, chooses the Oh My Pi
-// session the pane starts under, and registers at the secrets broker, under the box's machine
-// identity, that the session may trade with that key at the launch's generation — and only then
-// opens the pane. The pane starts Oh My Pi with `--session-id <that session>`, and is told the
-// broker, the pane identity kind (AGENT_SECRETS_MACHINE_IDENTITY=pane), the registrar the broker
-// answered at that registration (AGENT_SECRETS_PANE_REGISTRAR), its key directory and
-// DISPATCH_TOKEN_BROKER=1. It is told nothing of the box's machine identity — no token file, no
-// audience — and no DISPATCH_TOKEN_FILE, and no file the launch wrote holds the machine token: a
-// pane holding that token could trade it for the daemon's own entry, legion-daemon:<project>.
 func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -268,8 +257,6 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	}
 }
 
-// A pane whose registration the broker refuses — here a registrar it does not list yet — is a
-// failed launch: no pane opens with the shared bearer in its place, or with no identity at all.
 func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -287,9 +274,6 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	}
 }
 
-// A broker pane's end releases its registration at the broker, by its session and the launch's
-// generation, so a key left behind trades nothing: the claim's Release, and its Suspend, each end
-// the pane and release.
 func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
 	for _, end := range []string{"Release", "Suspend"} {
@@ -331,10 +315,6 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	}
 }
 
-// A resume of a broker pane registers the session the claim recorded beside its file
-// (runtime.SpawnSpec.ResumeSessionID), so the pane's `dispatch` trades under the session it runs.
-// The id comes from the spec, never from the file's name: here the name gives another id. The pane
-// resumes the file the launch found, and starts under no chosen id.
 func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	t.Parallel()
 	const recorded = "01a1f5de-4835-7667-b005-e99e3e17ee00"
@@ -358,9 +338,6 @@ func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	}
 }
 
-// A broker pane's registration is written again every cipher.RegistrationRenewal while the pane
-// runs, with the same session, key and generation, since the broker honours a registration only a
-// day past its last write and a pane can outlive a day; its end stops the renewal.
 func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -391,10 +368,6 @@ func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
 	}
 }
 
-// A renewal the broker refuses because the box's machine token has expired (401
-// MACHINE_TOKEN_EXPIRED) is written again on the retry's backoff, with the token the identity reads
-// then, rather than ending the renewal for good: the broker's own text says the daemon retries it,
-// and a renewal that stopped would leave the pane's trades refused a day after its last write.
 func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -419,10 +392,6 @@ func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *tes
 	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 3 })
 }
 
-// A daemon that restarts over a broker pane it adopts keeps that pane's registration written —
-// once at the adoption, since the earlier daemon's last write may be hours old, and on the renewal's
-// schedule from then on — and releases it at the pane's end, from the record the launch left beside
-// the pane's key: the same session, key and generation the launch registered.
 func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -461,9 +430,6 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	}
 }
 
-// An adopted broker pane that a later sweep no longer names (adoptExactly lets it go, as for a
-// claim retired between two sweeps) ends the registration the runtime keeps for it: its renewal
-// stops and the broker is told to release it, as when a watched pane is found gone.
 func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -487,9 +453,6 @@ func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	}
 }
 
-// The process watch owns the registration: a renewal kept for an incarnation the runtime no longer
-// watches — a sweep found the pane gone between the watch's publication and the renewal, at a
-// launch or at an adoption — ends at once and is released, whichever caller kept it.
 func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -505,9 +468,6 @@ func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
 	}
 }
 
-// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
-// New refuses a PaneEnv that names one, with the sentence it gives every other name the runtime
-// sets. Without the setting the same PaneEnv builds.
 func TestNewRefusesAPaneVariableTheBrokerSets(t *testing.T) {
 	t.Parallel()
 	_, url := newPaneBrokerLog(t)

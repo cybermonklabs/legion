@@ -23,4 +23,5 @@ go_test(
     embed = [":modeltoken"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modeltoken/modeltoken_test.tsv",
 )

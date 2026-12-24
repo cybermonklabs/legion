@@ -21,7 +21,7 @@ import {
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import { relatedCheckLines } from "../related-check";
+import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
@@ -218,11 +218,14 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
           ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
           : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
         ...(created.created
-          ? relatedCheckLines(created.advice?.suggestions, {
-              project: created.project,
-              text: title,
-              linkBase,
-            })
+          ? [
+              ...relatedCheckLines(created.advice?.suggestions, {
+                project: created.project,
+                text: title,
+                linkBase,
+              }),
+              DECISION_SUPPORT_LINE,
+            ]
           : []),
         ...adviceLines,
       ].join("\n"),

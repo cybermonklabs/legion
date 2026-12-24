@@ -23,21 +23,6 @@ const (
 	repositoryImplementerLine = "repository-implementer-line: this repository's own guidance"
 )
 
-// A deployment whose legion.yaml still sets role_prompt_files, whose files once replaced the job
-// text of Legion's step roles, boots on what the loader `legion start` runs (config.Load) makes of
-// the file, and its steps start with the role text of Legion, the plan and the repository alone.
-// The file names a prompt file for the implementer and one for the tester, each holding
-// retiredPromptLine, and the state directory holds the copy of each that the release before wrote
-// at boot (role-prompts/<role>.md). The issue's plan is `implementer fuzzer`, and its repository
-// holds .legion/roles/implementer.md, which adds to the implementer's text, and
-// .legion/roles/fuzzer.md, which defines the fuzzer. The implementer starts with its repository's
-// file, the fuzzer with its file's prompt and model, and the walk runs to the merge
-// (walkImplementerThen). No launch composes a retired file or holds its line, and inotify records
-// no open of any of the four.
-//
-// The fault: a launch that composes a role's retired prompt in place of its job text, as a daemon
-// that reads role_prompt_files does. Control (the check's own): the test opens each retired file
-// itself, one at a time, and the watch records each open, so no path went unwatched.
 func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))

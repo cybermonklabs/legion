@@ -467,13 +467,13 @@ export function referenceNats(skip: boolean): () => string {
   let started = false
   afterAll(async () => {
     if (started) await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS))
-  }, NATS_STOP_HOOK_MS)
+  }, 310_000)
   const server = natsServer(useNatsServerDirectory())
   beforeAll(async () => {
     if (skip) return
     started = true
     await server.start(natsHookDeadline(NATS_START_HOOK_MS))
-  }, NATS_START_HOOK_MS)
+  }, 510_000)
   return () => server.url
 }
 

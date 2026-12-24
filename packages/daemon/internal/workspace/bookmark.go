@@ -88,7 +88,7 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 	}
 	if revision == "" {
 		if workspace.TaskCopy {
-			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin. Could not create workspace %s. Use the working-copy instructions in the task brief to prepare the branch on origin",
 				workspace.Bookmark, cloneDir, workspace.Dir)
 		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {

@@ -13,16 +13,8 @@ import (
 
 const privateProjectMark = "private"
 
-// PrivateProjectsSyncedKey is the key of PrivateProjectsBucket that says a writer's pass completed
-// (PrivateProjects.Sync): every key a pass put and deleted had landed when it wrote this one. Its
-// value is the time of that pass, RFC 3339 in UTC. It is no project's: a project key is upper case,
-// and the writer drops this key from what it reads as private, so no reader takes it for a project.
-// A listener trusts a listing of the bucket only while this key is in it (cmd/listener's
-// privateProjects).
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjects keeps PrivateProjectsBucket, on a client of its own, holding a key for each
-// private project and no other key (Sync): the writer of the bucket, which Dispatch runs.
 type PrivateProjects struct {
 	client *Client
 
@@ -36,18 +28,12 @@ type privateProjectsListed struct {
 	state   StreamState
 }
 
-// PrivateProjectsSync is what one Sync did: the project keys it put and deleted, each in order.
 type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-// PrivateProjectsNoGrantBackoff bounds how long a refused bucket open holds off the next request,
-// so the writer and readers retry a changed grant within a minute.
 const PrivateProjectsNoGrantBackoff = time.Minute
 
-// ConnectPrivateProjects makes the writer of PrivateProjectsBucket, on a client of its own.
-// The client names the bucket as one it keeps to record refused requests and their backoff; it
-// owns no stream, so no keeper raises the bucket.
 func ConnectPrivateProjects(urls []string, options ...ConnectOption) (*PrivateProjects, error) {
 	options = append([]ConnectOption{WithCopiedBucketNoGrantBackoff(PrivateProjectsNoGrantBackoff)}, options...)
 	client, err := Connect(urls, append(options, WithKeptBuckets(PrivateProjectsBucket))...)
@@ -61,50 +47,6 @@ func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
 
 func (p *PrivateProjects) Close() { p.client.Close() }
 
-// Sync makes PrivateProjectsBucket hold a key for each project private answers and no other key,
-// beside PrivateProjectsSyncedKey, which it writes once every key it put and deleted has landed:
-// after a pass that changed the bucket, and after one that found the bucket as private reads but
-// lacking that key, as a newly provisioned bucket or one whose marker was deleted does.
-// A pass that finds the bucket as private reads and the key present writes
-// nothing, so the key's value is the time of the last pass that changed the bucket. Each project
-// key's value is privateProjectMark. private answers the keys of the projects that are private
-// now, in any order and any number of times. Sync opens the provisioned bucket without creating it,
-// then reads private and, after it, the bucket's stream (KeyValue.ReadStreamState). Where neither
-// has changed since the last Sync that listed the bucket and completed, it lists nothing and writes
-// nothing. StreamState.Unchanged also detects a purge or deletion that does not advance LastSeq.
-// The Sync after a write lists once more and finds nothing to change.
-// The stream is read after private, as listStanding reads it after its
-// list, so a write another writer made before this read of private is a stream that moved, and
-// this Sync lists rather than keeps its last list on the strength of an older read.
-//
-// Otherwise it lists the keys the bucket holds (KeyValue.HeldEntries), reads private again, and
-// reads the stream once more: a list that a write overtook before that read is listed again, with
-// private read again after it, so the keys a Sync keeps are keys the bucket held after its read of
-// private. It then puts each private key the list lacks and deletes each listed key that is not
-// private, a delete fenced on the revision the list read (jetstream.LastRevision). Where it deleted
-// any key, it reads private a third time, lists the bucket again after that read, and puts each key
-// of that read the new list lacks: one it deleted, one another writer deleted since the first list,
-// a key this Sync had kept among them, and one whose project became private since its read after
-// its list. Two writers run Sync at once, as two Dispatch processes do, and a project can turn
-// private, public and private again while both run. A writer whose last read of private comes
-// after the last switch confirms the key against the bucket as it stands after that read - the
-// stream unmoved since the list for a Sync that deleted nothing, the new list for one that deleted
-// - and puts it where the bucket lacks it; a writer whose last read came before that switch may
-// delete the key, and any Sync whose last read comes after the switch puts it back. So a project
-// private at a Sync's last read of private holds its key once that Sync and
-// every Sync that deleted the key before that read have ended. A delete that another write of the
-// key overtook since the list (IsCASConflict) deletes nothing: that writer read private after this
-// one listed, and the bucket's new last sequence makes the next Sync list it again. Puts and
-// deletes are idempotent, so writers that run at once converge: each one's writes move the stream,
-// and each next Sync lists, reads and writes again until no writer finds a key to change.
-//
-// A Sync while the client has no connection answers ErrReconnecting and asks nothing. A request
-// the server refuses under the connection's grant, as a hub whose clients connect as static users
-// refuses every call of the bucket, answers an error wrapping ErrPublishDenied; while a refused
-// open's backoff runs (CopiedBucketGrantWait), Sync asks the server nothing and answers the same.
-// An error of private is returned as it is, and a Sync whose first or second read of private fails
-// writes nothing. Every error but private's drops the bucket's handle, so the next Sync opens the
-// bucket again, on the connection the client holds then. ctx bounds the whole Sync.
 func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) ([]string, error)) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

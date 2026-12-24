@@ -901,7 +901,7 @@ describe("the live view's stop", () => {
   });
 
   test.each([false, true])(
-    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %j)",
     async (synchronousEnd) => {
       const hostAnswer = Promise.withResolvers<UserInputResult>();
       const host = createQueuedInputHost(() => hostAnswer.promise);
@@ -23750,7 +23750,7 @@ describe("envoy OMP extension", () => {
   });
 
   test.each([false, true])(
-    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    "a subagent that outlives its parent's shutdown reports no address (another root: %j)",
     async (anotherRoot) => {
       const fixture = transcriptFixture();
       try {
@@ -25799,8 +25799,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
       })
     );
 
-    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
-    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
+    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000);
+    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), 310_000);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
       const decoder = new TextDecoder();

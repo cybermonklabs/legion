@@ -1,0 +1,10 @@
+["TestAKnownMergeMetadataStaysWithItsRepository"]	120
+["TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore"]	120
+["TestARecordWithCommitsWritesThemAfterTheRecord"]	120
+["TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest"]	120
+["TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound"]	120
+["TestDaemonBootRecoversACompletionWithNoWorkRevision"]	120
+["TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently"]	120
+["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120
+["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
+["TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry"]	120

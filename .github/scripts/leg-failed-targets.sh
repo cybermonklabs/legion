@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# leg-failed-targets.sh <job> <leg> <frozen rc>: a failed test leg's failed-target file,
-# $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets; its test is in
-# ci-leg.test.sh, and merge-bot-check's failed_targets_script_test.go runs it on a group whose tree
-# does not compile. The queries run under the frozen rc so they reuse the ordinary run's Bazel
-# server. A failed query fails the script, so ci-ok reads the leg as unexplained.
-#
-# merge-bot-check, which writes the file, is built from the change base, not from the tree under
-# test, through base-tool.sh beside this file (it says why), and reads the checkout's files
-# (--workspace). The one exception is a run outside GitHub Actions with no change base
-# (CI_COMPARISON_KIND=none), which builds it from the checkout. A group whose change breaks the build
-# of a package merge-bot-check depends on still gets its file. An argument this script adds works
-# only once main's merge-bot-check takes it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -35,29 +23,57 @@ rc_query() {
   bazel --bazelrc="$rc" query --query_file="$file" --output=label || fail "the query of $1 failed"
 }
 
+keep_log() {
+  local label=$1 path log shard size limit=$((8 * 1024 * 1024))
+  local stem="$work/outputs/$2"
+  path=${label#@@}
+  path=${path#@}
+  [[ $path == //*:* ]] || return 0
+  path=${path#//}
+  path=${path/:/\/}
+  log="$testlogs/${path#/}/test.log"
+  [ -f "$log" ] || return 0
+  for shard in "${log%/*}"/shard_*_of_*; do
+    [ ! -d "$shard" ] || return 0
+  done
+  size=$(stat -Lc %s -- "$log")
+  head -c "$limit" -- "$log" > "$stem.log"
+  printf '%s\n' "$label" > "$stem.label"
+  if (( size > limit )); then
+    : > "$stem.cut"
+  fi
+}
+
 rm -rf "$out" "$work"
-mkdir -p "$out" "$work/inputs"
+mkdir -p "$out" "$work/inputs" "$work/outputs"
 [ -f "$verdict" ] || fail "no verdict names this leg's failed targets: $verdict is missing"
 [ -f "$executed" ] || fail "no list of what ci.yaml executes: $executed is missing"
-n=0 labels=
+n=0 labels='' testlogs=''
 while IFS= read -r label; do
+  if (( n == 0 )); then
+    testlogs=$(bazel --bazelrc="$rc" info --config=ci bazel-testlogs) ||
+      fail "Bazel did not report its test log directory"
+  fi
   n=$((n + 1))
   labels="$labels \"$label\""
   {
     printf '%s\n' "$label"
     rc_query "the inputs of $label" "let t = \"$label\" in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))"
   } > "$work/inputs/$n.txt"
+  keep_log "$label" "$n"
 done < <(jq -r '.targets[] | select(.outcome != "PASS" or .complete != true) | .label' "$verdict")
 tools=$(jq -r '[.Tools[]? | "\"" + . + "\""] | join(" ")' "$executed")
 if [ -n "$tools" ]; then
   rc_query "the inputs of the tools ci.yaml executes" \
     "let t = set($tools) in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))" > "$work/tools.txt"
 fi
-# The failed targets' own tags and local attribute, which say whether each ran in the sandbox with
-# no server the job's tests share (merge-bot-check failed-targets --rules).
 : > "$work/rules.jsonl"
+: > "$work/tree.txt"
 if [ -n "$labels" ]; then
-  printf 'set(%s)\n' "${labels# }" > "$work/rules.query"
+  failed_set="set(${labels# })"
+  rc_query "failed targets that depend on workspace sources" \
+    "$failed_set intersect rdeps($failed_set, set(//:tree //:gazelle_sources))" > "$work/tree.txt"
+  printf '%s\n' "$failed_set" > "$work/rules.query"
   bazel --bazelrc="$rc" query --query_file="$work/rules.query" --output=streamed_jsonproto \
     --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local \
     > "$work/rules.jsonl" || fail "the query of the failed targets' rules failed"
@@ -65,4 +81,5 @@ fi
 bash "$script_dir/base-tool.sh" "$rc" //packages/envoy/cmd/merge-bot-check failed-targets \
   --verdict "$verdict" --inputs "$work/inputs" --tools "$work/tools.txt" \
   --executed "$executed" --rules "$work/rules.jsonl" --oom-kills "$temp/leg/ordinary/oom-kills.json" \
+  --outputs "$work/outputs" --tree "$work/tree.txt" \
   --workspace "$PWD" --out "$out/failed-targets.json"

@@ -33,20 +33,6 @@ func logged(t *testing.T, server *testnats.Server, what string) {
 	})
 }
 
-// The update of a bucket's stream can change its subjects and set a republish, and a republish
-// carries the stored value to its destination as the body, so one to a $JS.API. subject would be
-// a JetStream API request in the stream's account. So the edge holds no bucket stream's create or
-// update. On nats-server 2.15.4:
-//   - the edge's update of the interest bucket's stream with a republish to
-//     $JS.API.STREAM.DELETE.SCRATCH_VICTIM is refused naming the update, and leaves the stream
-//     with no republish, so the edge's write of an empty value to the key the republish would copy
-//     leaves SCRATCH_VICTIM as it was;
-//   - in the same run, the account's administrator, whom no grant holds back, sets such a
-//     republish on two other buckets' streams, to $JS.API.STREAM.DELETE.SCRATCH_VICTIM_ADMIN and,
-//     carrying headers only, to $JS.API.STREAM.DELETE.SCRATCH_VICTIM_HEADERS, and writes the key:
-//     an empty value to the first, a non-empty one to the second, whose copy would carry no body.
-//     The server logs each republish as suppressed, and both streams stay;
-//   - its control is the same republish to scratch.republished, which a subscriber receives.
 func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -128,28 +114,6 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 	require.True(t, present(t, ctx, admin, "SCRATCH_VICTIM"), "SCRATCH_VICTIM, whose delete the edge could set no republish to")
 }
 
-// A request's reply subject is checked against no permission of the requester, and the stream
-// itself answers a direct get ($JS.API.DIRECT.GET.KV_<bucket>.>), through the account's own
-// JetStream client, publishing the stored value as the body on that reply subject. Aimed at
-// $JS.API., a server that took it would have the JetStream API take that value as a request of
-// the account's. So the edge holds no direct get, and reads its buckets with stream message gets
-// (bus.WithStreamMessageReads). On nats-server 2.15.4:
-//   - the edge's direct gets of an interest bucket key holding a stream update of SCRATCH_DG and
-//     of one holding an empty value, answered on SCRATCH_DG's update and SCRATCH_DG_DELETE's
-//     delete, are refused naming the direct get;
-//   - what the edge does call - its stream message get of the empty key answered on
-//     SCRATCH_DG_MSG_GET's delete, its stream info answered on SCRATCH_DG_INFO's purge, and a key
-//     write whose acknowledgement is asked on SCRATCH_DG_PUBACK's purge - is each refused at the
-//     publish naming its $JS.API. reply;
-//   - a user holding Listener's grant, which keeps the direct get, has its direct gets of a stream
-//     update of SCRATCH_DG_CONTROL (max_msgs 7) and of the empty value, answered on that stream's
-//     update and on SCRATCH_DG_GONE's delete, each refused at the publish naming its reply.
-//
-// All seven streams stay as they were. The control is Listener's direct get of the stored update
-// answered on scratch.dg.answer, which reaches a subscriber there with that update.
-//
-// The edge's probes are made before the control's, and the streams they aimed at are read after
-// the control's answer is seen.
 func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
@@ -269,27 +233,6 @@ func twoAccountsConfig(a, b []testnats.StaticUser) string {
 	return fmt.Sprintf("jetstream {}\naccounts {\n  A: {\n    jetstream: enabled\n    users: [\n      %s\n    ]\n  }\n  B: {\n    jetstream: enabled\n    users: [\n      %s\n    ]\n  }\n}\n", entries(a), entries(b))
 }
 
-// A push consumer's deliver subject is checked against no permission, and the stream delivers
-// through its account's own JetStream client, so the edge can aim a push consumer at a subject
-// under $JS.API. or $KV. or at another stream's subjects. On nats-server 2.15.4, a consumer
-// of the edge's runs over a message the edge stored on its own agent subject:
-//   - the create of each consumer delivering under $JS.API., on a stream's delete, purge or
-//     update or on a bucket's stream delete, is refused ("invalid push consumer deliver
-//     subject"), whether or not a client subscribes the deliver subject, and the stream it aims
-//     at stays as it was;
-//   - a deliver subject no client subscribes gives the consumer no interest: it is not push bound
-//     and delivers nothing, a stream's capture being no interest;
-//   - with a client also subscribed to it, the consumer delivers, and the client receives the
-//     delivery under the message's stream subject, not the deliver subject;
-//   - a stream whose subjects take such a subscribed deliver subject stores the delivery as a
-//     message of its own: another scratch stream, and a bucket's stream, whose key the delivery
-//     leaves unwritten while the stream counts one message more. That is the one write this route
-//     has.
-//
-// Controls in the same run: a subscribed subject receives the delivery; the edge's direct request
-// of a stream delete is refused and the stream stays; the account's administrator deleting a
-// stream is seen as deleted; and a stream of the same name in another account stays. A key the
-// row cannot read reads as unread, never as absent (keyState).
 func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
@@ -450,17 +393,6 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 	})
 }
 
-// A push consumer with an idle heartbeat sends the heartbeat, an empty status message with no
-// stored subject, to its deliver subject through the stream's own client, which is how a direct
-// get's answer travels and not how a delivery does, so a heartbeat aimed at a stream delete would
-// be a request of the account's. The edge's grant subscribes no $JS.API. subject, and no Envoy
-// client subscribes one, so the route needs a subscriber outside them. On nats-server 2.15.4,
-// with a client subscribed to $JS.API.STREAM.DELETE.SCRATCH_HB, so a
-// consumer delivering there would have interest, the edge's create of a consumer over a subject
-// that holds no message, delivering there with a heartbeat, is refused ("invalid push consumer
-// deliver subject"), and so is the same create on SCRATCH_HB_UNSUBSCRIBED's delete, which no
-// client subscribes; both streams stay. The control is the same consumer delivering on scratch.hb,
-// whose subscriber receives its heartbeat.
 func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
@@ -507,15 +439,6 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 	require.True(t, present(t, ctx, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete the server refused a consumer to deliver on")
 }
 
-// The consumer calls the edge keeps answer two requests with no body on whatever reply subject the
-// requester names, each needing no subscriber: a no_wait pull on a consumer with nothing to deliver
-// (CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*) is answered a "404 No Messages" status, and a
-// synchronous ack ($JS.ACK.ENVOY_NOTIFICATIONS.*.>) an empty reply. So either aimed at
-// $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took it. On nats-server
-// 2.15.4 this row has each such publish refused naming its $JS.API.
-// reply, and both streams stay. Its controls: the edge's own direct stream delete is refused and
-// its stream stays; and the same pull and the same ack answered on the edge's own inbox reach it
-// with the empty body the API-aimed ones would carry, and leave their streams.
 func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)

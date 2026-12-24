@@ -710,7 +710,9 @@ jobs:
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       - &failed-targets
         name: Keep the failed targets
-        if: failure() && (github.event_name == 'merge_group' || github.event_name == 'push')
+        if: >-
+          failure() && (github.event_name == 'merge_group' || github.event_name == 'push'
+          || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         timeout-minutes: 15
         uses: ./.github/actions/failed-targets
         with:

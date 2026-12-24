@@ -18,6 +18,7 @@ go_test(
         "-test.parallel=4",
         "-test.v",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/realhub/realhub_test.tsv",
     data = [
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/intake-receiver",

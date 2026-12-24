@@ -1,0 +1,15 @@
+["TestAKeptStatementIsTheStatementBuiltForItsRequest"]	300
+["TestCountReadJoinsNoEntryColumns"]	300
+["TestEachRowStatementResolvesInboxAccess"]	300
+["TestReadApprovalGate"]	300
+["TestReadAtACut"]	300
+["TestReadClosedIssueAsk"]	300
+["TestReadCounts"]	300
+["TestReadFollowsAHandOn"]	300
+["TestReadIsTwoStatementsOverOneSnapshot"]	300
+["TestReadKeepsAnsweredOutAndRepliedIn"]	300
+["TestReadKeepsTheViewersProjects"]	300
+["TestReadOnOneConnectionAnswersTheSharedPoolsPage"]	300
+["TestReadPriorityRank"]	300
+["TestReadRowsAreTheReadersOwn"]	300
+["TestTheCountsAreTheListsCounts"]	300

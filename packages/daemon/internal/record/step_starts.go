@@ -532,16 +532,6 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
-// and whose task, task where it names one, is not held or stopped. A run at a join stands at the
-// lead step's phase while its own report remains untaken; another run's phase is the phase of its
-// stored role (Run.Phase). A run with no plan rows has no task row to hold. It is the shared check
-// of whether a delivery or a start queued for at, on generation, for task, is still the work of its
-// claim: the supervisor drops a delivery, and refuses a start's launch, that it answers false for
-// (supervise.Deps.StepStands, the daemon's workflowRuntime.stepStands), and the outbox finishes a
-// start row it answers false for without acting. The phase and the task are read on the one run,
-// as admission reads a queued start (queuedStartStandsSQL), so a claim's run of one task never
-// stands for another task's work; an empty task keeps the check claim-scoped. It reads the runs and
-// the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool
 	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at), task).Scan(&stands); err != nil {

@@ -20,7 +20,7 @@ beforeAll(() => {
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
   legionSkills.push(...readdirSync(legion).sort());
-});
+}, 210_000);
 
 test("the packages ship their own skills, not the personal sdd skill", () => {
   expect(envoySkills).toContain("using-dispatch");

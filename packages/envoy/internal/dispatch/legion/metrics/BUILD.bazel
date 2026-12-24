@@ -66,6 +66,7 @@ go_test(
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -101,6 +102,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_measurements_test.tsv",
     env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
     tags = [
         "ci-excluded",

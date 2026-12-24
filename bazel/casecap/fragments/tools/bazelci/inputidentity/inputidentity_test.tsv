@@ -1,0 +1,7 @@
+["TestEveryASCIICharacter"]	300
+["TestFileNamesWithSurrogateescape"]	300
+["TestNativeValuesAndSortedNestedMaps"]	300
+["TestNilAndEmptyValuesStayDistinct"]	300
+["TestNonFiniteNativeFloats"]	300
+["TestPythonFixtures"]	300
+["TestUnsupportedValuesAndInvalidNumbersFail"]	300

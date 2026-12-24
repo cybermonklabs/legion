@@ -1,0 +1,13 @@
+["TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded"]	120
+["TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease"]	120
+["TestAFailedReadsErrorIsQuotedAsData"]	120
+["TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued"]	120
+["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
+["TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns"]	120
+["TestAnExitWakeStillStartsTheRootArchitectTheProjectReleaseStopped"]	120
+["TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt"]	120
+["TestEvictedUpdateAskMatchesRetained"]	120
+["TestNoReaderIdleReleaseNotifiesBothOnce"]	120
+["TestPodUpdateAskNobodyHoldsFinishesTheRow"]	120
+["TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes"]	120
+["TestTheNextPodAfterARenameWorksTheNewName"]	120

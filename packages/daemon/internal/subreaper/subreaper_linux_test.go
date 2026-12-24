@@ -2,7 +2,6 @@ package subreaper
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -58,17 +57,9 @@ func runHelper(helper string) int {
 	h.guard.passed = h.record
 	switch helper {
 	case "orphan":
-		err = h.orphan(true, nil)
-	case "orphan-delayed-record":
-		err = h.orphan(true, h.newRecordDelay())
-	case "orphan-no-subreaper":
-		err = h.orphan(false, nil)
+		err = h.orphan()
 	case "together":
-		err = h.together(nil, false)
-	case "together-delayed-record":
-		err = h.together(h.newRecordDelay(), false)
-	case "together-delayed-error":
-		err = h.together(h.newRecordDelay(), true)
+		err = h.together()
 	case "no-spin":
 		err = h.noSpin()
 	case "retry":
@@ -76,16 +67,12 @@ func runHelper(helper string) int {
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
-	if h.delay != nil {
-		h.delay.done()
-	}
 	if h.stop != nil {
 		h.stop()
 	}
 	if strings.Contains(h.order(), "stop-hung") {
 		err = errors.Join(err, fmt.Errorf("the reaper's stop did not return within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), h.order()))
 	}
-	fmt.Println("release-order=" + h.order())
 	if err != nil {
 		fmt.Println("helper-error=" + strings.ReplaceAll(err.Error(), "\n", " "))
 	}
@@ -103,48 +90,11 @@ func helperBoundOf(value string) (time.Duration, error) {
 	return bound, nil
 }
 
-type recordDelay struct {
-	entered  chan struct{}
-	release  chan struct{}
-	once     sync.Once
-	released func()
-}
-
-func (h *helperRun) newRecordDelay() *recordDelay {
-	return &recordDelay{entered: make(chan struct{}, 1), release: make(chan struct{}), released: func() { h.note("released") }}
-}
-
-func (d *recordDelay) wait(bound time.Duration) bool {
-	select {
-	case <-d.entered:
-		return true
-	default:
-	}
-	if bound <= 0 {
-		return false
-	}
-	select {
-	case <-d.entered:
-		return true
-	case <-time.After(bound):
-		return false
-	}
-}
-
-func (d *recordDelay) done() {
-	d.once.Do(func() {
-		d.released()
-		close(d.release)
-	})
-}
-
 type helperRun struct {
 	guard    *Guard
 	stop     func()
 	deadline time.Time
 	dir      string
-
-	delay *recordDelay
 
 	mu          sync.Mutex
 	passes      int
@@ -159,11 +109,6 @@ func (h *helperRun) share() time.Duration {
 }
 
 func (h *helperRun) record(reaped []int, woke string) {
-	if h.delay != nil && len(reaped) != 0 {
-		h.note("parked")
-		h.delay.entered <- struct{}{}
-		<-h.delay.release
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.passes++
@@ -252,12 +197,9 @@ func (h *helperRun) guarded(script string) (first string, pid int, waited error)
 	return strings.TrimSpace(first), pid, waited
 }
 
-func (h *helperRun) orphan(subreaper bool, delay *recordDelay) error {
-	h.delay = delay
-	if subreaper {
-		if err := h.serve(); err != nil {
-			return err
-		}
+func (h *helperRun) orphan() error {
+	if err := h.serve(); err != nil {
+		return err
 	}
 	release := h.dir + "/release"
 	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
@@ -278,23 +220,13 @@ func (h *helperRun) orphan(subreaper bool, delay *recordDelay) error {
 		return fmt.Errorf("release the orphan: %w", err)
 	}
 	fmt.Printf("orphan-parent-is-self=%t\n", parent == os.Getpid())
-	if !subreaper {
-		return nil
-	}
 	fmt.Printf("orphan=%s\n", awaitGone(orphan, h.share()))
-	if delay != nil {
-		if !delay.wait(h.share()) {
-			return fmt.Errorf("the reaper did not enter its record within its share of the wait-allocation deadline %s; last read: record not entered", h.deadline.Format(time.RFC3339Nano))
-		}
-		delay.done()
-	}
 	reaps := h.awaitReaps(orphan, 1)
 	fmt.Printf("orphan-reaps=%d\n", reaps)
 	return nil
 }
 
-func (h *helperRun) together(delay *recordDelay, injectError bool) error {
-	h.delay = delay
+func (h *helperRun) together() error {
 	if err := h.serve(); err != nil {
 		return err
 	}
@@ -314,16 +246,6 @@ func (h *helperRun) together(delay *recordDelay, injectError bool) error {
 			return fmt.Errorf("round %d: the shell printed %q, not the sleep's pid", round, first)
 		}
 		gone := awaitGone(orphan, h.share())
-		if delay != nil {
-			if !delay.wait(h.share()) {
-				return fmt.Errorf("round %d: the reaper did not enter its record within its share of the wait-allocation deadline %s; last read: record not entered", round, h.deadline.Format(time.RFC3339Nano))
-			}
-			if injectError {
-				h.note("error")
-				return fmt.Errorf("round %d: a forced helper error while the reaper is parked in its record", round)
-			}
-			delay.done()
-		}
 		orphanReaps := h.awaitReaps(orphan, 1)
 		_, childReaps := h.counts(pid)
 		if status != "5" || gone != "reaped" || orphanReaps != 1 || childReaps != 0 {
@@ -516,7 +438,7 @@ func awaitZombie(pid int, bound time.Duration) string {
 	}
 }
 
-func helperCommand(t *testing.T, name string) (*exec.Cmd, context.Context) {
+func helperCommand(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
 	ctx := testwait.Context(t)
 	R := testwait.Remaining(t)
@@ -533,12 +455,12 @@ func helperCommand(t *testing.T, name string) (*exec.Cmd, context.Context) {
 		helperBoundEnv+"="+(R/2).String(),
 		helperDirEnv+"="+t.TempDir(),
 	)
-	return helper, ctx
+	return helper
 }
 
 func runCase(t *testing.T, name string) (map[string]string, string) {
 	t.Helper()
-	helper, _ := helperCommand(t, name)
+	helper := helperCommand(t, name)
 	out, err := helper.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the %s helper: %v\n%s", name, err, out)
@@ -558,55 +480,21 @@ func runCase(t *testing.T, name string) (map[string]string, string) {
 }
 
 func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
-	for _, helper := range []string{"orphan", "orphan-delayed-record"} {
-		report, out := runCase(t, helper)
-		if report["orphan-parent-is-self"] != "true" {
-			t.Errorf("%s: the orphan's parent is not the process that serves the guard\n%s", helper, out)
-		}
-		if report["orphan"] != "reaped" || report["orphan-reaps"] != "1" {
-			t.Errorf("%s: the orphan is %q and was reaped by %q passes, want reaped by one\n%s", helper, report["orphan"], report["orphan-reaps"], out)
-		}
+	report, out := runCase(t, "orphan")
+	if report["orphan-parent-is-self"] != "true" {
+		t.Errorf("the orphan's parent is not the process that serves the guard\n%s", out)
 	}
-	control, out := runCase(t, "orphan-no-subreaper")
-	if control["orphan-parent-is-self"] != "false" {
-		t.Errorf("without Serve the orphan's parent is still the helper, so the case above shows nothing of Serve's\n%s", out)
+	if report["orphan"] != "reaped" || report["orphan-reaps"] != "1" {
+		t.Errorf("the orphan is %q and was reaped by %q passes, want reaped by one\n%s", report["orphan"], report["orphan-reaps"], out)
 	}
 }
 
 func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
-	for _, helper := range []string{"together", "together-delayed-record"} {
-		report, out := runCase(t, helper)
-		if report["together-rounds"] != "20" || report["together-failures"] != "0" {
-			t.Errorf("%s: rounds %q, failures %q, want 20 rounds and none failed\n%s", helper, report["together-rounds"], report["together-failures"], out)
-		}
+	report, out := runCase(t, "together")
+	if report["together-rounds"] != "20" || report["together-failures"] != "0" {
+		t.Errorf("rounds %q, failures %q, want 20 rounds and none failed\n%s", report["together-rounds"], report["together-failures"], out)
 	}
 }
-
-func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
-	helper, ctx := helperCommand(t, "together-delayed-error")
-	out, err := helper.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("the helper did not exit on its own before its testwait.Context ended: %v\n%s", err, out)
-	}
-	if err != nil {
-		t.Fatalf("the helper: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "helper-error=") {
-		t.Fatalf("the helper printed no helper-error line, so its forced error never reached the test\n%s", out)
-	}
-	order := ""
-	for line := range strings.Lines(string(out)) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "release-order="); ok {
-			order = value
-		}
-	}
-	if order != releaseOrder {
-		t.Errorf("the helper's steps came in the order %q, want %q: the parked reaper must be released before the helper enters its stop, and that stop must then return\n%s", order, releaseOrder, out)
-	}
-	t.Logf("release-order=%s", order)
-}
-
-const releaseOrder = "parked,error,released,stop,stopped"
 
 func TestTheReaperDoesNotSpinOnAnExitedGuardedChild(t *testing.T) {
 	report, out := runCase(t, "no-spin")

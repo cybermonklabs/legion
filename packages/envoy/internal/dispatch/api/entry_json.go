@@ -1,12 +1,3 @@
-// entry_json.go writes JSON without reflection for an answer whose rows are many and encoded on
-// every read: the issue list's summaries (issue_queries.go's writeIssueSummariesJSON).
-//
-// Each method writes exactly the bytes encoding/json writes by reflection for the same value, so
-// an answer encoded here and one encoded by WriteJSON stay one body: each time as its own location
-// writes it in RFC 3339 with its nanoseconds (time.Time's MarshalJSON), null for a nil pointer, and
-// each string as encoding/json escapes it. A value encoding/json refuses — a year outside
-// [0,9999], an offset of a day or more — is refused here too, so no body holds what no reader
-// could parse.
 package api
 
 import (

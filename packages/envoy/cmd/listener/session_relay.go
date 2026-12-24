@@ -19,8 +19,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -177,7 +177,6 @@ const (
 	relayRewindSendFailed
 )
 
-// String is the word the rewind line carries for the cause.
 func (c relayRewindCause) String() string {
 	switch c {
 	case relayRewindReply:
@@ -514,7 +513,6 @@ const (
 	relayCancelBindingLost
 )
 
-// String is the word the log line carries for the reason.
 func (r relayCancelReason) String() string {
 	switch r {
 	case relayCancelNotOurs:
@@ -532,8 +530,6 @@ func (r relayCancelReason) String() string {
 	}
 }
 
-// Error is the same word as String, so a reason is usable as the cause of a cancellation
-// (context.WithCancelCause), which takes an error.
 func (r relayCancelReason) Error() string { return r.String() }
 
 func relayHandOverLines(reason relayCancelReason) (whole, failed string) {

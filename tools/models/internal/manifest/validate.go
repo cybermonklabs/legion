@@ -435,9 +435,12 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 		}
 		return c, defs, nil
 	}
-	c, err := v.fields(m.get(kind), kind, "exe proofs axioms_script exe_env", "")
+	c, err := v.fields(m.get(kind), kind, "exe proofs axioms_script exe_env", "cgo")
 	if err != nil {
 		return c, nil, err
+	}
+	if _, ok := c.get("cgo").(bool); c.has("cgo") && !ok {
+		return c, nil, v.error("lean.cgo", "expected a boolean")
 	}
 	if !binaryPattern.matches(c.get("exe")) {
 		return c, nil, v.error("lean.exe", "expected a binary name")
@@ -787,8 +790,13 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 			}
 			mode = "file"
 		case "go-test-data":
+		case "lean-source":
+			if facts.kind != "lean" {
+				return v.error(field+".use", "lean-source needs a Lean model")
+			}
+			mode = "file"
 		default:
-			return v.error(field+".use", "expected quint-test or go-test-data")
+			return v.error(field+".use", "expected quint-test, go-test-data or lean-source")
 		}
 		if _, err := v.path(in.get("path"), field+".path", "", mode); err != nil {
 			return err

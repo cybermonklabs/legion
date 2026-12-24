@@ -1,15 +1,3 @@
-// Package legionagents is the Legion agent registry the listener keeps in the legion_agents KV
-// bucket (bus.LegionAgentBucket): one entry per Legion session the daemon ran, which outlives the
-// session, so a finished issue's agents can still be named and asked. The daemon writes it through
-// the listener's PUT routes; Dispatch reads it through the GET routes (cmd/listener/api.go).
-//
-// Key layout. session.<session_id> holds the entry, and two index keys hold the same entry JSON:
-// issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>. project.<legion_project> is the
-// daemon's answering record (Project, INFRA-204), which no agent read reaches: every one is a
-// session key or an issue or role prefix. A write claims the session key first, by compare-and-swap,
-// and writes the index keys after it, so a session two writes race for is listed under the winner's
-// issue alone. Nothing is ever deleted, so a closed issue's agents keep their entries and no read
-// replays delete markers.
 package legionagents
 
 import (
@@ -18,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,23 +14,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Entry is one Legion session as the registry stores it, which the listener's wire package
-// declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles or a role the
-// issue's plan defines: a name of legionclaim.RolePattern but
-// controller (Validate). Readers ignore fields they do not know, so a later writer may add some,
-// and an entry an earlier writer stored with a field since dropped, such as the `released` of an
-// idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
-// Agent is an entry with what a read derives from the other sessions of its role token, ordered by
-// started_at: the session that replaced it and when, both nil for the newest. Neither is stored.
-// It is the listener's wire type (listenerwire.LegionAgent).
 type Agent = listenerwire.LegionAgent
 
-// Harnesses are the agent harnesses a Legion session runs under.
 var Harnesses = []string{"omp", "claude"}
 
-// MaxBatch is the most entries one batch write takes.
 const MaxBatch = 256
 
 const (
@@ -58,27 +36,14 @@ var (
 	issueKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 )
 
-// ErrInvalid is a session id, issue key, role token or entry the registry refuses. Each refusal
-// wraps it with the field and the rule it breaks.
 var ErrInvalid = errors.New("invalid legion agent")
 
-// ErrNotFound is a session the registry holds no entry for.
 var ErrNotFound = errors.New("unknown legion agent")
 
-// ErrMalformedRecord is a record the registry's bucket holds and this build cannot decode: a
-// session's entry (session.<session_id>), an index key's (issue.<ISSUE>.<session_id>,
-// role.<role_token>.<session_id>) or a project's answering record (project.<legion_project>). The
-// bucket answered it, so it is not a read that failed, and reading it again returns the same
-// record; each error wrapping it names the session, the key or the project.
 var ErrMalformedRecord = errors.New("malformed legion agent registry record")
 
-// ErrTooMany is a batch of more than MaxBatch entries.
 var ErrTooMany = fmt.Errorf("a batch takes at most %d legion agents", MaxBatch)
 
-// ConflictError is a write that would move a recorded session to another issue or role: a session
-// belongs to one issue and role for good, so no index key is ever orphaned. Every write claims the
-// session key before it writes an index key (Store.write), so the refusal holds against a
-// concurrent write and a write that ended partway alike.
 type ConflictError struct {
 	SessionID, Issue, Role string
 }
@@ -87,7 +52,6 @@ func (e *ConflictError) Error() string {
 	return fmt.Sprintf("legion agent %s is recorded for %s %s", e.SessionID, e.Issue, e.Role)
 }
 
-// BatchError is the refusal of one entry of a batch, which refuses the whole batch.
 type BatchError struct {
 	Index int
 	Err   error
@@ -97,9 +61,6 @@ func (e *BatchError) Error() string { return fmt.Sprintf("entries[%d]: %v", e.In
 
 func (e *BatchError) Unwrap() error { return e.Err }
 
-// PartialWriteError is a batch that failed after its checks: Written of its Total entries were
-// written whole, in order, before Err, the failed entry's *BatchError. Written is 0 when the
-// failure came before the first write.
 type PartialWriteError struct {
 	Written, Total int
 	Err            error
@@ -115,7 +76,6 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
-// ValidateSessionID refuses a session id that is not one key token of at most 128 bytes.
 func ValidateSessionID(id string) error {
 	if len(id) > maxSessionIDBytes {
 		return invalid("session_id is %d bytes, past %d", len(id), maxSessionIDBytes)
@@ -126,7 +86,6 @@ func ValidateSessionID(id string) error {
 	return nil
 }
 
-// ValidateIssue refuses a key that is not a Dispatch issue key.
 func ValidateIssue(issue string) error {
 	if len(issue) > maxIssueBytes {
 		return invalid("issue is %d bytes, past %d", len(issue), maxIssueBytes)
@@ -137,32 +96,32 @@ func ValidateIssue(issue string) error {
 	return nil
 }
 
-// ValidateRoleToken refuses a token that is not the claim token of an agent of an issue
-// (legionclaim.CutClaimToken).
 func ValidateRoleToken(token string) error {
 	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return ValidateProject(project)
+	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or legion-<legion_project>-controller", token)
 	}
 	return nil
 }
 
-// RoleTokenParts reads a role token back to the Legion project token and the issue key
-// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
-// (legionclaim.CutClaimToken), the role one of Legion's six or a role the issue's plan defines. A
-// token ValidateRoleToken refuses reads as neither.
+const controllerRole = "controller"
+
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
+	}
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return project, ""
 	}
 	project, issue, _, _ = legionclaim.CutClaimToken(token)
 	return project, issue
 }
 
-// Validate refuses an entry the registry does not store. Both writes, one entry and a batch, refuse
-// through it, so they refuse the same entries.
 func Validate(entry Entry) error {
 	if err := ValidateSessionID(entry.SessionID); err != nil {
 		return err
@@ -170,15 +129,51 @@ func Validate(entry Entry) error {
 	if err := ValidateProject(entry.LegionProject); err != nil {
 		return err
 	}
+	if entry.Role == controllerRole {
+		if entry.Issue != "" {
+			return invalid("issue %q is named by a controller's entry, which is of no issue", entry.Issue)
+		}
+		if project, ok := legionclaim.CutControllerToken(entry.RoleToken); !ok || project != entry.LegionProject {
+			return invalid("role_token %q is not legion-<legion_project>-controller of legion_project %q", entry.RoleToken, entry.LegionProject)
+		}
+		return validateDescription(entry)
+	}
 	if err := ValidateIssue(entry.Issue); err != nil {
 		return err
 	}
 	if !legionclaim.IsRole(entry.Role) {
-		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
+		return invalid("role %q is not one of %s, a role of the grammar %s, or controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
+	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want && !numberedAgentToken(entry) {
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or a numbered agent of the role, %q", entry.RoleToken, want)
 	}
+	return validateDescription(entry)
+}
+
+// numberedAgentToken mirrors the daemon's claim.NumberedAgentName: <role>-<n>, n from 2, with the
+// role cut so the name keeps to 32 bytes.
+func numberedAgentToken(entry Entry) bool {
+	project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken)
+	if !ok || project != entry.LegionProject || issue != entry.Issue {
+		return false
+	}
+	cut := strings.LastIndexByte(agent, '-')
+	if cut < 1 {
+		return false
+	}
+	n, err := strconv.Atoi(agent[cut+1:])
+	if err != nil || n < 2 || agent[cut+1:] != strconv.Itoa(n) {
+		return false
+	}
+	if agent[:cut] == entry.Role {
+		return true
+	}
+	return len(agent) == maxAgentName && strings.HasPrefix(entry.Role, agent[:cut]) && len(entry.Role)+len(agent)-cut > maxAgentName
+}
+
+const maxAgentName = 32
+
+func validateDescription(entry Entry) error {
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
 	}

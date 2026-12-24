@@ -1,0 +1,9 @@
+["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
+["TestAFirstMessageStartRechecksTheTaskAndRole"]	120
+["TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue"]	120
+["TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds"]	120
+["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
+["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120
+["TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead"]	120
+["TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName"]	120
+["TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis"]	120

@@ -67,8 +67,6 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	}
 }
 
-// A previously selected worker does not authorize a retry after Dispatch has put the issue in
-// backlog. The open entry is not permission to start when the issue is out of the workflow.
 func TestTheOperatorsRetryCannotReenterBackloggedWork(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()

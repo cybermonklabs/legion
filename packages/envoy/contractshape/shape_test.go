@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// recorder is a testing.TB that keeps what Check reports instead of failing the test.
 type recorder struct {
 	testing.TB
 	errors []string
@@ -29,9 +28,6 @@ func (r *recorder) Fatalf(format string, args ...any) {
 	r.fatal = true
 }
 
-// An example whose array holds an element with a null and one with a string at the same key gives
-// both pairs at the one collapsed path; an output with the null alone lacks the string pair. Two
-// elements of one shape give one pair each.
 func TestShapeCollapsesArrayIndexesAndKeepsBothTypes(t *testing.T) {
 	example := Shape(json.RawMessage(`[{"a": null}, {"a": "x"}]`), nil)
 	want := map[Pair]bool{{".", "array"}: true, {".[]", "object"}: true, {".[].a", "null"}: true, {".[].a", "string"}: true}
@@ -48,7 +44,6 @@ func TestShapeCollapsesArrayIndexesAndKeepsBothTypes(t *testing.T) {
 	}
 }
 
-// An exempt path is left out with all it holds; its siblings are kept.
 func TestShapeLeavesOutAnExemptPath(t *testing.T) {
 	got := Shape(json.RawMessage(`{"body": {"x": [1]}, "bodyless": 2}`), []string{".body"})
 	want := map[Pair]bool{{".", "object"}: true, {".bodyless", "number"}: true}
@@ -57,8 +52,6 @@ func TestShapeLeavesOutAnExemptPath(t *testing.T) {
 	}
 }
 
-// A marker payload whose object_id is renamed objectid fails Check naming both: the example's pair
-// missing and the output's pair extra. The example's own payload passes.
 func TestCheckNamesARenamedField(t *testing.T) {
 	example, err := Example("workflow_run.marker")
 	if err != nil {
@@ -84,8 +77,6 @@ func TestCheckNamesARenamedField(t *testing.T) {
 	}
 }
 
-// A kind whose payload is the producer's own needs its payload; a kind whose payload is GitHub's body
-// is checked on its envelope alone.
 func TestCheckComparesThePayloadOfTheProducersOwnKindsAlone(t *testing.T) {
 	marker, err := Example("workflow_run.marker")
 	if err != nil {
@@ -112,8 +103,6 @@ func TestCheckComparesThePayloadOfTheProducersOwnKindsAlone(t *testing.T) {
 	}
 }
 
-// recordedBody reads a recorded GitHub body (scripts/fixtures/github/recorded) as raw bytes and
-// decoded.
 func recordedBody(t *testing.T, name string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "scripts", "fixtures", "github", "recorded", name))
@@ -127,8 +116,6 @@ func recordedBody(t *testing.T, name string) ([]byte, map[string]any) {
 	return raw, body
 }
 
-// The envelopes the listener builds for the recorded workflow_job and workflow_run bodies, and for a
-// workflow_run marker, match their kinds' examples; the marker's payload, the listener's own, too.
 func TestEachMergedKindsEnvelopeMatchesItsExample(t *testing.T) {
 	for _, tc := range []struct{ kind, event, file string }{
 		{"workflow_job", contracts.GithubWorkflowJob, "workflow_job-completed.json"},
