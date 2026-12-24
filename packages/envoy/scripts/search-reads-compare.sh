@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Compares the shared buffers that a full search's two statements read between a base checkout
-# (usually main) and this one on the same corpus copy: it copies this checkout's
-# TestSearchReadsOnCorpus into the base, compiles internal/dispatch/api's tests in each, runs the
-# test from each, and prints, for each statement and query, both builds' shared hit plus read
-# blocks. It exits 1 when this checkout reads more blocks than the base for any statement and
-# query, or when the two builds did not read the same queries. It is the measurement of check
-# ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set). It prints numbers,
-# query classes and query hashes only.
 set -euo pipefail
 
+usage() {
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout>\n' "$0"
+  printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus copy.\n'
+  printf 'Both builds run this checkout'"'"'s TestSearchReadsOnCorpus; it prints numbers, query classes and salted query hashes only.\n'
+  printf 'Exit 1 when this checkout reads more blocks than the base for any statement and query, or the two read different queries.\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  usage
+  exit 0
+fi
 if (($# != 1)); then
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout>\n' "$0" >&2
+  usage >&2
   exit 2
 fi
 : "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
@@ -25,7 +27,6 @@ workdir="$(mktemp -d)"
 base_probe="${base_envoy}/${probe}"
 restore=""
 cleanup() {
-  # The base's own copy of the probe, if it had one, goes back; otherwise the copy is removed.
   if [[ -n "$restore" && -e "${workdir}/base-own-probe" ]]; then
     cp "${workdir}/base-own-probe" "$base_probe"
   elif [[ -n "$restore" ]]; then
@@ -35,24 +36,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Both builds are measured by this checkout's probe, so a base that holds an older or newer copy
-# is measured by the same code as this one; the base's own file is restored afterwards.
 [[ -e "$base_probe" ]] && cp "$base_probe" "${workdir}/base-own-probe"
 restore=yes
 cp "${head_envoy}/${probe}" "$base_probe"
 (cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
 
-# One salt for both builds' query hashes, so the two runs can be matched query by query while a
-# hash cannot be checked against a guessed word without it.
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT
 
-# The base build, which runs first, drains the copy's search_items queue and then analyzes
-# (TestSearchReadsOnCorpus), so the statistics are taken after the queue is drained; the head
-# build reuses them (DISPATCH_READS_ANALYZED) and skips its own, so the two plan the queries on the
-# same statistics without an analyze between them. The script runs no psql, so no copy URL reaches
-# a command line.
 measure() {
   local name="$1" envoy="$2" analyzed="${3:-}"
   if ! (cd "${envoy}/internal/dispatch/api" && DISPATCH_READS_ANALYZED="$analyzed" "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.timeout=30m -test.v) \
