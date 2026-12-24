@@ -406,6 +406,11 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 			payload: map[string]any{"id": "issue-update-1", "title": "Renamed", "body": strings.Repeat("a", 300)},
 			want:    map[string]any{"id": "issue-update-1", "title": "Renamed", "payload_omitted": true},
 		},
+		{
+			name:    "an object payload keeps the short members of a long version",
+			payload: map[string]any{"artifact_id": "doc-1", "version": map[string]any{"number": 3, "summary": strings.Repeat("s", 300)}, "body": strings.Repeat("a", 300)},
+			want:    map[string]any{"artifact_id": "doc-1", "version": map[string]any{"number": float64(3)}, "payload_omitted": true},
+		},
 	}
 	ids := make([]string, len(cases))
 	rows := make([]int64, len(cases))

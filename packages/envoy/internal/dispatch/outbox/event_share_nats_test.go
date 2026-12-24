@@ -371,14 +371,19 @@ func TestRunPublishesAStandInForADocumentVersionNATSRefuses(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	const artifactID = "3d0c7a52-8f1e-4b6a-9c2d-5e7f1a3b9c40"
 	body := strings.Repeat("The goal holds.\n\n", 58_000)
+	summary := strings.Repeat("s", 300)
 	payload := docs.ArtifactVersionEventPayload(artifactID, "goal-check.md", model.Version{
-		Number: 2, Authors: []model.Actor{{Kind: "user", ID: "alice"}}, CreatedAt: time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC),
+		Number: 2, Named: true, Summary: &summary, Authors: []model.Actor{{Kind: "user", ID: "alice"}}, CreatedAt: time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC),
 	}, &body, nil, model.ReferenceChanges{})
 	if encoded, err := json.Marshal(payload); err != nil {
 		t.Fatal(err)
 	} else if len(body) > 1<<20 || int64(len(encoded)) <= subscriber.MaxPayload() {
 		t.Fatalf("a body of %d bytes encodes to a payload of %d bytes against the server's maximum of %d, want a body a document holds whose payload the server refuses",
 			len(body), len(encoded), subscriber.MaxPayload())
+	}
+	if encoded, err := json.Marshal(payload["version"]); err != nil || len(encoded) <= standInPayloadFieldBytes {
+		t.Fatalf("the version encodes to %d bytes (%v), want more than the %d a stand-in keeps of a field whole",
+			len(encoded), err, standInPayloadFieldBytes)
 	}
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
@@ -399,8 +404,12 @@ func TestRunPublishesAStandInForADocumentVersionNATSRefuses(t *testing.T) {
 	if _, kept := carried["body"]; kept {
 		t.Fatalf("the stand-in kept the body NATS refused, so it is refused too")
 	}
-	if version, _ := carried["version"].(map[string]any); carried["artifact_id"] != artifactID || carried["name"] != "goal-check.md" || version["number"] != float64(2) {
-		t.Fatalf("the stand-in dropped a short field that names the document or its version: %v", carried)
+	version, _ := carried["version"].(map[string]any)
+	if carried["artifact_id"] != artifactID || carried["name"] != "goal-check.md" || version["number"] != float64(2) || version["created_at"] != "2026-12-24T17:00:00Z" {
+		t.Fatalf("the stand-in dropped a short field that names the document, its version's number or its time: %v", carried)
+	}
+	if _, kept := version["summary"]; kept {
+		t.Fatalf("the stand-in kept the version's %d-character summary, a member past the %d bytes it keeps: %v", len(summary), standInPayloadFieldBytes, version)
 	}
 	request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", event.ID-1), nil)
 	request.Header.Set("X-Dispatch-User", "alice")

@@ -24,27 +24,66 @@ const (
 	goalCheckFourth = "# Goal check\n\nThe goal holds on the first and second day.\n\n:::callout{#c1 kind=\"warning\" title=\"\"}\nWatch the queue.\n:::\n"
 )
 
-func publishDispatchLog(t *testing.T, handler http.Handler, eventStore *telemetrytest.Store) {
+func dispatchLog(t *testing.T, handler http.Handler) []model.Event {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/events/log?after=0&limit=1000", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the event log: status=%d body=%.300s", response.Code, response.Body.String())
 	}
-	for _, event := range decodeBody[[]model.Event](t, response) {
-		item, subjects, err := outbox.Envelope(event, "")
-		if err != nil {
-			t.Fatalf("envelope event %d (%s): %v", event.ID, event.Type, err)
+	return decodeBody[[]model.Event](t, response)
+}
+
+func publishDispatchEvent(t *testing.T, eventStore *telemetrytest.Store, event model.Event, standIn bool) {
+	t.Helper()
+	item, subjects, err := outbox.Envelope(event, "")
+	if err != nil {
+		t.Fatalf("envelope event %d (%s): %v", event.ID, event.Type, err)
+	}
+	if standIn {
+		var carried map[string]any
+		if err := json.Unmarshal([]byte(item.Payload), &carried); err != nil {
+			t.Fatal(err)
 		}
-		data, err := json.Marshal(item)
+		payload, _ := carried["payload"].(map[string]any)
+		delete(payload, "body")
+		payload["payload_omitted"] = true
+		encoded, err := json.Marshal(carried)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, subject := range subjects {
-			if _, err := eventStore.JS.Publish(subject, data); err != nil {
-				t.Fatalf("publish event %d on %s: %v", event.ID, subject, err)
-			}
+		item.Payload = string(encoded)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range subjects {
+		if _, err := eventStore.JS.Publish(subject, data); err != nil {
+			t.Fatalf("publish event %d on %s: %v", event.ID, subject, err)
 		}
 	}
+}
+
+func documentVersionEvent(t *testing.T, events []model.Event, artifactID string, number int) model.Event {
+	t.Helper()
+	for _, event := range events {
+		payload, _ := event.Payload.(map[string]any)
+		version, _ := payload["version"].(map[string]any)
+		if event.Type == "artifact.version" && payload["artifact_id"] == artifactID && version["number"] == float64(number) {
+			return event
+		}
+	}
+	t.Fatalf("the event log holds no artifact.version of %s's version %d", artifactID, number)
+	return model.Event{}
+}
+
+func awaitStandInOnTheBus(t *testing.T, eventStore *telemetrytest.Store, event model.Event) {
+	t.Helper()
+	read := fmt.Sprintf("SELECT count() FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '%d' AND position(body, 'payload_omitted') > 0", event.ID)
+	testwait.Until(t, fmt.Sprintf("the stand-in of event %d to reach events.bus", event.ID), func() (string, bool) {
+		got := eventStore.Query(t, telemetrytest.Admin, read)
+		return got, got != "0"
+	})
 }
 
 func storedBodyDigest(body string) string {
@@ -82,7 +121,14 @@ func TestADocumentsBodyAtEachVersionReadsFromTheStore(t *testing.T) {
 		}
 		documents[project], keys[project] = created.Artifact.ID, key
 	}
-	publishDispatchLog(t, handler, eventStore)
+	events := dispatchLog(t, handler)
+	third := documentVersionEvent(t, events, documents["PUB"], 3)
+	fourth := documentVersionEvent(t, events, documents["PUB"], 4)
+	publishDispatchEvent(t, eventStore, third, true)
+	awaitStandInOnTheBus(t, eventStore, third)
+	for _, event := range events {
+		publishDispatchEvent(t, eventStore, event, false)
+	}
 
 	want := make([]string, 0, 3)
 	bodies := map[int]string{}
@@ -100,6 +146,19 @@ func TestADocumentsBodyAtEachVersionReadsFromTheStore(t *testing.T) {
 	})
 	if got := eventStore.Query(t, telemetrytest.Reader, "SELECT body FROM events.artifact_versions_public WHERE artifact_id = '"+documents["PUB"]+"' AND version = 4"); !strings.Contains(got, `kind=\"warning\"`) && !strings.Contains(got, `kind="warning"`) {
 		t.Errorf("control: the stored body of version 4 is %q, want the callout of kind warning", got)
+	}
+	publishDispatchEvent(t, eventStore, fourth, true)
+	awaitStandInOnTheBus(t, eventStore, fourth)
+	for _, table := range []string{"dispatch_events", "artifact_version_rows"} {
+		if err := eventStore.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events."+table+" FINAL"); err != nil {
+			t.Fatalf("merge events.%s: %v", table, err)
+		}
+	}
+	if got := eventStore.Query(t, telemetrytest.Reader, read); got != strings.Join(want, "\n") {
+		t.Errorf("after a stand-in of version 3 before its whole copy, one of version 4 after it, and a merge of every part, the public view reads %q, want %q", got, strings.Join(want, "\n"))
+	}
+	if got := eventStore.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT toUInt8(JSONHas(payload, 'body')) FROM events.dispatch_events FINAL WHERE event_id = %d", fourth.ID)); got != "0" {
+		t.Errorf("control: events.dispatch_events, which keeps the copy it took last, reads version 4's body_stored as %q after the merge, want 0, its stand-in", got)
 	}
 
 	stored := "SELECT count() FROM events.artifact_versions WHERE project = 'PRIV' AND artifact_id = '" + documents["PRIV"] + "' AND body_stored = 1"
