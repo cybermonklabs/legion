@@ -14,9 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -661,10 +663,78 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range f.Loops {
-		nats := slices.ContainsFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == l.Loop && def.count == "" })
+		nats := l.Inactive == "" && slices.ContainsFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == l.Loop && def.count == "" })
 		if nats != (l.Unmeasured != "") {
-			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
+			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS, and that its CI lane mode does not stop, is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
 		}
+	}
+}
+
+// TestBackgroundCountsEachCILaneLoopInItsMode: the CI intake owes what its three consumers hold, the
+// copies stream's, the receipts stream's and the notification stream's repairs, and the CI verify
+// what the CI state bucket's requests are. With no control serving the CI lane, loadgen background
+// counts the verify request and writes the CI intake inactive, owing 0, with why; once a control
+// serves, it counts the intake's 2 copies, 1 receipt and 1 repair, one copy fetched and not
+// acknowledged, and writes the CI verify inactive, owing 0, with why.
+func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	if err := bustest.ProvisionCIEvidence(c.js, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: bus.DispatchCINotificationsDurable, AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: contracts.GithubCIRepairFilter()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{cievidence.CopiesSubjectPrefix + "acme.app.check_run", cievidence.CopiesSubjectPrefix + "acme.app.check_suite",
+		cievidence.ReceiptsSubjectPrefix + "acme.app.check_run", contracts.GithubCIRepairSubject("acme", "app")} {
+		if _, err := c.js.Publish(subject, []byte("{}")); err != nil {
+			t.Fatalf("publish to %s: %v", subject, err)
+		}
+	}
+	sub, err := c.js.PullSubscribe(cievidence.CopiesSubjects, bus.DispatchCIDurable, natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivered, err := sub.Fetch(1, natsgo.Context(testnats.Context(t))); err != nil || len(delivered) != 1 {
+		t.Fatalf("fetch one copy unacknowledged: %d, %v", len(delivered), err)
+	}
+	kv, err := c.js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put("verify.acme.app.41."+strings.Repeat("a", 40), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	intake, verify := loopDef(t, "CI intake"), loopDef(t, "CI verify")
+
+	_, legacy := c.run(t, backgroundPhaseEnd, "1")
+	if l := legacy["CI intake"]; l.Inactive != intake.lane.why || l.Owed != 0 || l.Unmeasured != "" {
+		t.Errorf("with no control serving the CI lane, the CI intake is %+v, want it inactive, owing 0, saying %q", l, intake.lane.why)
+	}
+	if l := legacy["CI verify"]; l.Inactive != "" || l.Owed != 1 {
+		t.Errorf("with no control serving the CI lane, the CI verify is %+v, want its 1 request counted", l)
+	}
+	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
+	_, serving := c.run(t, backgroundPhaseEnd, "1")
+	if l := serving["CI intake"]; l.Inactive != "" || l.Owed != 4 {
+		t.Errorf("with the CI lane serving, the CI intake is %+v, want its 2 copies, 1 receipt and 1 repair counted", l)
+	}
+	if l := serving["CI verify"]; l.Inactive != verify.lane.why || l.Owed != 0 || l.Unmeasured != "" {
+		t.Errorf("with the CI lane serving, the CI verify is %+v, want it inactive, owing 0, saying %q", l, verify.lane.why)
+	}
+}
+
+// TestBackgroundCountsTheOneSourceQueuesInTheRefsFormsReconciliation: the refs forms
+// reconciliation's count holds the one source rule's live and seed queues beside the forms queues.
+func TestBackgroundCountsTheOneSourceQueuesInTheRefsFormsReconciliation(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	c.exec(t, `insert into refs_one_source_owed (kind, id) values ('comment', gen_random_uuid())`)
+	c.exec(t, `insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()), ('artifact', gen_random_uuid())`)
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops["refs forms reconciliation"].Owed != 3 {
+		t.Errorf("the refs forms reconciliation is %+v, want the 3 texts the one source queues owe", loops["refs forms reconciliation"])
 	}
 }
 

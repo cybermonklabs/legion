@@ -37,7 +37,6 @@ type phaseDrain struct {
 	beginPeriod    string
 	readDocuments  bool
 	last           bool
-	legacyCI       bool
 	mark           string
 	marked, since  string
 	drained, apart string
@@ -278,8 +277,6 @@ func lastLoops(defs []backgroundLoopDef) []phaseLoop {
 	return loops
 }
 
-const ciLaneServingSkip = "the CI lane serves event evidence (ci_lane_serving true), so the server runs no CI verify loop (CI serving mode watch) and nothing answers its requests"
-
 func ciLaneServes(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	var held, serving bool
 	if err := conn.QueryRow(ctx, `select to_regclass('public.ci_lane_serving') is not null`).Scan(&held); err != nil {
@@ -295,15 +292,15 @@ func ciLaneServes(ctx context.Context, conn *pgx.Conn) (bool, error) {
 }
 
 func servedLoops(ctx context.Context, conn *pgx.Conn, loops []phaseLoop) (kept, skipped []phaseLoop, err error) {
-	if !slices.ContainsFunc(loops, func(l phaseLoop) bool { return l.drain.legacyCI }) {
+	if !slices.ContainsFunc(loops, func(l phaseLoop) bool { return l.def.lane != nil }) {
 		return loops, nil, nil
 	}
 	serving, err := ciLaneServes(ctx, conn)
-	if err != nil || !serving {
-		return loops, nil, err
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, l := range loops {
-		if l.drain.legacyCI {
+		if l.def.inactive(serving) != "" {
 			skipped = append(skipped, l)
 		} else {
 			kept = append(kept, l)
@@ -526,7 +523,7 @@ polling:
 	after := lastLoops(defs)
 	out := make([]backgroundDrained, 0, len(skipped)+len(loops)+len(after))
 	for _, l := range skipped {
-		out = append(out, backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds(), Skipped: ciLaneServingSkip})
+		out = append(out, backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds(), Skipped: l.def.lane.why})
 	}
 	var left []string
 	for _, w := range loops {
@@ -666,7 +663,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	}
 	var debts []*owing
 	for _, l := range skipped {
-		debts = append(debts, &owing{phaseLoop: l, done: true, debt: &backgroundDebt{Loop: l.def.name, Unit: l.def.unit, Skipped: ciLaneServingSkip}})
+		debts = append(debts, &owing{phaseLoop: l, done: true, debt: &backgroundDebt{Loop: l.def.name, Unit: l.def.unit, Skipped: l.def.lane.why}})
 	}
 	for _, l := range loops {
 		mark, err := l.startMark(ctx, conn)

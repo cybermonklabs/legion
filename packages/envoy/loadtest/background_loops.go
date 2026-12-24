@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -226,7 +227,7 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
 	},
 	{
-		name: "delivery intakes", unit: "messages", consumers: []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable},
+		name: "delivery intakes", unit: "messages", consumers: []backgroundConsumer{{bus.Stream, bus.DispatchDeliveryDurable}, {bus.Stream, bus.DispatchJobDurable}},
 		class: classPhase, why: "step 1 waits for both consumers to hold no message; step 3's webhook sender (loadgen webhooks), " +
 			"through the listener, and the merges driver publish GitHub's notifications at the multiple while the worker is " +
 			"stopped, and a message acknowledged cannot be owed again",
@@ -234,7 +235,7 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the intakes take each message as it comes (delivery.StartIntakes)"},
 	},
 	{
-		name: "Legion state intake", unit: "messages", consumers: []string{bus.DispatchLegionStateDurable},
+		name: "Legion state intake", unit: "messages", consumers: []backgroundConsumer{{bus.Stream, bus.DispatchLegionStateDurable}},
 		class: classPhase, why: "step 1 waits for its consumer to hold no message; from step 2 stub-legion holds publishing, " +
 			"step 3 publishes each fixed-seed multiple-1 arrival M times as separate transactions with separate message ids, " +
 			"and publishing holds again until step 7, so only step 3 adds the phase's M-fold pending messages " +
@@ -243,11 +244,28 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the intake takes each message as it comes"},
 	},
 	{
+		name: "CI intake", unit: "messages",
+		consumers: []backgroundConsumer{{cievidence.CopiesStream, bus.DispatchCIDurable}, {cievidence.ReceiptsStream, cievidence.ReceiptsDurable},
+			{bus.Stream, bus.DispatchCINotificationsDurable}},
+		lane: &backgroundLane{serving: true, why: "the CI lane serves no event evidence (ci_lane_serving false), and the copy's listener runs without " +
+			"ENVOY_GITHUB_CI_COPIES, which only the CI lane's step of a run it switches to serving sets (loadtest/cluster/cluster.sh), so no CI " +
+			"copy or receipt reaches the intake's streams, and the repairs it applies read only the gaps in those copies (internal/dispatch/cievents/repair_loss.go)"},
+		class: classPhase, why: "step 1 waits for its three consumers to hold no message; step 3's CI deliveries from the webhook sender " +
+			"(loadgen webhooks) reach the listener, which the CI lane's step leaves at ENVOY_GITHUB_CI_COPIES=on, so it publishes each " +
+			"delivery whole on the copies stream and its receipt on the receipts stream at the multiple while the worker is stopped, " +
+			"and a message acknowledged cannot be owed again",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the copy, receipt and repair intakes each take each message as it comes, each under a hold of its own " +
+				"(delivery.StartDedicatedCIIntake); while the CI lane serves none, steps 0 and 1 skip this drain"},
+	},
+	{
 		name: "CI verify", unit: "requests", keys: &backgroundKeys{bucket: bus.CIStateBucket, filters: []string{"verify.*.*.*.*", "read.*.*.*.*"}},
+		lane: &backgroundLane{why: "the CI lane serves event evidence (ci_lane_serving true), so the server runs no CI verify loop (CI serving mode watch) " +
+			"and nothing answers its requests"},
 		class: classPhase, why: "step 1 waits for every verify and read request to be answered; step 3's CI deliveries from the " +
 			"webhook sender (loadgen webhooks) make the listener write requests (internal/cistore's verify and read requests), " +
 			"and an answered request is deleted",
-		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/cireconcile.VerifyInterval", legacyCI: true,
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/cireconcile.VerifyInterval",
 			how: "the verify loop, which runs while the CI lane serves no event evidence (CI serving mode watch), answers each request every 5 s (cireconcile.VerifyInterval); while the lane serves, steps 0 and 1 skip this drain"},
 	},
 	{
@@ -264,12 +282,17 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "refs forms reconciliation", unit: "texts",
-		tables: []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_store_forms_owed", "refs_result_forms_owed"},
+		tables: []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_store_forms_owed", "refs_result_forms_owed",
+			"refs_one_source_owed", "refs_one_source_seed_owed"},
 		count: `select (select count(*) from refs_forms_owed) + (select count(*) from refs_decisions_forms_owed)
 			+ (select count(*) from refs_decisions_forms_seed_owed) + (select count(*) from refs_store_forms_owed)
-			+ (select count(*) from refs_result_forms_owed)`,
-		class: classOut, why: "only an older build's index writes these queues, of texts it indexed without the forms this build " +
-			"reads (cmd/dispatch/startup_store_loops.go:231-241); the copy's load adds none, and the copy runs no older build",
+			+ (select count(*) from refs_result_forms_owed) + (select count(*) from refs_one_source_owed)
+			+ (select count(*) from refs_one_source_seed_owed)`,
+		class: classOut, why: "only an older build's index writes the forms queues and refs_one_source_owed, of texts it indexed without the forms this " +
+			"build reads, and only the one source seed writes refs_one_source_seed_owed, of texts stored before this build " +
+			"(cmd/dispatch/startup_store_loops.go:86, internal/dispatch/docs/refs_forms.go:81-127): the copy's load adds none, and the copy runs no " +
+			"older build; what the copy carries of the one source queues, each replica owing what its source owes (copyRules), seed-finish waits for " +
+			"as boot work (bootwork.Works)",
 	},
 }
 
@@ -280,7 +303,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go:248-283); per-process"},
 	{"deferred index build", "a step-off process's build of the optional indexes once it serves, which then stops; a step-on process runs none, since its migrate step built them (cmd/dispatch/startup_http.go:396-410)"},
 	{"boot repairs", "a boot pass with retries over the one-shot repairs, each of which counts finished on this process once done (cmd/dispatch/boot_repairs.go:103-115); this build's writes owe them nothing"},
-	{"CI intake", "reads GitHub's CI copies, receipts and repairs on their dedicated streams, each consumer with its hold and position (internal/dispatch/delivery/ci_event_intake.go:42-44), which a listener publishes only under ENVOY_GITHUB_CI_COPIES=on (internal/webhook/config.go:25); production's listener and the copy's set none, so no message is owed it"},
 	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go:67-69); its work is the project list, not the load"},
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/main.go:45, cmd/dispatch/cireconcile.go:182-201)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go:307-317)"},
@@ -297,8 +319,10 @@ var backgroundOutLoops = []backgroundOut{
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go:153-159); per-process state"},
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go:208-219); per-process state"},
 	{"database time shares", "logs each caller's share of this process's database time once a minute has ended, from counters in memory (internal/dispatch/accesslog/shares.go:160-168); per-process state, which no write owes work"},
-	{"push sender", "runs only with DISPATCH_PUSH_VAPID_KEY_FILE (cmd/dispatch/startup_push.go:14-18), which production's settings and the copy's do not set (copyUnrenderedSettings); it sends nothing"},
-	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/artifacts.go:901), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, whose failed reads back off up to a day (internal/dispatch/store/file_text.go)"},
+	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go:14-18, cmd/dispatch/settings_push.go), as production's settings and the copy's do, " +
+		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go:21-62); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
+	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/artifacts.go:899-905), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +
+		"whose failed reads back off up to a day (internal/dispatch/store/file_text.go), and the copy carries none of them (copyRules' file_text)"},
 	{"GitHub reads copy", "this process's copy of the GitHub read attempts, loaded again at each record (cmd/dispatch/startup_github_loops.go:41-58); per-process state"},
 	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/server.go:955-959); per-process memory"},
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go:17-21)"},

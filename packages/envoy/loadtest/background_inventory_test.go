@@ -293,6 +293,20 @@ func loop() {}
 	}
 }
 
+// The push sender is out of R20 because the copy owes it no delivery: it owes one only to a browser
+// push_subscriptions holds, and the copy omits that table and the replay writes no subscription.
+func TestThePushSenderOwesTheCopyNoDelivery(t *testing.T) {
+	t.Parallel()
+	if rule := copyRules["push_subscriptions"]; rule.Table != copyRuleOmit {
+		t.Errorf("the copy's rule of push_subscriptions is %q, and the push sender is out of R20 because the copy holds no subscription", rule.Table)
+	}
+	for route := range mixBodyGens {
+		if strings.Contains(route, "/push-subscriptions") {
+			t.Errorf("the replay writes %s, and the push sender is out of R20 because the replay writes no subscription", route)
+		}
+	}
+}
+
 var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.go`)
 
 const envoyModule = "github.com/sjawhar/envoy"

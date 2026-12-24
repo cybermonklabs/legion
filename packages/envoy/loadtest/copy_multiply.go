@@ -1203,6 +1203,9 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
 			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `update refs_one_source_seed_cursor set after_id = null where done_at is null`); err != nil {
+			return fmt.Errorf("move the one source seed's unfinished kind to its start: %w", err)
+		}
 		return nil
 	})
 	return err

@@ -204,6 +204,50 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	}
 }
 
+// A loop the run's CI lane mode stops, which the base and the start both hold inactive with no
+// owed work, has no line, and the run passes; a base and a start counted in different modes leave
+// that loop's lines unmeasured, naming the side that holds it inactive and why.
+func TestThePrewindowJudgeLeavesOutALoopItsCILaneModeStops(t *testing.T) {
+	t.Parallel()
+	const why = "the CI lane serves event evidence"
+	stop := func(f *backgroundFile, loop string) {
+		for i := range f.Loops {
+			if f.Loops[i].Loop == loop {
+				f.Loops[i].Owed, f.Loops[i].Inactive = 0, why
+			}
+		}
+	}
+	serving := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	stop(serving.Prewindow.Base, "CI verify")
+	stop(serving.Start, "CI verify")
+	judged := prewindowMeasures(serving)
+	for _, m := range judged {
+		if strings.HasPrefix(m.ID, "background.CI verify.") {
+			t.Errorf("a run whose base and start both hold CI verify inactive judges it by %s (%s)", m.ID, m.State)
+		}
+	}
+	if code, ids := reportExit(judged); code != exitAllPass {
+		t.Errorf("a run whose base and start both hold CI verify inactive exits %d naming %v, want a pass", code, ids)
+	}
+	for _, side := range []string{"base", "start"} {
+		mixed := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+		if side == "base" {
+			stop(mixed.Prewindow.Base, "CI intake")
+		} else {
+			stop(mixed.Start, "CI intake")
+		}
+		got := map[string]measure{}
+		for _, m := range prewindowMeasures(mixed) {
+			got[m.ID] = m
+		}
+		for _, id := range []string{"background.CI intake.base", "background.CI intake.start_deviation"} {
+			if m := got[id]; m.State != measureUnmeasured || !strings.Contains(m.Reason, "inactive") || !strings.Contains(m.Reason, why) {
+				t.Errorf("a run whose %s alone holds the CI intake inactive judges %s %s (%q), want it unmeasured naming the mode", side, id, m.State, m.Reason)
+			}
+		}
+	}
+}
+
 func phaseStarts(judged []backgroundLoopDef) []string {
 	var ids []string
 	for _, def := range judged {

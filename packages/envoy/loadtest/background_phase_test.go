@@ -388,13 +388,17 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	}
 }
 
-func TestTheCIVerifyDrainRunsOnlyWhileTheCILaneServesNone(t *testing.T) {
+// Steps 0 and 1 drain a loop only in the CI lane mode it runs in: in legacy mode (no control serves) the
+// CI verify drain runs and stops naming the request left, and the CI intake drain is skipped saying
+// why; once a control serves, the CI verify drain is skipped saying why and the CI intake drain runs.
+func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
 	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
-	defs := withBound([]backgroundLoopDef{loopDef(t, "CI verify")}, "CI verify", 200*time.Millisecond)
+	verify, intake := loopDef(t, "CI verify"), loopDef(t, "CI intake")
+	defs := withBound(withBound([]backgroundLoopDef{verify, intake}, "CI verify", 200*time.Millisecond), "CI intake", 200*time.Millisecond)
 	kv, err := c.js.KeyValue(bus.CIStateBucket)
 	if err != nil {
 		t.Fatal(err)
@@ -404,19 +408,35 @@ func TestTheCIVerifyDrainRunsOnlyWhileTheCILaneServesNone(t *testing.T) {
 	}
 	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
 	seen := seesAllBut(new(atomic.Int64))
+	byName := func(drained []backgroundDrained) map[string]backgroundDrained {
+		out := map[string]backgroundDrained{}
+		for _, d := range drained {
+			out[d.Loop] = d
+		}
+		return out
+	}
 	drained, err := drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
-	if err == nil || !strings.Contains(err.Error(), "CI verify (1 requests left") || len(drained) != 1 || drained[0].Skipped != "" {
-		t.Errorf("step 1 in legacy mode with one verify request no loop answers gave %+v, %v; want the drain run and a stop naming the request left", drained, err)
+	got := byName(drained)
+	if err == nil || !strings.Contains(err.Error(), "CI verify (1 requests left") || len(drained) != 2 || got["CI verify"].Skipped != "" {
+		t.Errorf("step 1 in legacy mode with one verify request no loop answers gave %+v, %v; want the CI verify drain run and a stop naming the request left", drained, err)
+	}
+	if got["CI intake"].Skipped != intake.lane.why {
+		t.Errorf("step 1 in legacy mode gave the CI intake drain %+v; want it skipped, saying why: %q", got["CI intake"], intake.lane.why)
+	}
+	debts, err := drainSetupDebts(ctx, conn, c.js, defs[1:], read, seen, 50*time.Millisecond, time.Now, wait)
+	if err != nil || len(debts) != 1 || debts[0].Loop != "CI intake" || debts[0].Skipped != intake.lane.why {
+		t.Errorf("step 0 in legacy mode gave %+v, %v; want the CI intake drain skipped, saying why", debts, err)
 	}
 	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
 		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
 	drained, err = drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
-	if err != nil || len(drained) != 1 || drained[0].Skipped != ciLaneServingSkip || drained[0].Loop != "CI verify" {
-		t.Errorf("step 1 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why", drained, err)
+	got = byName(drained)
+	if err != nil || len(drained) != 2 || got["CI verify"].Skipped != verify.lane.why || got["CI intake"].Skipped != "" {
+		t.Errorf("step 1 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why, and the CI intake drain run", drained, err)
 	}
-	debts, err := drainSetupDebts(ctx, conn, c.js, defs, read, seen, 50*time.Millisecond, time.Now, wait)
-	if err != nil || len(debts) != 1 || debts[0].Skipped != ciLaneServingSkip {
-		t.Errorf("step 0 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why", debts, err)
+	debts, err = drainSetupDebts(ctx, conn, c.js, defs, read, seen, 50*time.Millisecond, time.Now, wait)
+	if err != nil || len(debts) != 1 || debts[0].Loop != "CI verify" || debts[0].Skipped != verify.lane.why {
+		t.Errorf("step 0 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why, and the CI intake, which owes nothing, no debt", debts, err)
 	}
 }
 
