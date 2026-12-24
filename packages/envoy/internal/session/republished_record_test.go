@@ -74,7 +74,7 @@ func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
