@@ -68,6 +68,7 @@ func mixedPullRequest(key string) PullRequest {
 }
 
 func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -135,6 +136,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 }
 
 func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -169,6 +171,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 }
 
 func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -214,6 +217,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 }
 
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -274,9 +278,6 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		{"OpenPullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
 			return records.OpenPullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
 		}},
-		{"PullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
-			return records.PullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
-		}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
 			before, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
@@ -312,6 +313,7 @@ func rowOf(pr *PullRequest) []PullRequest {
 }
 
 func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -355,6 +357,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 }
 
 func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

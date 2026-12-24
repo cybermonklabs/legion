@@ -32,6 +32,7 @@ COUNTED = [
     "TestParseIsLinearInATableOfEscapedPipes",
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
+    "TestRenderWritesATextUnderManyMarksInNLogNWork",
     "TestSearchSnippetIsLinearInItsSource",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
@@ -79,8 +80,10 @@ go_library(
         "list_spacing.go",
         "logged_error.go",
         "manifest.go",
+        "mark_identity.go",
         "markers.go",
         "marks.go",
+        "marks_order.go",
         "membership.go",
         "multiblock.go",
         "nesting.go",
@@ -135,10 +138,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/memorybudget",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_reearth_ygo//crdt",
@@ -168,6 +172,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "change_request_release_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
@@ -224,7 +229,9 @@ go_test(
         "lone_cr_test.go",
         "malformed_block_id_test.go",
         "manifest_test.go",
+        "mark_identity_test.go",
         "mark_name_test.go",
+        "marks_order_test.go",
         "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
@@ -308,6 +315,7 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE + COUNTED + CACHE_HEAP),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         # fence_cases_test.go reads the shared fence cases.
@@ -329,8 +337,8 @@ go_test(
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/bytelru",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
@@ -362,6 +370,7 @@ go_test_part(
         anchored(WEB_FIXTURE),
         "--check",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_web_fixture_test.tsv",
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     shared = True,
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
@@ -379,6 +388,7 @@ go_test_part(
         "-test.run",
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_tables_noinline_test.tsv",
     gc_goopts = ["-l"],
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
     # test-x86_64; the tests it selects run no host go.
@@ -407,6 +417,7 @@ go_test_part(
         "-test.run",
         anchored(COUNTED),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_counted_test.tsv",
     data = [
         ":pmdoc_counted_binary",
         ":pmdoc_counted_modules.txt",

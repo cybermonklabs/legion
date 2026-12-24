@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import { TurnFirstScreen } from "../../components/turn-first-screen";
+import { FIRST_CARDS, type NearCards } from "../../lib/near-cards";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
@@ -16,8 +17,9 @@ import {
 } from "./ConversationCards";
 import type { ReplyTarget } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
+import type { DeferredTurns } from "./deferred-turns";
 import { HandoffTurn } from "./HandoffTurn";
-import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
+import { HeldUntilNear } from "./held-until-near";
 import { StaticConversationTurn } from "./StaticConversationTurn";
 import { useDrawnCount } from "./use-drawn-count";
 
@@ -63,6 +65,7 @@ export interface ConversationTurnProps {
 
 interface DrawnTurnProps extends ConversationTurnProps {
   readonly cards: NearCards;
+  readonly deferred: DeferredTurns;
   readonly eager: boolean;
   readonly first: boolean;
   readonly firstScreen: boolean;
@@ -81,6 +84,7 @@ const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): 
   return (
     <HeldUntilNear
       cards={props.cards}
+      deferred={props.deferred}
       first={props.first && offscreen === undefined}
       id={props.item.id}
       offscreen={offscreen}
@@ -212,6 +216,7 @@ function turnBody({
 
 export function DrawnTurns({
   cards,
+  deferred,
   focusId,
   onFocusDrawn,
   resetKey,
@@ -219,6 +224,7 @@ export function DrawnTurns({
   turnProps,
 }: {
   cards: NearCards;
+  deferred: DeferredTurns;
   focusId: string | undefined;
   onFocusDrawn: (id: string | undefined) => void;
   resetKey: string;
@@ -233,7 +239,7 @@ export function DrawnTurns({
   }, [focusDrawn, focusId, onFocusDrawn]);
   const elements = useMemo(
     () => new Map<string, { item: Conversation; index: number; node: ReactNode }>(),
-    [cards, resetKey, turnProps]
+    [cards, deferred, resetKey, turnProps]
   );
   const turns: ReactNode[] = [];
   for (let index = 0; index < drawnCount; index += 1) {
@@ -254,6 +260,7 @@ export function DrawnTurns({
       <ConversationTurn
         {...turnProps(item)}
         cards={cards}
+        deferred={deferred}
         eager={index < EAGER_TURNS}
         first={index < FIRST_CARDS}
         firstScreen={index === 0}

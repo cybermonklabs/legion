@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -31,6 +32,7 @@ func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, 
 }
 
 func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -65,6 +67,7 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 }
 
 func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -97,7 +100,12 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		}
 		done <- tx.Commit(ctx)
 	}()
-	time.Sleep(500 * time.Millisecond)
+	testwait.Eventually(t, "the start to wait on the lane's row lock", func() bool {
+		var waiting int
+		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
 	if err := lane.Commit(ctx); err != nil {
 		t.Fatalf("commit the lane's claim: %v", err)
 	}
@@ -124,6 +132,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 }
 
 func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -161,6 +170,7 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 }
 
 func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -234,6 +244,7 @@ func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) O
 }
 
 func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -277,6 +288,7 @@ func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testin
 }
 
 func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -371,6 +383,7 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 }
 
 func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

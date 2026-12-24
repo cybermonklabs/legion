@@ -371,6 +371,8 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 	})
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
 	row := -1

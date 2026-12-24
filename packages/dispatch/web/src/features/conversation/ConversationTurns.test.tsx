@@ -4,11 +4,12 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { CommentWithTrees } from "../../api/types";
+import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { comment } from "../margin/margin-fixture";
 
 import { type ConversationTurnProps, DrawnTurns, type TurnShared } from "./ConversationTurns";
 import type { Conversation } from "./conversation-model";
-import type { NearCards } from "./near-cards";
+import { type DeferredTurns, NO_DEFERRED_TURNS } from "./deferred-turns";
 
 const shared: TurnShared = {
   actions: {
@@ -28,13 +29,7 @@ const shared: TurnShared = {
   readAskThreadSeedTime: () => undefined,
   viewerLogin: "alice",
 };
-const cards: NearCards = {
-  watches: false,
-  near: () => true,
-  keep() {},
-  soon() {},
-  subscribe: () => () => {},
-};
+const STATIC_TURNS: DeferredTurns = { ...NO_DEFERRED_TURNS, defers: true, drawn: () => false };
 const at = "2026-09-20T00:00:00Z";
 
 function handoff(id: string): Conversation {
@@ -77,14 +72,15 @@ function drawTurns(
   client: QueryClient,
   turnProps: typeof propsForTurn,
   shown: readonly Conversation[],
-  nearCards = cards
+  deferred = NO_DEFERRED_TURNS
 ) {
   return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <ol aria-label="Turns">
           <DrawnTurns
-            cards={nearCards}
+            cards={NO_NEAR_CARDS}
+            deferred={deferred}
             focusId={undefined}
             onFocusDrawn={() => {}}
             resetKey="CORE-1"
@@ -143,9 +139,7 @@ test("unvisited turns expose the author and rendered plain text without interact
     },
   };
   shown.push({ at, closed: false, id: "comment:old", kind: "comment", root, replies: [] });
-  const view = render(
-    drawTurns(client, propsForTurn, shown, { ...cards, watches: true, near: () => false })
-  );
+  const view = render(drawTurns(client, propsForTurn, shown, STATIC_TURNS));
   try {
     await waitFor(() =>
       expect(view.container.querySelector('[data-turn="comment:old"]')).not.toBeNull()

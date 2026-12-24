@@ -7,6 +7,7 @@ import (
 )
 
 func TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnotherStatus(t *testing.T) {
+	t.Parallel()
 	const child = "LEGION-301"
 	working := issueFixture(child)
 	working.Phase, working.Status, working.DispatchStatus, working.LastDispatchSeq = phase.Testing, "testing", "testing", 1

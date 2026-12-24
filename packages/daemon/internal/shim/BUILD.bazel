@@ -39,7 +39,6 @@ go_test(
         "agentsecrets_test.go",
         "config_test.go",
         "drain_test.go",
-        "older_daemon_frame_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
@@ -52,15 +51,12 @@ go_test(
         "unpushed_test.go",
         "workspace_work_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shim/shim_test.tsv",
     data = [
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
-    # Its repository fixtures use the declared Git and Jujutsu binaries.
-    # resources:memory: its processes held 2,929 MB at once (run 50601219288's test-x86_64 (3), its
-    # leg's `ci-leg: machine` line at 08:35:28Z), with a tenth more (INFRA-6469).
     tags = [
         "resources:memory:3300",
         "x86_64",
@@ -70,7 +66,6 @@ go_test(
         "jj",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -85,6 +80,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

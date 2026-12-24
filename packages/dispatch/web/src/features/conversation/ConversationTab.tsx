@@ -21,6 +21,7 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   textMutedOnCanvas,
@@ -71,6 +72,7 @@ import {
   conversationUnreadQuery,
   useConversationThreadPages,
 } from "./conversation-pages";
+import { DEFERRED_TURN, useDeferredTurns } from "./deferred-turns";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -80,7 +82,6 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -349,7 +350,12 @@ export const ConversationTab = memo(function ConversationTab({
     }),
     [turnList]
   );
-  const nearCards = useNearCards(turnList);
+  const nearCards = useNearCards(turnList, {
+    attribute: "data-turn",
+    root: null,
+    skip: DEFERRED_TURN,
+  });
+  const deferredTurns = useDeferredTurns(turnList, "data-turn");
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,
@@ -476,8 +482,6 @@ export const ConversationTab = memo(function ConversationTab({
     resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
     shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
   });
-  // The mark's answer goes over any read of the state still out, which was asked before it and
-  // would put back the conversation's unread mark (`replaceQueryData`).
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
     onSuccess: (next, mark) =>
@@ -674,6 +678,7 @@ export const ConversationTab = memo(function ConversationTab({
           >
             <DrawnTurns
               cards={nearCards}
+              deferred={deferredTurns}
               focusId={focus?.id}
               onFocusDrawn={setDrawnFocus}
               resetKey={`${issueKey} ${filter}`}

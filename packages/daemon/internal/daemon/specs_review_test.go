@@ -873,8 +873,10 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			github: assignedMovedHead, head: assignedHead, refuses: []string{assignedMovedHead, assignedHead, "assign_review"}},
 		{name: "the issue's own pull request GitHub answers at another head", writes: []recordWrite{ownBehind},
 			github: assignedHead, head: ownPushedOverHead, waits: true},
-		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assigned},
+		{name: "an assignment written before the issue's own pull request opened", writes: []recordWrite{assigned, ownOpen},
 			github: assignedHead, head: ownHead, base: ownBase},
+		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
+			github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
 			github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment beside the issue's own pull request closed unmerged", writes: []recordWrite{ownClosed, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
@@ -948,8 +950,8 @@ func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 		first, second string
 	}{
 		{name: "control: nothing commits between the reads"},
-		{name: "the own pull request and an assignment commit between the reads", writes: []recordWrite{ownOpen, assignReview("CAPTURE-1", 42, assignedHead)},
-			second: ownHead},
+		{name: "the own pull request and an assignment commit between the reads",
+			writes: []recordWrite{ownOpen, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)}, second: assignedHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

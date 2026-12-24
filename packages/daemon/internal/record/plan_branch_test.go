@@ -99,6 +99,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 }
 
 func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b", "Task C")
@@ -127,6 +128,7 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	task := PlanTask{Issue: "ACME-1", Task: "default"}
 	if got := task.BranchOf("ACME-1"); got != "legion/ACME-1" {
 		t.Fatalf("BranchOf = %q", got)
@@ -138,6 +140,7 @@ func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -152,6 +155,7 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	type start struct{ task, branch, why string }
 	type later struct {
 		gives  []string
@@ -217,6 +221,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 }
 
 func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
@@ -233,13 +238,15 @@ func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
 }
 
 func TestACarriedTaskKeepsItsBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
-		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
+		_, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = array['c'] where issue = $1 and generation = 1 and task = 'a'`, planIssue)
+		must(t, err)
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -262,16 +269,12 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 			t.Fatalf("the first task to start in the generation started from its start took %q, want the issue's branch", a)
 		}
 	})
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return NewStore().SetJoinResult(ctx, tx, planIssue, 1, "z", []string{"c"}, false)
-	}); err == nil || !strings.Contains(err.Error(), "z") {
-		t.Fatalf("the join conflicts of a task the plan does not hold = %v, want a refusal naming it", err)
-	}
 }
 
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
@@ -293,11 +296,18 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 		})
 		second <- got
 	}()
-	select {
-	case got := <-second:
-		t.Fatalf("task b's start answered %q, %v while task a's was open, want it to wait", got.branch, got.err)
-	case <-time.After(500 * time.Millisecond):
-	}
+	holderPID := int32(first.Conn().PgConn().PID())
+	testwait.Eventually(t, "task b's start to wait behind task a's transaction", func() bool {
+		select {
+		case got := <-second:
+			t.Fatalf("task b's start answered %q, %v while task a's was open, want it to wait", got.branch, got.err)
+		default:
+		}
+		var waiting bool
+		must(t, st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting))
+		return waiting
+	})
 	must(t, first.Commit(ctx))
 	got := testwait.Receive(t, "task b's start to return", second)
 	if got.err != nil || got.branch != "legion/LEGION-208.b" {
@@ -306,6 +316,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 }
 
 func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -330,6 +341,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 }
 
 func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		nextChange uint64
@@ -363,6 +375,7 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 }
 
 func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {

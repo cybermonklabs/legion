@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheSlotBindingLookupReadsOnlyItsIssuesNumberInEveryState(t *testing.T) {
+	t.Parallel()
 	ctx, records, st := t.Context(), NewStore(), migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-208")))

@@ -218,6 +218,18 @@ var commentThreadRows = `
 var commentThreadPageQuery = commentThreadRows + selectThreadPage
 var conversationCommentThreadQuery = commentThreadRows + selectConversationThreadPage(`extract(epoch from last_activity_at)`)
 
+// Historical replies can point to other replies. Walk only the descendants
+// of this artifact page's selected roots, without changing unscoped pages.
+const scopedCommentThreadRows = `
+ with recursive thread_ids as (
+  select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
+  union all
+  select c.id from comments c join thread_ids parent on c.reply_to = parent.id
+  where c.issue_key = $2 and c.ask_id is null
+ )
+ select ` + inboxsql.CommentColumns + `
+ from comments where id in (select id from thread_ids) order by created_at, id`
+
 func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
 	statement := commentThreadPageQuery
@@ -232,10 +244,14 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	rows, err := pool.Query(ctx, `select `+inboxsql.CommentColumns+`
+	statement := `select ` + inboxsql.CommentColumns + `
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
-  order by created_at, id`, selected.ids(), key)
+  order by created_at, id`
+	if artifact != "" {
+		statement = scopedCommentThreadRows
+	}
+	rows, err := pool.Query(ctx, statement, selected.ids(), key)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -252,6 +268,14 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 		indexes[pos.id] = i
 		result.Threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity(page.conversation)}
 	}
+	parents := make(map[string]string)
+	if artifact != "" {
+		for _, comment := range comments {
+			if comment.ReplyTo != nil {
+				parents[comment.ID] = *comment.ReplyTo
+			}
+		}
+	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
@@ -259,7 +283,19 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 		if read.ReplyTo == nil {
 			result.Threads[indexes[read.ID]].Comment = read
 		} else {
-			thread := &result.Threads[indexes[*read.ReplyTo]]
+			index, ok := indexes[*read.ReplyTo]
+			if !ok {
+				ancestor := *read.ReplyTo
+				for ancestor != "" && !ok {
+					ancestor = parents[ancestor]
+					index, ok = indexes[ancestor]
+				}
+				if !ok {
+					continue
+				}
+			}
+			indexes[read.ID] = index
+			thread := &result.Threads[index]
 			thread.Replies = append(thread.Replies, read)
 		}
 	}

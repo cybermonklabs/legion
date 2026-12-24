@@ -61,7 +61,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish, write_mark`
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
@@ -76,6 +76,7 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
+// row to noticelog.Queued, which logs a notice once tx's transaction commits.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -83,11 +84,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
-	}
-	if row.Kind == OutboxKindTaskBranch {
-		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
-			return 0, err
-		}
 	}
 	statement := enqueueOutboxSQL
 	if row.Kind == OutboxKindGatewayClass {
@@ -100,15 +96,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
-}
-
-func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
-		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
-		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
-	}
-	return nil
 }
 
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
@@ -177,6 +164,15 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+func (s *Postgres) StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error) {
+	var stopped bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox o join claims c on c.token = $2
+		where o.id = $1 and c.state = $3 and o.write_mark <= c.retired_at_write_mark
+	)`, id, string(token), string(supervise.StateRetired)).Scan(&stopped)
+	return stopped, err
 }
 
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {

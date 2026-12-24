@@ -20,6 +20,7 @@ func beforeP0() SlotRule {
 }
 
 func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) {
+	t.Parallel()
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "todo", phase.Admitted, "b")
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "todo", phase.Admitted, "c"), P0)
@@ -49,6 +50,7 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 }
 
 func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
+	t.Parallel()
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "in_progress", phase.Implementing, "b")
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "c"), P0)

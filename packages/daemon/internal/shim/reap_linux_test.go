@@ -42,6 +42,7 @@ func TestReapingShimHelper(t *testing.T) {
 }
 
 func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []struct {
 		name, frame string
 		want        int
@@ -51,6 +52,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	} {
 		for _, reap := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, reaping orphans %t", ending.name, reap), func(t *testing.T) {
+				t.Parallel()
 				path := socketPath(t)
 				daemon := listen(t, path)
 				child := newOMP(t)
@@ -58,7 +60,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 				p := daemon.accept(t)
 				p.open(t)
 
-				p.sendLine(t, `{"type":"fake_orphan","message":"3"}`)
+				p.sendLine(t, `{"type":"fake_orphan","message":"60"}`)
 				orphan := readyPID(t, p.expectRaw(t, "fake_orphan"))
 				parent, err := parentOf(orphan)
 				if err != nil {
@@ -69,6 +71,9 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 					t.Errorf("the orphan's parent is %d, want the shim %d", parent, helper.cmd.Process.Pid)
 				case !reap && parent == helper.cmd.Process.Pid:
 					t.Errorf("without ReapOrphans the orphan's parent is still the shim %d, so the case above shows nothing of the flag's", parent)
+				}
+				if err := syscall.Kill(orphan, syscall.SIGKILL); err != nil {
+					t.Fatalf("end the orphan %d: %v", orphan, err)
 				}
 				if reap {
 					awaitOrphanReaped(t, orphan)
