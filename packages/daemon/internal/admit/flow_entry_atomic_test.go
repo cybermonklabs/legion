@@ -26,17 +26,11 @@ func TestFlowEntryCommitsWithItsDecision(t *testing.T) {
 			flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
 			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
 			seedFixtureRank(t, db, a)
-			var installed bool
-			if err := db.QueryRow(t.Context(), `select to_regclass('admission_flow_entries') is not null`).Scan(&installed); err != nil {
-				t.Fatal(err)
-			}
-			if installed {
-				if _, err := db.Exec(t.Context(), `create function flow_test_refuse_entry() returns trigger language plpgsql as $$
+			if _, err := db.Exec(t.Context(), `create function flow_test_refuse_entry() returns trigger language plpgsql as $$
 				begin raise exception using errcode='P9100', message='the test refuses an admission flow entry'; end $$;
 				create trigger flow_test_refuse_entry before insert on admission_flow_entries
 				for each row execute function flow_test_refuse_entry()`); err != nil {
-					t.Fatal(err)
-				}
+				t.Fatal(err)
 			}
 			_, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-test", decision, intake.ProjectResumed{},
 				Handlers(record.NewStore(), acmeProject, a.engine, a)...)

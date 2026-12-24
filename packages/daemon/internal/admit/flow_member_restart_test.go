@@ -186,7 +186,7 @@ func openMemberFlowRun(t *testing.T, db *pgxpool.Pool, key string) int64 {
 func outstandingFlowMember(t *testing.T, db *pgxpool.Pool, key string) bool {
 	t.Helper()
 	var owed bool
-	if err := db.QueryRow(t.Context(), `select coalesce((to_jsonb(i)->>'flow_restart_owed')::bool,false) from issues i where project=$1 and key=$2`, testProject, key).Scan(&owed); err != nil {
+	if err := db.QueryRow(t.Context(), `select flow_restart_owed from issues where project=$1 and key=$2`, testProject, key).Scan(&owed); err != nil {
 		t.Fatalf("read the durable restart obligation of %s: %v", key, err)
 	}
 	return owed
