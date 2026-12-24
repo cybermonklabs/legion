@@ -726,12 +726,13 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 }
 
 type scratchDispatchOptions struct {
-	natsURL string
-	root    string
-	binary  string
-	log     io.Writer
-	env     []string
-	github  string
+	natsURL   string
+	root      string
+	binary    string
+	log       io.Writer
+	env       []string
+	github    string
+	addressed func(base string) []string
 }
 
 type scratchDispatch struct {
@@ -794,6 +795,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
+	}
+	if options.addressed != nil {
+		d.socket, d.port = ownPort(t)
+		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	if d.natsURL != "" {
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {

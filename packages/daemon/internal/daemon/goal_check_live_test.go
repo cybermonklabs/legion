@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -260,7 +261,7 @@ func TestGoalCheckLive(t *testing.T) {
 			}
 			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
 			r.cfg.Projects = map[string]config.Project{r.cfg.Project: {}}
-			r.client = dispatch.New(r.scratch.base, dispatch.BearerTransport(r.scratch.token, nil))
+			r.client = dispatch.New(r.scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
 			// clone sets the pane's HOME, but the host's JJ_CONFIG and XDG config can
 			// still refer to signing keys and other files outside the scratch rig.
 			t.Setenv("JJ_CONFIG", "")
@@ -330,7 +331,7 @@ func (r *goalLive) stage(clean bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.client.UploadArtifactOver(ctx, r.key, "plan.md", r.planBefore, token.Token); err != nil {
+		if _, err := r.client.UploadArtifactOver(ctx, r.key, "plan.md", r.planBefore, token); err != nil {
 			t.Fatal(err)
 		}
 		r.planVersion = 2
@@ -442,18 +443,10 @@ func (r *goalLive) stage(clean bool) {
 		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 			return err
 		}
-		// This tree is already verifying. Seed the work-start and approval receipts it would have
-		// accumulated before this point, but no goal timer row or notice.
-		if err := records.RecordWorkStart(ctx, tx, r.key, 1, record.WorkStart{At: now.Add(-time.Hour), Generation: 1,
-			Claim: r.architect, Summary: "The export design is complete."}); err != nil {
-			return err
-		}
-		if _, err := records.RecordDesignApproval(ctx, tx, r.key, r.spec, record.DesignStepSpec, 1, record.EventMark{Seq: root.LastSeq, At: approvedAt}); err != nil {
-			return err
-		}
 		approved := 1
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.key, Step: record.DesignStepSpec, ArtifactID: r.spec,
-			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+			LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: root.LastSeq, At: approvedAt},
+			EverOpened: true}); err != nil {
 			return err
 		}
 		// The architect completed the design and already knows v1. Without that receipt,
@@ -463,7 +456,7 @@ func (r *goalLive) stage(clean bool) {
 		}
 		engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 		ctx = engine.OpenFact(ctx)
-		if err := engine.PutTaskStanding(ctx, tx, issue, "stamp"); err != nil {
+		if err := engine.PutTaskStanding(ctx, tx, issue, "stamp", false); err != nil {
 			return err
 		}
 		admitted := issue
@@ -669,11 +662,9 @@ func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
 			return err
 		}
 		var credit record.DesignStep
-		for key, approval := range news.Approvals {
-			if approval.Issue == r.key && approval.Artifact == r.spec && approval.Step == record.DesignStepSpec && approval.Version == 1 {
-				credit = key
-				break
-			}
+		if gate, ok := news.Gates[record.DesignStepSpec]; ok && gate.Issue == r.key && gate.ArtifactID == r.spec &&
+			gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1 {
+			credit = record.DesignStepSpec
 		}
 		if credit == "" || !slices.ContainsFunc(news.Told, func(row record.DesignTold) bool {
 			version, known := row.Took(credit)
@@ -924,8 +915,9 @@ func (r *goalLive) run(arm, part, control string) {
 		}
 		build := o.runtime
 		o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roles appauth.RoleApps,
-			repo func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-			rt, err := build(ctx, listener, address, apps, roles, repo, st, cached)
+			repo func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+			held func() bool) (runtime.Runtime, error) {
+			rt, err := build(ctx, listener, address, apps, roles, repo, st, cached, held)
 			if err != nil {
 				return nil, err
 			}
@@ -1408,7 +1400,7 @@ func (r *goalLive) approveChangedSpec() int {
 		r.t.Fatalf("read the original spec before replacement: %v, version %d, name %q", err, token.Version, spec.Name)
 	}
 	next := goalLiveReplacementSpec()
-	if _, err := r.client.UploadArtifactOver(ctx, r.key, spec.Name, next, token.Token); err != nil {
+	if _, err := r.client.UploadArtifactOver(ctx, r.key, spec.Name, next, token); err != nil {
 		r.t.Fatal(err)
 	}
 	read, err := r.client.DocumentVersion(ctx, r.spec, 2)
