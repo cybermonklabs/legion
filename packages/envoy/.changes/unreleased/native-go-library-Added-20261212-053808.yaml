@@ -100,7 +100,11 @@ body: |-
   The delivery-promise replay reads each client's `restoredThrough` and uses
   the model's activation rule: a new registration marker takes precedence,
   otherwise only the first rebuild completion beyond the restored boundary
-  activates the context. Markers the restore kept cannot activate it.
+  activates the context. Markers the restore kept cannot activate it. The
+  library reads where the marker in force lies from the identity its
+  registration was captured under, which every commit and tail answer carries:
+  one captured under the restored stream waits for its own marker, so a
+  restart, a pair check and a registration reach the same point.
   A successful tail answer preserves `restored_through`, zero included; an
   absent boundary activates at the registration marker in force, and an
   unavailable answer establishes no identity. Gap reports retain their kind

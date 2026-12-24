@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -26,7 +27,15 @@ import (
 //     over is outstanding;
 //   - a withheld count the host has not been told belongs to an attempt still in progress;
 //   - an activation point that becomes known under an identity a restore bounds is above that
-//     restore's restored_through, unless it is the start's own activation at 0.
+//     restore's restored_through, unless it is the start's own activation at 0;
+//   - a known activation point, other than the start's own at 0 and one a later restore bound
+//     leaves standing, is the one the markers of the context's own mailbox the checker has seen
+//     decide (decided), on every step, so an activation fails as soon as a marker that arrives after
+//     it decides another point;
+//   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
+//     identities for one registration of a context (capture), or a registration marker stored
+//     under a restored identity where fan-out cannot store it, by the identity its registration
+//     was captured under (stored).
 //
 // A host call is outstanding from its effect to the HostAnswer or ContextIsNewAnswer that names its
 // context and ticket: the host has returned once the input comes.
@@ -54,9 +63,52 @@ type invariants struct {
 	bounds        map[string]restoreBound
 	floors        map[string]uint64
 	exempt        map[string]bool
-	ending        bool
-	suspended     bool
-	closed        bool
+	// markers are the markers of each context's own mailbox, as the live messages carried them.
+	markers map[string][]native.Frame
+	// missed, when set, is told of each activation that breaks the rule of decided.
+	missed func(activationMiss)
+	// captures is the identity each registration of a context was captured under, as the first
+	// registration or tail result that named it gave it; faults are the faults stored failed.
+	captures map[string]map[native.ContextRetirementPair]string
+	faults   map[any]bool
+	// misordered, belowBound and retripled, when set, are told of each rig input that stored and
+	// capture fail.
+	misordered func(orderFault)
+	belowBound func(boundFault)
+	retripled  func(tripleFault)
+	ending     bool
+	suspended  bool
+	closed     bool
+}
+
+// activationMiss is a known activation point of context that differs from the one the markers the
+// checker saw decide: took is the machine's, want the checker's, 0 while they decide none.
+type activationMiss struct {
+	context    string
+	took, want uint64
+}
+
+// orderFault is a registration marker of pair, captured under captured, that a rig stored at marker
+// under identity, after that identity's rebuild_complete at rebuild.
+type orderFault struct {
+	context, identity, captured string
+	pair                        native.ContextRetirementPair
+	marker, rebuild             uint64
+}
+
+// boundFault is a registration marker of pair, captured under identity, that a rig stored at marker
+// under identity, at or below that identity's restored_through, through.
+type boundFault struct {
+	context, identity string
+	pair              native.ContextRetirementPair
+	marker, through   uint64
+}
+
+// tripleFault is a rig input of context that names other as the identity pair was captured under,
+// where an earlier input named captured.
+type tripleFault struct {
+	context, captured, other string
+	pair                     native.ContextRetirementPair
 }
 
 type invariantCall struct {
@@ -98,7 +150,8 @@ func newInvariants(t *testing.T, m *nativeclient.Machine, started map[string]boo
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
-		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}}
+		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
+		captures: map[string]map[native.ContextRetirementPair]string{}, faults: map[any]bool{}}
 	for id, activated := range started {
 		if view, ok := m.View(id); ok {
 			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
@@ -148,6 +201,7 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 }
 
 func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapshot) {
+	v.t.Helper()
 	v.took, v.found = nil, nil
 	switch in := in.(type) {
 	case nativeclient.EndSession:
@@ -200,9 +254,17 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		v.hold(in.Context, in.Write)
 	case nativeclient.PositionFound:
 		v.foundRecord(in)
+	case nativeclient.LiveMessage:
+		v.marker(in)
 	case nativeclient.TailAnswer:
+		if r := in.Answer.Result; r != nil && in.Answer.Refusal == nil && in.Answer.Challenge == nil {
+			v.capture(in.Context, r.Registration.ContextRetirementPair, r.Registration.Watermark.MailboxStreamID)
+		}
 		v.tailAnswer(in, before[in.Context])
 	case nativeclient.RegistrationAnswer:
+		if r := in.Result; r != nil && in.Err == nil && in.Refusal == nil && in.Challenge == nil {
+			v.capture(in.Context, native.ContextRetirementPair{Seq: r.Commit.RegistrationSeq, Stream: r.Commit.RegistrationStream}, r.MailboxStreamID)
+		}
 		v.registrationAnswer(in)
 	}
 }
@@ -222,6 +284,41 @@ func (v *invariants) hold(cid string, write uint64) {
 		v.held[cid] = map[uint64]native.NativePosition{}
 	}
 	v.held[cid][write] = rec
+}
+
+// marker keeps the frame live message in carries where it is a marker of its context's own mailbox
+// that native.DecodeFrame takes.
+func (v *invariants) marker(in nativeclient.LiveMessage) {
+	f, err := native.DecodeFrame(in.Header, in.Data)
+	if err == nil && f.Mailbox == native.MailboxKindSession && f.MailboxContext == in.Context && f.Item.Type == native.ItemTypeMarker {
+		v.markers[in.Context] = append(v.markers[in.Context], f)
+	}
+}
+
+// capture takes identity as the one pair was captured under, as an input of context cid names it.
+// Catch-up fixes a registration's captured triple at its commit, and a retry, an equal
+// registration and every tail answer return that same triple, so a second identity is a rig input
+// the service cannot produce.
+func (v *invariants) capture(cid string, pair native.ContextRetirementPair, identity string) {
+	v.t.Helper()
+	if pair.Seq == 0 || identity == "" {
+		return
+	}
+	if v.captures[cid] == nil {
+		v.captures[cid] = map[native.ContextRetirementPair]string{}
+	}
+	was, named := v.captures[cid][pair]
+	if !named {
+		v.captures[cid][pair] = identity
+		return
+	}
+	if was == identity {
+		return
+	}
+	v.fail("invariant: impossible rig input: context %s's inputs name %s and then %s as the identity registration %d/%s was captured under, whose triple catch-up fixes at its commit", cid, was, identity, pair.Seq, pair.Stream)
+	if v.retripled != nil {
+		v.retripled(tripleFault{context: cid, captured: was, other: identity, pair: pair})
+	}
 }
 
 func (v *invariants) foundRecord(in nativeclient.PositionFound) {
@@ -405,6 +502,7 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 		if count > 0 && !slices.Contains(live, request) {
 			v.fail("invariant: context %s holds %d withheld items of request %s untold, and its attempts in progress are %v", id, count, request, live)
 		}
+		v.stored(id)
 		view, ok := v.m.View(id)
 		if !ok {
 			continue
@@ -439,7 +537,144 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 		if r, bounded := v.bounds[id]; bounded && !r.kept && r.stream == view.MailboxStreamID && point <= r.through {
 			v.fail("invariant: context %s activated at %d, at or below restored_through %d of %s", id, point, r.through, r.stream)
 		}
+		v.activation(id, view, point)
 	}
+}
+
+// activation fails context id's known activation point where the markers the checker has seen
+// decide another (decided). A bound the checker treats as kept came after the point was known, so
+// it decides nothing of that point.
+func (v *invariants) activation(id string, view nativeclient.ContextView, point uint64) {
+	v.t.Helper()
+	r, bounded := v.bounds[id]
+	if bounded && r.kept {
+		return
+	}
+	var through *uint64
+	if bounded && r.stream == view.MailboxStreamID {
+		through = &r.through
+	}
+	want, why := v.decided(id, view, through)
+	if want == point {
+		return
+	}
+	v.fail("invariant: context %s activated at %d, but the markers seen under %s decide %s", id, point, view.MailboxStreamID, why)
+	if v.missed != nil {
+		v.missed(activationMiss{context: id, took: point, want: want})
+	}
+}
+
+// decided is the activation point that the markers of context id's own mailbox the checker has
+// seen under the view's identity decide, as the replay model's actPoint does, and why: the
+// registration marker of the view's pair stored above the floor and, where a restore bound applies
+// (through is not nil), above through; with none seen there under a bound, the first
+// rebuild_complete above both. It is 0 while the markers seen decide none. Of two markers of that
+// registration above the boundary it takes the first, which the machine meets first reading its
+// mailbox in order, where actPoint takes the highest.
+func (v *invariants) decided(id string, view nativeclient.ContextView, through *uint64) (uint64, string) {
+	pair := native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
+	above, boundary := v.floors[id], fmt.Sprintf("the floor %d", v.floors[id])
+	if through != nil {
+		above, boundary = max(above, *through), fmt.Sprintf("restored_through %d and the floor %d", *through, v.floors[id])
+	}
+	var marker, done uint64
+	for _, f := range v.markers[id] {
+		if f.MailboxStreamID != view.MailboxStreamID || f.Sequence <= above {
+			continue
+		}
+		switch {
+		case markerOf(f, pair):
+			if marker == 0 || f.Sequence < marker {
+				marker = f.Sequence
+			}
+		case through != nil && f.Item.Marker == native.MarkerRebuildComplete && (done == 0 || f.Sequence < done):
+			done = f.Sequence
+		}
+	}
+	named := fmt.Sprintf("registration marker of pair %d/%s", pair.Seq, pair.Stream)
+	switch {
+	case marker != 0:
+		return marker, fmt.Sprintf("%d, the first %s above %s", marker, named, boundary)
+	case done != 0:
+		return done, fmt.Sprintf("%d, the first rebuild_complete above %s, with no %s seen above them", done, boundary, named)
+	case through == nil:
+		return 0, fmt.Sprintf("no point yet: no %s is seen above %s, and no restore bound applies", named, boundary)
+	}
+	return 0, fmt.Sprintf("no point yet: neither a %s nor a rebuild_complete is seen above %s", named, boundary)
+}
+
+// markerOf says f is the registration marker of pair.
+func markerOf(f native.Frame, pair native.ContextRetirementPair) bool {
+	p, ok := markerPair(f)
+	return ok && p == pair
+}
+
+// markerPair is the pair registration marker f names: its Envoy-Source-Seq, and its source
+// stream's native.RegistrationStream.
+func markerPair(f native.Frame) (native.ContextRetirementPair, bool) {
+	src := f.Item.MarkerSource
+	if f.Item.Marker != native.MarkerRegistration || src == nil {
+		return native.ContextRetirementPair{}, false
+	}
+	stream, err := native.RegistrationStream(src.StreamID)
+	return native.ContextRetirementPair{Seq: src.Seq, Stream: stream}, err == nil
+}
+
+// stored fails each registration marker that a rig stored under an identity of context id where
+// fan-out cannot store it, by the identity the inputs say its registration was captured under. A
+// registration captured under a restored identity committed after the restore, so fan-out stores
+// its marker above restored_through. Fan-out writes an identity's rebuild_complete only after
+// every source up to ENVOY_NOTIFICATIONS' last sequence at the restore that made it, whether or
+// not a restored_through bounds it, so a registration captured under another identity committed
+// before it and has its marker stored before it. Under a restore bound the rebuild_complete that
+// counts is above restored_through: one at or below it is a copy the restore kept.
+func (v *invariants) stored(id string) {
+	v.t.Helper()
+	r, bounded := v.bounds[id]
+	rebuilds := map[string]uint64{}
+	for _, f := range v.markers[id] {
+		if f.Item.Marker != native.MarkerRebuildComplete || bounded && f.MailboxStreamID == r.stream && f.Sequence <= r.through {
+			continue
+		}
+		if d, seen := rebuilds[f.MailboxStreamID]; !seen || f.Sequence < d {
+			rebuilds[f.MailboxStreamID] = f.Sequence
+		}
+	}
+	for _, f := range v.markers[id] {
+		pair, ok := markerPair(f)
+		captured, known := v.captures[id][pair]
+		if !ok || !known {
+			continue
+		}
+		rebuild, rebuilt := rebuilds[f.MailboxStreamID]
+		switch {
+		case bounded && f.MailboxStreamID == r.stream && captured == r.stream && f.Sequence <= r.through:
+			if fault := (boundFault{context: id, identity: r.stream, pair: pair, marker: f.Sequence, through: r.through}); v.first(fault) {
+				v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d, at or below its restored_through %d, where fan-out stores the marker of a registration committed after the restore",
+					id, pair.Seq, pair.Stream, captured, f.Sequence, r.through)
+				if v.belowBound != nil {
+					v.belowBound(fault)
+				}
+			}
+		case rebuilt && captured != f.MailboxStreamID && f.Sequence > rebuild:
+			if fault := (orderFault{context: id, identity: f.MailboxStreamID, captured: captured, pair: pair, marker: f.Sequence, rebuild: rebuild}); v.first(fault) {
+				v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d under %s after that identity's rebuild_complete at %d, which fan-out writes only after every source up to the restore",
+					id, pair.Seq, pair.Stream, captured, f.Sequence, f.MailboxStreamID, rebuild)
+				if v.misordered != nil {
+					v.misordered(fault)
+				}
+			}
+		}
+	}
+}
+
+// first says fault is one the checker has not failed yet, and records it.
+func (v *invariants) first(fault any) bool {
+	if v.faults[fault] {
+		return false
+	}
+	v.faults[fault] = true
+	return true
 }
 
 func (v *invariants) live() {

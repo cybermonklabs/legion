@@ -343,28 +343,27 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 }
 
 // A kept marker cannot prove that fan-out has rebuilt the view. An absent boundary instead
-// certifies that no recorded restore kept a copy of this stream.
+// certifies that no recorded restore kept a copy of this stream. A rebuild_complete marker above
+// the boundary is the point unless the registration in force was captured under the identity the
+// boundary bounds, whose own marker is then stored above it (activation).
 func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker || f.Sequence <= c.act.floor {
 		return false
 	}
-	inForce := false
-	if src := f.Item.MarkerSource; f.Item.Marker == native.MarkerRegistration && src != nil && src.Seq == c.pos.RegistrationSeq {
-		stream, err := native.RegistrationStream(src.StreamID)
-		inForce = err == nil && stream == c.pos.RegistrationStream
-	}
 	if c.act.through != nil {
 		if f.Sequence <= *c.act.through {
-			if inForce {
-				c.markerAbove = ""
-			}
 			return false
 		}
 		if f.Item.Marker == native.MarkerRebuildComplete {
-			return c.markerAbove != c.act.stream
+			return c.act.capture(c.pair()) != c.act.stream
 		}
 	}
-	return inForce
+	src := f.Item.MarkerSource
+	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
+		return false
+	}
+	stream, err := native.RegistrationStream(src.StreamID)
+	return err == nil && stream == c.pos.RegistrationStream
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
@@ -522,8 +521,10 @@ func (m *Machine) duplicate(c *contextState, now time.Time) {
 }
 
 // A first-write conflict takes the stored record as a confirmed start. Only a registration
-// already in force may replace its pair, and another mailbox identity goes through a fresh tail.
-// A record of the identity a restore bounds keeps that bound (setActivation).
+// already in force may replace its pair, with the watermark the position held, bound to the
+// position's identity, and the identity the context learned the registration was captured under;
+// another mailbox identity goes through a fresh tail. A record of the identity a restore bounds
+// keeps that bound (setActivation).
 func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	if c.writing == nil || c.writing.id != in.Write {
 		m.count(c, CountStaleAnswer, "position")
@@ -547,8 +548,8 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	}
 	c.setActivation(next)
 	same := stored.MailboxStreamID == inForce.MailboxStreamID
-	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
-		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
+	if pair := (native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}); c.registered && pair != c.pair() {
+		m.takePair(c, pair, inForce.MailboxStreamID, c.act.capture(pair), inForce.AccountedSeq, inForce.AccountedAt)
 	} else if same && c.startActivated {
 		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
 	}

@@ -91,6 +91,13 @@ type registration struct {
 	sid, tail, now int
 }
 
+// capture is a registration the catch-up service answered: its record's position in the model's
+// stream and the mailbox stream, tail and clock it was captured under.
+type capture struct {
+	seq int
+	at  registration
+}
+
 type replay struct {
 	sessions map[string]*sessionRig
 	ids      map[string]string // model context -> context id
@@ -116,6 +123,9 @@ type replay struct {
 	// registered is, for a context the model registered at a step of its own (registerN), the
 	// mailbox stream, tail and clock that registration was answered under.
 	registered map[string]registration
+	// captures is each context's registration the service last answered, which a tail answer
+	// names while it is in force: catch-up fixes a registration's triple at its commit.
+	captures map[string]capture
 	// The model's live list of a context is its frames on the wire, then dropped, then the frames
 	// of the current stream the machine buffers less extra. staleLive counts the frames of a
 	// replaced stream the machine still buffers, which a restore discarded from the model's live
@@ -192,7 +202,7 @@ func newReplay(init *modelState) (*replay, error) {
 		sessions: map[string]*sessionRig{}, ids: map[string]string{}, byID: map[string]string{},
 		mailbox: map[string]string{}, clock: t0, wire: map[string][]wireFrame{}, attempts: map[string]*readAttempt{},
 		leaving: map[string]bool{}, serviceRetired: map[string]bool{}, challenged: map[string]*native.ContextBinding{}, heard: map[string]int{},
-		voided: map[string]bool{}, registered: map[string]registration{}, staleLive: map[string]int{},
+		voided: map[string]bool{}, registered: map[string]registration{}, captures: map[string]capture{}, staleLive: map[string]int{},
 		dropped: map[string][]int{}, extra: map[string][]uint64{}, overflows: map[string]int{}, liveStream: map[string]map[uint64]string{}, restoredThrough: map[int]uint64{},
 		fate: map[fateKey]string{}, pending: map[string][]fateKey{}, retentionShown: map[string]bool{},
 		retiredShown: map[string][]uint64{}, replacedShown: map[string]replacedGap{}, pre: init, post: init,
@@ -243,6 +253,8 @@ func newReplay(init *modelState) (*replay, error) {
 			cc.Position.SourceStreamID = sourceStream
 		}
 		s.cfg.Contexts = append(s.cfg.Contexts, cc)
+		// The profile registered the context before the trace, under the stream it starts on.
+		r.captures[c] = capture{seq: k.reg, at: registration{sid: k.sid, now: init.now}}
 	}
 	for _, s := range r.sessions {
 		s.cfg.NewRequestID, s.cfg.NewChangeID = requestIDs(), changeIDs()
@@ -351,6 +363,19 @@ func (r *replay) byMailbox(subject string) string {
 	return subject
 }
 
+// captureOf is the mailbox stream, tail and clock the registration at record position g, c's
+// registration in force, was captured under: the one the service answered for g, or else the state
+// of the model's step that registered c (registerN), or else this step's.
+func (r *replay) captureOf(c string, g int) registration {
+	if cp, ok := r.captures[c]; ok && cp.seq == g {
+		return cp.at
+	}
+	if at, ok := r.registered[c]; ok {
+		return at
+	}
+	return registration{sid: r.post.sid, tail: len(r.post.items), now: r.post.now}
+}
+
 // effect carries out one Effect and returns the inputs that answer it.
 func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) {
 	now := r.clock
@@ -370,12 +395,14 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			r.challenged[c] = &b
 			ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: e.Request.RequestID, Challenge: b}}
 		} else {
+			g := r.post.registrationOf(c)
+			at := r.captureOf(c, g)
 			ans.Result = &listenerwire.CatchupTailResult{
 				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
 				Registration: listenerwire.CatchupTailRegistration{
 					Change:                "0f0e0d0c0b0a09080706050403020100",
-					ContextRetirementPair: native.ContextRetirementPair{Seq: uint64(r.post.registrationOf(c)), Stream: registrationStream},
-					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(r.post.sid), ContextWatermark: native.ContextWatermark{At: epochTime(r.post.now)}},
+					ContextRetirementPair: native.ContextRetirementPair{Seq: uint64(g), Stream: registrationStream},
+					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(at.sid), ContextWatermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)}},
 				},
 			}
 			r.heard[c] = r.post.now
@@ -405,13 +432,12 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			delete(r.challenged, c)
 		}
 		r.serviceRetired[c] = false
-		// The registration is answered under the state of the model's step that registered the
-		// context: registerN's, which the scope change's subscription follows, maybe after a
-		// restore, or this step's, for a registration again after a retirement.
-		at, ok := r.registered[c]
-		if !ok {
-			at = registration{sid: r.post.sid, tail: len(r.post.items), now: r.post.now}
-		}
+		// The registration is answered under the state it was captured under (captureOf): that of
+		// the registration in force for an equal one, registerN's, which the scope change's
+		// subscription follows, maybe after a restore, or this step's, for a registration again
+		// after a retirement.
+		at := r.captureOf(c, g)
+		r.captures[c] = capture{seq: g, at: at}
 		r.heard[c] = max(r.heard[c], at.now)
 		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context,
 			RequestID: e.Request.RequestID,

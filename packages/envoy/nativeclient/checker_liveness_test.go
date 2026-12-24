@@ -400,10 +400,11 @@ func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
 // The activation rule takes its floor, its exemption and its restore boundary from the position
 // before a step and the tail answers, not from the machine's position after the step: each case
 // drives a real pair change that a machine fault breaks inside that step. A pair change that
-// writes the kept mailbox_seq 20 and then zeroes it in memory lets the reread's rebuild_complete at
-// 12 activate, at or below the floor 20 the change kept; a pair change that keeps the start's
-// activation at 0 is exempt no more, at or below the floor 3; and one that keeps an activation at 2
-// breaks the restored_through 5 a tail named for the context's own stream after it activated.
+// writes the kept mailbox_seq 20 and then zeroes it in memory lets the reread's marker of the new
+// pair at 12, above restored_through 10 and one the context passed before the change, activate, at
+// or below the floor 20 the change kept; a pair change that keeps the start's activation at 0 is
+// exempt no more, at or below the floor 3; and one that keeps an activation at 2 breaks the
+// restored_through 5 a tail named for the context's own stream after it activated.
 // Catches: a checker that takes the floor from the machine's position after the step or from the
 // machine's own floor, exempts point 0 of a context that started activated after a pair change, or
 // drops a boundary that comes after the activation.
@@ -428,7 +429,7 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 			return r, func() {
 				w := one[nativeclient.WritePosition](t, r.stepBroken(answer, func() { nativeclient.LoseMailboxSeq(r.m, r.ctx) }))
 				reread := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
-				r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, reread, 0, nil))
+				r.live(serviceFrame(t, registrationMarkerHeader(streamB, 6), r.mailbox, 12, streamB, reread, 0, nil))
 			}
 		},
 	}, {
@@ -498,8 +499,173 @@ func TestTheInvariantCheckerTakesTheFloorAndTheExemptionOfAFoundRecordFromIt(t *
 	}
 }
 
+// The activation rule takes the point from the markers of the context's own mailbox that the
+// checker has seen, whatever the machine assumes: an activation at a rebuild_complete above
+// restored_through stands while no registration marker in force is seen above it, and breaks the
+// rule once that marker arrives, since the marker in force stored above restored_through is the
+// point. The context restarts, not activated, under streamB with its registration captured under
+// streamB, and its connect tail check names restored_through 10; a machine fault inside the step
+// that passes the old rebuild_complete at 12 activates there. The sibling's copy at 13 keeps that
+// point, and the marker in force at 14 fails it, with the hook told of 12 taken and 14 decided.
+// Catches: a checker that bounds the point only by the floor and restored_through, so an old
+// rebuild_complete that takes the place of a fresh registration's marker passes.
+func TestTheInvariantCheckerFailsAnActivationAtARebuildCompleteOnceTheMarkerInForceArrivesAboveIt(t *testing.T) {
+	t.Parallel()
+	through := uint64(10)
+	r, read := restartedUnder(t, streamB, &through)
+	failures, misses := recordMisses(r)
+	r.restoredSibling(read, 11, 0)
+	rebuild := serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 11, nil)
+	r.accounted(r.stepBroken(nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: rebuild.header, Data: rebuild.data}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 12) }))
+	r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 13), r.siblingMailbox, 13, streamB, read, 12, envelopeBody(t, 13)))
+	wantNoFailure(t, failures())
+	r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 14, streamB, read, 13, nil))
+	if want := []activationMiss{{context: r.ctx, took: 12, want: 14}}; !slices.Equal(misses(), want) || len(failures()) == 0 {
+		t.Fatalf("the marker in force at 14 left the checker's misses %+v and %d failures; want the misses %+v", misses(), len(failures()), want)
+	}
+}
+
+// While no registration marker in force is seen above restored_through, the first
+// rebuild_complete above it is the activation point, and an activation at a later one breaks the
+// rule at once. The context restarts, not activated, under streamB with its registration captured
+// under streamA, an identity before the restore, and its connect tail check names restored_through
+// 10: the restore kept that registration's marker, at 5, and the rebuild_complete markers at 12 and
+// 13 arrive while the write of 5 is in flight. A machine fault inside the step that confirms that
+// write, in which the machine passes 12, activates at 13, and the hook is told of 13 taken and 12
+// decided. Catches: a checker that takes any rebuild_complete above restored_through, not the first,
+// so an activation that passes its point passes.
+func TestTheInvariantCheckerFailsAnActivationPastTheFirstRebuildCompleteAboveRestoredThrough(t *testing.T) {
+	t.Parallel()
+	through := uint64(10)
+	r, read := restartedUnder(t, streamA, &through)
+	failures, misses := recordMisses(r)
+	w := one[nativeclient.WritePosition](t, r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 5, streamB, read, 0, nil)))
+	r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 5, nil))
+	r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 13, streamB, read, 12, nil))
+	wantNoFailure(t, failures())
+	r.stepBroken(nativeclient.PositionWritten{Now: r.now, Context: r.ctx, Write: w.Write}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 13) })
+	if v := r.view(); v.MailboxSeq != 12 {
+		t.Fatalf("precondition: view %+v after the write of 5 was confirmed; want the rebuild_complete at 12 passed", v)
+	}
+	if want := []activationMiss{{context: r.ctx, took: 13, want: 12}}; !slices.Equal(misses(), want) || len(failures()) == 0 {
+		t.Fatalf("the activation at 13 left the checker's misses %+v and %d failures; want the misses %+v", misses(), len(failures()), want)
+	}
+}
+
+// restartedUnder is a rig whose context restarts, not activated, at (0, 0) of positionAt's pair
+// under streamB, whose connect tail check answers streamB at 14 with through as its
+// restored_through (nil for none) and that pair captured under captured; it returns the rig and
+// the merged read from 0 that follows.
+func restartedUnder(t *testing.T, captured string, through *uint64) (*rig, string) {
+	t.Helper()
+	r := newRig(t, func(cc *nativeclient.ContextConfig) {
+		withPosition(0, 0)(cc)
+		cc.Position.MailboxStreamID = streamB
+	})
+	read := one[nativeclient.SendCatchup](t, r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, RestoredThrough: through, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: r.subscribe(),
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 14, TailAt: r.now, Registration: tailRegistration(captured, r.now)},
+	}})).Request
+	if read.ReadSeq == nil || *read.ReadSeq != 0 {
+		t.Fatalf("precondition: the connect read is %+v; want the merged view from read_seq 0", read)
+	}
+	return r, read.RequestID
+}
+
+// recordMisses records the checker's failures, and the activations its hook is told it failed.
+func recordMisses(r *rig) (failures func() []string, misses func() []activationMiss) {
+	failures = recordFailures(r)
+	var got []activationMiss
+	r.inv.missed = func(m activationMiss) { got = append(got, m) }
+	return failures, func() []activationMiss { return got }
+}
+
+// The checker fails a rig input in an order fan-out cannot produce: the marker of a registration
+// captured under an earlier identity, stored under a restored identity after that identity's
+// rebuild_complete, which fan-out writes only after every source up to the restore, whether or not
+// a restored_through bounds the identity. The context restarts under streamB with its registration
+// captured under streamA, with restored_through 10 and with none; the rebuild_complete at 12 passes
+// with no failure, and the registration's marker at 14 fails, with the hook told of the context,
+// streamB, streamA, the pair, 14 and 12. Catches: a checker that takes every rig input as one the
+// service can produce, or judges that order only under a restore bound, so a case can rest on a
+// marker order fan-out never writes.
+func TestTheInvariantCheckerFailsAMarkerOfAnEarlierCaptureStoredAfterTheRebuildComplete(t *testing.T) {
+	t.Parallel()
+	ten := uint64(10)
+	for _, tc := range []struct {
+		name    string
+		through *uint64
+	}{{"restored_through 10", &ten}, {"no restored_through", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, read := restartedUnder(t, streamA, tc.through)
+			failures := recordFailures(r)
+			var faults []orderFault
+			r.inv.misordered = func(f orderFault) { faults = append(faults, f) }
+			r.accounted(r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 0, nil)))
+			wantNoFailure(t, failures())
+			r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 14, streamB, read, 12, nil))
+			want := []orderFault{{context: r.ctx, identity: streamB, captured: streamA, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, marker: 14, rebuild: 12}}
+			if !slices.Equal(faults, want) || len(failures()) == 0 {
+				t.Fatalf("the marker at 14 left the checker's order faults %+v and %d failures; want the faults %+v", faults, len(failures()), want)
+			}
+		})
+	}
+}
+
+// The checker fails a registration marker that a rig stored under a restored identity at or below
+// restored_through, of a registration captured under that identity: one committed after the
+// restore, whose marker fan-out stores above restored_through. The context restarts under streamB
+// with its registration captured under streamB and restored_through 10, and that registration's
+// marker at 5 fails, with the hook told of the context, streamB, the pair, 5 and 10. Catches: a
+// checker that takes a kept marker of a registration committed after the restore, so a case can
+// rest on a marker fan-out never stores.
+func TestTheInvariantCheckerFailsAMarkerOfARestoredCaptureStoredAtOrBelowRestoredThrough(t *testing.T) {
+	t.Parallel()
+	through := uint64(10)
+	r, read := restartedUnder(t, streamB, &through)
+	failures := recordFailures(r)
+	var faults []boundFault
+	r.inv.belowBound = func(f boundFault) { faults = append(faults, f) }
+	r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 5, streamB, read, 0, nil))
+	want := []boundFault{{context: r.ctx, identity: streamB, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, marker: 5, through: 10}}
+	if !slices.Equal(faults, want) || len(failures()) == 0 {
+		t.Fatalf("the marker at 5 left the checker's bound faults %+v and %d failures; want the faults %+v", faults, len(failures()), want)
+	}
+}
+
+// The checker fails two captured identities for one registration among the rig's inputs: catch-up
+// fixes a registration's triple at its commit, and a retry, an equal registration and every tail
+// answer return that triple. A context with no record has its connect tail check answer positionAt's
+// registration captured under streamB, with no failure, and then that registration's commit
+// answer captured under streamA, with the hook told of the context, the pair, streamB and
+// streamA. Catches: a checker that takes each input's triple on its own, so a case whose tail
+// answer names another capture than the commit passes.
+func TestTheInvariantCheckerFailsTwoCapturedIdentitiesForOneRegistration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	failures := recordFailures(r)
+	var faults []tripleFault
+	r.inv.retripled = func(f tripleFault) { faults = append(faults, f) }
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+	reg := one[nativeclient.SendRegistration](t, effects).Request
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: tailRegistration(streamB, r.now)},
+	}})
+	wantNoFailure(t, failures())
+	r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 12, r.now), MailboxStreamID: streamA}})
+	want := []tripleFault{{context: r.ctx, captured: streamB, other: streamA, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}}}
+	if !slices.Equal(faults, want) || len(failures()) == 0 {
+		t.Fatalf("the commit under %s left the checker's triple faults %+v and %d failures; want the faults %+v", streamA, faults, len(failures()), want)
+	}
+}
+
 func (r *rig) stepBroken(in nativeclient.Input, fault func()) []nativeclient.Effect {
 	r.t.Helper()
+	r.record(in)
 	before := r.inv.snapshot()
 	effects := r.m.Step(in)
 	fault()

@@ -120,7 +120,7 @@ type ClockTimer interface {
 	Stop() bool
 }
 
-// moduleClock is a clock of the module's (internal/clock), clock.Real or a test's
+// moduleClock is a clock of the module's clock package, clock.Real or a test's
 // clocktest.Fake, as a Clock: its AfterFunc returns the module's own Timer.
 type moduleClock struct{ clock.Clock }
 

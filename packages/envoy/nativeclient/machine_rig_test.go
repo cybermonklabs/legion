@@ -51,15 +51,16 @@ func registrationStreamOf(identity string) string {
 	return stream
 }
 
-// tailRegistration is the registration in force a tail result names: positionAt's registration,
-// with a watermark on stream at at. The machine reads its pair on the tail check a registration
-// marker of another pair starts.
+// tailRegistration is positionAt's registration as a tail result names it, with the triple it
+// captured under stream at at. A tail result names the triple fixed when the registration
+// committed, so stream is the identity the registration was captured under, whatever identity the
+// tail reads; positionAt's was captured under streamA.
 func tailRegistration(stream string, at time.Time) listenerwire.CatchupTailRegistration {
 	return tailRegistrationOf(native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, stream, at)
 }
 
-// tailRegistrationOf is the registration in force at pair a tail result names, with its captured
-// watermark on stream at at.
+// tailRegistrationOf is the registration in force at pair a tail result names, with the triple it
+// captured under stream at at.
 func tailRegistrationOf(pair native.ContextRetirementPair, stream string, at time.Time) listenerwire.CatchupTailRegistration {
 	return listenerwire.CatchupTailRegistration{
 		Change:                "0f0e0d0c0b0a09080706050403020100",
@@ -150,6 +151,12 @@ type rig struct {
 	ctx, mailbox            string
 	sibling, siblingMailbox string
 	ids, changes            int
+	// registrations is the registration in force catch-up holds for each context, which the rig's
+	// tail answers name (registrationOf): for a context that starts from a position, that
+	// position's pair captured under streamA, positionAt's identity, then each registration or
+	// tail answer the rig steps. A test whose start position's registration was captured under
+	// another identity declares it here.
+	registrations map[string]listenerwire.CatchupTailRegistration
 	// inv checks the effect stream after every step (invariants).
 	inv *invariants
 }
@@ -157,7 +164,7 @@ type rig struct {
 // newRig is a machine of one context, ctx, which configure shapes; opts shape the Config.
 func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...func(*nativeclient.Config)) *rig {
 	t.Helper()
-	r := &rig{t: t, now: t0}
+	r := &rig{t: t, now: t0, registrations: map[string]listenerwire.CatchupTailRegistration{}}
 	r.ctx = contextID(t, "scope-o")
 	r.sibling = contextID(t, "scope-n")
 	r.mailbox = mailboxOf(t, r.ctx)
@@ -194,6 +201,9 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 	started := map[string]bool{}
 	for _, c := range cfg.Contexts {
 		started[c.ID] = c.Activated
+		if p := c.Position; p != nil {
+			r.registrations[c.ID] = tailRegistrationOf(native.ContextRetirementPair{Seq: p.RegistrationSeq, Stream: p.RegistrationStream}, streamA, t0)
+		}
 	}
 	r.inv = newInvariants(t, m, started)
 	return r
@@ -283,10 +293,42 @@ func retiredBy(req listenerwire.CatchupRetireRequest) *native.ContextCommitAnswe
 
 func (r *rig) step(in nativeclient.Input) []nativeclient.Effect {
 	r.t.Helper()
+	r.record(in)
 	before := r.inv.snapshot()
 	effects := r.m.Step(in)
 	r.inv.observe(in, effects, before)
 	return effects
+}
+
+// record keeps the registration in force that answer in names, as catch-up holds it: a commit
+// answer's pair with the triple it captured under its mailbox_stream_id, or a tail result's
+// registration.
+func (r *rig) record(in nativeclient.Input) {
+	switch in := in.(type) {
+	case nativeclient.RegistrationAnswer:
+		if res := in.Result; res != nil {
+			r.registrations[in.Context] = listenerwire.CatchupTailRegistration{
+				Change:                res.Commit.Change,
+				ContextRetirementPair: native.ContextRetirementPair{Seq: res.Commit.RegistrationSeq, Stream: res.Commit.RegistrationStream},
+				Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: res.MailboxStreamID, ContextWatermark: res.Commit.Watermark},
+				AccountedSeq:          res.AccountedSeq,
+				AccountedAt:           res.AccountedAt,
+			}
+		}
+	case nativeclient.TailAnswer:
+		if res := in.Answer.Result; res != nil {
+			r.registrations[in.Context] = res.Registration
+		}
+	}
+}
+
+// registrationOf is the registration in force a tail result of context ctx names: the one the rig
+// holds for it, and before any, an earlier registration of the context, at a pair no test commits.
+func (r *rig) registrationOf(ctx string) listenerwire.CatchupTailRegistration {
+	if reg, ok := r.registrations[ctx]; ok {
+		return reg
+	}
+	return tailRegistrationOf(native.ContextRetirementPair{Seq: 1, Stream: registrationStream}, streamA, t0)
 }
 
 func (r *rig) view() nativeclient.ContextView {
@@ -476,23 +518,28 @@ func (r *rig) tailRestored(id, stream string, tail uint64, through *uint64) []na
 	r.t.Helper()
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: id,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now, Registration: tailRegistration(stream, r.now)},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now, Registration: r.registrationOf(r.ctx)},
 	}, RestoredThrough: through})
 }
 
 // inForce answers the one tail check among effects, which a registration marker naming another
-// pair than the position started, with the registration in force at pair, its watermark captured
-// on streamA with first watermark (accountedSeq, accountedAt); it requires that the marker moved no
-// position before that answer, and returns the effects of the answer.
+// pair than the position started, under the identity the context holds, with the registration in
+// force at pair, its triple the one the rig recorded for pair or else captured on streamA, and
+// first watermark (accountedSeq, accountedAt); it requires that the marker moved no position before
+// that answer, and returns the effects of the answer.
 func (r *rig) inForce(effects []nativeclient.Effect, pair native.ContextRetirementPair, accountedSeq uint64, accountedAt time.Time) []nativeclient.Effect {
 	r.t.Helper()
 	none[nativeclient.WritePosition](r.t, effects)
 	tail := one[nativeclient.SendTail](r.t, effects).Request.RequestID
 	reg := tailRegistrationOf(pair, streamA, r.now)
+	if recorded := r.registrationOf(r.ctx); recorded.ContextRetirementPair == pair {
+		reg = recorded
+	}
 	reg.AccountedSeq, reg.AccountedAt = accountedSeq, accountedAt
+	v := r.view()
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: tail,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.view().ReadSeq, TailAt: r.now, Registration: reg},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: v.Held, TailSeq: v.ReadSeq, TailAt: r.now, Registration: reg},
 	}})
 }
 

@@ -188,7 +188,7 @@ func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t 
 // the tests send texts the codec never writes.
 func restoredTailJSON(request, through string) []byte {
 	raw, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: request, Result: &listenerwire.CatchupTailResult{
-		MailboxStreamID: streamB, TailSeq: 3, TailAt: t0, Registration: tailRegistration(streamB, t0),
+		MailboxStreamID: streamB, TailSeq: 3, TailAt: t0, Registration: tailRegistration(streamA, t0),
 	}})
 	if err != nil {
 		panic(err)

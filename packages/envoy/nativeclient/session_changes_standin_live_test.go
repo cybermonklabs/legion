@@ -248,7 +248,10 @@ func (h *headResponder) serve(msg *nats.Msg) {
 			if gone {
 				ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: req.RequestID, Challenge: h.challengeOf(cid, head, exists)}}
 			} else {
-				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: tailRegistration(h.r.writer.MailboxIdentity(), at)}
+				reg := head.Registration
+				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: listenerwire.CatchupTailRegistration{
+					Change: reg.ID, ContextRetirementPair: *reg.ContextRetirementPair, Watermark: reg.Watermark, AccountedSeq: reg.Watermark.Seq, AccountedAt: reg.Watermark.At,
+				}}
 			}
 			respond(h.t, msg, ans)
 		}

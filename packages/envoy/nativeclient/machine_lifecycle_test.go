@@ -37,9 +37,10 @@ func (r *rig) readThroughTheRestore(id string, registration uint64) {
 }
 
 // A kept registration marker of another pair than the position's sends the pair check; the pair it
-// takes (takePair, from pairAnswered) keeps the restore's boundary, so the marker, read again under
-// that pair, activates nothing. Catches: a pair change that drops restored_through and activates at
-// a marker the restore kept, which drops the sibling's copies below rebuild_complete.
+// takes (takePair, from pairAnswered), captured under streamA before the restore, keeps the
+// restore's boundary, so the marker, read again under that pair, activates nothing. Catches: a
+// pair change that drops restored_through and activates at a marker the restore kept, which drops
+// the sibling's copies below rebuild_complete.
 func TestAPairCheckAfterARestoreKeepsTheRestoreBoundary(t *testing.T) {
 	t.Parallel()
 	r := restoredStart(t)
@@ -49,7 +50,7 @@ func TestAPairCheckAfterARestoreKeepsTheRestoreBoundary(t *testing.T) {
 	pair := native.ContextRetirementPair{Seq: 6, Stream: registrationStream}
 	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: tail,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: tailRegistrationOf(pair, streamB, r.now)},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: tailRegistrationOf(pair, streamA, r.now)},
 	}, RestoredThrough: &through})
 	w := one[nativeclient.WritePosition](t, effects)
 	if w.Position.RegistrationSeq != 6 || w.Position.ReadSeq != 0 {
@@ -64,17 +65,30 @@ func TestAPairCheckAfterARestoreKeepsTheRestoreBoundary(t *testing.T) {
 // a position that ignores restored_through, or a registration that drops it.
 func TestARegistrationAfterARestoreKeepsTheTailsRestoreBoundary(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, nil)
+	r, w := registeredBeforeTheRestore(t)
+	read := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
+	r.readThroughTheRestore(read, registrationSeq)
+}
+
+// registeredBeforeTheRestore is a rig whose context started with no record, learned
+// restored_through 10 for streamB from its connect tail check, and then took its registration's
+// answer: registrationSeq's pair, captured under streamA at tail 4 before the restore that made
+// streamB, which kept that registration's marker. The tail check that the answer's other identity
+// sends names streamB and restored_through 10 again. w is the first write of the position
+// registered, in flight.
+func registeredBeforeTheRestore(t *testing.T) (r *rig, w nativeclient.WritePosition) {
+	t.Helper()
+	r = newRig(t, nil)
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
 	reg := one[nativeclient.SendRegistration](t, effects).Request
 	through := uint64(10)
 	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
-		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 12, r.now), MailboxStreamID: streamB}})
-	w := one[nativeclient.WritePosition](t, effects)
-	read := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
-	r.readThroughTheRestore(read, registrationSeq)
+		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 4, r.now), MailboxStreamID: streamA}})
+	w = one[nativeclient.WritePosition](t, effects)
+	none[nativeclient.SendCatchup](t, r.tailRestored(one[nativeclient.SendTail](t, effects).Request.RequestID, streamB, 12, &through))
+	return r, w
 }
 
 // startedWithNoRecord is a rig whose context started with no record, Activated as activated says,
@@ -103,9 +117,7 @@ func (r *rig) foundRecord() native.NativePosition {
 // and keeps the boundary. Catches: a reconciled record that drops restored_through.
 func TestAFirstWriteThatFindsARecordKeepsTheRestoreBoundary(t *testing.T) {
 	t.Parallel()
-	r, tail, w := startedWithNoRecord(t, false)
-	through := uint64(10)
-	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
+	r, w := registeredBeforeTheRestore(t)
 	read := one[nativeclient.SendCatchup](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: r.foundRecord()})).Request.RequestID
 	r.readThroughTheRestore(read, registrationSeq)
 }
@@ -543,9 +555,7 @@ func TestTheEndWaitsForARoleCopyWithTheHost(t *testing.T) {
 // Catches: a reconciled pair change that drops restored_through.
 func TestAFirstWriteThatFindsARecordOfAnotherPairKeepsTheRestoreBoundary(t *testing.T) {
 	t.Parallel()
-	r, tail, w := startedWithNoRecord(t, false)
-	through := uint64(10)
-	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
+	r, w := registeredBeforeTheRestore(t)
 	found := r.foundRecord()
 	found.RegistrationSeq = 4
 	again := one[nativeclient.WritePosition](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}))

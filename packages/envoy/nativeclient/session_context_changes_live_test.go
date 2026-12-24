@@ -400,7 +400,7 @@ func TestLibsVMergedViewChangesBareAnswersAndServiceErrorsOnNATS(t *testing.T) {
 		switch msg.Subject {
 		case tailSubject:
 			if req, ok := decoded[listenerwire.CatchupTailRequest](t, msg); ok {
-				respond(t, msg, listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: identity, TailSeq: tail, TailAt: time.Now(), Registration: tailRegistration(identity, time.Now())}})
+				respond(t, msg, listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: identity, TailSeq: tail, TailAt: time.Now(), Registration: tailRegistrationOf(pairOfRig(r), identity, time.Now())}})
 			}
 		case readSubject:
 			if req, ok := decoded[listenerwire.CatchupCatchupRequest](t, msg); ok {

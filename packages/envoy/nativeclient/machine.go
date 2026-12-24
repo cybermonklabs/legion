@@ -246,7 +246,6 @@ type contextState struct {
 	replaceQueued   bool
 	restoredThrough *uint64
 	act             activation
-	markerAbove     string
 
 	tail *tailRequest
 	// serviceAt is the latest catch-up service time an answer named.
@@ -358,18 +357,36 @@ type challenge struct {
 // is registration_stream, unless a restore's restored_through (through) bounds the identity stream
 // the position is bound to: then it is that marker when it is stored above through, and otherwise
 // the first rebuild_complete marker stored above it. A marker at or below through is one the
-// restore kept, which cannot show that fan-out rebuilt the view, so it activates no context. With no
-// restored_through, no recorded restore kept a copy of the stream, so the registration marker in
-// force is the activation point. A marker at or below floor, the mailbox_seq the context kept when
-// its pair last changed or held at its start, is one it passed under an earlier registration, so
-// it activates nothing either: the resolved pair can come back to one an earlier marker names.
-// setActivation is its one writer.
+// restore kept, which cannot show that fan-out rebuilt the view, so it activates no context.
+// Where that marker is stored, the registration's captured triple says: captured is the identity a
+// registration was captured under and of its pair, as a commit or tail answer named them
+// (capture). A registration captured under stream committed after the restore that made stream,
+// and fan-out stores its marker after the registration, so above through: while the position
+// holds that pair, no rebuild_complete marker activates the context. A registration captured under
+// an earlier identity had its marker stored before the restore, which kept it at or below through
+// or which fan-out's rebuild stores again before its rebuild_complete. With no restored_through, no
+// recorded restore kept a copy of the stream, so the registration marker in force is the
+// activation point. A marker at or below floor, the mailbox_seq the context kept when its pair last
+// changed or held at its start, is one it passed under an earlier registration, so it activates
+// nothing either: the resolved pair can come back to one an earlier marker names. setActivation is
+// its one writer.
 type activation struct {
-	known   bool
-	point   uint64
-	through *uint64
-	stream  string
-	floor   uint64
+	known    bool
+	point    uint64
+	through  *uint64
+	stream   string
+	floor    uint64
+	captured string
+	of       native.ContextRetirementPair
+}
+
+// capture is the identity the registration at pair was captured under, "" while the context has
+// learned none.
+func (a activation) capture(pair native.ContextRetirementPair) string {
+	if a.of != pair {
+		return ""
+	}
+	return a.captured
 }
 
 type tailPurpose int
@@ -835,12 +852,33 @@ func (c *contextState) activated() bool {
 // boundary. An unknown one waits for a marker above floor and keeps the restore boundary it holds
 // while the position stays under the identity that boundary bounds, unless next names one of its
 // own: a new pair or a record a first write met moves no restore, so a marker the restore kept
-// stays one that activates nothing.
+// stays one that activates nothing. Every write keeps the capture it holds unless next names one:
+// the identity a registration was captured under is fixed at its commit, and counts only while the
+// position holds that registration's pair (capture).
 func (c *contextState) setActivation(next activation) {
 	if !next.known && next.through == nil && c.act.through != nil && c.act.stream == c.pos.MailboxStreamID {
 		next.through, next.stream = c.act.through, c.act.stream
 	}
+	if next.captured == "" {
+		next.captured, next.of = c.act.captured, c.act.of
+	}
 	c.act = next
+}
+
+// capturedUnder gives the activation stream as the identity the registration at pair was captured
+// under, where pair is the position's.
+func (c *contextState) capturedUnder(pair native.ContextRetirementPair, stream string) {
+	if pair != c.pair() {
+		return
+	}
+	next := c.act
+	next.captured, next.of = stream, pair
+	c.setActivation(next)
+}
+
+// pair is the pair of the registration in force that the position holds.
+func (c *contextState) pair() native.ContextRetirementPair {
+	return native.ContextRetirementPair{Seq: c.pos.RegistrationSeq, Stream: c.pos.RegistrationStream}
 }
 
 // leaving says a scope change stops the context's deliveries and reads. A retirement refused

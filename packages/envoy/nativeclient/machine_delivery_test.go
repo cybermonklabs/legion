@@ -384,22 +384,29 @@ func TestAMarkerIsWrittenWithOutcomeAccountedAndKeepsTheSourcePair(t *testing.T)
 }
 
 // restoredRig is a rig whose context, activated at position (7, 7) under streamA with
-// registration registrationSeq, connects to a mailbox stream a restore replaced: the tail answer
-// names the new identity streamB with through as its restored_through (nil for none), and the host
-// holds the stream_replaced gap. It returns the rig and the request id of the merged read from 0
-// under streamB that follows.
+// registration registrationSeq, connects to a mailbox stream a restore replaced (replacedRead). It
+// returns the rig and the request id of the merged read from 0 under streamB that follows.
 func restoredRig(t *testing.T, through *uint64) (*rig, string) {
 	t.Helper()
 	r := newRig(t, activatedAt(7))
+	return r, r.replacedRead(through)
+}
+
+// replacedRead connects the rig's context, whose position is under streamA, to a mailbox stream a
+// restore replaced: the tail answer names the new identity streamB with through as its
+// restored_through (nil for none), and the host holds the stream_replaced gap. It returns the
+// request id of the merged read from 0 under streamB that follows.
+func (r *rig) replacedRead(through *uint64) string {
+	r.t.Helper()
 	_, effects := r.handled(r.tailRestored(r.subscribe(), streamB, 9, through))
-	read := one[nativeclient.SendCatchup](t, effects).Request
+	read := one[nativeclient.SendCatchup](r.t, effects).Request
 	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
-		t.Fatalf("catch-up %+v, want the merged view from read_seq 0 under %s", read, streamB)
+		r.t.Fatalf("catch-up %+v, want the merged view from read_seq 0 under %s", read, streamB)
 	}
 	if v := r.view(); v.Activated || v.MailboxStreamID != streamB {
-		t.Fatalf("view %+v, want the view under %s and not activated", v, streamB)
+		r.t.Fatalf("view %+v, want the view under %s and not activated", v, streamB)
 	}
-	return r, read.RequestID
+	return read.RequestID
 }
 
 // restoredMarker passes the marker with header stored at seq of the context's own mailbox under
@@ -513,14 +520,23 @@ func TestARegistrationMarkerTheRebuildStoresAgainActivatesInItsPlace(t *testing.
 
 // Rule 7: a tail answer for a new identity that names no restored_through says no recorded restore
 // kept a copy of the stream, so the registration marker in force activates the context and a
-// rebuild_complete marker does not. The bug it catches is a context that waits for a boundary the
-// answer cannot name, and so reads its merged view for ever.
+// rebuild_complete marker does not. The context restarts from its position under streamA at the
+// pair of Q, a registration that committed after the restore under streamB, whose registered
+// write kept the position's identity: fan-out stores Q's marker after streamB's rebuild_complete
+// marker. The bug it catches is a context that waits for a boundary the answer cannot name, and so
+// reads its merged view for ever.
 func TestWithNoRestoredThroughTheRegistrationInForceActivatesARestoredContext(t *testing.T) {
 	t.Parallel()
-	r, id := restoredRig(t, nil)
+	q := native.ContextRetirementPair{Seq: 9, Stream: registrationStream}
+	r := newRig(t, func(cc *nativeclient.ContextConfig) {
+		withPosition(7, 0)(cc)
+		cc.Position.RegistrationSeq = q.Seq
+	})
+	r.registrations[r.ctx] = tailRegistrationOf(q, streamB, r.now)
+	id := r.replacedRead(nil)
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 1, 0, false)
 	r.restoredSibling(id, 2, 1)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 3, 2, true)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, q.Seq), 3, 2, true)
 }
 
 // Rule 7: an unavailable tail answer for a restored stream establishes no identity, writes no
