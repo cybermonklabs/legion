@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange) }
-
 func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	seedExec(t, tour.database, "a plan of HIDDEN's issue",

@@ -327,6 +327,11 @@ var _ = AddDueDateChecks([]dueDateCheck{
 	},
 })
 
+var _ = AddSightWalkSeeds(map[string]sightWalkSeed{
+	"GET /api/v2/design-gate-changes":   seedHiddenDesignGateChange,
+	"GET /api/v2/projects/{key}/labels": seedHiddenLabel,
+})
+
 var _ = AddTourSteps("design-gate-changes", designGateChangesTourSteps)
 
 func designGateChangesTourSteps() []tourStep {

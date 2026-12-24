@@ -67,6 +67,10 @@ var _ = AddSightBlindExempt(map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 })
 
+var _ = AddSightWalkSeeds(map[string]sightWalkSeed{
+	"GET /api/v2/repositories/{owner}/{repo}/snippet": seedHiddenSnippet,
+})
+
 var _ = AddTourSteps("github-account", githubAccountTourSteps)
 
 func githubAccountTourSteps() []tourStep {

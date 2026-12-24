@@ -87,7 +87,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api
 		rows[row.route] = row
 	}
 	answers := 0
-	reads := declaredReads(declarationsOf(routes))
+	reads := declaredReads(routes)
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != asOfAnswers {
 			continue

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange) }
-
 const sightDesignGateDay = "2026-12-07"
 
 func seedHiddenDesignGateChange(t *testing.T, tour *routeTour, f *sightFixture) {

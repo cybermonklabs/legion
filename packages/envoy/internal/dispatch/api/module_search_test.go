@@ -84,7 +84,7 @@ var _ = AddDelegationComputationRows(map[string]bool{
 })
 
 var _ = AddStoredTextReads(map[string]storedTextRead{
-	relatedSearchesRead: {
+	"POST /api/v2/projects/{key}/related-searches": {
 		target: "/api/v2/projects/$project/related-searches",
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
@@ -92,7 +92,7 @@ var _ = AddStoredTextReads(map[string]storedTextRead{
 })
 
 var _ = AddNoTextAtPath(map[string]map[string]string{
-	relatedSearchesRead: {
+	"POST /api/v2/projects/{key}/related-searches": {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 })

@@ -492,7 +492,7 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			later[a.id+"/"+strconv.Itoa(version.number)] = version.created.After(w.cut.Time())
 		}
 	}
-	answers := declaredReads(packageRegistries().declarations())
+	answers := declaredReads((&server{}).routes())
 	refused := map[string]bool{}
 	reads := slices.Clone(present)
 	for _, read := range present {

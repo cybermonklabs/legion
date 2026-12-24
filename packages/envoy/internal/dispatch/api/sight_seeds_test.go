@@ -1,8 +1,10 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,20 +125,26 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
-	for _, seed := range sightWalkSeeds {
-		seed(t, tour, f)
+	for _, route := range slices.Sorted(maps.Keys(sightWalkSeeds)) {
+		sightWalkSeeds[route](t, tour, f)
 	}
 }
 
-var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
+type sightWalkSeed func(t *testing.T, tour *routeTour, f *sightFixture)
+
+var sightWalkSeeds = map[string]sightWalkSeed{}
+
+// AddSightWalkSeeds adds seeds to sightWalkSeeds, each keyed by the route whose rows it writes for
+// HIDDEN and added from that route's module file (addToMap).
+func AddSightWalkSeeds(entries map[string]sightWalkSeed) struct{} {
+	return addToMap("sightWalkSeeds", sightWalkSeeds, entries, servedAsKeyed)
+}
 
 const (
 	sightSnippetRepository = "example-org/hidden-snippets"
 	sightSnippetCommit     = "0123456789abcdef0123456789abcdef01234567"
 	sightSnippetPath       = "notes.md"
 )
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -391,11 +392,6 @@ type storedTextRead struct {
 	why    string
 }
 
-const (
-	relatedRead         = "POST /api/v1/projects/{key}/related"
-	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
-)
-
 var relatedAsked = map[string]any{
 	"title": "The ledger and the rows of its page",
 	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
@@ -486,11 +482,13 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	}
 
 	routes, reads := 0, 0
+	walked := map[string]bool{}
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
+		if route.Method != http.MethodGet && storedTextReads[name].body == nil {
 			continue
 		}
+		walked[name] = true
 		paths := storedTextPathsOf(route, index)
 		if len(paths) == 0 {
 			continue
@@ -511,6 +509,11 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		t.Run(name, func(t *testing.T) {
 			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(storedTextReads)) {
+		if !walked[name] {
+			t.Errorf("storedTextReads holds %s, which the walk never reads: a read served over POST names the body it sends", name)
+		}
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }

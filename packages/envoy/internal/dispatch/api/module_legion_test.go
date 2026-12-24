@@ -99,6 +99,11 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 
 var _ = AddReadRowDrives(driveAtBothVersions("/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`))
 
+var _ = AddSightWalkSeeds(map[string]sightWalkSeed{
+	"GET /api/v2/issues/{key}/attestations": seedHiddenAttestation,
+	"GET /api/v2/workflow-changes":          seedHiddenWorkflowChange,
+})
+
 var _ = AddTourSteps("legion-outages", legionOutagesTourSteps)
 
 func legionOutagesTourSteps() []tourStep {

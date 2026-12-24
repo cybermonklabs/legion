@@ -11,6 +11,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,17 +26,47 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func declaredReads(declared []routeDecl) map[string]readEntry {
+func declaredReads(routes []apiRoute) map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range declared {
+	for _, route := range declarationsOf(routes) {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
 	}
-	for name, route := range v2AnswersRows() {
-		reads[name] = route.Read
+	rows := v2AnswersRows()
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if row, held := rows[name]; held {
+			reads[name] = row.Read
+		}
 	}
 	return reads
+}
+
+// TestDeclaredReadsReadOnlyTheRoutesTheyAreGiven holds declaredReads to the routes it is given: a
+// table with no /api/v2 row gives no /api/v2 answers row, and the whole table gives each of them.
+func TestDeclaredReadsReadOnlyTheRoutesTheyAreGiven(t *testing.T) {
+	t.Parallel()
+	table := (&server{}).routes()
+	var declaredOnly []apiRoute
+	for _, route := range table {
+		if !route.ref.row {
+			declaredOnly = append(declaredOnly, route)
+		}
+	}
+	rows := v2AnswersRows()
+	if len(rows) == 0 {
+		t.Fatal("the table holds no /api/v2 answers row, so the test reads nothing")
+	}
+	fromDeclared, fromTable := declaredReads(declaredOnly), declaredReads(table)
+	for _, name := range slices.Sorted(maps.Keys(rows)) {
+		if _, held := fromDeclared[name]; held {
+			t.Errorf("declaredReads of a table with no /api/v2 row reads %s", name)
+		}
+		if _, held := fromTable[name]; !held {
+			t.Errorf("declaredReads of the whole table does not read %s", name)
+		}
+	}
 }
 
 func declared(name string) routeDecl {
