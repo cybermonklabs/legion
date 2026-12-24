@@ -354,6 +354,11 @@ var readRowDrives = map[string]rowDrive{
 }
 
 var getWriteDrives = map[string]rowDrive{
+	"GET /api/v1/agents/pods": {
+		target:    "/api/v1/agents/pods?id=" + driveSession,
+		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
+		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
+	},
 	"GET /api/v1/delivery/timeline": {
 		target: "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
 		stored: "select count(*) from delivery_run_warnings where run_id = $timelineRun",
@@ -835,6 +840,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		if world == nil {
 			world = newDriveRig(t)
 			world.seedWrites(t)
+			world.rig.served.deps.PodView = agentPodDemandReader(t, world)
 			worlds[version] = world
 		}
 		writer := world.brokerSend("the writing token", world.writer)

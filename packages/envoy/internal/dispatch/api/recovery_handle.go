@@ -243,6 +243,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
+	filterKeyedHeaders(held.headers)
 	return held, true, nil
 }
 

@@ -38,6 +38,7 @@ type commentListKey struct {
 	document bool
 	filter   string
 	trees    bool
+	sight    string
 }
 
 type commentListRow struct {
@@ -121,7 +122,7 @@ func newCommentListCache(limit int64) *commentListCache {
 }
 
 func commentListEntrySize(key commentListKey, kept *commentList) int64 {
-	return kept.charge + int64(len(key.owner)+len(key.filter)) + commentListEntryBytes
+	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)) + commentListEntryBytes
 }
 
 func (c *commentListCache) get(key commentListKey) *commentList {
@@ -191,7 +192,7 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees}
+	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
 	var answer *commentList
 	var err error
 	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
@@ -285,6 +286,7 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	projectStatusComments(ctx, fresh)
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(fresh, reader)
 	blocks := make([]*replyBlockRead, len(asked))

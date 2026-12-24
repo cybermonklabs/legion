@@ -160,6 +160,7 @@ var WritingSQLFunctions = []string{
 	"search_coverage_issue_refresh",
 	"search_coverage_issues_refresh",
 	"search_coverage_truncated",
+	"search_items_bm25_terms_write",
 	"search_items_queue_by_id",
 	"sync_route_roster_session_projects",
 	"task_progress_owe",

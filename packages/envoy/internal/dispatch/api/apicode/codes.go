@@ -495,8 +495,10 @@ var (
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
 	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
-	PostDeleted           = both("POST_DELETED", http.StatusConflict)
+	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
+	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PostDeleted        = both("POST_DELETED", http.StatusConflict)
 	// PreconditionFailed means a write's precondition no longer holds. For
 	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
 	// after the caller read it. Nothing is written; the message names the current ETag and

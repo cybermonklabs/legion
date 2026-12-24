@@ -283,6 +283,10 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
+	if err := projectNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, page)
 }
 
@@ -311,10 +315,41 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, check)
 }
 
-func readNearCopyCheck(ctx context.Context, q queryer, id string) (model.NearCopyCheck, error) {
-	var check model.NearCopyCheck
+func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
+	var checks [1]model.NearCopyCheck
 	err := scanNearCopyCheck(q.QueryRow(ctx, `
 		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
-	`, id), &check)
-	return check, err
+	`, id), &checks[0])
+	if err != nil {
+		return model.NearCopyCheck{}, err
+	}
+	if err := projectNearCopyParents(ctx, q, checks[:]); err != nil {
+		return model.NearCopyCheck{}, err
+	}
+	return checks[0], nil
+}
+
+func projectNearCopyParents(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	var keys []string
+	for i := range checks {
+		if parent := checks[i].Parent; parent != nil {
+			keys = append(keys, *parent)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	for i := range checks {
+		if parent := checks[i].Parent; parent != nil && hidden[*parent] {
+			checks[i].Parent = nil
+		}
+	}
+	return nil
 }
