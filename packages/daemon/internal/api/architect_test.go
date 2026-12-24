@@ -1987,6 +1987,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		t.Helper()
 		h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+			opts.DispatchProject = testDispatchProject
 			opts.Dispatch = actParentCustody{Client: opts.Dispatch, issue: key}
 		})
 		seedOwnerActPlan(t, h, key, seeds...)

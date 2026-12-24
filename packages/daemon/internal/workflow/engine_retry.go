@@ -125,7 +125,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil && fact.Decision == intake.EscalateDecision}, err
 	}
 	if !standsHeld(s) {
 		if fact.Decision == intake.EscalateDecision {
@@ -142,7 +142,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		return intake.Result{}, nil
 	}
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil && fact.Decision == intake.EscalateDecision}, err
 	}
 	switch fact.Decision {
 	case intake.EscalateDecision:
