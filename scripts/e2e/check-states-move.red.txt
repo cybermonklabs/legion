@@ -1,7 +1,7 @@
 # The tests this change adds, and the existing tests whose assertions it changes, against its merge
-# base: one Go test function or one Bun case on each line, one Python unittest case on each cmd
-# line, and one case group of scripts/e2e/check-states.sh on each e2e line. scripts/red-at-base.sh
-# runs the list with --base <merge base>; its usage text gives the line format.
+# base: one Go test function or one Bun case on each line, and one case group of
+# scripts/e2e/check-states.sh on each e2e line. scripts/red-at-base.sh runs the list with --base
+# <merge base>; its usage text gives the line format.
 # A go line names, after its test's own file, each file the test needs from the head: a test file of
 # its package that declares a helper, fixture or table the test uses, anew or other than the base
 # declares it, and the files those need in turn; internal/checkstatetest/checkstatetest.go, the
@@ -12,6 +12,13 @@
 # LEGION_TEST_PG_DSN, and without it the test skips and the line reads NO-TEST. An e2e line needs
 # what check-states.sh needs (.github/e2e-scripts.json), and its two case groups start the tester
 # pane, whose testers are Oh My Pi processes.
+# Guard, with no line: TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead
+# (internal/record/check_states_test.go) passes at the merge base by design. It guards that the
+# daemon keeps the newest state and the newest set of checks of each head and passes over a late
+# one. Its one change gives the empty set at sequence 9 as []string{} where it gave nil, because a
+# nil set now writes nothing, which the line of TestANilSetIsNoSetOfTheHead proves. The planted
+# fault that makes it fail takes the sequence condition out of PutCheckState's upsert
+# (internal/record/check_states.go), so a late state overwrites a newer one.
 
 # These tests check a phases row's check states serial, return-to and failed tasks, the testing
 # move's two fact kinds and a notice with no tester's verdict, and the head's
@@ -30,36 +37,36 @@ go packages/daemon/internal/admit ^TestANewPullRequestOfAnotherRepositoryWithThe
 # commit, and a testing step an issue's plan defines writes a test record as the tester's does and
 # has its completion sent again answered as the tester's is; the base's handoff, shaping and
 # contract tables have none of these.
-go packages/daemon/internal/api ^TestATestersCompletionCarriesItsRecordsCheckStatesSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersVerdictDecidesWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersRepeatAfterItsVerdictMovedTheIssueMovesNothing$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestHeldStatesGiveNoSerialToATestRecordThatCarriesNone$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersFailedInputsNeedItsFailWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersMoveFollowsTheStatesOfItsCompletion$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestTheTesterMoveReadsNothingOfDispatchButTheHandoff$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAVerdictOnARecordWithASerialIsNotTaken$ packages/daemon/internal/api/handoff_verdict_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersCompletionCarriesItsRecordsCheckStatesSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersVerdictDecidesWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersRepeatAfterItsVerdictMovedTheIssueMovesNothing$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestHeldStatesGiveNoSerialToATestRecordThatCarriesNone$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersFailedInputsNeedItsFailWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersMoveFollowsTheStatesOfItsCompletion$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestTheTesterMoveReadsNothingOfDispatchButTheHandoff$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAVerdictOnARecordWithASerialIsNotTaken$ packages/daemon/internal/api/handoff_verdict_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestShapeAnswerShapesEveryAnswer$ packages/daemon/internal/api/shaped_answers_test.go packages/daemon/internal/api/architect_test.go
 go packages/daemon/internal/api ^TestTask310RouteGoldens$ packages/daemon/internal/api/state_golden_test.go packages/contracts/fixtures/daemon-api/handoff-complete-verdict-not-taken.json
-go packages/daemon/internal/api ^TestAPlanDefinedTestingStepIsATestingStep$ packages/daemon/internal/api/handoff_plan_defined_testing_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAPlanTestingStepWritesItsTestRecord$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainIsReplayedAsTheTestersIs$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainAfterItsTaskWentBackIsAlreadyRecorded$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersCompletionIsTakenWhateverItsCommitAndItsResendIsAlreadyRecorded$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanDefinedTestingStepIsATestingStep$ packages/daemon/internal/api/handoff_plan_defined_testing_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanTestingStepWritesItsTestRecord$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainIsReplayedAsTheTestersIs$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainAfterItsTaskWentBackIsAlreadyRecorded$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersCompletionIsTakenWhateverItsCommitAndItsResendIsAlreadyRecorded$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType$ packages/daemon/internal/api/handoff_deployment_role_test.go packages/daemon/internal/api/architect_test.go
 # These tests send a tester's completion again after a move, or of a step its task has left: a
 # resend after the check states moved the task is answered by the key the release before stored, a
 # completion of a step the task left is refused before any test record is written, and a new fail
 # at the same head after a return is taken under its own pass's key; the base has no check states
 # move and no refusal of a step the task has left.
-go packages/daemon/internal/api ^TestATestersNewFailAtTheSameHeadAfterItsReturnIsTaken$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersCompletionOfAStepItsTaskLeftWritesNoRecord$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAResendAfterAStatesPassAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAResendAfterAStatesFailAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersNewFailAtTheSameHeadAfterItsReturnIsTaken$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersCompletionOfAStepItsTaskLeftWritesNoRecord$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAResendAfterAStatesPassAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAResendAfterAStatesFailAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 # A tester's completion with no report, whose commit jj may print as 80 characters, is answered
 # HANDOFF_REPORT_REQUIRED by the workflow core; the test copies architect_test.go, whose recorder
 # sets a check states serial the base's dispatch package does not have.
-go packages/daemon/internal/api ^TestATestersCompletionWithNoReportIsAnsweredForItsReportWhateverItsCommit$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersCompletionWithNoReportIsAnsweredForItsReportWhateverItsCommit$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 # The expected value of this test is the directory of entry fixtures, and this change adds to it the
 # testing-check-states entry's fixture, which no entry of the base registers; the test's own file is
 # the base's.
@@ -79,7 +86,7 @@ go packages/daemon/internal/core/workflow ^TestEveryMootIsWithdrawnByASharedWord
 go packages/daemon/internal/core/workflow ^TestEveryCloseHasAValidOutcomeForItsKind$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestTheCoreOpensOnlyStepAndStartObligations$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestAStatesPassSettlesItsReportsEvidenceOfAnEarlierEntry$ packages/daemon/internal/core/workflow/testing_evidence_entry_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
-go packages/daemon/internal/core/workflow ^TestTestingFailOfInputsOnMainMovesNothing$ packages/daemon/internal/core/workflow/testing_inputs_on_main_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
+go packages/daemon/internal/core/workflow ^TestTestingFailOfInputsOnMainStands$ packages/daemon/internal/core/workflow/testing_inputs_on_main_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestAStatesPassRecordsTheJudgedHeadAsThePassedHead$ packages/daemon/internal/core/workflow/testing_passed_head_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestTestingSerialReportIsRefusedAsItsVerdictTwin$ packages/daemon/internal/core/workflow/testing_refusals_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestTesting$ packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
@@ -96,7 +103,6 @@ go packages/daemon/internal/corerun/workflowcore ^TestANoticeCarriesWhatTheCoreN
 go packages/daemon/internal/corerun/workflowcore ^TestEveryFieldOfTheCompletionReachesTheReport$ packages/daemon/internal/corerun/workflowcore/report_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestATesterTheStatesDecidedAtItsGateStaysCompletedAndItsSettleMovesOn$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestAReportAtAStandingReportsHeadReadsTheFenceOfItsOwnSerial$ packages/daemon/internal/corerun/workflowcore/tested_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestAReportNamingNoTaskReadsTheStatesOfTheTaskItIsReadOn$ packages/daemon/internal/corerun/workflowcore/tested_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
@@ -105,6 +111,7 @@ go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgment
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheCoreTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestATestingFailOfAnInputOnMainStandsAfterAReload$ packages/daemon/internal/corerun/workflowcore/merged_failure_reload_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 
 # The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
 # in a project's release, a boot catch-up that holds a tester's serials and decides its testing
@@ -176,9 +183,8 @@ go packages/daemon/internal/record ^TestOnlyATestingStepsPhaseFinishedNoticeCarr
 
 # The testing move's migrations (20261220145249, with the reads of check states its way back
 # deletes, 20261220145250, 20261220145251, 20261222042725, its pending evidence, and
-# 20261223191225, a pull request's sent read), the tree write fence of its tables (20261223131850)
-# and its outbox kinds are not in the base.
-go packages/daemon/internal/store ^TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind$ packages/daemon/internal/store/migration_20261202072600_test.go
+# 20261223191225, a pull request's sent read) and the tree write fence of its tables
+# (20261223131850) are not in the base.
 go packages/daemon/internal/store ^TestTheCheckStateSerialsMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261220145249_test.go packages/daemon/internal/store/tree_fence_migration_test.go
 go packages/daemon/internal/store ^TestTheVerdictWayBackReopensEachTestingTask$ packages/daemon/internal/store/migration_20261220145250_tasks_test.go packages/daemon/internal/store/migration_20261220145250_test.go
 go packages/daemon/internal/store ^TestThePhaseVerdictGoneMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261220145250_test.go
@@ -217,7 +223,7 @@ go packages/daemon/internal/workflow ^TestTheStatesBeforeTheFenceBoundDecideAndT
 go packages/daemon/internal/workflow ^TestTheStatesAfterTheFenceBoundStillDecide$ packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/workflow ^TestTheFenceBoundOutlivesARestart$ packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/workflow ^TestALaterCompletionLeavesTheEarlierFenceBoundDoingNothing$ packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestADeploymentRoleOfAnyTypeStartsAndReports$ packages/daemon/internal/workflow/deployment_step_test.go
+go packages/daemon/internal/workflow ^TestAPlanRoleOfAnyTypeStartsAndReports$ packages/daemon/internal/workflow/deployment_step_test.go
 go packages/daemon/internal/workflow ^TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoTestersVerdict$ packages/daemon/internal/workflow/engine_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/workflow ^TestAStateEventMovesNothingForANilSerialTester$ packages/daemon/internal/workflow/tester_verdict_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/workflow ^TestAStateEventOfANilSerialTestersHeadIsStillHeld$ packages/daemon/internal/workflow/tester_verdict_test.go packages/daemon/internal/workflow/check_states_rig_test.go packages/daemon/internal/workflow/check_states_wait_bound_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
@@ -252,19 +258,6 @@ bun packages/pi-shared ^a\stester's\sreport\ssends\sits\shead\sas\sthe\scommit\s
 bun packages/pi-shared ^an\simplementer\swhose\sreport\snames\sno\sreadable\shead\sis\srefused\snaming\swhat\sto\swrite,\swherever\sits\sphase\sstands$ packages/pi-shared/src/handoff-record.test.ts
 bun packages/pi-shared ^a\sphase\sthe\srole\sworks\swith\sno\sreport\sis\srefused\snaming\sthe\sreport$ packages/pi-shared/src/handoff-record.test.ts
 bun packages/pi-legion ^handoff_complete\sposts\sthe\sreport\sit\sis\sgiven\sand\sthe\shead\sit\snames,\swith\sa\sfresh\sgrant$ packages/pi-legion/src/tools.test.ts
-
-# check-db-skips.py, the check that fails a check-state test target whose tests skipped for want of
-# a database, is new, so at the base each of its unittest cases errors in the class's setup; each
-# case runs as the job's harness runs the module (bazel/sh/python-unittest.sh), with the host's
-# python3.
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_marker_starts_the_daemon_skip_message packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_marker_starts_the_daemon_skip_message
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_database_skip_fails packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_database_skip_fails
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_passing_test_printing_marker_passes packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_passing_test_printing_marker_passes
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_unrelated_skip_passes packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_unrelated_skip_passes
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_missing_log_fails packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_missing_log_fails
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_non_verbose_log_fails packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_non_verbose_log_fails
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_an_unwrapped_run_fails_in_ci_and_passes_elsewhere packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_an_unwrapped_run_fails_in_ci_and_passes_elsewhere
-cmd packages/daemon/internal/testpg/testdb check-db-skips_test.GuardTest.test_actual_go_test_output packages/daemon/internal/testpg/testdb/check-db-skips_test.py -- python3 -B -m unittest -v check-db-skips_test.GuardTest.test_actual_go_test_output
 
 # Dispatch telling the daemon each check state it stores, which moves a tested issue, and a
 # tester's completion with no verdict on a test record with no serial are new case groups of the
