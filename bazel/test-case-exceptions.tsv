@@ -3296,11 +3296,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestThePromptReferenceProbeOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheRealPluginsOnTheRealOhMyPi"]	120	-
-//packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestAStandInSettlesOnlyOnceEverySubagentHasReported"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestLateCompletionsThroughTheRealClaudeLegionToolLive"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestStepModelsLive"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome"]	120	-
-//packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestTheStandInGivesEachResponseItsOwnID"]	120	-
 //packages/daemon/internal/daemon:daemon_test	go	["TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestA404WithAnUnknownMessageIsNoFileEachLaunchReadsAgain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_44","go",["TestA404WithAnUnknownMessageIsNoFileEachLaunchReadsAgain"]]

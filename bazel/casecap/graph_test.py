@@ -4,8 +4,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from bazel_patterns import RuleGraph
+from casecap import stale
 from casecap.graph import compare, declarations, read_rows, scan_scope, trusted_rows
 
 A = "//a:test"
@@ -198,6 +200,42 @@ class CaseGraphTests(unittest.TestCase):
                         self.assertIn(want, "\n".join(errors))
                     else:
                         self.assertEqual(errors, [])
+
+    def test_stale_rows_take_the_union_of_a_tests_shards(self):
+        shard = A + "_shard_2"
+        runs = {A: [], shard: ["TestOld"]}
+
+        def census(argv, *, input, **kwargs):
+            return "".join(
+                json.dumps(runs[json.loads(line)["Label"]]) + "\n"
+                for line in input.splitlines()
+            )
+
+        gone = f'{A} go ["TestGone"]: stale row: remove it'
+        for name, owners, changed, want in (
+            ("union", {shard: A}, {shard}, [gone]),
+            ("one shard alone", {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+        ):
+            with (
+                self.subTest(name=name),
+                mock.patch.object(
+                    stale,
+                    "go_census_request",
+                    lambda graph, root, label: {"Label": label},
+                ),
+                mock.patch.object(stale.subprocess, "check_output", census),
+            ):
+                errors = []
+                stale.check_go(
+                    RuleGraph([test_rule(A), test_rule(shard)]),
+                    Path("."),
+                    rows(row(), row(case='["TestGone"]')),
+                    {},
+                    changed,
+                    owners,
+                    errors,
+                )
+                self.assertEqual(errors, want)
 
     def test_case_scan_scope_keeps_launch_changes_full(self):
         self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())
