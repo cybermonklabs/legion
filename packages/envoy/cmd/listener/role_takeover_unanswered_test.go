@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A takeover claim whose record's write the bus does not answer writes no claim, and the claim
-// route answers it as it answers the claim's own write the bus did not answer (writeStoreError):
-// 503 with Retry-After: 1, and an error that opens with busUnansweredPrefix and then names the
-// takeover record. The bus is real: the listener's connection goes through a relay that drops
-// every publish on the takeover lane (bus.TakeoverSubjectPrefix), so the server never sees the
-// record's write and nothing answers it, while every other call of the claim is answered. The
-// previous holder keeps the role, and the stream holds no record of it. The record's write window
-// (takeoverRecordWindow) runs on the listener's clock, a fake the row moves past that window once
-// the write has armed it, so the claim is answered then rather than a second of real time later.
-//
-// The control: before the relay stalls the lane, a takeover of a second role through the same
-// relay is granted, and the stream holds its one record, so the row's read of the records would
-// see one that the server stored.
 func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -38,13 +25,6 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
-	// The routes' bounds hold on a clock nothing moves (holdRouteBounds). Until the row sets the
-	// listener's clock, the bounds of the listener's configuration hold on a clock nothing moves
-	// too (holdRigDeliveryBounds). The client's own wait for a stored publish's acknowledgement
-	// holds on a clock nothing moves as well (bus.WithPublishAcknowledgementClock, at the connect
-	// above), so the control's takeover record is answered by the server however late it stores
-	// it, and what answers the row's own claim is the record's write window, on the listener's
-	// clock below.
 	holdRouteBounds(rig.deps)
 	holdRigDeliveryBounds(t, rig)
 	const role, previous, claimant = "unanswered-record", "ses_unanswered_previous", "ses_unanswered_claimant"
@@ -60,9 +40,6 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	}
 
 	relay.stall(bus.TakeoverSubjectPrefix)
-	// The claim route reads the listener's configuration when the request comes (deps.delivery),
-	// so the row's own clock is set on it now, in place of the held one, after the control's
-	// handovers took their copies of it.
 	recordClock := clocktest.New(time.Now())
 	rig.deps.delivery.clock = recordClock
 	answered := make(chan *httptest.ResponseRecorder, 1)

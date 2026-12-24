@@ -7,12 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
-// A search of the present ranks its keyword half by BM25 through its bm25 index access method.
 const pgTextsearchVersion = 20261208053027
 
-// pgTextsearchExtversion answers the version pg_extension records for pg_textsearch in store's
-// database, and "" where the database has no pg_textsearch.
 func pgTextsearchExtversion(t *testing.T, store *Store) string {
 	t.Helper()
 	var version string
@@ -22,11 +18,6 @@ func pgTextsearchExtversion(t *testing.T, store *Store) string {
 	return version
 }
 
-// Every migration, run on a new database, leaves pg_extension holding pg_textsearch, and
-// schema_migrations recording the migration that creates it. A new database holds no
-// pg_textsearch before the migrations run; one that does comes from a template that carries the
-// extension, as an issue pod's template1 does, and on it this test cannot tell whether a migration
-// creates it, so it skips there and fails on GitHub Actions (testdb.SkipOutsideCI).
 func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	t.Parallel()
 	if version := pgTextsearchExtversion(t, openEmptyTestStore(t)); version != "" {

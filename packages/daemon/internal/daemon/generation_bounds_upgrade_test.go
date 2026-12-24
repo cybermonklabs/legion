@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A database this release upgrades holds an open run of generation 0, as 20261207052831's upgrade
-// backfills one for a kept run whose record named no generation and whose issue the record no
-// longer held. The boot applies 20261215102522, which moves that run to generation 1 and leaves it
-// open, since its issue stands above that generation, and the first fact of the issue settles it:
-// the daemon's settle ends each run that is over, a run of another generation than its issue's
-// among them (workflow's runOver), and the ended run is written with no refusal.
-//
-// The fault it catches is a generation bound added over the row as the release before wrote it: a
-// check of `generation >= 1` added NOT VALID leaves the run at generation 0, under which this test
-// fails at its read after the boot, which wants the run at generation 1. Were that read not there,
-// PostgreSQL would refuse the settle's write of the run, and the fact would be refused, retried and
-// refused again while the issue stood still.
 func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

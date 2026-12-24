@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The durable hears webhook and Event Streams subjects, but not raw CI copies or readiness.
-// Excluded subjects are stored first so an overbroad filter hands one over before the backlog.
 func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -84,7 +82,6 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	}
 }
 
-// The daemon explicitly follows Event Streams facts and excludes raw CI copies and readiness.
 func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")

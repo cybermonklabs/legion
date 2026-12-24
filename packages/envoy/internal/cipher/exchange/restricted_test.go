@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// TestARestrictedMembersMachineLoginIsNamedToItsOneProject: a machine login whose approver
-// Dispatch calls a restricted member is decided named, to exactly the one project its trade asked
-// for, and its token lives at most RestrictedLifetime, 270 seconds; one asking for no project or
-// for two is refused, the refusal naming the rule, the person and how to name the one project.
-//
-// Control: Machine deciding the person scope for every approver; the first row fails naming the
-// scope.
 func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 	set := listed(t)
 	claims, err := set.Machine(credentialID, person, "ada-devbox", []string{project}, exchange.ApproverRestricted, nil)
@@ -40,10 +33,6 @@ func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginNotRestrictedActsAsItsPerson is the restricted rows' control: a machine login
-// Dispatch calls no restricted member's is decided as it always was, the person scope with the
-// list it asked for and the broker's own lifetime. One whose approver's kind nobody decided is
-// refused, never read as either.
 func TestAMachineLoginNotRestrictedActsAsItsPerson(t *testing.T) {
 	set := listed(t)
 	for _, asked := range [][]string{nil, {project}, {"OTHER", project}} {
@@ -61,16 +50,6 @@ func TestAMachineLoginNotRestrictedActsAsItsPerson(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersDispatchSignInIsGivenNoToken: a Dispatch sign-in's claims act in every
-// project its person may reach (the consented scope is read under the person scope), which a
-// restricted member's token never does, so Machine refuses a restricted member's sign-in
-// ErrRestrictedSignIn, whatever projects it asks for and whatever scopes its person approved, the
-// empty list included, and the refusal names the person and the browser instead. Control: a member
-// who is not restricted is given the consented claims, carrying the approved scopes beside the
-// person scope.
-//
-// The named revert: drop the refusal, and the restricted member's sign-in is held to one project
-// in a scope the consented token cannot carry, or minted as a person's.
 func TestARestrictedMembersDispatchSignInIsGivenNoToken(t *testing.T) {
 	set := listed(t)
 	for _, approved := range [][]string{{"person"}, {}} {

@@ -19,13 +19,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// readinessDismissal builds a delivery that identifies the dismissed review.
 func readinessDismissal(t *testing.T) *contracts.Envelope {
 	t.Helper()
 	body := windowReviewBody(7, 701, "alice", "dismissed", "head-7", "head-7", "2026-09-03T12:00:00Z")
@@ -34,7 +34,6 @@ func readinessDismissal(t *testing.T) *contracts.Envelope {
 	return windowBodyEnvelope(t, "dismissed-701", "pr.7.review", "pull_request_review", body)
 }
 
-// readinessPolicy builds a ruleset-change delivery for one pinned check on main.
 func readinessPolicy(t *testing.T, context string) *contracts.Envelope {
 	t.Helper()
 	return readinessDelivery(t, "repository_ruleset", map[string]any{
@@ -45,13 +44,11 @@ func readinessPolicy(t *testing.T, context string) *contracts.Envelope {
 	})
 }
 
-// readinessBranchRule is one effective required check contributed by ruleset 71.
 func readinessBranchRule(context string) map[string]any {
 	return map[string]any{"type": "required_status_checks", "ruleset_id": 71,
 		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": context, "integration_id": 15368}}}}
 }
 
-// readinessCheckRollup is a complete GraphQL rollup containing one App run.
 func readinessCheckRollup(sha, name, state, conclusion string, id int64) map[string]any {
 	return map[string]any{"commit": map[string]any{"oid": sha},
 		"contexts": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
@@ -83,11 +80,9 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	if _, err := in.route(ctx, nil, readinessDismissal(t)); err != nil {
 		t.Fatal(err)
 	}
-	// An APPROVED aggregate alone cannot show whether Alice's dismissal was applied.
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("the stale aggregate restored the approval: %v", err)
 	}
-	// Bob's independent approval remains. Only Alice's exact review changes state.
 	fake.readinessReviewNode["state"] = "DISMISSED"
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("an applied dismissal hid Bob's remaining approval and blocked coverage: %v", err)
@@ -243,8 +238,6 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 			if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
 				t.Fatal(err)
 			}
-			// The ordinary rules cache remains old: no ordinary reconcile runs between
-			// the policy delivery, this check delivery and the next readiness sweep.
 			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 123, "ci-new", 15368)); err != nil {
 				t.Fatal(err)
 			}
@@ -568,7 +561,6 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	}
 }
 
-// readinessWebhookSink sends readiness deliveries from the webhook to the real intake.
 type readinessWebhookSink struct {
 	in       *Intake
 	sequence uint64
@@ -584,13 +576,13 @@ func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contr
 	return nil
 }
 
-func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
-	if !contracts.IsGithubCIKindSubject(e.Topic) && !contracts.IsGitHubCIReceiptSubject(e.Topic) {
+func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, stream, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if stream != cievidence.CopiesStream && stream != cievidence.ReceiptsStream {
 		return 0, fmt.Errorf("unexpected stored GitHub topic %q", e.Topic)
 	}
 	sink.sequence++
 	if published != nil {
-		published(e.Topic, false, false)
+		published(e.Topic, false, false, len(e.Payload))
 	}
 	return sink.sequence, nil
 }
@@ -600,6 +592,18 @@ func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) err
 func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
 func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
+}
+
+func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return errors.New("unexpected suite event in a check-run delivery")
+}
+
+func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, errors.New("unexpected held suite event in a check-run delivery")
+}
+
+func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, errors.New("unexpected status in a check-run delivery")
 }
 
 // TestReadinessFenceUsesCheckRunIngressBeforeSettlement exercises the signed
@@ -672,7 +676,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := &readinessWebhookSink{in: in}
 			response := httptest.NewRecorder()
-			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true), webhook.WithStatusApp("99"))(response, req)
+			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true, func() int64 { return 1 }, nil), webhook.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
@@ -868,7 +872,6 @@ func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
 	}
 }
 
-// readinessQueuedRun is an App check run whose initial state is queued.
 func readinessQueuedRun(t *testing.T, id int, name string, app int) *contracts.Envelope {
 	t.Helper()
 	body := map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},

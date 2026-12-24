@@ -294,7 +294,6 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 		const role = "acme-delegation-reviewer"
 		listener.claim(role, holder.subject, true)
-		// A message with no issue may target only a session, so a role-routed reply always has one.
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				var message model.Message
@@ -358,11 +357,6 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							before := delegationEffectSnapshot(t, rig)
 							refused := rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key")
 							if foreign.key == private.key && operation.name == "message delivery reply" {
-								// The subject's person does not read VAULT, and a delivery's reply is the
-								// session's own write (scopeSession), which no project check judges
-								// first: the sight gate answers the message as one nobody holds, so the
-								// token cannot tell a delivery of a project it may not read from an id
-								// nobody holds (sightPath).
 								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
 								missing := rig.send(t, operation.method, strings.Replace(operation.path, foreignScene.delivered, nobodysMessage, 1),
 									operation.body, "foreign-project-key")
@@ -423,11 +417,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 	})
 
-	// The delegated project is private and the subject's person is not on its list, a token the
-	// broker's mint can issue (it checks the subject's project against the daemon's alone). A
-	// write to one of its documents by id is refused as a write to a document nobody holds is,
 	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
-	// token cannot tell the project's documents from ids nobody holds.
 	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")

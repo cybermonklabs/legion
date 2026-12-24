@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Advance the fake through production pacing sleeps, not just GitHub time. A deadline still
-// cancels its context when the fake reaches it. Neither phase uses a real network sleep.
 type censusPacingClock struct{ *clocktest.Fake }
 
 // Sleep advances the test clock by the requested pacing delay.
@@ -110,13 +108,10 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	fake.readinessQueryTime = func(_, query string) {
 		switch {
 		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews") && !strings.Contains(query, "statusCheckRollup"):
-			// 63 seconds of observed GitHub time over 11 baseline list pages.
 			clock.Advance(5700 * time.Millisecond)
 		case strings.Contains(query, "object(oid:"):
 			clock.Advance(190 * time.Millisecond)
 		case strings.Contains(query, "statusCheckRollup"):
-			// Measured expanded shape: 2.2 seconds for 20 subjects. The check-only query
-			// costs no more in the stand-in, but the test charges the expanded rate anyway.
 			n := strings.Count(query, "pullRequest(number:")
 			if n == 0 {
 				n = 20
@@ -124,7 +119,6 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			rollupReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
 		case strings.Contains(query, "pullRequests(states:OPEN"):
-			// 27 seconds of observed GitHub time over 11 independent subject-list pages.
 			clock.Advance(2450 * time.Millisecond)
 		default:
 			clock.Advance(200 * time.Millisecond)
@@ -252,8 +246,6 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 		}
 		return coverage
 	}
-	// Keep the first PR's alias absent on a healthy event stream. The sweep ran, but
-	// a successful ordinary pass cannot fill its clock.
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
 	fake.mu.Unlock()

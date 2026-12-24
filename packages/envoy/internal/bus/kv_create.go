@@ -127,26 +127,10 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	}
 }
 
-// ErrNoServerVersion is a connection that reports no server version where a configuration is
-// chosen by the version (ServerVersion).
 var ErrNoServerVersion = errors.New("the connection reports no server version, as one that is not connected does")
 
-// ErrStreamCreateSent marks the error of a create that sent a STREAM.CREATE whose answer it never
-// read: the stream may be there. openKeyValue wraps a failed create with it when a send of that
-// call ended unanswered or on a connection that dropped under it, so a caller says what the hub
-// may hold rather than that nothing was created. A create the server answered, with a refusal
-// included, carries no mark: a refusal made no stream. A create the server left unanswered is sent
-// again (sentAgain), and the send after it can end before it sends anything, such as on a
-// connection that is reconnecting (ErrNoServerVersion).
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 
-// ServerVersion is the version of the server conn is connected to, for a read that chooses a
-// configuration by it: the stream a bucket's create makes (addBucketStream) and the one
-// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig). A connection
-// that is not connected - reconnecting, or closed - reports none (nats.go@v1.55.0
-// nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version older than any
-// minimum, so a configuration chosen by it would be one made for a server older than any the
-// deployment runs. No version is ErrNoServerVersion instead.
 func ServerVersion(conn *nats.Conn) (string, error) {
 	if version := conn.ConnectedServerVersion(); version != "" {
 		return version, nil

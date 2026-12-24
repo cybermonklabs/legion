@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // CIMessage is one message a pull of a durable of the notification stream delivered (FetchCI): its
@@ -59,7 +62,11 @@ type CIConsumerState struct {
 // bound, on a subject Dispatch's grant holds ($JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>).
 // A durable or stream the server does not hold answers Exists false and no error.
 func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumerState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.INFO."+Stream+"."+durable, nil)
+	return c.CIConsumerInfoOn(ctx, Stream, durable)
+}
+
+func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (CIConsumerState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.INFO."+stream+"."+durable, nil)
 	if err != nil {
 		return CIConsumerState{}, err
 	}
@@ -68,7 +75,7 @@ func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumer
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", Stream, durable, err)
+		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
 	}
 	if response.Error != nil {
 		switch response.Error.ErrorCode {
@@ -77,7 +84,7 @@ func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumer
 		case jetstream.JSErrCodeStreamNotFound:
 			return CIConsumerState{StreamAbsent: true}, nil
 		}
-		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", Stream, durable, response.Error)
+		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, response.Error)
 	}
 	return CIConsumerState{
 		Exists:             true,
@@ -105,12 +112,17 @@ const ciPullMargin = time.Second
 // expiry, which the server serves as one shot: it waits up to wait while the durable holds nothing,
 // and ends the request as soon as it has delivered what the durable holds, so a lone message comes
 // back at once rather than at the expiry. It returns once max messages came, the server ended the
-// request (no messages, or its expiry, with what came before), or wait and a margin passed, or ctx
-// ended; the messages that came before any of those are returned, each acknowledged through its own
-// methods. A pull the server refused answers ErrCIPullRefused with whatever came before it, which
-// the caller still has to settle. A message with a Status header and no body is the pull's own
-// status, never a stored message: a stored message carries its stream metadata in its reply subject.
+// request (no messages, or its expiry, with what came before), or wait and ciPullMargin passed on
+// the client's pull clock, or ctx ended; the messages that came before any of those are returned,
+// each acknowledged through its own methods. A pull the server refused answers ErrCIPullRefused
+// with whatever came before it, which the caller still has to settle. A message with a Status
+// header and no body is the pull's own status, never a stored message: a stored message carries its
+// stream metadata in its reply subject.
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
+	return c.FetchCIFrom(ctx, Stream, durable, max, wait)
+}
+
+func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
 		return nil, errCINotConnected
@@ -129,11 +141,11 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 	if err != nil {
 		return nil, err
 	}
-	subject := "$JS.API.CONSUMER.MSG.NEXT." + Stream + "." + durable
+	subject := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable
 	if err := conn.PublishRequest(subject, inbox, request); err != nil {
 		return nil, fmt.Errorf("bus: send the CI durable's pull: %w", err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, wait+ciPullMargin)
+	bounded, cancel := cmp.Or(c.pullClock, clock.Real()).WithTimeout(ctx, wait+ciPullMargin)
 	defer cancel()
 	messages := make([]CIMessage, 0, max)
 	for len(messages) < max {

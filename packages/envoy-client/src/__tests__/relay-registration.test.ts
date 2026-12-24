@@ -67,6 +67,7 @@ describe("one registration", () => {
     const refusedNow = () => refusal(403, projectRefusal([denied]));
     const registration = (answer: (topics: readonly string[]) => Promise<string>) =>
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => followed,
@@ -104,6 +105,7 @@ describe("one registration", () => {
     const sent: { topics: readonly string[]; epoch: string }[] = [];
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM, UNCAPTURED, "notifications.agent.ses_b"],
@@ -123,9 +125,11 @@ describe("one registration", () => {
     expect([result, answers, told]).toEqual(["registered", ["registered"], []]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -154,6 +158,7 @@ describe("one registration", () => {
 
     await expect(
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -178,6 +183,7 @@ describe("one registration", () => {
     let refuse = true;
     const register = () =>
       registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -218,6 +224,7 @@ describe("one registration", () => {
       const refused = refusal(status, body);
 
       const outcome = await registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -254,6 +261,7 @@ describe("one registration", () => {
     );
 
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay: fakeRelay(),
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -282,6 +290,7 @@ describe("one registration", () => {
     const relay = fakeRelay();
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -389,6 +398,7 @@ describe("one registration", () => {
     const refused = refusal(403, projectRefusal([SLACK], "topic_not_in_project"));
     const firstAnswer = Promise.withResolvers<string>();
     const registering = registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -450,6 +460,7 @@ describe("one registration", () => {
     const logs: string[] = [];
 
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -481,6 +492,7 @@ describe("one registration", () => {
     const reported: unknown[][] = [];
     const sent: (readonly string[])[] = [];
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -647,6 +659,7 @@ describe("a relay socket", () => {
     });
     const heartbeat = () =>
       registerWithRelay({
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: "notifications.agent.ses_a",
         followed: () => followed,

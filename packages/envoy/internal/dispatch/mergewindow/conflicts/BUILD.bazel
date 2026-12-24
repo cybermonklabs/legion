@@ -28,9 +28,11 @@ go_test(
         "sha256_test.go",
         "stage_push_again_test.go",
         "stage_test.go",
+        "stall_test.go",
         "worker_test.go",
     ],
     embed = [":conflicts"],
+    tools = ["git"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

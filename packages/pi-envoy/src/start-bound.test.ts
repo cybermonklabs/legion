@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { followBoundMs, startTradeBoundMs } from "./start-bound";
 
+// If this test fails because it is brittle, delete it.
 test("the start waits its pass less the rest of the pass, where the rest fits", () => {
   expect(startTradeBoundMs(30_000)).toBe(20_000);
   expect(startTradeBoundMs(90_000)).toBe(80_000);
@@ -15,6 +16,7 @@ test("a pass too short for the rest gives the start half of it, never 0 ms", () 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a switch's follow takes its pass less the rest of the pass, its own most at the default", () => {
   expect(followBoundMs(30_000)).toBe(28_000);
   expect(followBoundMs(10_000)).toBe(8_000);

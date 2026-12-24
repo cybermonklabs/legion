@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cichecks",
+    srcs = [
+        "cichecks.go",
+        "select.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/cichecks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "cichecks_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cichecks_test.go",
+        "read_heads_test.go",
+        "select_test.go",
+    ],
+    data = [
+        "//:.dispatch/ci-checks.yaml",  # keep
+    ],
+    embed = [":cichecks"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

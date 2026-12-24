@@ -14,11 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// baselineMarker is the first line, exactly, of a baseline: a file that holds the schema and rows
-// a prefix of its set builds, for a database whose version table records no version. Its next two
-// lines name its two commits (baselineFromForm, baselineReleaseForm), and each line after them,
-// until the first line that is not one, names one file it covers (coversForm). All are directive
-// lines (directivePrefix), so the statement rule holds them byte for byte once the file lands.
 const baselineMarker = directivePrefix + "baseline"
 
 var (
@@ -127,13 +122,6 @@ func readBaseline(name, sql string) (*Baseline, int, error) {
 	return baseline, header, nil
 }
 
-// checkBaselines refuses each baseline of migrations, a whole set in version order, whose covers
-// lines the set refuses: a covered version the set holds no file of, or whose file is a baseline
-// itself; a pinned identity the file neither is nor names in a replaces line, or a pinned applied text
-// the file does not accept (acceptsText), since a runner would record what no build of the version
-// accepts; a covered version at or above the baseline's own; and a newer baseline that does not cover
-// each file an older one covers with the same pinned record, since an empty database runs only the
-// newest and records the older ones. Each refusal names the baseline and its line.
 func checkBaselines(migrations []Migration) []error {
 	byVersion := make(map[int]*Migration, len(migrations))
 	for i := range migrations {
@@ -188,8 +176,6 @@ type withoutBaselines struct {
 	dir  string
 }
 
-// baseline says whether name is a forward migration of w's dir whose first line is the marker. It
-// reads the first bytes of the file alone, since a baseline is large.
 func (w withoutBaselines) baseline(name string) bool {
 	if path.Dir(name) != w.dir || !strings.HasSuffix(name, ".up.sql") {
 		return false
@@ -314,8 +300,6 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 	return plan
 }
 
-// selectsAllOf says whether selected admits every version a run of baseline records: its own, each
-// file it covers and each older baseline of migrations.
 func selectsAllOf(migrations []Migration, baseline *Migration, selected func(version int) bool) bool {
 	if !selected(baseline.Version) {
 		return false
@@ -341,7 +325,8 @@ func Through(target int) func(version int) bool {
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout as Exec does, but takes no first lock (takeFirstLocks). Every table the
+// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,

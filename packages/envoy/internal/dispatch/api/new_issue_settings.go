@@ -15,17 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// newIssueSettings is the label and session the search bar uses for a new issue. A stored pair
-// takes precedence over the deployment's environment; no stored row preserves that environment.
 type newIssueSettings struct {
 	Label   string `json:"label"`
 	Session string `json:"session"`
 }
 
-// newIssueSettingsFrom trims the two settings and answers them with the name of the first field
-// the bar could not use: "label" where the label is longer than one an issue may carry, "session"
-// where the session id names no route, and "" where both are usable. The first problem wins, as
-// each boundary refuses on its own: boot, the test hook, and the settings write.
 func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	set := newIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
 	if text.Units16(set.Label) > contracts.IssueLabelMax {
@@ -39,7 +33,6 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	return set, ""
 }
 
-// configuredNewIssue is the test override, else the stored pair, else the environment.
 func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 	if set := s.newIssueOverride.Load(); set != nil {
 		return *set, nil
@@ -56,7 +49,6 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 	return set, err
 }
 
-// getNewIssueSettings is GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue.
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -69,20 +61,11 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, set)
 }
 
-// newIssueSettingsInput is the body of POST /api/v1/settings/new-issue/_test and of POST
-// /api/v2/_test/settings/new-issue. It carries the same two fields the read answers and is a type
-// of its own because the two directions cannot share one schema: a request body requires what its
-// fields tag required, a response what Go always writes, and the emitter refuses a Go type
-// reflected as both (routes_shapes.go, openapi.go). Both are required here, since the hook sets
-// the pair and clearing one is sending it empty.
 type newIssueSettingsInput struct {
 	Label   string `json:"label" required:"true"`
 	Session string `json:"session" required:"true"`
 }
 
-// setNewIssueSettings is the test-only POST hook. It replaces the answer on this process,
-// without changing the stored setting, so a browser test can try both configured and cleared
-// values. It is mounted only under Deps.TestHooksEnabled.
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -145,7 +128,7 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decoded, _ := decodedV2(r) // v2Body above guarantees the decoded request exists.
+	decoded, _ := decodedV2(r)
 	label, hasLabel := decoded.members["label"]
 	session, hasSession := decoded.members["session"]
 	if !hasLabel || !hasSession || string(label) == "null" || string(session) == "null" {

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// meInboxAnswer is GET /api/v2/me/inbox's body with each entry's item kept as its bytes.
 type meInboxAnswer struct {
 	Items []struct {
 		Kind         string          `json:"kind"`
@@ -27,10 +26,6 @@ type meInboxAnswer struct {
 	Total  *int          `json:"total"`
 }
 
-// seedMeInbox is alice's Inbox on a server of its own: two questions waiting on her, one with a
-// thread of two replies, an approval request on an issue assigned to her, a question waiting on
-// bob, a comment thread she wrote in that bob answered, and an agent conversation of hers with an
-// unread reply.
 func seedMeInbox(t *testing.T) http.Handler {
 	t.Helper()
 	handler, _, _, reply, _ := directConversationFrom(t, "alice")
@@ -100,7 +95,6 @@ func getMeInbox(t *testing.T, handler http.Handler, target string, trees bool) (
 	return decodeBody[meInboxAnswer](t, response), response
 }
 
-// readAs is one GET as alice, with the display trees where trees is true and naming ifNoneMatch.
 func readAs(t *testing.T, handler http.Handler, target string, trees bool, ifNoneMatch string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -116,7 +110,6 @@ func readAs(t *testing.T, handler http.Handler, target string, trees bool, ifNon
 	return response
 }
 
-// sameJSON says whether two items decode to equal values.
 func sameJSON(t *testing.T, left, right []byte) bool {
 	t.Helper()
 	var a, b any
@@ -240,8 +233,6 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	if approvals != 1 {
 		t.Fatalf("%d approval entries, want 1", approvals)
 	}
-	// Two asks wait on alice's turn: the threaded question's newest reply is bob's, so its turn is
-	// the agent's.
 	if answer.Counts.AsksWaiting != 2 || answer.Counts.NeedsYou != answer.Counts.AsksWaiting+answer.Counts.ThreadsUnread || answer.Total == nil || *answer.Total != len(answer.Items) {
 		t.Fatalf("counts %+v, total %v of %d items", answer.Counts, answer.Total, len(answer.Items))
 	}

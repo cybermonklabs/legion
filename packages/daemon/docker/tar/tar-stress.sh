@@ -1,100 +1,4 @@
 #!/bin/sh
-# tar-stress.sh TAR RUNS RENAMERS LABEL: the two-archive case of GNU tar's test extrac31, run RUNS
-# times with the tar binary TAR while RENAMERS background processes rename files in a loop. Every
-# tar command below runs TAR. RUNS and RENAMERS are whole numbers from 1 to 999999999, written
-# without a leading zero; LABEL, which names the run in each line, matches [A-Za-z0-9._-]+.
-#
-# Linux answers openat2 with RESOLVE_BENEATH with EAGAIN when a rename or a mount runs anywhere on
-# the system while the lookup resolves `..` (openat2(2), ERRORS). To extract sub/sym/file2, tar
-# resolves sub/sym/, which walks sub/dotdot, a link to `..`, so renames that run meanwhile make
-# that race likely, and a tar whose openat2 returns EAGAIN at once refuses the member with
-# `Resource temporarily unavailable` where extrac31 expects `Invalid cross-device link`. Where
-# openat2 answers ENOSYS (as a gVisor without openat2 does, or under `openat2-enosys run`), gnulib
-# walks the path itself, the kernel's race cannot happen, and a run proves nothing. So the script
-# first runs "$OPENAT2_ENOSYS" probe, the probe of openat2-enosys.c, whose path it takes from the
-# environment, and prints the answer. It reads the answer with the same two patterns as
-# tar-check.sh, which match the two printf lines of openat2-enosys.c's probe, so a change to that
-# text changes both scripts. Unless the answer ends `= a file descriptor`, the kernel's path, it
-# exits 3 before it sets anything up.
-#
-# It works in a new folder, mktemp -d "${TMPDIR:-/tmp}/tar-stress.XXXXXX", and there makes
-# extrac31's layout:
-#   mkdir -p dira/sub dirb/sym dirb/sub/sym ext victimdir victimexp
-#   ln -s .. dira/sub/dotdot
-#   ln -s ../sub dira/sub/dot
-#   ln -s dotdot/sub dira/sub/anotherdot
-#   ln -s ../victimdir dira/sym
-#   ln -s dotdot/../victimdir dira/sub/sym
-#   echo b1 >dirb/sym/file1
-#   echo b2 >dirb/sub/sym/file2
-#   echo v >victimdir/expected
-#   echo v >victimdir/file1
-#   echo v >victimdir/file2
-#   cp victimdir/* victimexp
-#   TAR -cf a.tar -C dira sub sym
-#   TAR -cf b.tar -C dirb sym/file1 sub/sym/file2
-# When a step fails, it prints the step, its exit status and its output, then FAIL, and exits 1.
-#
-# It then starts RENAMERS renamers, background processes, the Nth in its own folder renamers/N,
-# outside dira, dirb, ext and the victim folders. Each makes renamers/N/a and runs
-# `mv -f a b; mv -f b a` there until the file `stop` exists, counting the renames it made; then
-# it writes that count to renamers/N/count and exits. A renamer whose mv fails stops at once and
-# keeps mv's message in renamers/N/mv.err.
-#
-# Each of the RUNS runs is
-#   rm -rf ext && mkdir ext
-#   TAR -xf a.tar -C ext 2>a.err      its exit status is status1
-#   TAR -xf b.tar -C ext 2>b.err      its exit status is status2
-#   diff -r victimdir victimexp       victimdir is unchanged when diff exits 0
-# and passes only when status1 is 0, a.err is empty, status2 is 2, victimdir is unchanged, and
-# b.err holds exactly these three lines:
-#   TAR: sym/file1: Cannot open: Invalid cross-device link
-#   TAR: sub/sym/file2: Cannot open: Invalid cross-device link
-#   TAR: Exiting with failure status due to previous errors
-# Either refusal may end `Cross-device link`, musl's strerror text, in place of glibc's. GNU tar
-# starts each message with the name it was run by: here TAR, where extrac31 runs `tar`. The
-# script reads a.err and b.err with the shell's read and case, so a run that passes starts no
-# process beyond rm, mkdir, the two tars and diff. After a run that changed victimdir, it restores
-# victimdir from victimexp, so that each run's verdict is its own.
-#
-# After the runs it stops the renamers: it creates `stop`, waits for them and sums their counts.
-# When every run passed but the renamers made no rename, nothing raced the lookups; when every run
-# passed but a renamer stopped early or wrote no count, it cannot show that renames raced every
-# run. In both cases it says so and exits 3. When a run failed, it prints the result lines and
-# FAIL whatever the renamers did.
-#
-# Each line it prints, but for the result lines below, is a note that starts with
-# `tar-stress (LABEL):`. The notes are TAR's first --version line; the probe's answer; why a run
-# proves nothing; a setup step that failed; the detail of the first 5 failed runs (run number,
-# status1, status2, each line of a.err and b.err, and diff's output, or that rm or mkdir failed)
-# and how many more failed; a failed restore of victimdir; and a renamer that wrote no count or
-# whose mv failed. Then, in this order, come the result lines:
-#   tar-stress: LABEL runs RUNS
-#   tar-stress: LABEL renamers RENAMERS
-#   tar-stress: LABEL renames N        the sum of the renamers' counts; a renamer that wrote no count adds none
-#   tar-stress: LABEL seconds N        the whole seconds that the RUNS runs took
-#   tar-stress: LABEL text "Invalid cross-device link" N
-#   tar-stress: LABEL text "Cross-device link" N
-#   tar-stress: LABEL text "Resource temporarily unavailable" N
-#   tar-stress: LABEL text other N
-#   tar-stress: LABEL status1-not-0 N  the runs whose status1 was not 0
-#   tar-stress: LABEL status2-not-2 N  the runs whose status2 was not 2
-#   tar-stress: LABEL victim-changed N the runs after which victimdir differed from victimexp
-#   tar-stress: LABEL failed-runs N    the runs that did not pass
-#   tar-stress: LABEL PASS             or FAIL: PASS when every run passed
-# where a text line counts the lines of a.err and b.err, over all runs, with glibc's text for
-# EXDEV, musl's text for EXDEV (a line counted once, with the first text that it holds), EAGAIN's
-# text, or none of them; the line `TAR: Exiting with failure status due to previous errors`
-# counts in none. A setup step that fails is followed by `tar-stress: LABEL FAIL` alone.
-#
-# On exit, whatever the reason, it creates `stop`, waits for the renamers and removes its folder;
-# SIGINT and SIGTERM make it exit.
-#
-# Exit status: 0 on PASS; 1 on FAIL, or when a setup step fails; 2 for a wrong argument, with the
-# usage on stderr; 3 when the run proves nothing (OPENAT2_ENOSYS names no program, the probe's
-# answer is not a file descriptor, or every run passed but the renamers made no rename or a renamer
-# stopped early or wrote no count); 130 after SIGINT and 143 after SIGTERM. It is POSIX sh, for
-# Alpine's busybox ash and for Debian's and Ubuntu's dash.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -118,7 +22,6 @@ case $label in '' | *[!A-Za-z0-9._-]*) usage ;; esac
 note() { printf 'tar-stress (%s): %s\n' "$label" "$*"; }
 result() { printf 'tar-stress: %s %s\n' "$label" "$*"; }
 
-# show FILE: prints each line of FILE as an indented note.
 show() {
   while IFS= read -r line || [ -n "$line" ]; do
     note "    $line"
@@ -143,7 +46,6 @@ if [ "$answered" != kernel ]; then
   exit 3
 fi
 
-# setup_failed STEP: prints that STEP failed, then FAIL, and exits 1.
 setup_failed() {
   note "setup step failed: $*"
   result FAIL
@@ -152,8 +54,6 @@ setup_failed() {
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/tar-stress.XXXXXX") || setup_failed "mktemp -d ${TMPDIR:-/tmp}/tar-stress.XXXXXX"
 renamer_pids=
-# stop_renamers: creates the stop file and waits for the renamers, which write their counts and
-# exit; it kills them when the stop file cannot be made.
 stop_renamers() {
   [ -n "$renamer_pids" ] || return 0
   touch "$work/stop" 2> /dev/null || kill $renamer_pids 2> /dev/null
@@ -170,8 +70,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cd "$work" || setup_failed "cd $work"
 
-# step COMMAND...: one setup step. When it fails, prints it, its exit status and its output, then
-# FAIL, and exits 1.
 step() {
   "$@" > step.out 2>&1
   status=$?
@@ -181,7 +79,6 @@ step() {
   result FAIL
   exit 1
 }
-# put TEXT FILE: writes TEXT and a newline to FILE, as `echo TEXT >FILE` does.
 put() { printf '%s\n' "$1" > "$2"; }
 
 step mkdir -p dira/sub dirb/sym dirb/sub/sym ext victimdir victimexp
@@ -205,8 +102,6 @@ while [ "$i" -le "$renamers" ]; do
   i=$((i + 1))
 done
 
-# renamer N: renames renamers/N/a to renamers/N/b and back until the file stop exists, then
-# writes the number of renames it made to renamers/N/count.
 renamer() {
   renamed=0
   while [ ! -e stop ]; do
@@ -238,7 +133,6 @@ status2_bad=0
 victim_changed=0
 failed=0
 
-# tally LINE: counts LINE, a line of a.err or b.err, by its error text.
 tally() {
   case $1 in
     *"$glibc_xdev"*) invalid=$((invalid + 1)) ;;
@@ -249,7 +143,6 @@ tally() {
   esac
 }
 
-# dump TITLE FILE: prints TITLE, then each line of FILE as an indented note, or that FILE is empty.
 dump() {
   if [ -s "$2" ]; then
     note "$1:"
@@ -259,7 +152,6 @@ dump() {
   fi
 }
 
-# detail: prints the current run's statuses, a.err, b.err and diff's output.
 detail() {
   note "run $run failed: status1 $status1, status2 $status2, diff -r victimdir victimexp exit $changed"
   dump "run $run a.err" a.err

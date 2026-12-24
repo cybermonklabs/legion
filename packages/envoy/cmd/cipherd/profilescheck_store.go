@@ -1,6 +1,3 @@
-// profilescheck_store.go is what `profiles check` reads of the secret store: the list
-// --secrets-json names, and the refusals the policy load makes that the file and that list decide.
-// profilescheck.go is the command and its report.
 package main
 
 import (

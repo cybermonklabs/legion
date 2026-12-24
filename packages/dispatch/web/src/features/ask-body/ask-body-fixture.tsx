@@ -8,20 +8,15 @@ import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AskBody } from "./AskBody";
 import { type AskTextRenderer, markdownText } from "./ask-text";
 
-/** A read the body has no business making: it fails, so a case that makes one fails. */
 export const refuse = (): Promise<never> =>
   Promise.reject(new Error("the ask body sent a request"));
 
-/** The asker: a person, whose name every surface draws as it is, from no read. */
 export const ASKER = { id: "carol", kind: "user" } as const;
 
-/** An open question asked by `ASKER`, which waits on the reader. */
 export function openAsk(overrides: Partial<Ask> = {}): Ask {
   return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
 }
 
-/** The ask body drawn on its own, as a caller with no card around it draws it: with the form
- *  `useAskAnswerForm` answers, which reads no thread here (`readThread: false`). */
 export function Body({
   agentNames = "live",
   ask,
@@ -56,7 +51,6 @@ export function Body({
   );
 }
 
-/** The ask body's root, the one element its mark names. */
 export function bodyOf(container: HTMLElement): HTMLElement {
   const bodies = container.querySelectorAll<HTMLElement>("[data-ask-body]");
   expect(bodies).toHaveLength(1);

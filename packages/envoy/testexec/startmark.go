@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// clockTick is the unit of /proc/<pid>/stat's starttime: USER_HZ, a hundredth of a second on every
-// Linux, which is also how finely /proc/uptime counts. A process's starttime truncates to the tick.
-// Linux's /proc/uptime truncates to it too, and gVisor's rounds to it, so each reading is off by
-// less than a tick, and the bias is gVisor's: there an uptime reads half a tick later on average
-// than a starttime of the same moment. One reading is sound to a tick.
 const clockTick = 10 * time.Millisecond
 
 // MarkStart is shell that writes, to the file the shell word to names, when the kernel made the
@@ -53,12 +48,8 @@ func ReadNowMark(path string) (time.Duration, error) {
 	return at, nil
 }
 
-// startMark is what MarkStart wrote: when the kernel made the process, and when its shell reached
-// the mark, each as a time since boot.
 type startMark struct{ Started, Reached time.Duration }
 
-// readStartMark reads the mark MarkStart wrote at path: its uptime line, then its stat line, each
-// read as parseStartMark reads it.
 func readStartMark(path string) (startMark, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -75,9 +66,6 @@ func readStartMark(path string) (startMark, error) {
 	return mark, nil
 }
 
-// parseStartMark is the start mark of the two readings a shell took of itself, as MarkStart takes
-// them: uptime, the /proc/uptime line it read or that line's first field, and stat, its own
-// /proc/<pid>/stat line whole (starttimeOf).
 func parseStartMark(uptime, stat string) (startMark, error) {
 	reached, err := uptimeOf(uptime)
 	if err != nil {
@@ -90,9 +78,6 @@ func parseStartMark(uptime, stat string) (startMark, error) {
 	return startMark{Started: started, Reached: reached}, nil
 }
 
-// starttimeOf is the starttime a /proc/<pid>/stat line gives, as a time since boot. Its fields are
-// counted from after the line's last ')', since the command's name in parentheses may hold one, and
-// starttime is field 22 (proc(5)).
 func starttimeOf(stat string) (time.Duration, error) {
 	end := strings.LastIndexByte(stat, ')')
 	if end < 0 {
@@ -110,8 +95,6 @@ func starttimeOf(stat string) (time.Duration, error) {
 	return time.Duration(ticks) * clockTick, nil
 }
 
-// uptimeOf is the time since boot that a /proc/uptime line gives first, to its hundredth of a
-// second.
 func uptimeOf(line string) (time.Duration, error) {
 	seconds, _, _ := strings.Cut(strings.TrimSpace(line), " ")
 	value, err := strconv.ParseFloat(seconds, 64)
@@ -135,13 +118,8 @@ func SinceBoot(t testing.TB) time.Duration {
 	return now
 }
 
-// clockSlack is how far apart a starttime and an uptime of one moment can read: each is off by
-// less than a tick (clockTick).
 const clockSlack = 2 * clockTick
 
-// checkStarted fails a start the kernel dates more than clockSlack before called, a time since
-// boot read just before the call that made it: no start can come before its call, so the two
-// clocks are not one on this machine. It is nil for any other start.
 func checkStarted(started, called time.Duration) error {
 	if started >= called-clockSlack {
 		return nil

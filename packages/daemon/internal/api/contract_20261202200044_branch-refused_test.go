@@ -10,17 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The branch-refused entry's rows of this package's test tables (entryTestRows): a state body
-// holding an issue whose branch row GitHub refused for good, carrying every key of the
-// `branchRefused` it adds, and that key carried into narrowingState, so the entry's band finds it
-// there and writes its own line.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  branchRefusedContract,
 		states: func(*testing.T) []State { return []State{branchRefusedState()} },
 		carry: func(state State) State {
-			// The first issue of the golden, in key order, carries the refusal, so the band of this
-			// entry finds a branchRefused to take there.
 			issues := maps.Clone(state.Issues)
 			keys := slices.Sorted(maps.Keys(issues))
 			if len(keys) > 0 {
@@ -34,8 +28,6 @@ func init() {
 	})
 }
 
-// branchRefusedState is a state holding an issue whose branch row GitHub refused for good, with
-// every key of its branchRefused, and an issue at work that holds no refusal.
 func branchRefusedState() State {
 	at := time.Date(2026, 11, 27, 21, 30, 0, 0, time.UTC)
 	return State{

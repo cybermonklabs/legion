@@ -18,7 +18,6 @@ func TestPersonWritesWithoutPlanTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Keep the no-table case meaningful even after Dispatch ships the migrations.
 	if _, err := tx.Exec(ctx, `
 		alter table if exists going_landings rename to hidden_going_landings;
 		alter table if exists going_plan_rows rename to hidden_going_plan_rows;
@@ -91,8 +90,6 @@ func TestPersonWritesRequireAnApprovedLanding(t *testing.T) {
 	}
 }
 
-// The tables belong to the transaction so the checker tests run before or after production
-// gets its real plan migrations. The fixture holds the columns used by the checker and its cases.
 func evalPlanTables(t *testing.T, database *store.Store) (pgx.Tx, func(...string)) {
 	t.Helper()
 	ctx := t.Context()

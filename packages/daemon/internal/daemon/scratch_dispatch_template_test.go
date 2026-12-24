@@ -15,35 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// scratchTemplate is the database one boot of this process's Dispatch binary migrated, which every
-// scratch Dispatch of that binary takes a file copy of (scratchDispatchClone), because a boot on an
-// empty database runs Dispatch's newest migration baseline and then each migration file the
-// baseline does not name before it serves, but for six optional index migrations, which
-// Store.MigrateForServing leaves and Store.MigrateDeferredIndexes builds once it serves.
 var scratchTemplate scratchDispatchTemplate
 
 type scratchDispatchTemplate struct {
-	once sync.Once
-	// server is LEGION_TEST_PG_DSN as the test that made the template read it, and name the
-	// database, set as soon as it exists, so scratchDispatchTemplateMain also drops the template
-	// when its build failed after its creation.
+	once         sync.Once
 	server, name string
-	// err is why no test may clone the template. scratchDispatchTemplateOf's once sets it to an
-	// error naming the test that builds it before the build starts, then replaces it with build's
-	// answer, so a build that a t.Fatal of its test ended halfway (a start that failed) leaves
-	// every later caller that error rather than a template with no name, or with no boot in it.
-	err error
+	err          error
 }
 
-// scratchDispatchClone answers the URL of a new database on LEGION_TEST_PG_DSN's server: a file
-// copy of the process's one template (scratchDispatchTemplateOf), with JIT off, as a URL with no
-// pgxpool key (a child process reads it). root is the checkout the scratch Dispatch runs in
-// (scratchDispatchOptions.root), which the template's boot, when this call makes it, runs in too.
 func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	t.Helper()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
 	if server == "" {
-		// With no Postgres, testdb.PlainDatabase skips t, with testdb's own message.
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
@@ -83,8 +66,6 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	return binary, database
 }
 
-// A build that failed fails its caller and every later one with its error; no caller falls back
-// to an empty database.
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
 	scratchTemplate.once.Do(func() {
@@ -97,10 +78,6 @@ func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string
 	return scratchTemplate.name
 }
 
-// build deletes every duty_passes row, the only rows a boot writes that time a later boot (each
-// periodic duty's boundary): a fresh database holds none, so a clone's duties run at its boot as
-// a fresh boot's do. It closes the template to connections, so no session holds it while a test
-// clones it.
 func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root string) error {
 	started := time.Now()
 	name, err := testdb.RandomName("dispatch_scratch_template")
@@ -129,7 +106,6 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 		return fmt.Errorf("turn JIT off on the scratch Dispatch template %s: %w", name, err)
 	}
 	boot := newScratchDispatch(t, root, binary, database, t.TempDir())
-	// The cleanup stops a server whose start failed the test before it was ready.
 	t.Cleanup(func() { boot.stop() })
 	boot.start()
 	if !boot.stop() {
@@ -151,9 +127,6 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	return nil
 }
 
-// scratchDispatchTemplateMain makes the run's code 1 instead of 0 when the template's drop failed,
-// so a template left behind is a red run. Each clone is its test's, dropped in that test's
-// cleanup, so none holds the template by then.
 func scratchDispatchTemplateMain(run func() int) int {
 	code := run()
 	if scratchTemplate.name == "" {

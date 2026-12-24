@@ -14,32 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// census is `envoy-dispatch census --store`, reading DATABASE_URL and writing nothing:
-//
-//   - `--store`, the node and tuple store held against the tables that project it
-//     (graphcensus.StoreCensus), in both directions and for every kind, refusing a kind it
-//     checked no row of but a tie kind of decisions, readings and asks that holds no row and no
-//     node; with the store-only lines of copied_from and moved_to, which no table projects,
-//     refusing a far end of either that does not resolve; with the dangling-citation counter's
-//     line and the collision census over the restore's work (graphcensus.StoreReport's Dangling,
-//     CollisionsOf); and with what the decisions step's third phase still owes
-//     (graphcensus.DecisionsCensus:
-//     the decisions documents, their unconverted sections and the specs whose answered asks left
-//     them), none of which refuses. `--verbose` adds one line for each citation the counter
-//     counted.
-//   - `--store --sizing`, that census and the growth pass after it: what the database is
-//     written at, what every table this branch's migrations touch holds now, and where
-//     graph_tuples and graph_nodes reach in a year. The growth pass refuses nothing, so this form
-//     refuses only where the store census does. The growth pass counts only tables that exist
-//     before this branch's first migration, so it runs on a database the store does not exist in
-//     yet, where the census says so and passes on the growth pass alone; where the store exists
-//     it also reads the store's type nodes, so that it parses each version against the block
-//     schema the store declares.
-//
-// Each keeps the one exit convention: 0 when nothing refuses, 1 when the report refuses (every
-// reason is in the report), 2 when the census could not be taken (errOut says why). Each prints
-// counts, sizes, versions, file names, digests, node addresses, session metadata and SQLSTATEs
-// only; no row leaves the database.
 func census(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -75,13 +49,6 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	return storeCensus(ctx, databaseURL, *sizing, *verbose, out, errOut)
 }
 
-// storeCensus runs `census --store`: it migrates nothing and writes nothing, reading one
-// read-only snapshot of its own. verbose prints each citation the dangling-citation counter counted,
-// whose returning set holds the returns the restore makes, judged by the restore's own test of a
-// person's removal (docs.ReturnDeclined), which graphcensus cannot read itself.
-// Beside the store's lines it prints what the decisions step's third phase still owes
-// (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own, since only
-// docs reads a decisions document's sections; it refuses nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
 	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined)
 	if err != nil {
@@ -108,13 +75,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 	return 0
 }
 
-// versions is `envoy-dispatch versions`: what schema_migrations, on the database DATABASE_URL
-// names, records of each version against the migrations this binary embeds, and what this
-// binary's next boot would do with each row (store.CheckVersions), written to out. It reads in a
-// read-only transaction and migrates nothing, so a deployment runs it, as a one-off task of the
-// image it means to roll out, before it rolls the service. Exit 0 when every recorded version has
-// a file of this image and the next boot refuses none, 1 when one has no file, a row would be
-// refused or the table records nothing, 2 when the check could not be taken (errOut says why).
 func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "versions: DATABASE_URL is required")
@@ -132,12 +92,12 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 	return 0
 }
 
-// readDecisionsCensus reads what the decisions step's third phase still owes
-// (docs.ReadDecisionsCensus) in a read-only snapshot on a connection of its own.
-//
+// kept for one release: decisions-documents-fn
+const decisionsCensusApplicationName = "envoy-dispatch census --store"
+
 // kept for one release: decisions-documents-fn
 func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.DecisionsCensus, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
+	conn, err := store.Connect(ctx, databaseURL, decisionsCensusApplicationName)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}
@@ -147,11 +107,12 @@ func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.D
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("open the decisions census snapshot: %w", err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return graphcensus.DecisionsCensus{}, fmt.Errorf("turn statement_timeout off for the decisions census snapshot: %w", err)
+	}
 	return docs.ReadDecisionsCensus(ctx, tx)
 }
 
-// writeCensusFailure prints why a census could not be taken, under the one label every form of
-// the command reports under.
 func writeCensusFailure(errOut io.Writer, err error) {
 	message := err.Error()
 	if !strings.HasPrefix(message, "census: ") {

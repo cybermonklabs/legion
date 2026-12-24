@@ -33,7 +33,7 @@ ROUTES = [
     ("Send", "POST", "/api/v1/agents/{session_id}/messages", True),
     ("open an ask, all callers", "GET", "/api/v1/asks/{id}", False),
 ]
-READ_LIMIT = 200000  # gcloud logging read --limit: a read that returns this many entries may have been cut
+READ_LIMIT = 200000
 
 
 def read(project, start, end, method, route, web):

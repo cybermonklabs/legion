@@ -16,21 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// gate_results_claims_test.go holds the gate to the merge bot's issue claims: which open pull
-// requests of the judged repository its branch placement takes for an issue (gateOpenHeads,
-// delivery.MergeBotClaimedHeads), on the gate's rig (newGateRig).
-
-// gatePulls is GitHub's answer to the REST read of each pull request of acme/widgets it holds, by
-// number, for a test that stores a pull request as the merge bot's read of GitHub stores it
-// (gateRig.readClaim), and to the read of the pull requests of each commit it carries.
 type gatePulls struct {
 	mu      sync.Mutex
 	pulls   map[int]map[string]any
 	carried map[string][]int
 }
 
-// set makes GitHub answer pull request number open on branch at commit, from a branch of
-// headRepo, titled title, with body, updated at updated.
 func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string, updated time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -46,7 +37,6 @@ func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string
 	}
 }
 
-// carry makes GitHub name pull request number, as set holds it, for commit from now on.
 func (p *gatePulls) carry(commit string, number int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -56,9 +46,6 @@ func (p *gatePulls) carry(commit string, number int) {
 	p.carried[commit] = append(p.carried[commit], number)
 }
 
-// routes are the stand-in's answers to the pull request read, its commit list, which holds no
-// commit, and the pull requests of a commit (carry), none for a commit it does not carry; a pull
-// request p does not hold is not found.
 func (p *gatePulls) routes() []gitHubRoute {
 	return []gitHubRoute{
 		{pattern: "GET /repos/acme/widgets/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
@@ -90,9 +77,6 @@ func (p *gatePulls) routes() []gitHubRoute {
 	}
 }
 
-// readClaim stores pull request number of the rig's repository as the merge bot's read of GitHub
-// stores it, the claim of its body with it (delivery.Attributor.WithMergeBotClaims), from GitHub's
-// answer in the rig's gatePulls.
 func (r gateRig) readClaim(t *testing.T, number int) {
 	t.Helper()
 	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
@@ -158,7 +142,7 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
 			requireGateFailures(t, r, headCommit, 70, []string{"p1"})
-			got, err := r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 70, mergebot.SnapshotChecks{})
+			got, err := r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 70)
 			if err != nil || !slices.Equal(got.Failing, []string{"p1"}) || got.StaleHead == nil ||
 				*got.StaleHead != (mergebot.StaleHead{Stored: headCommit, Asked: ciEachHeadH3}) {
 				t.Fatalf("#70 asked at a commit that is not its stored head: got %+v (%v), want p1 failing with the stale head %s", got, err, headCommit)
@@ -207,7 +191,7 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 	pulls.set(70, "feat: change the widget", partBranch, headCommit, r.repo, "Make the part.\n\nDispatch: "+other.Key, time.Now().Add(time.Hour))
 	r.readClaim(t, 70)
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
-	if got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, 70, mergebot.SnapshotChecks{}); err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
+	if got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, 70); err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
 		t.Fatalf("a read of #70 that claims another issue must leave %s no head of #70: got %+v, %v", r.issue, got, err)
 	}
 }
@@ -249,8 +233,6 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
 }
 
-// gateHeadIssue is the issue the open head row of pull request number of the rig's repository
-// names, "" where no open row names one.
 func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 	t.Helper()
 	var issue string
@@ -314,8 +296,6 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
 			if tc.linked {
-				// A merged pull request comes from the broader heads read, not the
-				// gate's open-claim list. It still fails only its own check.
 				r.head(t, 70, partBranch, headCommit, &merged)
 				requireGateFailures(t, r, headCommit, 70, []string{"w1"})
 			}

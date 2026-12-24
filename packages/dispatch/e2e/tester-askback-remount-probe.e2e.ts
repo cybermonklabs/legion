@@ -12,22 +12,12 @@ import { asUser } from "./users";
 
 const QUESTION_DRAFT = "Can we try the smaller batch first?";
 
-/** Newer comments than the ask, so the ask is the oldest card, at the foot of the Conversation,
- *  and the page overflows the viewport in every state the row passes through. */
 const NEWER_COMMENTS = 20;
 
-/** How far below the follow's first placement the reader scrolls: past the newest card, so
- *  `Jump to latest` shows, and well clear of the placement the follow would keep. */
 const READER_BELOW_FOLLOW = 700;
 
-/** The issue header's height while the issue is closed is 76 px more than while it is open (236
- *  px against 160 px at 1440 px, Job e2e-rows-p7p2z). The fixture reserves more than either, so
- *  the close and the reopen move nothing below the header, and no anchoring has a shift to
- *  answer. */
 const RESERVED_HEADER = 320;
 
-/** Records each scroll call the page makes from its first script on, with the window's offset
- *  before it, so a stage can say what moved the page. Each call still runs. */
 async function recordScrollCalls(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const calls: unknown[] = [];
@@ -63,8 +53,6 @@ async function recordScrollCalls(page: Page): Promise<void> {
   });
 }
 
-/** Every element of `page` that scrolls, other than the document's own scroller, which carries
- *  the Conversation at this width: held, so a later read reads the same elements. */
 function otherScrollingBoxes(page: Page): Promise<JSHandle<Element[]>> {
   return page.evaluateHandle(() =>
     Array.from(document.querySelectorAll("*")).filter((element) => {
@@ -84,7 +72,6 @@ function otherScrollingBoxes(page: Page): Promise<JSHandle<Element[]>> {
   );
 }
 
-/** The viewport top of the Conversation card whose `data-turn` is `turnKey`. */
 function rowTop(page: Page, turnKey: string): Promise<number | null> {
   return page.evaluate(
     (key) => document.querySelector(`[data-turn="${key}"]`)?.getBoundingClientRect().top ?? null,
@@ -92,8 +79,6 @@ function rowTop(page: Page, turnKey: string): Promise<number | null> {
   );
 }
 
-/** Where the page stands at one stage of the row, with the scroll calls made since the last
- *  stage. */
 async function stage(page: Page, name: string, askId: string) {
   const at = await page.evaluate((id) => {
     const record = "__testerAskBackScrollCalls" in window ? window.__testerAskBackScrollCalls : [];
@@ -119,8 +104,6 @@ async function stage(page: Page, name: string, askId: string) {
 test("tester probe reopening an ask after an unrelated live focus loss leaves focus on the body and scrolls nothing @webkit", async ({
   browser,
 }, testInfo) => {
-  // The row writes twenty comments one at a time, so their order is fixed, and waits for two live
-  // changes of the issue: in WebKit that can take longer than the default 60 s.
   test.setTimeout(120_000);
   await createProject({ key: "QRMT", name: "Ask back remount probe" });
   const issue = await createIssue({
@@ -150,9 +133,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("tabpanel", { name: "Conversation", exact: true });
     await expect(conversation).toBeVisible();
-    // Only the Conversation's own anchor (`ViewportAnchor`) keeps the reader's place below, as in
-    // a browser with no scroll anchoring, and the header's growth on the close is taken up by its
-    // reserved height rather than moving the cards.
     await withoutScrollAnchoring(page);
     await page.addStyleTag({
       content: `[data-testid="issue-header"] { min-height: ${RESERVED_HEADER}px !important; }`,
@@ -180,7 +160,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await expect(askBack).toBeVisible();
     await expect(askBack).toBeFocused();
 
-    // The reader has left the ask before the close. That close removes this unrelated control.
     const header = page.getByTestId("issue-header");
     const editTitle = header.getByRole("button", { name: "Edit title", exact: true });
     await expect(editTitle).toBeVisible();
@@ -193,8 +172,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
       "the reader's Tab sequence did not return to the title control"
     ).toBeFocused();
 
-    // The reader then scrolls up the Conversation, off the newest card and above the ask, with
-    // the wheel, which moves no focus.
     const list = conversation.getByRole("list", { name: "Conversation turns", exact: true });
     const box = await list.boundingBox();
     expect(box, "the Conversation's list has no box").not.toBeNull();
@@ -205,12 +182,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await expect(editTitle, "the reader's scroll moved the focus").toBeFocused();
     const jump = page.getByTestId("jump-to-latest");
     await expect(jump, "the reader's place still follows the newest card").toBeVisible();
-    // The reader's hand rests on a card in the middle of the screen: that card is the reader's
-    // own row, which the Conversation's anchor keeps in place (`ViewportAnchor`). A point in the
-    // gap between two cards would name none.
     const held = await page.evaluate((askKey) => {
-      // The sticky header and composer cover the top of the screen: a card under them is not
-      // where the reader's hand can rest.
       const covered = Math.max(
         document.querySelector('[aria-label="Comment composer"]')?.getBoundingClientRect().bottom ??
           0,
@@ -291,10 +263,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     const closed = await stage(page, "S2-after-close", ask.id);
     expect(closed.header, "the close changed the reserved header's height").toBe(placed.header);
     await expect(jump, "the close put the reader back on the follow").toBeVisible();
-    // The reader's own row is the one under the pointer, which the Conversation's anchor keeps
-    // in place (`ViewportAnchor`): the close moved the withdrawn ask above it, and the anchor
-    // held the row with a scroll of its own, so the row's top is the baseline, not the window's
-    // offset.
     expect(
       await page.evaluate(
         ({ x, y }) =>
@@ -326,7 +294,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
       );
     const boxesBefore = await readBoxes();
 
-    // No reader press follows the loss. The same AskCard's form state survives its record.
     await patchIssue(issue.key, { status: "backlog" }, { login: "bob" });
     await expect(editTitle, "the live reopen did not reach the page").toBeVisible();
     await expect(turn.getByTestId("ask-resolution-badge")).toHaveCount(0);
@@ -361,8 +328,6 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
       .toBe(true);
     await nextFrames(page);
     expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
-    // Nothing scrolls: the content the reader sees does not move. A subpixel layout difference
-    // under 1 px is no move.
     expect(Math.abs(moved), `the reader's row moved as ${landed}`).toBeLessThan(1);
     const lateMoved = ((await rowTop(page, rowKey)) ?? Number.NaN) - (rowBefore ?? Number.NaN);
     expect(Math.abs(lateMoved), `the reader's row moved a frame after ${landed}`).toBeLessThan(1);

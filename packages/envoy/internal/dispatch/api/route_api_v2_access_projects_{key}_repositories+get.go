@@ -10,12 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
-		// A listed reader's alone, as the access answers are an access account's: every person is
-		// refused before anything is read, so the gate holds it as the other service callers' rows.
 		Sight: sightOpenOnly,
-		// Reads the project's row, the parent chains of its issues and their pull requests in one
-		// read-only snapshot, for the listed service accounts alone.
-		Read: readNoHistory,
+		Read:  readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +
 			"nearest one above it among its project's issues, else the project's default repository), and the " +

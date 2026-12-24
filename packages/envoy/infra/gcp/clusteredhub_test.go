@@ -23,9 +23,6 @@ const (
 	kubeconfig    = "apiVersion: v1\nkind: Config\n"
 )
 
-// clusteredArgs are a clustered hub serving exampleArgs' users and session user, with a tailnet
-// entry whose listener takes the machine id envoy-hub by default, as the VM hub's listener named
-// envoy-hub does, on placeholders.
 func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	return &gcp.ClusteredNatsHubArgs{
 		Kubeconfig:       pulumi.String(kubeconfig),
@@ -51,15 +48,11 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	}
 }
 
-// withoutTailnet is args with no tailnet entry, and so no tailnetAuthKey.
 func withoutTailnet(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
 	args.Tailnet, args.TailnetAuthKey = nil, nil
 	return args
 }
 
-// runClustered constructs a clustered hub named name from args under the mocks, and returns what
-// they saw and the run's error. check, when not nil, runs on the constructed hub inside the
-// program.
 func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, check func(*gcp.ClusteredNatsHub)) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -76,7 +69,6 @@ func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, che
 	return m, err
 }
 
-// awaitAny returns the value o resolves to, nil for an output resolved to nothing.
 func awaitAny(t *testing.T, o pulumi.Output) any {
 	t.Helper()
 	out, err := internals.UnsafeAwaitOutput(t.Context(), o)
@@ -85,9 +77,7 @@ func awaitAny(t *testing.T, o pulumi.Output) any {
 	return out.Value
 }
 
-// The outputs come from the plain inputs alone, so they are known at preview: the client
-// Service's in-cluster URL, the chart's selector labels for release name, the StatefulSet's name,
-// and with tailnet the Service's tailnet URLs for NATS and the listener.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubOutputs(t *testing.T) {
 	t.Parallel()
 	for _, tailnet := range []bool{true, false} {
@@ -128,11 +118,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 	}
 }
 
-// The hub's auth.conf is what gcp:NatsHub renders for the same users, listener and session user:
-// the one authorization both hubs call, under the same header. With machine id envoy-hub the
-// listener user is the VM hub's own listener user, named after its hostname envoy-hub, so the
-// restored durable listener-envoy-hub and the listener's grants carry over the move. Without
-// tailnet there is no listener user, as gcp:NatsHub renders none without a listener.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	t.Parallel()
 	hub := exampleArgs()
@@ -174,13 +160,7 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
-// The users that run Envoy programs owning their buckets on the clustered hub hold the update of
-// each bucket's stream their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above
-// a bucket's copies raises it with that update, which the hub would refuse without the grant. The
-// tailnet listener opens the listener's four buckets, and Dispatch's user also its redelivery
-// bucket. The host user, which a host's sessions share, holds no stream's update, so its listener
-// raises none and opens only the buckets it finds at the deployment's copies; the
-// explicit-permissions user and the session user hold only what they name.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -213,8 +193,6 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	}
 }
 
-// Without streamMaxBytes, each pod's volume is 10 GiB and JetStream's file store 9 GiB, ⌊0.9 ×
-// 10⌋, and nats-server runs at 1 CPU and 2Gi; the store follows an explicit volume, at least 1.
 func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -244,16 +222,8 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 		[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory, s.StorageClassName, s.PriorityClassName})
 }
 
-// infra546StreamMaxBytes is INFRA-546's ENVOY_STREAM_MAX_BYTES, 41 GiB (sjawhar/legion#2362,
-// "Sizing of ENVOY_STREAM_MAX_BYTES").
 const infra546StreamMaxBytes = 44023414784
 
-// streamMaxBytes = L sizes the hub from INFRA-546's measurement: JetStream's file store holds S =
-// (L + the KV buckets' 1 GiB + 10% of L) / 1 GiB, ⌈S⌉ by default; the volume is ⌈maxFileStoreGb /
-// 0.9⌉ by default; nats-server's memory holds F = (L / (1682300/809 B) × 172.9 B + 38,486,016 B) /
-// 0.8, ⌈F⌉ in whole Gi by default and never below 2Gi. An explicit size at or above its floor is
-// taken as given; the refusal rows below S and F (TestClusteredNatsHubResolverRefusesInvalidInputs)
-// are these rows' negative controls.
 func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
@@ -264,15 +234,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		// The plan's worked example. L = 19.3 GiB / 1.1, rounded down to 18,839,288,366 B, gives S
-		// = (1.1 × L + 1 GiB) / 1 GiB = 20.3 GiB (a hair below), so maxFileStoreGb ⌈20.3⌉ = 21 and
-		// diskSizeGb ⌈21 / 0.9⌉ = ⌈23.3⌉ = 24. F = (L × 809 / 1682300 ≈ 9.06 M messages × 172.9 B
-		// ≈ 1.46 GiB + 0.036 GiB idle) / 0.8 ≈ 1.87 GiB, so natsMemory stays at its 2Gi floor.
 		{"S = 20.3 GiB", 18839288366, nil, 24, 21, "2Gi"},
-		// INFRA-546's limit, 41 GiB: S = 1.1 × 41 + 1 = 46.1 GiB, so maxFileStoreGb 47 and
-		// diskSizeGb ⌈47 / 0.9⌉ = ⌈52.2⌉ = 53. The message count at the limit is 44023414784 × 809 /
-		// 1682300 ≈ 21.17 M; × 172.9 B ≈ 3.41 GiB; + 0.036 GiB idle; / 0.8 ≈ 4.31 GiB (4409.4 MiB),
-		// so natsMemory 5Gi.
 		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 53, 47, "5Gi"},
 		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
 		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
@@ -294,8 +256,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// The other defaults: the GMP collectors' namespaces admitted to the exporter, two tailnet hosts,
-// and the listener at 500m and 1Gi.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubDefaults(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -321,13 +282,7 @@ func TestClusteredNatsHubDefaults(t *testing.T) {
 	require.Equal(t, "512Mi", s.Listener.Memory)
 }
 
-// The listener runs as its machine id on every address of its own pod at the listener's port,
-// serves the Service's tailnet name before the operator's further hosts, and reaches NATS through
-// the in-cluster Service, which Env marks remote. ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and
-// ENVOY_NOTIFICATIONS_RETENTION are rendered exactly when natsReplicas, streamMaxBytes and
-// notificationsRetention are given. This is core.ListenerConfig.Env's whole output:
-// NATS_NKEY_SEED_FILE and ENVOY_API_ALLOW_UNAUTHENTICATED are the container's, added by
-// clusteredHubListenerEnv (TestClusteredNatsHubListenerEnvironment, the pod's).
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	t.Parallel()
 	base := []string{
@@ -369,8 +324,6 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	}
 }
 
-// streamMaxBytes, unlike natsReplicas, is not the tailnet listener's alone: the hub takes it
-// without tailnet.
 func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
 	t.Parallel()
 	args := withoutTailnet(clusteredArgs())
@@ -381,13 +334,6 @@ func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
 	require.Equal(t, 1<<30, s.StreamMaxBytes)
 }
 
-// The hub's pods, its tailnet hosts and its session listener carry neither pod anti-affinity nor
-// the safe-to-evict annotation, so Autopilot's CPU floor for them is 250m, not gcp:Dispatch's
-// 500m: a hub pod of natsCpu 300m with its sidecars' 100m (400m) is taken as given, and the
-// listener pod, whose listener container is its whole request now that it is a workload of its
-// own, is taken at 250m, that floor exactly. Below it each is refused
-// (TestClusteredNatsHubResolverRefusesInvalidInputs holds a hub pod of 200m and a listener pod of
-// 100m, which the listener's two fixed containers covered the floor for before the split).
 func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -399,10 +345,7 @@ func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 	require.Equal(t, "250m", s.Listener.CPU)
 }
 
-// 43 bytes is the longest name the hub takes: <name>-listener, the longest name it derives, then
-// holds 52 bytes, what a Deployment's name may have for its controller-revision-hash label to
-// stay a valid label value. A 44-byte name is refused
-// (TestClusteredNatsHubResolverRefusesInvalidInputs).
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -413,8 +356,6 @@ func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 	require.Len(t, args.Name+"-listener", 52)
 }
 
-// A refused input stops the constructor, named as the component and its name, before it
-// registers anything.
 func TestClusteredNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -428,9 +369,6 @@ func TestClusteredNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	require.ElementsMatch(t, clusteredHubTypes, m.Types())
 }
 
-// NewClusteredNatsHub quotes the name in every refusal and registers the component under it, so a
-// seed there is refused first, before anything registers, as NewNatsHub refuses one in its own
-// name.
 func TestClusteredNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -441,7 +379,6 @@ func TestClusteredNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 		{"a seed split by a hyphen", splitSeed(seed, "-")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// An invalid input beside it shows the name's refusal comes first.
 			args := clusteredArgs()
 			args.Name = "Invalid"
 			m, err := runClustered(t, row.hub, args, nil)

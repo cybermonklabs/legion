@@ -33,12 +33,9 @@ def _go_srcs_impl(ctx):
         for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
-                    # A package the host go fetches from its proxy or its module cache.
                     continue
                 found[package.importpath] = True
 
-            # _embedsrcs is rules_go 0.65.0's own field of GoArchiveData (actions/archive.bzl):
-            # the files a package's //go:embed lines name.
             files.extend([f for f in package.srcs + package._embedsrcs if f.is_source])
     missing = [importpath for importpath in ctx.attr.external_importpaths if importpath not in found]
     if missing:

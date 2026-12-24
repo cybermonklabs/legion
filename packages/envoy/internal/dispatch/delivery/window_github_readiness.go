@@ -14,35 +14,25 @@ import (
 )
 
 const (
-	// A readiness check rollup reads up to five pages of a hundred contexts.
 	windowReadinessCheckPages    = 5
 	windowReadinessCheckPageSize = 100
 )
 
-// windowReadinessRollupNodes asks for page accounting and the identity, App and state of each
-// check run or status context in a rollup.
 const windowReadinessRollupNodes = `totalCount pageInfo{hasNextPage endCursor} nodes{__typename
   ... on CheckRun{id name databaseId status conclusion startedAt completedAt checkSuite{app{databaseId}}}
   ... on StatusContext{id context state createdAt}}`
 
-// windowReadinessCheckArgs is shared by the first and continuation queries.
 var windowReadinessCheckArgs = "first:" + strconv.Itoa(windowReadinessCheckPageSize)
 
-// windowReadinessRollup asks for a commit and the first page of its checks.
 var windowReadinessRollup = `{commit{oid} contexts(` + windowReadinessCheckArgs + `){` + windowReadinessRollupNodes + `}}`
 
-// windowReadinessSelection asks for the current target commit and both check rollups. The
-// current target is baseRef.target, not baseRefOid, which can lag a move of the branch.
 var windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
 	` potentialMergeCommit{oid parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}`
 
-// windowReadinessOID reads one Git object identity from a nested GraphQL field.
 type windowReadinessOID struct {
 	OID string `json:"oid"`
 }
 
-// windowReadinessMerge is GitHub's test merge. Its two parent identities must
-// match the observed base and head before the merge's check rollup is used.
 type windowReadinessMerge struct {
 	OID     string `json:"oid"`
 	Parents struct {
@@ -51,10 +41,8 @@ type windowReadinessMerge struct {
 	Checks json.RawMessage `json:"readinessMerge"`
 }
 
-// windowReadinessRuleKey identifies one effective rules read during a pass.
 type windowReadinessRuleKey struct{ repo, branch string }
 
-// windowReadinessRuleResult holds the rules read and the policy watermark it checked.
 type windowReadinessRuleResult struct {
 	rules    windowRulesRead
 	err      error
@@ -62,8 +50,6 @@ type windowReadinessRuleResult struct {
 	policyAt time.Time
 }
 
-// rememberReadinessRules keeps the first rules read for a target in this pass. Reusing it
-// with a later subject does not make it eligible to settle a newer policy invalidation.
 func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
@@ -73,8 +59,6 @@ func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRul
 	return result
 }
 
-// windowReviewDecision distinguishes an explicit no-review answer from a missing
-// or unrecognized GitHub decision.
 func windowReviewDecision(raw json.RawMessage) string {
 	switch string(raw) {
 	case `"APPROVED"`:
@@ -90,8 +74,6 @@ func windowReviewDecision(raw json.RawMessage) string {
 	}
 }
 
-// windowReadinessChecks reads a complete bounded rollup for sha and returns only
-// the required contexts. Any incomplete or inconsistent page rejects the rollup.
 func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo windowRepo, cost *windowPassCost,
 	raw json.RawMessage, sha string, required []string) (*mergewindow.GitHubReadinessChecks, error) {
 	out := &mergewindow.GitHubReadinessChecks{Commit: sha, Contexts: []mergewindow.GitHubCheckEvidence{}}
@@ -219,8 +201,6 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }
 
-// githubReadiness builds an observation scoped to the observed head and target commit.
-// It reads rules and rollups only for candidates, and records why a required part was unread.
 func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) *mergewindow.GitHubReadiness {
 	if p.Head == "" || p.BaseRef == "" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
 		return nil
@@ -285,8 +265,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	return out
 }
 
-// readinessChecksNotBehind reports whether the rollup is compatible with the recorded CI
-// settlement. Settlement cannot replace the complete rollup, but it can contradict a stale one.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {
 	if checks == nil || rules == nil || len(settlement) == 0 {
 		return true

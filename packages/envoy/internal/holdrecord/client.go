@@ -1,44 +1,3 @@
-// Package holdrecord is the operator's client of the secrets broker's /v1/nats-hold routes, and the
-// NATS writer hold's journal.
-//
-// The hold row, the hold's records and each family's cutover row live in the broker's Postgres,
-// where no NATS user can write them, and each is signed with the operator's Ed25519 key
-// (internal/bus/signedrecord), so a database writer other than the operator can write a row but
-// not one that verifies. This client signs every write with that key and verifies every answer
-// against the configured public keys: a row, record or cutover row that does not verify, or that
-// comes without its signature, is ErrUnknown, never a phase or a record to act on.
-//
-// The journal is the hold's `done` record (kind `done`, key `hold`): the hold's workflow, its
-// entries in order, and its completion. A command's admission and its `intent` entry are one
-// compare-and-swap write (Admit), and Decide refuses ErrBusy while another command's intent is
-// pending, so of two processes racing to admit two commands one is admitted and the other refused.
-// A command's own pending intent admits its rerun, since a run cut by a crash leaves it, so two
-// processes admitting the same command are both admitted and both past its intent. The hold's
-// design assumes the operator runs one command of a hold at a time (A2), which the journal does
-// not enforce: under A2 at most one command is past its intent at any time. Every command is
-// Stoppable: one whose own check refuses after its intent writes a `stop` entry (AppendStop,
-// AppendStopLeft), which ends the intent and records what the command left. `hold release` follows
-// only a complete record or one whose stops all left nothing changed (LeftUnchanged), and `hold
-// abort` is every workflow's way out once a command has stopped and no intent is pending, so a
-// command that can never succeed cannot hold the hold. In hub-restore, after a done `hold prove`,
-// abort is admitted only once the pending command's latest entry is a stop, and releases the row
-// over the proven disks, which the hold's command compares with the prove's record (t-10's check):
-// clients then reach the restored and proven hub before its census, until a streams-census hold
-// runs clean. After a failed re-prove on a disk that moved, the operator restores that target back
-// onto the done prove's disk before running abort. If the proven disk is gone, abort's check writes
-// a stop naming it; the operator restores onto another disk and runs a new prove, and abort,
-// admitted again after its own stop, releases over that new epoch's disks. The workflow table and
-// Decide are the ones model_test.go explores: every workflow from its true start, with crashes
-// between any two writes, two operator processes, restores landing outside the hold, the row lost
-// and restored, and any command failing for good after its intent, in hub-restore the census and a
-// prove after a done prove.
-//
-// A caller reads a journal through one reader, never through Operation's strings: Done.Latest is a
-// command's latest entry, of any state or of those it names (StateIntent, StateDone, StateStop),
-// as an Entry with its index; Done.CutRun is whether a run of a command ended with no entry; and
-// Entry.Left is what stopped commands left as LeftItems, a stop's own record (its `left` output)
-// or, on a `hold abort` intent, the record of every stop before it (its `left.<index>` inputs).
-// Decide's rules and the writers of those records read the journal through the same functions.
 package holdrecord
 
 import (
@@ -64,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Config is the client's configuration. BrokerURL is the secrets broker's base URL, which every
-// command that reaches the broker takes from its `--broker-url` flag. Token gives the operator's
-// ServiceAccount token, with the audience `BROKER_NATS_K8S_AUDIENCE`. SigningKey is the private
-// half of the operator's hold signing key, kept in memory only, and nil for a command that only
-// reads. VerifyKeys are `BROKER_NATS_HOLD_SIGNING_KEYS`.
 type Config struct {
 	BrokerURL  string
 	Token      func(context.Context) (string, error)
@@ -77,15 +31,12 @@ type Config struct {
 	HTTP       *http.Client
 }
 
-// Client is the operator's client of the broker's /v1/nats-hold routes. Each method signs its
-// write with the configuration's SigningKey and verifies its answer against VerifyKeys.
 type Client struct {
 	cfg     Config
 	seenMu  sync.Mutex
 	seenGen uint64
 }
 
-// Row is the hold row. Its phase is natsgrant's type, the one the operator's grant is decided by.
 type Row struct {
 	Gen      uint64
 	Phase    natsgrant.OperatorPhase
@@ -93,7 +44,6 @@ type Row struct {
 	SignedAt time.Time
 }
 
-// Record is one hold record, keyed by its hold id, kind and key.
 type Record struct {
 	HoldID string
 	Kind   string
@@ -102,7 +52,6 @@ type Record struct {
 	Value  json.RawMessage
 }
 
-// CutoverRow is one family's broker cutover record.
 type CutoverRow struct {
 	Family  string
 	State   string
@@ -110,24 +59,6 @@ type CutoverRow struct {
 	HoldGen uint64
 }
 
-// RouteError is a route's coded refusal: a hold route's `bad_request`, `too_large`,
-// `bad_signature`, `bad_transition`, `not_operator`, `no_row`, `gen_mismatch`, `hold_mismatch`,
-// `row_exists`, `below_floor`, `clock_skew` (a row signed more than five minutes from the broker's
-// clock, or more than five minutes before the latest row the broker or its log took: nothing was
-// stored) or `issuer_unavailable` (a 503: the broker could not check the operator's token, because
-// the key set of its issuer could not be read, so it did nothing and refused nothing), or the
-// broker's own `DATABASE_UNAVAILABLE` or `INTERNAL`. Row is the verified current row a 409 carries.
-// HoldID is, on a `hold_mismatch`, the hold id the broker's row or log names, which the refused
-// call must name instead (a restore after a prepare entry names that entry's hold): no route lists
-// the log, so this field is where the operator learns it. It is not in Error's text.
-// Message is the broker's text for the refusal, which names what it refused: the hold whose
-// journal holds a restore and whether a held restore is admitted, or the rows a database admin
-// repairs by hand; the key id of a signature no listed key verifies; the times a `clock_skew`
-// compared. It is not in Error's text either: part of what it names (a record's hold id) is a
-// database writer's choice, so a caller prints it as data, quoted.
-// RetryAfter is the wait the answer's Retry-After names before the call is sent again
-// (serverwait.Read), and 0 when it names none: on an `issuer_unavailable`, the spacing of the
-// broker's reads of the issuer's key set. The client sends no call again by itself.
 type RouteError struct {
 	Status       int
 	Code         string
@@ -138,24 +69,17 @@ type RouteError struct {
 	method, path string
 }
 
-// RestoreGenError is a restore's 409 `gen_mismatch`: the route stores a restored row only at
-// RestoreGen, one above the highest `gen` its log holds, which no command can read. Bootstrap
-// answers it as it is, and so does RestoreRow for any row but a held one with its hold id. It
-// unwraps to the route's RouteError.
 type RestoreGenError struct {
 	RestoreGen uint64
 	Route      *RouteError
 }
 
-// Error names the gen a restore must carry.
 func (e *RestoreGenError) Error() string {
 	return fmt.Sprintf("holdrecord: 409 gen_mismatch: the route stores a restored row only at gen %d", e.RestoreGen)
 }
 
-// Unwrap is the route's RouteError.
 func (e *RestoreGenError) Unwrap() error { return e.Route }
 
-// Error names the request's method and route, and the answer's status and code.
 func (e *RouteError) Error() string {
 	if e.method == "" {
 		return fmt.Sprintf("holdrecord: %d %s", e.Status, e.Code)
@@ -163,10 +87,6 @@ func (e *RouteError) Error() string {
 	return fmt.Sprintf("holdrecord: %s %s answered %d %s", e.method, e.path, e.Status, e.Code)
 }
 
-// New refuses an empty BrokerURL, a nil Token and an empty VerifyKeys. A BrokerURL that is not an
-// absolute URL is refused printed through redact.URL, which prints it only when it is a plain
-// http(s) URL with no place a credential can sit: a password in its user info, or the operator's
-// token pasted where the URL goes, reaches no error.
 func New(cfg Config) (*Client, error) {
 	switch {
 	case cfg.BrokerURL == "":
@@ -187,10 +107,6 @@ func New(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg}, nil
 }
 
-// VerifyKeys answers a copy of the keys the client verifies every answer under
-// (Config.VerifyKeys), so a command that reads other records the operator signed, the session
-// consumers' records copy among them, verifies them under the same keys. Changing the copy, a key's
-// bytes included, changes nothing the client verifies with.
 func (c *Client) VerifyKeys() []ed25519.PublicKey {
 	out := make([]ed25519.PublicKey, len(c.cfg.VerifyKeys))
 	for i, key := range c.cfg.VerifyKeys {
@@ -199,8 +115,6 @@ func (c *Client) VerifyKeys() []ed25519.PublicKey {
 	return out
 }
 
-// Barrier publishes a plain put to `$KV.<bucket>.hold.barrier.<holdID>` and returns once its
-// acknowledgement arrives. Every held command calls it before its first read of each bucket.
 func Barrier(ctx context.Context, js jetstream.JetStream, bucket, holdID string) error {
 	if js == nil {
 		return errors.New("holdrecord: the barrier needs a JetStream context")
@@ -217,8 +131,6 @@ func Barrier(ctx context.Context, js jetstream.JetStream, bucket, holdID string)
 	return nil
 }
 
-// Row reads and verifies the row, through `GET /v1/nats-hold`. A row the broker answers below its
-// floor (an older signed row put back, or another row at the gen it served) is ErrUnknown.
 func (c *Client) Row(ctx context.Context) (Row, error) {
 	var answer rowWire
 	if err := c.call(ctx, http.MethodGet, holdPath, nil, nil, &answer); err != nil {
@@ -231,8 +143,6 @@ func (c *Client) Row(ctx context.Context) (Row, error) {
 	return c.verifyRow(answer)
 }
 
-// MoveRow moves the row through `PUT /v1/nats-hold`. It refuses any phase but
-// `OperatorPhaseReleased`, `OperatorPhasePrepare` and `OperatorPhaseHeld`, the row's three.
 func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
 	if err := rowPhase(phase); err != nil {
 		return Row{}, err
@@ -250,46 +160,6 @@ func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgran
 	return c.writtenRow(answer, Row{Gen: expectedGen + 1, Phase: phase, HoldID: holdID, SignedAt: signedAt})
 }
 
-// RestoreRow writes a lost row through `POST /v1/nats-hold/restore`, refusing the same phases as
-// MoveRow. A row restored `held` inside a hold keeps its hold id at a new `gen`, and the record's
-// completion stands, because no command is admitted while the row is missing. The route stores the
-// row only at one above the highest `gen` its log holds, which no command can read, and answers any
-// other gen 409 `gen_mismatch` naming that one in `restore_gen`. Every restore's gen is bounded by
-// the highest row gen this client has verified, read or written (its seen gen): a client that has
-// seen gen N sends a restore at N+1 alone, and answers any other gen ErrUnknown without sending it,
-// since a gen at or below N, or more than one above it, is a gen a database writer chose by the log
-// entries it deleted or added, and the operator would sign the restored row there. A client that
-// has seen no row (a new process) has no seen gen, and only the route bounds it. For a `held` row
-// with its hold id RestoreRow sends at N+1 when it has seen gen N, and at gen otherwise; it then
-// follows the route's `restore_gen` once, signed afresh, when that is the bounded gen, and answers
-// a second refusal, another writer's restore between the two, as it is. A `released` row is sent
-// once at gen, and a refusal answered as a RestoreGenError. Before it restores a `held` row it reads the
-// hold's journal, and refuses a hold that has ended, a done `hold release` or `hold abort`
-// (ErrAlreadyDone): no command is admitted after the end, so a held row restored for it would keep
-// every client out with no command left to release it. The route judges every restore by the log's
-// latest entry, which carries the row the operator signed and must verify, and by its floor of the
-// row, which refuses a restore at or below a row it served, read or wrote (409 `below_floor`, read
-// as ErrUnknown). It stores held only after a prepare or held entry of the same hold id, so a hold
-// that `hold abort` from `prepare` ended, which leaves no journal entry, is refused 400
-// `bad_transition` too. A `released` row, the one a completed hold left, the first row's shape
-// with no hold id, or a row lost while the hold was `prepare`, before its journal starts or after
-// (restored with that hold's id, as `hold abort` from `prepare` leaves it), reads no journal and
-// is sent once, at gen alone, the gen a RestoreGenError named: the route stores it after a
-// released entry, after a prepare entry only with that entry's hold id (409 `hold_mismatch` for
-// another or none: a released row under another id leaves the prepared hold where no command
-// reaches it), since a prepare row refuses no client, or after a held one whose hold's signed
-// journal shows it ended, and refuses it 400 `bad_transition` after any other held entry, so a
-// released row never lands mid-hold. Whatever the latest entry, the route refuses a released row
-// while any hold's journal, an ended hold's included, is below the broker's record floor, does not
-// verify, or holds an entry whose row (Operation.Row) the verified log does not hold or that names
-// none (409 `below_floor`, naming the hold, the key id when the signing key is no longer listed,
-// the entry, and the hand repair), or while a hold's journal shows `hold set` done and no end, or
-// `hold set` not done while the log holds the hold's held entry, unless the journal shows a done
-// `hold release` or `hold abort`, or a verified released entry names the hold and its journal shows
-// `hold release`'s or `hold abort`'s intent as that command's latest entry with no other intent
-// pending (400 `bad_transition`, which advises restoring the row held only when the route admits
-// that restore, and otherwise names the causes and the hand repair). The refusal's text is in
-// RouteError.Message.
 func (c *Client) RestoreRow(ctx context.Context, gen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
 	if err := rowPhase(phase); err != nil {
 		return Row{}, err
@@ -330,15 +200,6 @@ func (c *Client) bounded(gen uint64) error {
 	return wrap(ErrUnknown, fmt.Sprintf("a restore at gen %d, and the latest hold row this client verified is at gen %d, so a restored row follows it at gen %d alone (restore_gen and the first row's gen 1 included)", gen, seen, seen+1))
 }
 
-// Bootstrap writes the first row, `released` with no hold id at gen 1, through `POST
-// /v1/nats-hold/restore`, once. It answers any refusal as it is: `row_exists` while a row is
-// there, and a RestoreGenError when the log holds entries, so a lost row is not replaced by the
-// first row's at a gen it did not name. A client that has seen a row answers ErrUnknown without
-// sending (RestoreRow's seen gen: gen 1 follows no row). Otherwise that holds only as long as
-// nats_hold_log keeps its entries: the log is the broker database's, and a database writer who
-// empties it lets Bootstrap write gen 1 again. The operator restores a lost row with RestoreRow:
-// held with its hold id mid-hold, and released, at the RestoreGenError's gen, after a released or
-// prepare entry or a held one whose hold has ended.
 func (c *Client) Bootstrap(ctx context.Context) error {
 	_, err := c.restore(ctx, 1, natsgrant.OperatorPhaseReleased, "", "bootstrap: the first row")
 	return err
@@ -377,9 +238,6 @@ func (c *Client) restore(ctx context.Context, gen uint64, phase natsgrant.Operat
 	return Row{}, refused
 }
 
-// Records reads and verifies the hold's records of one kind, through `/v1/nats-hold/records`. A
-// read the broker answers below its floor (an older signed record put back, or a record it has seen
-// now missing, deleted outside the routes) is ErrUnknown.
 func (c *Client) Records(ctx context.Context, holdID, kind string) ([]Record, error) {
 	var answer struct {
 		Records []recordWire `json:"records"`
@@ -404,8 +262,6 @@ func (c *Client) Records(ctx context.Context, holdID, kind string) ([]Record, er
 	return out, nil
 }
 
-// PutRecord writes one record at expectedGen, through `/v1/nats-hold/records`. A record moved since
-// answers 409 `gen_mismatch`.
 func (c *Client) PutRecord(ctx context.Context, holdID, kind, key string, expectedGen uint64, value json.RawMessage) (Record, error) {
 	if len(c.cfg.SigningKey) == 0 {
 		return Record{}, errNoSigningKey
@@ -430,11 +286,6 @@ func (c *Client) PutRecord(ctx context.Context, holdID, kind, key string, expect
 	return record, nil
 }
 
-// DeleteCohort deletes the cohort record, for `hold abort` from `prepare`, and for `hold abort` on
-// a row lost in prepare and restored released: after its Admit while the journal shows prepare, and
-// alone, with no Admit, when the hold has no journal. The broker keeps each delete, signed, beside
-// the records, so after a delete that committed every replica reads the cohort as absent, and the
-// abort's rerun, served by any of them, deletes nothing and answers nil.
 func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 	if len(c.cfg.SigningKey) == 0 {
 		return errNoSigningKey
@@ -456,7 +307,6 @@ func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 	return nil
 }
 
-// Cutovers reads and verifies every family's cutover row, through `/v1/nats-hold/cutover`.
 func (c *Client) Cutovers(ctx context.Context) ([]CutoverRow, error) {
 	var answer struct {
 		Families []cutoverWire `json:"families"`
@@ -475,7 +325,6 @@ func (c *Client) Cutovers(ctx context.Context) ([]CutoverRow, error) {
 	return out, nil
 }
 
-// PutCutover writes one family's cutover row, through `/v1/nats-hold/cutover`.
 func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (CutoverRow, error) {
 	if len(c.cfg.SigningKey) == 0 {
 		return CutoverRow{}, errNoSigningKey
