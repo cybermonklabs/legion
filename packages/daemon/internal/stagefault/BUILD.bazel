@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "stagefault",
+    srcs = ["stagefault.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/stagefault",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/supervise",
+    ],
+)
+
+go_test(
+    name = "stagefault_test",
+    srcs = [
+        "machine_test.go",
+        "main_test.go",
+        "seam_test.go",
+    ],
+    deadline = 900,  # keep
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    deps = [
+        ":stagefault",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelifecycle",
+    ],
+)

@@ -16,56 +16,6 @@ import (
 
 const readyReleaseTimeout = 30 * time.Second
 
-type sweptFact struct {
-	ID   string
-	Fact intake.Fact
-}
-
-func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) error {
-	ids := make([]string, 0, len(facts))
-	for _, fact := range facts {
-		ids = append(ids, fact.ID)
-	}
-	applied, err := intake.Applied(ctx, w.pool, terminalSource, ids)
-	if err != nil {
-		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied and it is read again at the next sweep",
-			"facts", len(facts), "error", err)
-		return err
-	}
-	var first error
-	for _, fact := range facts {
-		if applied[fact.ID] {
-			continue
-		}
-		if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...); err != nil {
-			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at the next sweep",
-				"id", fact.ID, "error", err)
-			if first == nil {
-				first = err
-			}
-		}
-	}
-	return first
-}
-
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.OpenRuns(ctx, tx, issues)
-		if err != nil {
-			return err
-		}
-		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
-		}
-		return nil
-	})
-	return open, err
-}
-
 func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	if r := w.outboxWake.Load(); r != nil {
 		r.supervisor.post(token, supervise.MessageMarked{Claim: token, At: mark})
@@ -150,6 +100,43 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 			w.taskConfirmedApplied(c.Token, delivery, err)
 		}
 	}()
+}
+
+type ownerToldStore struct {
+	supervise.Store
+	st      *store.Store
+	records record.Store
+}
+
+func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
+	return ownerToldStore{Store: st, st: st, records: records}
+}
+
+func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
+		return s.Store.PutClaimAndDelivery(ctx, c, d)
+	}
+	return store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
+			return err
+		}
+		return markOwnerToldTx(ctx, tx, s.records, c, d)
+	})
+}
+
+func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
+	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
+		return nil
+	}
+	mark, ok := ownerToldMark(c, c.Session)
+	if !ok {
+		return nil
+	}
+	run, found, err := records.RunOfNotice(ctx, tx, c.Issue, record.NoticeStep(*d.OwnerStep))
+	if err != nil || !found {
+		return err
+	}
+	return records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
 }
 
 func (w *workflowRuntime) sessionLost(c supervise.Claim, cause supervise.SessionLoss, detail string) {

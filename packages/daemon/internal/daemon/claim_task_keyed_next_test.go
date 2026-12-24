@@ -47,7 +47,6 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatalf("y's publication = %+v, want a stored Envoy card for the same claim %s", card, agent.token)
 	}
 
-	// The rig's GetState treats a buffered card as streaming. Drop this one without reporting a take.
 	agent.mu.Lock()
 	agent.open = slices.DeleteFunc(agent.open, func(event string) bool { return event == card.EventID })
 	secret := agent.secret

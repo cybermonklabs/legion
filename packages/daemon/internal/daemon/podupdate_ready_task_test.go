@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,9 +41,12 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 		t.Fatalf("queue the phase assignment: %v", err)
 	}
 	rig.drain()
-	testwait.Eventually(t, "the worker's phase task to be published", func() bool { return len(rig.published(worker)) == 1 })
-	rig.awaitClaim(worker, "the task to be marked read", func(c supervise.Claim) bool {
-		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
+	testwait.Eventually(t, "the worker's phase task to be stored by Envoy", func() bool {
+		sent := rig.published(worker)
+		return len(sent) == 1 && sent[0].EventID != ""
+	})
+	rig.awaitClaim(worker, "the task's publication to be recorded", func(c supervise.Claim) bool {
+		return c.Pending != nil && c.Pending.EventID == rig.published(worker)[0].EventID
 	})
 	return rig, task
 }
@@ -77,17 +79,6 @@ func (r *podUpdateRig) replacedAndBack(role claim.Role) {
 	r.displacedInto(role, podUpdateReplacementPod)
 }
 
-func (r *podUpdateRig) silenceNoticesOf() []record.Notice {
-	r.t.Helper()
-	var silent []record.Notice
-	for _, notice := range r.silenceNotices() {
-		if notice.Kind == "worker-silent" {
-			silent = append(silent, notice)
-		}
-	}
-	return silent
-}
-
 func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)
@@ -99,20 +90,28 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to be published to its new process", func() bool { return len(rig.published(worker)) > before })
-	if sent := rig.published(worker)[before:]; len(sent) != 1 || sent[0].Message != task {
-		t.Fatalf("the new process was published %+v, want the one publish of the task the worker held, %q", sent, task)
+	sent := rig.published(worker)[before:]
+	if len(sent) != 1 || sent[0].Message != task || sent[0].EventID == "" {
+		t.Fatalf("Envoy published %+v to the replacement, want one stored card for the task %q", sent, task)
+	}
+	card := sent[0]
+	c := rig.awaitClaim(worker, "the replacement's task publication to be recorded", func(c supervise.Claim) bool {
+		return c.Pending != nil && c.Pending.ID == card.DeliveryID && c.Pending.EventID == card.EventID &&
+			c.Pending.PublishedGeneration == c.Generation
+	})
+	if card.Holder != c.Session || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("Envoy stored %+v for the claim holding %+v, want an unconfirmed task for the replacement's session %q", card, c.Pending, c.Session)
 	}
 
-	rig.clock.advance(podUpdateSilence + time.Minute)
-	rig.sweepForSilence()
 	rig.drain()
 	rig.settle(worker)
 	if sent := rig.published(worker)[before:]; len(sent) != 1 {
-		t.Fatalf("the new process was published %d tasks once the silence sweep ran, want the one task: %+v", len(sent), sent)
+		t.Fatalf("Envoy published %d tasks to the replacement after another outbox pass, want one: %+v", len(sent), sent)
 	}
-	if silent := rig.silenceNoticesOf(); len(silent) != 0 {
-		t.Fatalf("the architect was told %+v, want no silence notice: the worker was given its task when it was ready", silent)
-	}
+	rig.takesTask(worker)
+	rig.awaitClaim(worker, "the replacement to take the card", func(c supervise.Claim) bool {
+		return c.Pending != nil && c.Pending.ID == card.DeliveryID && !c.Pending.ConfirmedAt.IsZero()
+	})
 }
 
 // A round can end right after the turn of the task the worker stopped to answer it. That turn's
@@ -208,33 +207,6 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	})
 }
 
-func TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair(t *testing.T) {
-	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
-	worker := claim.RoleImplementer
-	delivery := rig.claimOf(worker).Pending.ID
-	rig.takesTask(worker)
-	rig.endTurn(worker, delivery)
-	rig.awaitClaim(worker, "the completed assignment to retire", func(c supervise.Claim) bool {
-		return c.Pending == nil && c.CompletedPhase.Session != ""
-	})
-	rig.reportsNothingRunning(worker)
-	rig.waitsOn(silenceBlocker)
-	rig.goesQuiet(worker)
-	before := len(rig.published(worker))
-	rig.sweepForSilence()
-	if starts := rig.starts(); len(starts) != 0 {
-		t.Fatalf("a worker waiting on another issue received starts %+v, want none", starts)
-	}
-	rig.waitEnds(silenceBlocker)
-	rig.sweepForSilence()
-	rig.drain()
-	assertPublishedItsPhasesTask(t, rig, worker, before)
-	if pending := rig.claimOf(worker).Pending; pending == nil || !pending.PhaseAssignment {
-		t.Fatalf("the silence repair left %+v, want an active phase assignment", pending)
-	}
-}
-
 func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
@@ -251,6 +223,46 @@ func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 	}
 	if sent := rig.published(worker)[before:]; len(sent) != 0 {
 		t.Fatalf("the new process was published %+v, want nothing: its phase is over", sent)
+	}
+}
+
+func (r *podUpdateRig) drain() *outboxPublisher {
+	r.t.Helper()
+	publisher := &outboxPublisher{}
+	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
+		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	for range 6 {
+		if err := runner.RunOnce(r.ctx); err != nil {
+			r.t.Fatalf("run the outbox: %v", err)
+		}
+	}
+	return publisher
+}
+
+func (r *podUpdateRig) issue() record.Issue {
+	r.t.Helper()
+	var issue *record.Issue
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, err = r.records.Issue(r.ctx, tx, podUpdateIssue)
+		return err
+	}); err != nil || issue == nil {
+		r.t.Fatalf("read the record of %s: %+v, %v", podUpdateIssue, issue, err)
+	}
+	return *issue
+}
+
+func (r *podUpdateRig) movesTo(to phase.Phase) {
+	r.t.Helper()
+	issue := r.issue()
+	if to == phase.Held {
+		issue.Hold = &record.Hold{From: issue.Phase}
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, r.records, issue, to)
+		return err
+	}); err != nil {
+		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
 	}
 }
 

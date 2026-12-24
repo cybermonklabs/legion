@@ -1,6 +1,6 @@
 package api
 
-func DaemonAPIFloor() int { return entryNumber(envoyTaskDeliveryContract) }
+func DaemonAPIFloor() int { return entryNumber(oneCallCompletionContract) }
 
 const DaemonAPIFirstFloor = 293
 

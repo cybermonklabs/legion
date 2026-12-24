@@ -745,15 +745,10 @@ func TestAnAbortedTurnThatTookACardBeforeThePublishAnswerRecordsNoCompletion(t *
 	h.wantPrompts(1)
 }
 
-// A claim whose plugin registered below the contract whose session reads its tasks from Envoy
-// cards (Deps.EnvoyTaskContract) is published no task: its session could take no card the daemon
-// can read. The task waits, charged nothing, for the process that replaces it, whose registration
-// records a contract it is sent to: a Claude Code role's, whose plugin no relaunch installs, is
-// that process too, once its pod's image moves.
 func TestAClaimBelowTheEnvoyTaskContractIsPublishedNoTaskUntilItsProcessIsReplaced(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.EnvoyTaskContract = h.deps.PluginContract
+	h.deps.TaskPluginFloor = h.deps.PluginContract
 	h.deps.PluginRelaunchable = true
 	h.deps.NoPluginInstall = func(Claim) bool { return true }
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
@@ -773,6 +768,12 @@ func TestAClaimBelowTheEnvoyTaskContractIsPublishedNoTaskUntilItsProcessIsReplac
 	}
 	if p := h.pending(); p.ID != "row-1" || h.budgets() != (Budgets{}) {
 		t.Fatalf("pending %+v, budgets %+v: want row-1 held, charged nothing", p, h.budgets())
+	}
+
+	h.m.Wait()
+	h.m.recoverable = "row-1"
+	if got, err := h.m.AskTask(h.ctx, h.claim(), 7, "", nil); err != nil || got != (AskedTask{}) {
+		t.Fatalf("a recoverable delivery was answered to the plugin below the task floor: %+v, %v", got, err)
 	}
 
 	h.observe(runtime.Gone)

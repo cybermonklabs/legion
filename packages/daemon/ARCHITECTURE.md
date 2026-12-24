@@ -153,18 +153,21 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- The daemon sends each task to the claim's role as an Envoy message whose default dedupe key is the task's delivery ID.
-  An active turn does not hold the task: Envoy hands the card to an idle session at once and to a running one at its next step.
-  An explicit resend can use another key (after a take is undone, after a repeat's take bound runs out, or after the text changes); the payload's `delivery_id` stays the same.
-  The agent's take is the card's `message_end` on the worker stream, naming the event ID the publish stored.
-  The task settles at the first run end after it that is the last of its turn, and stays owed where that run ended on a provider error.
-  A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go.
-  After a daemon restart, only a recorded publication that still stands for the claim's current launch suppresses a resend; the shim's backlog replays the card the daemon reads as the take.
-  A plugin below the contract whose session reads tasks from cards is published no task; under Claude Code the bridge writes the same card when Claude Code takes a delivery.
+- The daemon sends each pending task to the claim's role through Envoy. A turn in progress does not hold that send.
+  The card names the delivery ID. An explicit resend can use a new key without changing that ID.
+  The daemon confirms a card when the session takes its recorded event ID. The task settles when that turn ends, or stays owed on a provider refusal.
+  A plugin can recover the same pending task through `POST /legion/v1/claims/task` after Envoy refuses it or the card goes untaken. A lost publish reply is not a refusal. The daemon preserves the pending task through the next reminder time the plugin reports.
+  Each receiving host prevents the other path from starting another turn for a task it has accepted. A recovery answer holds the Envoy send until the host confirms it or reports that it did not reach the agent.
+  The daemon sends no task because a worker is silent. An idle plugin can also ask for its phase's resume task or its architect's owner step.
+- The task floor is the `envoy-task-delivery` daemon API contract. The daemon accepts registration below the floor, but does not give that session a task.
+  At boot the daemon gives an idle older plugin's claim its owed task and moves the claim onto a compatible plugin when its relaunch can install one.
+  A Claude Code worker under Kubernetes keeps its task owed when only the worker image can move it onto a compatible plugin.
+  An `owner-step` notice is not a pending task and carries no floor.
+  `worker_silence_minutes` bounds the controller tick's `silent` list, the stalled-tree measure, and the backstop of a released acceptance owner. `worker_background_hours` bounds only the tick's naming of a worker whose background work is still running.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
-  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
+  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), the daemon answers no task to the plugin's ask before the wait's time, and the daemon sends no backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.

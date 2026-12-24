@@ -218,7 +218,7 @@ const envoyGateMessage = "supervise: the claim's plugin reads no task from an En
 func (r *lateCompletionLive) oldTaskWaited(token claim.Token, previous twoTreePane, refreshed *twoTreePane) {
 	r.t.Helper()
 	h := r.twoTree
-	envoyContract := api.DaemonAPIEnvoyTaskDelivery()
+	envoyContract := api.TaskPluginFloor()
 	if h.currentServer.Contract < envoyContract || previous.Claim.PluginContract >= envoyContract {
 		r.note("%s: server contract %d, OLD plugin contract %d, Envoy task contract %d: no task is held for the plugin",
 			token, h.currentServer.Contract, previous.Claim.PluginContract, envoyContract)

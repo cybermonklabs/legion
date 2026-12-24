@@ -15,15 +15,8 @@ package api
 // has `isTerminal: false` without `awaitingAsyncWork: true`: a run waiting only for background
 // work ends its turn.
 // A task that takes the place of one a turn took names the delivery it replaces. The daemon
-// publishes no task to a plugin built below this entry and charges the claim nothing; an issue
-// pod made below this entry gets an update round that replaces it.
+// publishes no task to a plugin built below this entry and charges the claim nothing.
 const envoyTaskDeliveryContract = 20261221155732
-
-// DaemonAPIEnvoyTaskDelivery is the number this build gives the envoy-task-delivery entry: the
-// first plugin contract whose session reads a task from an Envoy card the daemon publishes to its
-// role, and writes the card's message_end the daemon reads as the take. A claim whose plugin
-// registered below it is sent no task (supervise's Deps.EnvoyTaskContract).
-func DaemonAPIEnvoyTaskDelivery() int { return entryNumber(envoyTaskDeliveryContract) }
 
 func init() {
 	registerEntry(contractEntry{id: envoyTaskDeliveryContract, slug: "envoy-task-delivery"})

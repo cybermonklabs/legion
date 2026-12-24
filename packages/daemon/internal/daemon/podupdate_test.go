@@ -111,13 +111,13 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 }
 
 type podUpdateRigOptions struct {
-	beforeDecision    func(claim.Token, supervise.Event)
-	wakePace          func(supervise.Clock) supervise.WakePace
-	paused            func() (int64, bool)
-	pod               podFacts
-	pauseStopped      func(context.Context, supervise.Claim, supervise.PauseStop) error
-	claimStore        func(supervise.Store) supervise.Store
-	envoyTaskContract int
+	beforeDecision  func(claim.Token, supervise.Event)
+	wakePace        func(supervise.Clock) supervise.WakePace
+	paused          func() (int64, bool)
+	pod             podFacts
+	pauseStopped    func(context.Context, supervise.Claim, supervise.PauseStop) error
+	claimStore      func(supervise.Store) supervise.Store
+	taskPluginFloor int
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -191,9 +191,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
-		applySweepFacts: w.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
@@ -208,7 +207,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
-		EnvoyTaskContract:  opts.envoyTaskContract,
+		TaskPluginFloor:    opts.taskPluginFloor,
 		PluginRelaunchable: true,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg)(c) },
 		RefreshGate:        supervise.NewRefreshGate(0),
@@ -1425,10 +1424,8 @@ func (r *podGoneAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known
 	return nil, runtime.ErrPodGone
 }
 
-// new, where its launch is what starts the process and nothing of the round's end gives the
-// agent in it a task. What keeps that session is the launch's own ResumeSessionFile (runtime.SpawnSpec),
-// What does give it one is its relaunch's ready, a workflow fact that gives a phase worker holding
-// given a task and sends the phase's task again
+// (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady). This rig
+// binds no ready as a fact, so what it reads is the end of the round alone.
 func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1468,8 +1465,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
 			if sent := rig.published(claim.RoleImplementer)[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was published %+v as the round ended, want nothing: the end of a round gives nobody a task, and what gives this worker one is the silence sweep a bound later",
-					sent)
+				t.Fatalf("Envoy published %+v to the worker as the round ended, want no tasks", sent)
 			}
 		})
 	}
@@ -1531,9 +1527,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
-		applySweepFacts: r.s.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)

@@ -115,23 +115,19 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 	})
 }
 
-// A Claude Code launch keeps its pod's plugin, so a role that cannot take an Envoy task
-// needs the pod replaced rather than the process refreshed.
-func TestAClaudeCodePodMadeBeforeEnvoyTaskDeliveryIsReplacedByAFloorRound(t *testing.T) {
+func TestAClaudeCodePodBelowTheTaskFloorWaitsForACompatibleWorkerImage(t *testing.T) {
 	t.Parallel()
 	const role = claim.RoleImplementer
 	const delivery = "outbox:7"
-	entry := api.DaemonAPIEnvoyTaskDelivery()
+	entry := api.TaskPluginFloor()
 	made := entry - 1
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{envoyTaskContract: entry},
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{taskPluginFloor: entry},
 		podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: made})
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{role: runtime.BackendClaude}
 	contracts := sandboxContracts()
-	reasons := []runtime.DriftReason{driftOf(runtime.DriftImage)}
 	if reason, below := contracts.Below(madeAt(made)); below {
-		reasons = append(reasons, reason)
+		t.Fatalf("the old worker meets the Kubernetes floor but not the task floor: unexpected breaking drift %+v", reason)
 	}
-	rig.driftsBy(reasons...)
 
 	old := rig.claimOf(role)
 	rig.handle(role, supervise.RequestRegister{Claim: old.Token, Generation: old.Generation, Session: old.Session,
@@ -146,27 +142,16 @@ func TestAClaudeCodePodMadeBeforeEnvoyTaskDeliveryIsReplacedByAFloorRound(t *tes
 			held, rig.published(role), rig.launchesOf(role))
 	}
 
-	rig.sweepsSettled(2)
-	c := rig.claimOf(role)
-	if c.UpdateRound != podUpdateRound {
-		t.Fatalf("contract %d, floor %d: the task is still held in pod %s with round %q; want floor round %s to replace the pod",
-			made, contracts.Floor, podOf(c.Locator), c.UpdateRound, podUpdateRound)
-	}
-	if !strings.HasPrefix(c.UpdateReasons, runtime.BreakingDrift+"contract "+strconv.Itoa(made)+", below the floor ") {
-		t.Fatalf("round reasons = %q, want the breaking floor reason for contract %d first", c.UpdateReasons, made)
-	}
-	rig.awaitAsked(role, podUpdateRound)
-	rig.signal(role, "a1b2c3d")
-	rig.awaitReplacement(1, "after the old claim answered its floor round")
-	rig.awaitClaim(role, "its floor round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	if sent := rig.published(role); len(sent) != 0 {
-		t.Fatalf("the old process was published %+v despite its contract %d", sent, made)
+	rig.sweepsSettled(3)
+	rig.wantNoRound("a Claude Code worker below only the task floor")
+	if state := rig.claimOf(role); state.Generation != old.Generation || state.Pending == nil ||
+		state.Pending.ID != delivery || len(rig.replacements()) != 0 || len(rig.published(role)) != 0 {
+		t.Fatalf("the task floor triggered a replacement or lost its held task: %+v", state)
 	}
 
-	rig.drifts()
 	rig.displacedInto(role, podUpdateReplacementPod)
 	rig.settle(role)
-	c = rig.claimOf(role)
+	c := rig.claimOf(role)
 	sent := rig.published(role)
 	if c.Generation <= old.Generation || c.Session != old.Session || len(sent) != 1 || sent[0].DeliveryID != delivery || sent[0].EventID == "" {
 		t.Fatalf("the replacement claim = %+v, published %+v; want a new process on the same session to receive %s",

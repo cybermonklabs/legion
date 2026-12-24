@@ -511,7 +511,7 @@ type Deps struct {
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
 	PluginContract          int
-	EnvoyTaskContract       int
+	TaskPluginFloor         int
 	Tasks                   notify.TaskPublisher
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c Claim) bool
@@ -644,7 +644,6 @@ type Machine struct {
 	runEnded              bool
 	repeatEventID         string
 	answeredSinceTake     bool
-	belowEnvoyContract    string
 	recoverable           string
 	asked                 askedTask
 	askConfirmed          string
@@ -679,6 +678,7 @@ type Machine struct {
 	held                  *RequestSuspend
 	heldLaunch            bool
 	staleRelaunch         *string
+	floorHeld             string
 	turnRepoint           *runtime.Observation
 	turnsDelivery         string
 	turnStartRead         bool
@@ -785,7 +785,7 @@ func (m *Machine) build(c Claim) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
 	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
-	m.belowEnvoyContract, m.answeredSinceTake, m.repeatEventID = "", false, ""
+	m.answeredSinceTake, m.repeatEventID = false, ""
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0
@@ -2519,7 +2519,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
-	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}

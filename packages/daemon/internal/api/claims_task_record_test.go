@@ -4,12 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -48,7 +46,7 @@ func resumeTaskOf(t *testing.T, h *harness, engine *workflow.Engine, key string)
 }
 
 // A phase worker level with its entry, owing its phase and up between turns with no task, is
-// answered its phase's resume task, the text the daemon's silence repair sends such a worker
+// answered its phase's resume task
 // (workflow.Engine.PhaseWorkerTask), with no delivery id: no start row, no delivery and no run
 // is made for it. The owed route says it owes that phase, so the answer is one the completion
 // route takes. A worker whose phase the issue has left is answered nothing.
@@ -97,12 +95,11 @@ func ownerStepReasons(t *testing.T, h *harness) []string {
 // issue stands in, is answered that step's text (workflow.Engine.OwnersStepTask), the
 // acceptance's resume task, with no delivery id, and the answer queues nothing.
 //
-// Its controls: the periodic pass over a silent owner (the workflow's ownerSilent) tells the same
-// text as its owner-step's reason, and while that owner-step is queued the owner is answered
-// nothing. Its red-run.sh control: the route's call of OwnersStepTask taken out, under which the
-// owner is answered nothing.
+// Its control (red-run.sh): the route's call of OwnersStepTask taken out, under which the owner
+// is answered nothing. That an owner-step on its way leaves the owner answered nothing is the
+// workflow's own test of OwnersStepTask (TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep).
 func TestClaimTaskIsTheOwnerStepOfAnOwnerOwingItsAcceptance(t *testing.T) {
-	h, engine, _ := newEntryHarness(t)
+	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	architect.betweenTurns(t)
@@ -113,14 +110,5 @@ func TestClaimTaskIsTheOwnerStepOfAnOwnerOwingItsAcceptance(t *testing.T) {
 	}
 	if told := ownerStepReasons(t, h); len(told) != 0 {
 		t.Fatalf("the answer queued the owner-steps %q, want none", told)
-	}
-
-	applyEntryFact(t, h, engine, "owner-silent:1", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect,
-		Generation: issueGeneration(t, h, "LEGION-208"), LastStep: time.Now().UTC()})
-	if told := ownerStepReasons(t, h); len(told) != 1 || told[0] != got.Task {
-		t.Fatalf("the pass over the silent owner told %q, want one owner-step whose reason is the answered text %q", told, got.Task)
-	}
-	if again := architect.task(t); again != (taskAnswer{}) {
-		t.Fatalf("with its owner-step queued the owner was answered %+v, want no task", again)
 	}
 }

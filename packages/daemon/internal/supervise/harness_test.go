@@ -1038,12 +1038,12 @@ func newBareHarness(t *testing.T) *harness {
 			Handler: slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
 			records: h.records,
 		}),
-		Limits:            testLimits(),
-		Timeouts:          testTimeouts(),
-		PluginContract:    24,
-		RefreshGate:       NewRefreshGate(0),
-		Tasks:             h.tasks,
-		EnvoyTaskContract: 1,
+		Limits:          testLimits(),
+		Timeouts:        testTimeouts(),
+		PluginContract:  24,
+		RefreshGate:     NewRefreshGate(0),
+		Tasks:           h.tasks,
+		TaskPluginFloor: 1,
 	}
 	return h
 }
