@@ -330,21 +330,26 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
+	exec(t, s.db, `analyze asks; analyze graph_nodes; analyze user_threads`)
 	recorded := &statements{}
 	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
 	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = recorded
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	}).Pool
-	// Each pool opens its connections on a read before the counted ones, so no connection's setup
-	// is counted as the read's.
-	for _, warm := range []struct {
-		ctx  context.Context
-		pool *store.Pool
-	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}} {
-		if _, err := inbox.Read(warm.ctx, warm.pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
-			t.Fatal(err)
-		}
+	for _, pool := range []struct {
+		pool  *store.Pool
+		count int
+	}{{shared, 2}, {single, 1}} {
+		func() {
+			for range pool.count {
+				conn, err := pool.pool.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Release()
+			}
+		}()
 	}
 	type shape struct {
 		name                                 string
