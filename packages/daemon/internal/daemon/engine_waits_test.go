@@ -101,6 +101,10 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 	now := w.clockNow()
 	w.now = func() time.Time { return now }
 	writer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+wait.Issue {
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, wait.Issue)
+			return
+		}
 		var fact engineevent.EngineSessionFactRequest
 		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+wait.Issue+"/session-facts" ||
 			json.NewDecoder(req.Body).Decode(&fact) != nil {
@@ -116,7 +120,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":12,"result":null}`, fact.RequestID)
 	}))
 	defer writer.Close()
-	w.engineFacts = dispatch.New(writer.URL, 1, nil)
+	client := dispatch.New(writer.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
 	if err := w.deliverEngineWake(ctx, wait); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +182,8 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 			if msg.Target == stopped.SessionID && msg.ConnectedOnly {
 				http.Error(rw, "the session is stopped", http.StatusConflict)
 			}
+		case "/api/v2/issues/TEST-215":
+			fmt.Fprint(rw, `{"key":"TEST-215","project":"TEST","status":"in_progress","last_seq":10}`)
 		case "/api/v2/issues/TEST-215/session-facts":
 			var fact engineevent.EngineSessionFactRequest
 			if err := json.NewDecoder(req.Body).Decode(&fact); err != nil {
@@ -195,7 +202,8 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 	}))
 	defer server.Close()
 	w.outbox.notices = notify.New(server.URL, "")
-	w.engineFacts = dispatch.New(server.URL, 1, nil)
+	client := dispatch.New(server.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
 	retries := make(engineDeliveryRetries)
 	if deadline, err := w.engineWaitPass(ctx, retries); !errors.Is(err, notify.ErrSessionNotConnected) ||
 		deadline == nil || !deadline.Equal(now.Add(time.Second)) {

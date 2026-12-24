@@ -134,6 +134,7 @@ const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_config",
   "dispatch_delivery_rank",
   "dispatch_engine_events",
+  "dispatch_engine_snapshot",
   "dispatch_work_read",
   "dispatch_work_decide",
   "dispatch_work_delivery_set",

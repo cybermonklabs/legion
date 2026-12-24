@@ -33,6 +33,9 @@ func RegisterFinalizedHook(hook FinalizedHook) {
 // FinalizeConfirmedMerge records the journal's merge in the head table before finalizing it.
 // The caller publishes the returned events only after the journal transaction commits.
 func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, headSHA, mergedCommit, baseRef string, mergedAt time.Time) ([]model.Event, error) {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
 		return nil, err
 	}
@@ -90,6 +93,9 @@ const finalizationBindingJoin = `
 // LockDeliverySet holds every issue a binding can move a receipt to or from before
 // taking repository locks, matching the merge and promotion writers.
 func LockDeliverySet(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest) error {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return err
+	}
 	for {
 		before, err := readDeliverySetLocks(ctx, tx, issue, bindings)
 		if err != nil {
@@ -376,6 +382,17 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	default:
 		return nil, nil
 	}
+	var unreadReason *string
+	if state == "merged" {
+		unavailable, err := protectedBaseNeedsDefault(ctx, tx, repo, base)
+		if err != nil {
+			return nil, err
+		}
+		if unavailable {
+			outcome, mergedCommit = "unread", nil
+			unreadReason = new("GitHub did not confirm the protected base")
+		}
+	}
 	var claimant *string
 	if task != nil {
 		claimant = issue
@@ -410,6 +427,9 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			return nil, err
 		}
 		outcome, base, mergedCommit = previous, previousBase, previousCommit
+		if outcome != "unread" {
+			unreadReason = nil
+		}
 	}
 	var written []model.Event
 	if previous != "" && moved {
@@ -458,7 +478,7 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	}
 	protected = protected || previousProtected
 	var obligationID *string
-	if mode == "a2" {
+	if mode == "a2" && outcome != "unread" {
 		sourceID := fmt.Sprintf("%s#%d:%s", repo, number, outcome)
 		if ownerRevision != 0 {
 			sourceID += fmt.Sprintf(":%d", ownerRevision)
@@ -476,15 +496,16 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		obligationID = &id
 	}
 	if _, err := tx.Exec(ctx, `insert into work_pr_finalized
-		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id,owner_revision)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid,$10)
+		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id,owner_revision,unread_reason)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid,$10,$11)
 		on conflict (repo,number) do update set issue_key=excluded.issue_key, task_id=excluded.task_id,
 			outcome=excluded.outcome, merged_commit=excluded.merged_commit, base_ref=excluded.base_ref,
-			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id,owner_revision=excluded.owner_revision`,
-		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID, ownerRevision); err != nil {
+			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id,
+			owner_revision=excluded.owner_revision, unread_reason=excluded.unread_reason`,
+		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID, ownerRevision, unreadReason); err != nil {
 		return nil, err
 	}
-	if task != nil {
+	if task != nil && outcome != "unread" {
 		if _, err := tx.Exec(ctx, `update work_tasks set last_movement_at=clock_timestamp()
 			where issue_key=$1 and task_id=$2`, *issue, *task); err != nil {
 			return nil, err
@@ -493,11 +514,13 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	fact := engineevent.EngineWorkFinalized{
 		Repo: repo, Number: int64(number), TaskID: task, Outcome: outcome, MergedCommit: mergedCommit, BaseRef: &base,
 		ProtectedBase: &protected, InDeliverySet: inDeliverySet, ObligationID: obligationID,
+		UnreadReason: unreadReason,
 	}
 	finalized := engineevent.PullRequestFinalizedArchitect{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
 	finalized.Payload.Repo, finalized.Payload.Number, finalized.Payload.TaskID = fact.Repo, fact.Number, fact.TaskID
 	finalized.Payload.Outcome, finalized.Payload.MergedCommit, finalized.Payload.BaseRef = outcome, mergedCommit, base
 	finalized.Payload.ProtectedBase, finalized.Payload.InDeliverySet, finalized.Payload.ObligationID = protected, inDeliverySet, obligationID
+	finalized.Payload.UnreadReason = unreadReason
 	projected := engineevent.PullRequestFinalizedEngine{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
 	row := events.EngineWorkEvent(model.Event{IssueKey: issue, Type: engineevent.EngineEventPullRequestFinalized,
 		Actor: finalizedActor}, finalized, projected)

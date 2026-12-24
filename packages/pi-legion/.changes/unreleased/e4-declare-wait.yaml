@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  A2 sessions in Oh My Pi can use declare_wait to wait for a person's answer or a named child's status change.
+  Deadline-only waits are still accepted.
+time: 2026-12-23T21:14:33Z
+custom:
+    Issue: INFRA-3570

@@ -63,7 +63,6 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.engineWaitChanged = make(chan struct{}, 1)
-	w.engineStartChanged = make(chan struct{}, 1)
 	if pods, ok := supervision.runtime.(interface {
 		VirtualWorkspaceOf(runtime.Locator) (bool, error)
 	}); ok {

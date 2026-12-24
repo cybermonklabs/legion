@@ -42,7 +42,7 @@ import {
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
-import { engineEventsCommand } from "./engine";
+import { engineEventsCommand, engineSnapshotCommand } from "./engine";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
@@ -158,6 +158,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_work_report: acting(workReportCommand),
   dispatch_work_close: acting(workCloseCommand),
   dispatch_engine_events: { ...acting(engineEventsCommand), hostless: "any session" },
+  dispatch_engine_snapshot: { ...acting(engineSnapshotCommand), hostless: "any session" },
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),

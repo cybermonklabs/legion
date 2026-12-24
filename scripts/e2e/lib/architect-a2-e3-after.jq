@@ -14,6 +14,8 @@ def delivery:
   .tester.role == "tester" and .tester.task_id == $f.task and .tester.head == $f.head and
   .notice.session_id == .tester.session_id and .notice.state == "sent" and (.notice.envelope_id | present) and
   (.notice.body | contains($f.url)) and .worker.role == "implementer" and .worker.task_id == $f.task and .worker.head == $f.head and
+  (.original.agent_key | type == "string" and length > 0) and .worker.agent_key == .original.agent_key and
+  (.original.current_attempt | present) and .worker.current_attempt != .original.current_attempt and
   .handle.request == .worker.request_id and .handle.attempt == .worker.current_attempt and
   (.handle.prompt | split("### Inputs\n") | .[1] // "" | split("\n") | index("- Failing check `" + $f.check + "`: " + $f.url)) != null;
 def authored($worker): .request_id == $worker.request_id and .session_attempt == $worker.current_attempt and

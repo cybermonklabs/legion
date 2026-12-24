@@ -1808,6 +1808,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
+  getWorkRecord(key: string) {
+    return this.read("/api/v2/issues/{key}/work-record", { key });
+  }
+
   getHandoff(id: string) {
     return this.read("/api/v1/handoffs/{id}", { id });
   }

@@ -14,6 +14,7 @@
       "format": "int64",
       "type": "integer"
     },
+    "experiment": {},
     "mode_epoch": {
       "format": "int64",
       "type": "integer"

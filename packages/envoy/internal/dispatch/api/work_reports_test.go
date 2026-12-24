@@ -242,3 +242,78 @@ func TestA2CurrentAttemptMayReportWithItsOriginalModeEpoch(t *testing.T) {
 	requireSameWorkAnswer(t, first, retry)
 	r.reportCounts(t, 0, 1, 1)
 }
+
+func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	child := createChildIssue(t, rig.handler, "WORK", parent, "Canonical child").Key
+	for _, session := range []string{"former-child-owner", "child-owner"} {
+		token := liveNamedToken(caller.jkt)
+		token.Session, token.Projects = session, []string{"WORK"}
+		rig.broker.Says(session, token)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update issues set mode = 'a2', parent_key = $2, claimed_by = '{"kind":"session","id":"child-owner"}', claimed_at = now()
+		where key = $1
+	`, child, parent); err != nil {
+		t.Fatal(err)
+	}
+	decision := workLedgerBody(revision)
+	decision["actions"] = []any{engineevent.EnginePlanSelectAction{
+		ActionID: uuid.NewString(), Kind: "plan_select", PlanRevision: 1, Source: "architect",
+		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "subsystem", SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child},
+			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EngineEventPullRequest{}}},
+		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+	}}
+	base := "/api/v2/issues/"
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, base+parent+"/work-record/decisions", "architect", decision)), http.StatusOK)
+	childRead := rig.serve(caller.presenting(t, http.MethodGet, base+child+"/work-record", "child-owner", nil))
+	requireWorkEngineStatus(t, childRead, http.StatusOK)
+	record := decodeBody[engineevent.EngineWorkRecord](t, childRead)
+	if len(record.SubOwnerOf) != 1 || record.SubOwnerOf[0].ParentIssue != parent || record.SubOwnerOf[0].TaskID != "subsystem" {
+		t.Fatalf("child did not receive its parent request: %s", childRead.Body)
+	}
+	request := record.SubOwnerOf[0].RequestID
+	report := engineevent.EngineWorkReportRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
+		SessionRequestID: request, WorkRound: 1, Outcome: "fail", Summary: "Join failed",
+		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}},
+		Attests:  []string{}, FailedTasks: []string{},
+	}
+	post := func(token string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPost, base+parent+"/work-record/reports", token, report))
+	}
+	requireWorkWriterRefused(t, post("former-child-owner"))
+	requireWorkWriterRefused(t, post("worker"))
+	first := post("child-owner")
+	requireWorkEngineStatus(t, first, http.StatusOK)
+	requireWorkWriterRefused(t, post("former-child-owner"))
+	requireSameWorkAnswer(t, first, post("child-owner"))
+	stillOpen := rig.serve(caller.presenting(t, http.MethodGet, base+child+"/work-record", "child-owner", nil))
+	requireWorkEngineStatus(t, stillOpen, http.StatusOK)
+	if got := decodeBody[engineevent.EngineWorkRecord](t, stillOpen); len(got.SubOwnerOf) != 1 || got.SubOwnerOf[0].RequestID != request {
+		t.Fatalf("failed join hid the open request: %s", stillOpen.Body)
+	}
+	report.RequestID, report.Outcome, report.Summary = uuid.NewString(), "pass", "Joined and passed"
+	passed := post("child-owner")
+	requireWorkEngineStatus(t, passed, http.StatusOK)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"session","id":"former-child-owner"}', claimed_at = now() where key = $1`, child); err != nil {
+		t.Fatal(err)
+	}
+	requireSameWorkAnswer(t, passed, post("child-owner"))
+	report.RequestID = uuid.NewString()
+	requireWorkWriterRefused(t, post("child-owner"))
+	requireWorkEngineStatus(t, post("former-child-owner"), http.StatusOK)
+	parentRead := rig.serve(caller.presenting(t, http.MethodGet, base+parent+"/work-record", "architect", nil))
+	requireWorkEngineStatus(t, parentRead, http.StatusOK)
+	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)
+	if len(parentRecord.Reports) != 3 || parentRecord.Reports[0].Outcome != "fail" ||
+		parentRecord.Reports[1].Outcome != "pass" || !parentRecord.Reports[2].Late {
+		t.Fatalf("parent did not credit the child's failure then pass: %s", parentRead.Body)
+	}
+	for _, got := range parentRecord.Reports[:2] {
+		if got.RequestID != request || got.Author.Session != "child-owner" || got.SessionAttempt != nil {
+			t.Fatalf("parent changed the source of the child's report: %+v", got)
+		}
+	}
+}

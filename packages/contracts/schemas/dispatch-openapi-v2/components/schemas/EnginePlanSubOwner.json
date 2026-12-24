@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "child_issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "child_issue"
+  ],
+  "type": "object"
+}

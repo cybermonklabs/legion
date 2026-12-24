@@ -1,0 +1,5 @@
+kind: Added
+body: Daemon state can carry admission.reservations with the original reservation time and the pending or committed state. Older callers still receive the existing active-slot view.
+time: 2026-12-24T00:46:30Z
+custom:
+  Issue: INFRA-3570

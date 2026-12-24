@@ -18,6 +18,23 @@ const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
+test("Claude advertises typed wait fields only for A2 sessions", () => {
+  const legacy = legionToolDefinition({ LEGION_ISSUE_MODE: "a1" }).inputSchema
+  const engine = legionToolDefinition({ LEGION_ISSUE_MODE: "a2" }).inputSchema
+  expect(legacy.properties).not.toHaveProperty("endsOn")
+  expect(engine.properties).toHaveProperty("waitId")
+  expect(engine.properties).toMatchObject({
+    endsOn: {
+      type: "array",
+      items: {
+        properties: {
+          type: { enum: expect.arrayContaining(["ask.answered", "issue.status_changed"]) },
+        },
+      },
+    },
+  })
+})
+
 async function daemonFixture(name: string): Promise<unknown> {
   const file = resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name)
   return JSON.parse(await readFile(file, "utf8"))

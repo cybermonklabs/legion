@@ -456,9 +456,16 @@ export function a2LegionParameters(host: unknown, architect: boolean) {
 export function a2LegionDescription(architect: boolean) {
   return (
     (architect ? "" : `${REPORT_WORK_DESCRIPTION} `) +
-    "Call declare_wait with a new waitId and a nonempty endsOn list. " +
+    "Call declare_wait with waiting_on and a wake_at deadline. " +
+    "To wait for events, also supply a new waitId and a nonempty endsOn list. " +
+    "For a deadline-only wait, omit both waitId and endsOn. " +
     "Reuse the waitId only to retry the same declaration after a lost reply. " +
-    "Use read_build to inspect builds. " +
+    "For a person's answer use {type: 'ask.answered', id: ASK_ID}. " +
+    "For a child's status use {type: 'issue.status_changed', id: CHILD_KEY}. " +
+    "For review readiness use {type: 'review.ready_changed', id: REVIEW_ID}. " +
+    "For evidence standing use {type: 'evidence.standing_changed', id: EVIDENCE_ID}. " +
+    "For a session state use {type: 'session.fact_recorded', request_id: REQUEST_ID, state: STATE}. " +
+    "Use read_build to inspect the plugin build and the contract version reported by the daemon. " +
     "Call report_defect with issue, defect (what failed) and evidence_link. " +
     "Name the task_id or check if the defect concerns one. Dispatch returns a defect_id. " +
     (architect
@@ -481,9 +488,11 @@ export function createWorkReporter() {
       LEGION_SESSION_REQUEST_ID: request,
       LEGION_SESSION_ATTEMPT: attempt,
       LEGION_REVIEW_ROUND_ID: round,
+      LEGION_RUN_EPOCH: run,
+      LEGION_MODE_EPOCH: mode,
     } = env;
-    const runEpoch = Number(env["LEGION_RUN_EPOCH"]);
-    const modeEpoch = Number(env["LEGION_MODE_EPOCH"]);
+    const runEpoch = Number(run);
+    const modeEpoch = Number(mode);
     if (
       !request ||
       !attempt ||
@@ -888,15 +897,18 @@ export async function executePhaseOp(
     case "read_release_records":
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
+      const { LEGION_ISSUE_MODE: issueMode } = runtime.env ?? process.env;
+      const typed = runtime.engineWait === true || issueMode === "a2";
+      const predicates = typed && (args.endsOn !== undefined || args.waitId !== undefined);
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(runtime.engineWait ? EngineWaitArguments.parse(args) : {}),
+        ...(predicates ? EngineWaitArguments.parse(args) : {}),
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      if (!typed) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
     }
     case "handoff_complete": {

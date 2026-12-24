@@ -76,3 +76,22 @@ func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *i
 	}
 	return 0, nil, fmt.Errorf("close %s did not append its ordinary close event", before.Key)
 }
+
+func (s *server) applyEngineIssueStatus(ctx context.Context, tx pgx.Tx, before model.Issue, actor model.Actor, status string, fact issueCloseCoreFact) (int64, error) {
+	work := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext)
+	result, err := s.writeIssueAttempt(ctx, issueWriteCall{
+		key: before.Key,
+		writer: issueWriter{
+			actor: actor.Recorded(), credential: actor.Credential, caller: actor, callerProject: projectOfWorkActor(actor),
+		},
+		fields:    updateIssueInput{Status: &status},
+		heldClose: &issueCloseCoreAttempt{tx: tx, before: before, fact: fact, commit: &work.closes},
+	}, nil)
+	if err != nil {
+		return 0, err
+	}
+	if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
+		*pending = append(*pending, appendedEvents(result.appended...)...)
+	}
+	return int64(result.issue.LastSeq), nil
+}

@@ -244,6 +244,7 @@
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "step_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
         },
@@ -279,6 +280,14 @@
       "properties": {
         "plan_revision": { "type": "integer", "minimum": 0 },
         "source": { "enum": ["architect", "migrated", "default"] },
+        "roles": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePlanRole" }
+        },
+        "selected_tasks": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePlanSelectionTask" }
+        },
         "document_ref": {
           "anyOf": [
             { "$ref": "engine-requests.schema.json#/$defs/EnginePlanDocumentRef" },
@@ -463,6 +472,7 @@
       "properties": {
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "step_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
         },
@@ -825,6 +835,13 @@
       ],
       "properties": {
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "architect_kind": { "enum": ["root", "child"] },
+        "experiment": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EngineAdmissionExperiment" },
+            { "type": "null" }
+          ]
+        },
         "record_revision": { "type": "integer", "minimum": 0 },
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },

@@ -23,6 +23,10 @@ func TestAJournalledMergeStaysMergedWhenGitHubLaterClosesThePullRequest(t *testi
 		values ($1,'PFNL',1,'Finalization','{"kind":"system","id":"test"}','U','a2')`, issue); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `insert into repository_protected_bases (repo,base_ref,source)
+		values (lower($1),'main','github_default')`, staging.Repo); err != nil {
+		t.Fatalf("seed the repository's confirmed default branch: %v", err)
+	}
 	broker := events.NewBroker()
 	now := time.Now().UTC()
 	head := delivery.PullRequestHead{

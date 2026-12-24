@@ -44,6 +44,7 @@ const work = (
   role,
   session_id,
   current_attempt: `attempt-${request_id}`,
+  agent_key: role === "implementer" ? `${task_id}-implementer` : null,
   head,
 });
 const leftFix = work("fix-left", "left", "implementer", "implementer-left", old);
@@ -73,7 +74,8 @@ const failureEvidence = (f: typeof left, worker: typeof leftFix) => ({
     body: f.url,
   },
   tester: work(`first-test-${f.task}`, f.task, "tester", `tester-${f.task}`, f.head),
-  worker,
+  original: work(`first-build-${f.task}`, f.task, "implementer", `original-${f.task}`, f.head),
+  worker: { ...worker },
   handle: {
     request: worker.request_id,
     attempt: worker.current_attempt,
@@ -242,6 +244,13 @@ function run(mode: string, transcript: object) {
 }
 
 const fixes = [
+  [
+    "delivery",
+    "starting the outside-failure fix under a different agent key",
+    (t: { right: { worker: { agent_key: string | null } } }) => {
+      t.right.worker.agent_key = "different-implementer";
+    },
+  ],
   [
     "delivery",
     "withholding the failed check event",

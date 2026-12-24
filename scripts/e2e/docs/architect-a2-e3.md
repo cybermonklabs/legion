@@ -15,7 +15,7 @@ The two pull requests merge into the smoke repository's `main`.
 The driver updates the right branch through GitHub's update-branch operation after the left pull request merges.
 The merge-window worker classifies the actual revisions from a local bare repository that the driver fetches from GitHub.
 
-The driver holds the first failing check's webhook until it sees three running workers. Before releasing the webhook it checks that Dispatch has not sent the failure notice. The tester checks its file at the pinned commit and reports that independent result, not the gate verdict. The fresh implementer starts from the failing revision and removes `.fail-me`.
+The driver holds the first failing check's webhook until it sees three running workers. Before releasing the webhook it checks that Dispatch has not sent the failure notice. The tester checks its file at the pinned commit and reports that independent result, not the gate verdict. A new attempt with the first implementer's agent key starts from the failing revision and removes `.fail-me`.
 
 The evidence lives in `runs/architect-a2-e3/` under the rig's evidence directory. `judge.txt` prints one result per row; a missing observation is `UNKNOWN` and exits nonzero.
 

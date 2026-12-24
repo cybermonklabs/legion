@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "joined_with": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "runtime_handle": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_id",
+    "role",
+    "agent_key",
+    "joined_with",
+    "request_id",
+    "runtime_handle"
+  ],
+  "type": "object"
+}

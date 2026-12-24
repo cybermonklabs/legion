@@ -789,6 +789,15 @@ Backlog need the authority that [Statuses](../../../../docs/site/src/content/doc
 describes. Dispatch takes a Legion issue's other status writes and its move out from under every
 labelled issue from every credential that may write the project.
 
+`blockerMergeEndsWaitProjects`, empty by default, renders `DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS`
+on the Dispatch container and, with `migrateStep`, on the migrate Job.
+It lists the projects whose Legion issues can start after a blocker delivers to protected branches,
+without waiting for that blocker to close.
+List a project only after you remove its deploy-only start holds.
+Each entry must be an existing project key without whitespace or commas.
+An empty list renders no variable and makes every project use the close-only policy.
+Changing the list replaces the app's pods and, with `migrateStep`, runs a new migrate Job.
+
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
 With it on, both issue-create APIs, external imports and the Legion daemon's outage route require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event. A credential with `issue-create` but not `person` that names one project creates issues only in that project.

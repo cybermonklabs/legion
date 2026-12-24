@@ -574,6 +574,8 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
+	const attemptID = "00000000-0000-4000-8000-000000000001"
+	const askID = "00000000-0000-4000-8000-000000000012"
 	seedIssueAt(t, h, issue, phase.Planning)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	at := time.Now().UTC().Truncate(time.Second)
@@ -583,7 +585,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			Mode: "a2", Revision: 10, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 10}); err != nil {
 			return err
 		}
-		attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000001", Issue: issue, Role: "architect",
+		attempt := record.SessionAttempt{ID: attemptID, Issue: issue, Role: "architect",
 			Revision: 10, RunEpoch: 1, ModeEpoch: 1, Claim: string(architect.token), IntentAt: at}
 		if _, _, err := record.WantSessionAttempt(ctx, tx, attempt); err != nil {
 			return err
@@ -597,8 +599,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+		WaitingOn: "the person's answer", WaitID: "architect-answer", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
+		EndsOn: []record.WaitPredicate{{Type: "ask.answered", ID: askID}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
@@ -640,6 +642,44 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
 	}
+	deadlineOnly := req
+	deadlineOnly.WaitID, deadlineOnly.EndsOn = "", nil
+	deadline := at.Add(time.Hour)
+	deadlineOnly.WakeAt = deadline.Format(time.RFC3339)
+	old := h.request(http.MethodPost, "/legion/v1/claims/wait", deadlineOnly, nil)
+	var legacy WaitResponse
+	decodeInto(t, old, &legacy)
+	if old.Code != http.StatusOK || legacy.Wait == nil || legacy.Wait.ID == "" || !legacy.Wait.WakeAt.Equal(deadline) {
+		t.Fatalf("A2 deadline-only declaration: %d: %s", old.Code, old.Body)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		key := record.EngineWaitKey{AttemptID: attemptID, WaitID: legacy.Wait.ID}
+		if err := record.MarkEngineWaitFact(ctx, tx, key, at); err != nil {
+			return err
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, deadline.Add(-time.Second)); err != nil || len(ready) != 0 {
+			t.Fatalf("deadline-only wait was ready before the deadline: %+v, %v", ready, err)
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, deadline); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("deadline did not wake its A2 wait: %+v, %v", ready, err)
+		}
+		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, deadline); err != nil || !woke {
+			t.Fatalf("could not resolve the deadline-only wait: %t, %v", woke, err)
+		}
+		wakes, err := record.PendingEngineWakes(ctx, tx)
+		if err != nil || len(wakes) != 1 || wakes[0].AttemptID != key.AttemptID || wakes[0].ID != key.WaitID {
+			t.Fatalf("deadline-only wake was not owed: %+v, %v", wakes, err)
+		}
+		if started, err := record.BeginEngineWake(ctx, tx, wakes[0]); err != nil || !started {
+			t.Fatalf("deadline-only wake did not start: %t, %v", started, err)
+		}
+		if err := record.DeliverEngineWake(ctx, tx, wakes[0], deadline); err != nil {
+			return err
+		}
+		return record.MarkEngineWakeFact(ctx, tx, key, deadline)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	merger := req
 	merger.WaitID = "merger-running"
 	merger.EndsOn = []record.WaitPredicate{
@@ -673,16 +713,55 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
 		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
 	}
-	if want := at.Add(24 * time.Hour); !answer.Wait.WakeAt.Equal(want) {
-		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, want)
+	typedDeadline := at.Add(24 * time.Hour)
+	if !answer.Wait.WakeAt.Equal(typedDeadline) {
+		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, typedDeadline)
+	}
+	key := record.EngineWaitKey{AttemptID: attemptID, WaitID: req.WaitID}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.MarkEngineWaitFact(ctx, tx, key, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	older := req
+	older.WaitID, older.EndsOn = "", nil
+	older.WakeAt = at.Add(2 * time.Hour).Format(time.RFC3339)
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait", older, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("older client declaration: %d: %s", response.Code, response.Body)
+	}
+	var olderAnswer WaitResponse
+	decodeInto(t, response, &olderAnswer)
+	if olderAnswer.Wait == nil || olderAnswer.Wait.ID != req.WaitID || !olderAnswer.Wait.WakeAt.Equal(typedDeadline) {
+		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", olderAnswer.Wait)
+	}
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: req.WaitID,
+		DeliveryKey: "unrelated-message",
+	}, nil)
+	var news WaitNewsResponse
+	decodeInto(t, response, &news)
+	if response.Code != http.StatusOK || news.Ended {
+		t.Fatalf("raw news ended a typed wait: %d: %s", response.Code, response.Body)
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		const id = "00000000-0000-4000-8000-000000000001"
-		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: id, WaitID: req.WaitID}, at); err != nil {
+		before := typedDeadline.Add(-time.Minute)
+		if ready, err := record.ReadyEngineWaits(ctx, tx, before); err != nil || len(ready) != 0 {
+			t.Fatalf("the typed wait woke before a matching answer: %+v, %v", ready, err)
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, typedDeadline); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("the original deadline no longer wakes the typed wait: %+v, %v", ready, err)
+		}
+		if err := record.PutEngineWaitSignal(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+			RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 11}, "ask.answered", askID); err != nil {
 			return err
 		}
-		if woke, err := record.ResolveEngineWait(ctx, tx, id, req.WaitID, answer.Wait.WakeAt); err != nil || !woke {
-			t.Fatalf("expire declared wait: woke %t, %v", woke, err)
+		if ready, err := record.ReadyEngineWaits(ctx, tx, before); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("the matching answer did not wake the original typed wait before its deadline: %+v, %v", ready, err)
+		}
+		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, before); err != nil || !woke {
+			t.Fatalf("could not resolve the answered typed wait: %t, %v", woke, err)
 		}
 		return nil
 	}); err != nil {
@@ -698,7 +777,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		!retried.Wait.WakeAt.Equal(answer.Wait.WakeAt) || !retried.Wait.DeclaredAt.Equal(answer.Wait.DeclaredAt) {
 		t.Fatalf("exact retry returned %+v; want %+v", retried.Wait, answer.Wait)
 	}
-	req.WaitingOn = "a different worker report"
+	req.WaitingOn = "a different answer"
 	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
 		t.Fatalf("reused wait ID refusal: %q", got)
