@@ -32,8 +32,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"of testlimits.MaxProcessesAtOnce=%d Dispatch processes %d beside the %d the suite opens itself "+
 		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
-		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
-		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"From %d (testlimits.FullSizeServerConnections plus the reserve), "+
 		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
