@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -398,6 +399,20 @@ import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+const DIAG_TIMELINE = process.env.ENVOY_DIAG_TIMELINE ?? "";
+const diagStamped = new Set<string>();
+function diagStamp(label: string, at = Date.now()): void {
+  if (DIAG_TIMELINE === "" || diagStamped.has(label)) return;
+  diagStamped.add(label);
+  appendFileSync(DIAG_TIMELINE, `${JSON.stringify({ at, label, pid: process.pid })}\n`);
+}
+diagStamp("omp process start (performance.timeOrigin)", Math.round(performance.timeOrigin));
+diagStamp(
+  "omp process start (Date.now - process.uptime)",
+  Math.round(Date.now() - process.uptime() * 1000)
+);
+diagStamp("envoy.ts module evaluated");
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -824,6 +839,7 @@ type AgentStreamTurn = {
 };
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+  diagStamp("envoy factory called");
   const pi = scrubbedHost(hostApi);
   let shuttingDown = false;
   const logger = gatedLogger(() => shuttingDown, scrubbedHostLogger);
@@ -840,6 +856,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cwd: process.cwd(),
     session: currentSessionID,
   });
+  diagStamp("envoy factory: sessionSettings resolved");
   const { envoy } = atStart;
   const dispatchConfigFor = async (session: BrokerSessionName): Promise<ActiveDispatchConfig> => {
     const resolution = (
@@ -861,6 +878,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
   const askNudge =
     configFile === null ? { enabled: true, error: null } : await askNudgeSetting(configFile.path);
+  diagStamp("envoy factory: askNudgeSetting resolved");
   const askNudgeEnvironment = process.env.ENVOY_ASK_NUDGE?.trim() ?? "";
   const askNudgeEnabled = askNudge.enabled && askNudgeEnvironment !== "off";
   const askNudgeState = askNudgeEnabled
@@ -878,7 +896,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         settings: envoy,
         client: createEnvoyClient({
           baseUrl: envoy.url,
-          fetch: serverClock.observing(fetch),
+          fetch: serverClock.observing((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            diagStamp(`envoy HTTP ${init?.method ?? "GET"} ${url.pathname} sent`);
+            return fetch(input, init);
+          }),
           credential: envoy.credential,
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(
@@ -1037,6 +1059,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
+    diagStamp("restoreLocalSessionState entered");
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
@@ -1057,9 +1080,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       owner: recordOwner,
       topicRelay: makeSubagentTopicRelay(sessionID),
     });
+    diagStamp("restoreLocalSessionState: recordEnvoySession done");
     activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(sessionID);
     const branch = context.sessionManager.getBranch?.() ?? [];
+    diagStamp(`restoreLocalSessionState: getBranch done (${branch.length} entries)`);
     if (askAwareness.session_id !== sessionID) {
       abortSelfCheck(`session changed from ${askAwareness.session_id || "none"} to ${sessionID}`);
       askAwareness = {
@@ -1073,14 +1098,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     legionManagedTranscript = branch.some(isLegionManagedEntry);
     const entries = context.sessionManager.getEntries();
+    diagStamp(`restoreLocalSessionState: getEntries done (${entries.length} entries)`);
     handledDispatchAttempts = handledAttempts(entries);
     dispatchCommands = commandReceipts(entries, sessionID);
     const live = liveContext(branch);
+    diagStamp(
+      `restoreLocalSessionState: handledAttempts, commandReceipts, liveContext done (${live.length} live)`
+    );
     refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
+    diagStamp("restoreLocalSessionState: refreshAgentStreamBranch done");
     bindStreamRuntimeContext(context);
     ledger?.restore(replaySnapshot(entries));
     unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
+    diagStamp("restoreLocalSessionState: ledger, notices, pictures done");
     if (previousSessionID !== sessionID) {
       forgetShownPictures(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
@@ -1128,7 +1159,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return read.entries;
   };
 
-  pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
+  pi.on("resources_discover", async () => {
+    diagStamp("envoy resources_discover");
+    return { skillPaths: [envoySkillsDirectory()] };
+  });
   registerEnvoyMessageRenderer(pi);
 
   const requireInbound = () => {
@@ -3458,6 +3492,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (relay?.sessionID !== id) {
       closeRelay();
       relay = createRelay(id, context.sessionManager.getEntries(), ledger);
+      diagStamp("openRelay: relay created from entries");
     }
     await subscribeRelay(relay, connect);
   };
@@ -5481,6 +5516,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     handle: TaskHandle
   ): Promise<boolean> => {
     if (shuttingDown) return false;
+    diagStamp("reconcileNow entered");
     const host = context.sessionManager.getSessionId();
     noteMove(host);
     if (sessionID !== host) restoreLocalSessionState(context);
@@ -5525,25 +5561,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (opening) {
           handle.markAgentSessionOpen(host);
           const connected = await handle.connect();
+          diagStamp("reconcileNow: NATS connected");
           await connected.follow(followBoundMs(passDeadlineMs()));
+          diagStamp("reconcileNow: follow done");
           await handle.subscribe(legacyAgentSubject(host));
+          diagStamp("reconcileNow: legacy agent subject subscribed");
         }
         await openRelay(context, host, handle.connect);
+        diagStamp("reconcileNow: relay subscribed");
         await watchAgentStream(host, handle.connect);
+        diagStamp("reconcileNow: agent stream control watched");
         if (opening) {
           if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
             await recoverRegisteredInterests(handle);
+            diagStamp("reconcileNow: recoverRegisteredInterests done");
           }
           handle.markInboundOpen(visit);
         }
       } catch (error) {
         inboundFailure = error;
+        diagStamp(`reconcileNow: inbound failed: ${messageFor(error)}`);
       }
     }
     handle.check();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     passFailure = failureText === undefined ? undefined : { sessionID: host, text: failureText };
+    diagStamp("reconcileNow: registering");
     const registration = await registrations
       .register({
         send: (sent) => sendRegistration(handle.register, sent, failureText),
@@ -5561,6 +5605,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         () => undefined,
         (error: unknown) => ({ error })
       );
+    diagStamp(`reconcileNow: registration ${registration === undefined ? "accepted" : "failed"}`);
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (shuttingDown) return false;
@@ -6175,6 +6220,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   pi.on("session_start", async (_event, context) => {
+    diagStamp("session_start entered");
     if (await isSubagent(context)) {
       subagentID = context.sessionManager.getSessionId();
       const sessionFile = context.sessionManager.getSessionFile();
@@ -6183,11 +6229,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       parentTopicRelay?.attachDirect(subagentTopicTarget, subagentID);
       return;
     }
+    diagStamp("session_start: isSubagent resolved");
     cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
       exitOnly: true,
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    diagStamp("session_start: restoreLocalSessionState done");
     lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
@@ -6751,6 +6799,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       askAwareness = { ...askAwareness, check_due: true };
     }
   });
+  diagStamp("envoy factory returned");
 
   async function execute(
     operation: EnvoyToolOperation,
