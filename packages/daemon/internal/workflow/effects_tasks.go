@@ -237,8 +237,8 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 // as a report (api's reportInvalid), and in JSON a backtick stands only inside a string, which
 // holds no line break, so no line of a report is a fence that would close the block. A role the
 // issue's plan defines sends no report: the test record the daemon writes of its step of the type
-// testing holds only the completion's head, verdict and summary, so its row is told as any plan
-// role's is, by its verdict line.
+// testing holds only the completion's head and verdict, so its row is told as any plan role's is,
+// by its verdict line.
 func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) string {
 	var text string
 	if handoff.HandoffRecord != "" && !claim.IsPlanRoleName(handoff.Role) {

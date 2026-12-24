@@ -557,10 +557,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// sends another record body under the same key (completionRecord.body) is that completion sent
 	// again changed, which Dispatch refuses under the record's key (HANDOFF_RETRY_CHANGED) where the
 	// core took the completion, and which is answered as received under a key the core spent on its
-	// refusal, since no record holds that key (answerKeyApplied). A call that only rewords the
-	// summary is the same completion where the completion writes no record or a record of the report
-	// it carried; of a step of the type testing of a role the issue's plan defines, the record holds
-	// the summary (planTestingBody), so a call that rewords it sends another body.
+	// refusal, since no record holds that key (answerKeyApplied). The completion's summary is in no
+	// record body the daemon writes: the tester's record holds its report, and the test record of a
+	// step of the type testing of a role the issue's plan defines its head and verdict
+	// (planTestingBody). So a call that only rewords the summary is the same completion for every
+	// role.
 	// The position is read before the fact's own transaction: should the issue move in between, the
 	// workflow core judges the completion on the issue as its apply reads it.
 	//
@@ -887,13 +888,16 @@ func reportInvalid(report string) *intake.Refusal {
 
 // planTestingBody is the body of the test record the daemon writes for req, a completion of a step
 // of the type testing of a role the issue's plan defines, which carries no report: one JSON object
-// of the head the completion names, as a tester's report names it, its verdict and its summary.
+// of the head the completion names, as a tester's report names it, and its verdict, both of which
+// the completion's key holds. Dispatch compares every byte of a keyed write's body, and the
+// summary is no more in it than in the tester's: a resend that only rewords the summary writes the
+// same body, which Dispatch replays, as it replays the tester's report. The summary reaches the
+// step's row through the fact, which tells it to the next step and to the architect.
 func planTestingBody(req HandoffCompleteRequest) string {
 	body, _ := json.Marshal(struct {
 		Head    string `json:"head"`
 		Verdict string `json:"verdict"`
-		Summary string `json:"summary"`
-	}{Head: req.Commit, Verdict: req.Verdict, Summary: req.Summary})
+	}{Head: req.Commit, Verdict: req.Verdict})
 	return string(body)
 }
 
@@ -917,7 +921,7 @@ type completionRecord struct {
 // that writes the phase's handoff record (phase.Handoff) writes the report the completion carries.
 // A role the issue's plan defines at a step of the type testing writes a test record too, so that
 // the check states decide its step as they decide the tester's; that role sends no report (the
-// core's HANDOFF_REPORT_UNEXPECTED), so the record's body is the completion itself
+// core's HANDOFF_REPORT_UNEXPECTED), so the record's body is the completion's head and verdict
 // (planTestingBody) and the fact carries no report. Every other completion writes no record.
 func completionRecordOf(req HandoffCompleteRequest, position completionPosition, role claim.Role, of phase.Phase, works bool) completionRecord {
 	word, writer, handoffPhase := phase.Handoff(of)

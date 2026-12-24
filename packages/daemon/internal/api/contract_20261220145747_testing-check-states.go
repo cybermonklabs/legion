@@ -3,7 +3,7 @@ package api
 // 20261220145747 testing-check-states: Dispatch's check states can decide the testing move. A
 // testing step is the tester's, or a step of the type testing of a role the issue's plan defines;
 // such a role sends no report, so the daemon writes its step's test record with the completion's
-// head, verdict and summary as its body. A testing step's completion still carries the verdict
+// head and verdict as its body. A testing step's completion still carries the verdict
 // pass or fail on every plugin contract (400 TESTER_VERDICT_REQUIRED for the tester, 400
 // STEP_VERDICT_REQUIRED for a role of the plan), names returnTo only with fail (400
 // RETURN_TO_NEEDS_FAIL), and is refused before the daemon writes its test record, so a refused
@@ -33,10 +33,11 @@ package api
 // step, 409 HANDOFF_NOT_CURRENT_STEP with its key unspent. A testing step's taken completion sent
 // again under its key has its test record written again under that key with the body this send
 // makes, which Dispatch replays where it is the body Dispatch holds and refuses otherwise (409
-// HANDOFF_RETRY_CHANGED). The tester's body is its report, so a resend that only rewords the
-// summary is answered 409 HANDOFF_ALREADY_RECORDED; a role of the plan's body holds its summary,
-// so the same resend is answered 409 HANDOFF_RETRY_CHANGED, and the resend with the summary it
-// first sent is answered 409 HANDOFF_ALREADY_RECORDED. None of these leaves a second test record.
+// HANDOFF_RETRY_CHANGED). Neither body holds the completion's summary: the tester's is its report,
+// and a role of the plan's is its head and verdict, which the key holds too. So a resend that only
+// rewords the summary is answered 409 HANDOFF_ALREADY_RECORDED for every testing step, and only
+// the tester's resend with another report is answered 409 HANDOFF_RETRY_CHANGED. None of these
+// leaves a second test record.
 const testingCheckStatesContract = 20261220145747
 
 func init() {

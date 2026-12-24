@@ -50,16 +50,16 @@ func seedCheckerStepOf(t *testing.T, h *harness, key string, kind plan.Type) {
 type planTestRecord struct {
 	Head    string `json:"head"`
 	Verdict string `json:"verdict"`
-	Summary string `json:"summary"`
 }
 
 // A step of the type testing of a role the issue's plan defines is decided as the tester's step
 // is, so the daemon writes the test record of the checker's completion, which carries no report:
 // one record of phase test, under the session the checker's claim registered (its step_session),
-// whose body is the completion's head, verdict and summary. The fact names that record and carries
-// no report, and it carries the check states serial that Dispatch's answer to the write names, none
-// where the answer names none. The answer says the verdict was not taken where the record carries
-// a serial. A step of the type review writes no record and carries no serial.
+// whose body is the completion's head and verdict alone, without its summary.
+// The fact names that record and carries no report, and it carries the check states serial that
+// Dispatch's answer to the write names, none where the answer names none. The answer says the
+// verdict was not taken where the record carries a serial. A step of the type review writes no
+// record and carries no serial.
 func TestAPlanTestingStepWritesItsTestRecord(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -101,9 +101,11 @@ func TestAPlanTestingStepWritesItsTestRecord(t *testing.T) {
 			}
 			written := h.handoffs.written[0]
 			var body planTestRecord
-			if err := json.Unmarshal([]byte(written.body), &body); err != nil || written.phase != "test" || written.session != checker.session ||
-				body != (planTestRecord{Head: headSHA, Verdict: "pass", Summary: "Every check ran."}) {
-				t.Fatalf("the record written = %+v (body %+v, %v), want phase test for the checker's session %s with its head, verdict and summary",
+			decoder := json.NewDecoder(strings.NewReader(written.body))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&body); err != nil || written.phase != "test" || written.session != checker.session ||
+				body != (planTestRecord{Head: headSHA, Verdict: "pass"}) {
+				t.Fatalf("the record written = %+v (body %+v, %v), want phase test for the checker's session %s with its head and verdict alone",
 					written, body, err, checker.session)
 			}
 			if fact.HandoffRecord != written.record.ID || fact.HandoffVersion != written.record.Version || fact.Session != checker.session ||
@@ -197,60 +199,69 @@ func taskAStanding(t *testing.T, h *harness, key string) (record.TaskPlace, int)
 	return place, pass
 }
 
-// A completion of a step of the type testing of a role the issue's plan defines, sent again under
-// its key, is answered as the tester's is (answerKeyApplied). The checker passes on a test record
-// that carries a check states serial, so its task waits at the checker's step, and the daemon
-// writes one test record. The completion is then sent again under the same key, and the daemon
-// writes its record again under that key with the body this send makes (planTestingBody), which
-// Dispatch compares with the body it holds. Neither send writes a second record, applies a fact,
-// stores a key or moves the task.
-//   - Sent again unchanged, its body is the first write's, which Dispatch answers with the record
-//     it holds, and it is answered 409 HANDOFF_ALREADY_RECORDED.
-//   - Sent again with another summary, which the record's body holds and the key does not,
-//     Dispatch refuses the key, and it is answered 409 HANDOFF_RETRY_CHANGED.
+// A testing step's completion sent again under its key is answered alike for the tester and for a
+// role the issue's plan defines at a step of the type testing (answerKeyApplied). The completion
+// passes on a test record that carries a check states serial, so its task waits at the step, and
+// the daemon writes one test record: the tester's of its report, the checker's of its head and
+// verdict (planTestingBody). The completion is then sent again under the same key: the daemon
+// writes its record again under that key with exactly the first write's body, which Dispatch
+// answers with the record it holds, and the resend is answered 409 HANDOFF_ALREADY_RECORDED. It
+// writes no second record, applies no fact, stores no key and moves nothing.
+//   - Sent again unchanged.
+//   - Sent again with only a reworded summary: the key leaves the summary out, and so does each
+//     record body, so the resend is that completion for both roles.
 func TestAPlanTestingStepsCompletionSentAgainIsReplayedAsTheTestersIs(t *testing.T) {
 	const key = "LEGION-208"
-	for _, tc := range []struct {
-		name    string
-		summary string
-		code    string
-	}{
-		{name: "sent again unchanged", summary: "Every check ran.", code: "HANDOFF_ALREADY_RECORDED"},
-		{name: "sent again with another summary", summary: "Every check ran, and the flaky one twice.", code: "HANDOFF_RETRY_CHANGED"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, facts, _ := statesHarness(t)
-			h.handoffs.testSerial = new(int64(3))
-			var writes []dispatch.HandoffWrite
-			h.handoffs.beforeHandoff = func(write dispatch.HandoffWrite) { writes = append(writes, write) }
-			checker := checkerAtItsStep(t, h, key)
-			req := HandoffCompleteRequest{GrantID: checker.grant(t), Summary: "Every check ran.", Verdict: "pass", Commit: headSHA}
-			completion(t, h.complete(req))
-			assertIssuePhase(t, h, phase.Step)
-			if len(writes) != 1 || len(h.handoffs.written) != 1 || writes[0].Phase != "test" || writes[0].Body != planTestingBody(req) {
-				t.Fatalf("the completion wrote %+v and Dispatch holds %+v, want one test record of the completion's head, verdict and summary",
-					writes, h.handoffs.written)
-			}
-			first, records, keys, applied := writes[0], slices.Clone(h.handoffs.written), completionKeys(t, h, key), len(facts.recorded())
+	for _, role := range []claim.Role{claim.RoleTester, "checker"} {
+		for _, tc := range []struct {
+			name    string
+			summary string
+		}{
+			{name: "sent again unchanged", summary: "Every check ran."},
+			{name: "resend with only a reworded summary", summary: "Every check ran, and the flaky one twice."},
+		} {
+			t.Run(string(role)+": "+tc.name, func(t *testing.T) {
+				h, facts, _ := statesHarness(t)
+				h.handoffs.testSerial = new(int64(3))
+				var writes []dispatch.HandoffWrite
+				h.handoffs.beforeHandoff = func(write dispatch.HandoffWrite) { writes = append(writes, write) }
+				var worker liveClaim
+				var req HandoffCompleteRequest
+				waits := phase.Step
+				if role == claim.RoleTester {
+					seedIssueAt(t, h, key, phase.Testing)
+					seedPullRequest(t, h, key, headSHA)
+					worker = newLiveClaim(t, h, key, claim.RoleTester)
+					req.Report, waits = worker.report("test", 1), phase.Testing
+				} else {
+					worker = checkerAtItsStep(t, h, key)
+				}
+				req.GrantID, req.Summary, req.Verdict, req.Commit = worker.grant(t), "Every check ran.", "pass", headSHA
+				completion(t, h.complete(req))
+				assertIssuePhase(t, h, waits)
+				if len(writes) != 1 || len(h.handoffs.written) != 1 || writes[0].Phase != "test" {
+					t.Fatalf("the completion wrote %+v and Dispatch holds %+v, want one test record", writes, h.handoffs.written)
+				}
+				first, records, keys, applied := writes[0], slices.Clone(h.handoffs.written), completionKeys(t, h, key), len(facts.recorded())
 
-			again := req
-			again.Summary, again.GrantID = tc.summary, checker.grant(t)
-			refused(t, h.complete(again), http.StatusConflict, tc.code)
-			if want := (dispatch.HandoffWrite{Issue: first.Issue, Phase: first.Phase, Session: first.Session, Body: planTestingBody(again),
-				Key: first.Key}); len(writes) != 2 || writes[1] != want {
-				t.Fatalf("the completion sent again wrote %+v, want its record written again under the first write's key, %+v", writes[1:], want)
-			}
-			if !reflect.DeepEqual(h.handoffs.written, records) {
-				t.Fatalf("Dispatch holds %+v after the completion sent again, want the first record alone, %+v", h.handoffs.written, records)
-			}
-			if got := completionKeys(t, h, key); !slices.Equal(got, keys) {
-				t.Fatalf("the completion keys after the completion sent again = %q, want %q", got, keys)
-			}
-			if got := len(facts.recorded()); got != applied {
-				t.Fatalf("the completion sent again applied %d facts, want none", got-applied)
-			}
-			assertIssuePhase(t, h, phase.Step)
-		})
+				again := req
+				again.Summary, again.GrantID = tc.summary, worker.grant(t)
+				refused(t, h.complete(again), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+				if len(writes) != 2 || writes[1] != first {
+					t.Fatalf("the completion sent again wrote %+v, want its record written again exactly as first written, %+v", writes[1:], first)
+				}
+				if !reflect.DeepEqual(h.handoffs.written, records) {
+					t.Fatalf("Dispatch holds %+v after the completion sent again, want the first record alone, %+v", h.handoffs.written, records)
+				}
+				if got := completionKeys(t, h, key); !slices.Equal(got, keys) {
+					t.Fatalf("the completion keys after the completion sent again = %q, want %q", got, keys)
+				}
+				if got := len(facts.recorded()); got != applied {
+					t.Fatalf("the completion sent again applied %d facts, want none", got-applied)
+				}
+				assertIssuePhase(t, h, waits)
+			})
+		}
 	}
 }
 
