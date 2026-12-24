@@ -145,7 +145,9 @@ theorem Runner.workSilenceExpires {rules : Rules} (r : Runner rules) (n id : Nat
   exact ⟨owner, before, after, found, next, effects⟩
 
 -- Mode, transport and replay may be attached at boot, but cannot seed work.
--- The worker retry budget is read from the configuration at boot (R49).
+-- The worker retry budget is read from the configuration at boot. R49's
+-- budget is a positive count of attempts, so a configuration of zero does not
+-- boot (with zero, no failure could ever be the one that exhausts a run).
 def Boots {rules : Rules} (r : Runner rules) : Prop :=
   let s := r.state 0
   (∃ capacity startLimit backoffCap,
@@ -154,7 +156,18 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
   (∃ mode, s.mode = OpaqueModeDrain.initial mode) ∧
   (∀ c, s.gap = some c → c = (GapControls.initial s.fleet).cursor) ∧
   (∀ c, s.request = some c → c = { id := c.id }) ∧ r.sender 0 = {} ∧
-  s.native = { limits := s.native.limits }
+  s.native = { limits := s.native.limits } ∧ 1 ≤ r.limits.workerBudget
+
+/-- The timed fleet of a booted runner starts at the record `BootedAt` names,
+with the configured positive budget. -/
+theorem Boots.fleetBooted {rules : Rules} {r : Runner rules} (boot : Boots r) :
+    TimedFleet.BootedAt r.limits.workerBudget (r.state 0).fleet ∧ 1 ≤ r.limits.workerBudget := by
+  obtain ⟨⟨capacity, startLimit, backoffCap, fleet⟩, _, _, _, _, _, positive⟩ := boot
+  refine ⟨?_, positive⟩
+  rw [fleet]
+  exact .initial capacity startLimit backoffCap
+
+#print axioms Boots.fleetBooted
 
 -- Recognize both routings of a timed input; neither is a projected run.
 def timedEvent : RuleRunner.Event → Option TimedFleet.Event
@@ -2474,10 +2487,11 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
     simpa [s, t, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
       NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet] using move
 
-theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
+theorem everyConfigurationCanBoot (limits : Limits) (positive : 1 ≤ limits.workerBudget)
+    (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
   refine ⟨configuredIdle limits merge, ⟨fun _ => none, fun _ => none, limits⟩, ?_, ?_, rfl⟩
-  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl, positive⟩
     · simp [configuredIdle]
     · simp [configuredIdle]
   · simp [FitsInputs, NativeInputsFit, nativeInputAt, configuredIdle, InputTrace.at, Seen,

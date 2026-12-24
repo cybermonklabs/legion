@@ -237,7 +237,7 @@ private theorem bootedExplicitMirror (r : Runner Original) (boot : Boots r) {lim
     (cfg : (r.state 0).native.limits = some limits) (n : Nat) : ExplicitMirror (r.state n) := by
   induction n with
   | zero =>
-    obtain ⟨_, _, _, _, _, blank⟩ := boot
+    obtain ⟨_, _, _, _, _, blank, _⟩ := boot
     intro i _ c stored
     rw [blank] at stored
     cases stored

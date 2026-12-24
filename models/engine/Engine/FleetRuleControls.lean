@@ -897,6 +897,150 @@ private theorem aloneStep : Step waits .daemon (.base (.engine (.engine (.attemp
 private theorem answerStep : Step alone .dispatch (.base (.engine (.engine (.answerAsk 3)))) answered :=
   liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
 
+/-! ### R49 from a configured boot
+
+The timed fleet starts at the record `Boots` fixes, configured with a budget
+of two (`BootedAt 2`), and only real steps follow: the architect starts and
+connects, asks a person, the answer opens an obligation, the architect decides
+work, Dispatch commits it, the worker's first turn times out, the capped
+backoff passes, a fresh attempt of the same request starts and is sent, and its
+own timeout exhausts the run. -/
+
+private def two (s : State) : State := { s with workerBudget := 2 }
+
+private theorem lift2 {s t : State} {p : Part} {e : Event} (step : Step s p e t)
+    (budget : s.workerBudget = 1)
+    (noPause : ∀ episode, e ≠ .beginRelease episode := by intro _ h; cases h) :
+    Step (two s) p e (two t) :=
+  step.rebudget 2 (by rw [budget]; decide) noPause
+
+private theorem connectStep : Step sent .daemon (.connected 8) running :=
+  Step.connected sent 8 clock runningFleet ⟨rfl, rfl, rfl⟩ rfl
+    (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 8 ⟨root, .architect, .pending⟩ active
+      rfl rfl rfl rfl rfl) rfl) trivial trivial)
+
+private def workReq : V3.RequestKey := ⟨0, 5⟩
+private def workBody : V3.WorkRequest := ⟨5, 9⟩
+private def workDecision : AuthoredDecision := ⟨0, 8, root, 0, workReq, workBody⟩
+private def liveOwed : OwedRecord := ⟨root, 0, none⟩
+
+private def liveAnswered : State :=
+  let w := asked.fleet.engine.world
+  withWorld asked { w with dispatch := { w.dispatch with
+    personAnswers := put w.dispatch.personAnswers 3 (some ())
+    obligations := put w.dispatch.obligations 7 (some ⟨humanAsk.key, 0, none⟩) } }
+private def workDecided : State :=
+  let w := liveAnswered.fleet.engine.world
+  withWorld liveAnswered { w with agents := { w.agents with decisions := put w.agents.decisions 7 (some workDecision) } }
+private def workRecord : V3.WorkRecord := put (workDecided.fleet.engine.world.dispatch.work 0) workReq (some workBody)
+private def workCommitted : State :=
+  let w := workDecided.fleet.engine.world
+  withWorld workDecided { w with dispatch := { w.dispatch with
+    work := fun i => if i = liveOwed.key.issue then workRecord else w.dispatch.work i
+    decided := put w.dispatch.decided 7 (some workDecision.work) } }
+
+private def startWorker (s : State) (id : SessionId) : State :=
+  { s with
+    fleet := { s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with
+      daemon := { s.fleet.engine.world.daemon with
+        attempts := put s.fleet.engine.world.daemon.attempts id (some ⟨root, .worker, .pending⟩)
+        workerTickets := put s.fleet.engine.world.daemon.workerTickets id
+          (some ⟨root, workReq, workBody, id, active.modeEpoch⟩) } } } }
+    starts := put s.starts id (some ⟨root, .worker, s.now + s.startLimit⟩) }
+private def sendWorker (s : State) (id : SessionId) : State :=
+  { s with
+    fleet := { s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with
+      daemon := { s.fleet.engine.world.daemon with
+        runtimeOutbox := put s.fleet.engine.world.daemon.runtimeOutbox id (some root) } } } }
+    sent := put s.sent id (some ()) }
+private def tickOnce (s : State) : State := { s with now := s.now + 1 }
+private def timeOut (s : State) (id : SessionId) (ticket : StartClock) : State :=
+  { s with
+    fleet := s.afterFailure id ticket .firstTurnTimedOut
+    results := put s.results id (some (.timedOut s.now)) }
+
+private def firstFailed : State :=
+  timeOut (tickOnce (sendWorker (startWorker (two workCommitted) 9) 9)) 9 ⟨root, .worker, 1⟩
+private def retried : State := startWorker (tickOnce firstFailed) 10
+private def secondFailed : State := timeOut (tickOnce (sendWorker retried 10)) 10 ⟨root, .worker, 3⟩
+
+/-- R49: from the configured boot with a budget of two, the worker's first
+failure leaves its run unexhausted, a fresh attempt of the same request is
+issued after the backoff, and its failure exhausts the run. -/
+theorem configuredBootWorkerRetry :
+    BootedAt 2 firstFailed ∧ firstFailed.fleet.engine.failures 9 = some .firstTurnTimedOut ∧
+    ¬ firstFailed.workerRunExhausted (0, workReq) ∧
+    BootedAt 2 retried ∧
+    retried.fleet.engine.world.daemon.workerTickets 10 = some ⟨root, workReq, workBody, 10, 0⟩ ∧
+    BootedAt 2 secondFailed ∧ secondFailed.fleet.engine.failures 10 = some .firstTurnTimedOut ∧
+    secondFailed.workerRunExhausted (0, workReq) := by
+  have granted2 : BootedAt 2 (two (start granted)) :=
+    ((((BootedAt.initial (budget := 2) 1 1 1).next
+      (lift2 (Step.base (start empty) .dispatch _ created createStep trivial trivial) rfl)).next
+      (lift2 (Step.base (start created) .dispatch _ eligible eligibilityStep trivial trivial) rfl)).next
+      (lift2 (Step.base (start eligible) .daemon _ reserved reserveStep trivial trivial) rfl)).next
+      (lift2 (Step.base (start reserved) .dispatch _ granted grantStep trivial trivial) rfl)
+  have running2 : BootedAt 2 (two running) :=
+    ((granted2.next (lift2 nativeStart rfl)).next (lift2 nativeSend rfl)).next (lift2 connectStep rfl)
+  have author : Step running .agent (.base (.engine (.engine (.authorAsk 3 8)))) askedIntent :=
+    liftWorld (.authorAsk _ 3 0 8 humanAsk active rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide))
+      rfl trivial trivial trivial trivial
+  have commitAsk : Step askedIntent .dispatch (.base (.engine (.engine (.commitAsk 3)))) asked :=
+    liftWorld (.commitAsk _ 3 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  have answer : Step asked .dispatch (.base (.engine (.engine (.answerAsk 3)))) liveAnswered :=
+    liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
+  have decideStep : Step liveAnswered .agent (.base (.engine (.engine (.workDecided 7)))) workDecided :=
+    liftWorld (.decideWork _ 7 liveOwed active workDecision rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl)
+      rfl trivial trivial trivial trivial
+  have commitWork :
+      Step workDecided .dispatch (.base (.engine (.engine (.workCommitted 7 workDecision)))) workCommitted :=
+    liftWorld (.commitWork _ 7 workDecision liveOwed active workRecord rfl rfl rfl rfl
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ found => by cases found⟩ rfl rfl)
+      rfl trivial trivial trivial trivial
+  have committed2 : BootedAt 2 (two workCommitted) :=
+    ((((running2.next (lift2 author rfl)).next (lift2 commitAsk rfl)).next (lift2 answer rfl)).next
+      (lift2 decideStep rfl)).next (lift2 commitWork rfl)
+  obtain ⟨_, reservation, held, same, _, _, _, _, grant⟩ := grantWanted
+  have intent : Step (two workCommitted) .daemon (.worker root 9) (startWorker (two workCommitted) 9) :=
+    .worker _ root 9 _ (.engine _ _ _ _ (.workerIntent _ root 9 active workReq workBody rfl rfl (Or.inl rfl)
+      (List.mem_cons_self ..) rfl rfl rfl rfl) trivial ⟨⟨0, rfl⟩, reservation, held, same, grant⟩) rfl rfl
+  have send1 : Step (startWorker (two workCommitted) 9) .daemon (.send 9)
+      (sendWorker (startWorker (two workCommitted) 9) 9) :=
+    .send _ 9 ⟨root, .worker, 1⟩ _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 9 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have fail1 : Step (tickOnce (sendWorker (startWorker (two workCommitted) 9) 9)) .daemon (.timeout 9) firstFailed :=
+    .timeout _ 9 ⟨root, .worker, 1⟩ ⟨rfl, rfl, rfl⟩ (by decide)
+  have first : BootedAt 2 firstFailed :=
+    (((committed2.next intent).next send1).next (.tick _)).next fail1
+  have tickets : (tickOnce firstFailed).fleet.engine.world.daemon.workerTickets =
+      put (fun _ => none) 9 (some ⟨root, workReq, workBody, 9, 0⟩) := rfl
+  have settled : ∀ other turn, (tickOnce firstFailed).fleet.engine.world.daemon.workerTickets other = some turn →
+      turn.key = root → turn.request = workReq → (tickOnce firstFailed).fleet.engine.failures other ≠ none := by
+    intro other turn found _ _
+    by_cases nine : other = 9
+    · subst nine
+      exact fun h => absurd h (by decide)
+    · rw [tickets] at found
+      simp [put, nine] at found
+  have v7 : V7.Step (tickOnce firstFailed).fleet.engine .daemon (.retryWorker root workReq 10) _ :=
+    .retryWorker _ root workReq 10 active workBody rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl
+      ⟨9, ⟨root, workReq, workBody, 9, 0⟩, rfl, rfl, rfl, rfl⟩ settled rfl
+  have retryStep : Step (tickOnce firstFailed) .daemon (.retryWorker root workReq 10) retried :=
+    .retryWorker _ root workReq 10 _ (.engine _ _ _ _ v7 trivial ⟨⟨0, rfl⟩, reservation, held, same, grant⟩)
+      ⟨⟨⟨root, workReq, workBody, 10, 0⟩, rfl, rfl, rfl⟩, by unfold State.workerRunExhausted; decide,
+        by decide⟩ rfl rfl
+  have retried2 : BootedAt 2 retried := (first.next (.tick _)).next retryStep
+  have send2 : Step retried .daemon (.send 10) (sendWorker retried 10) :=
+    .send _ 10 ⟨root, .worker, 3⟩ _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 10 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have fail2 : Step (tickOnce (sendWorker retried 10)) .daemon (.timeout 10) secondFailed :=
+    .timeout _ 10 ⟨root, .worker, 3⟩ ⟨rfl, rfl, rfl⟩ (by decide)
+  have second : BootedAt 2 secondFailed := ((retried2.next send2).next (.tick _)).next fail2
+  exact ⟨first, rfl, by unfold State.workerRunExhausted; decide, retried2, rfl, second, rfl,
+    by unfold State.workerRunExhausted; decide⟩
+
+#print axioms configuredBootWorkerRetry
+
 theorem waitSlotRetentionControl :
     Reachable declared ∧
     MoveWith .original declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits ∧

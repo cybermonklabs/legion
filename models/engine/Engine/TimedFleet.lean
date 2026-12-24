@@ -497,6 +497,61 @@ theorem Step.recoveryEnabled {s : State} {p : Part} {e : Event} (snapshot : Opti
 #print axioms Step.rebaseRecovery
 #print axioms Step.recoveryEnabled
 
+private theorem afterBaseRebudget (s : State) (b : Nat) (e : Fleet.Action) (next : Fleet.State) :
+    ({ s with workerBudget := b }).afterBase e next = { s.afterBase e next with workerBudget := b } := by
+  unfold State.afterBase
+  split <;> rfl
+
+/-- R49: the worker budget is read only by a retry (its run must not be
+exhausted) and by a release pause (an owed retry is a start it must not
+overtake). A larger budget keeps every other step and every retry. -/
+theorem Step.rebudgetExists {s t : State} {p : Part} {e : Event} (move : Step s p e t) (b : Nat)
+    (more : s.workerBudget ≤ b) (noPause : ∀ episode, e ≠ .beginRelease episode) :
+    ∃ next, Step { s with workerBudget := b } p e next ∧ next = { t with workerBudget := b } := by
+  cases move
+  case base =>
+    exact ⟨_, .base _ _ _ _ (by assumption) (by assumption) (by assumption), afterBaseRebudget _ _ _ _⟩
+  case tick => exact ⟨_, .tick _, rfl⟩
+  case start => exact ⟨_, .start _ _ _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption), rfl⟩
+  case worker => exact ⟨_, .worker _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case retryWorker key request id next move due fresh unanswered =>
+    obtain ⟨ticket, notExhausted, backoff⟩ := due
+    exact ⟨_, .retryWorker _ key request id next move
+      ⟨ticket, fun exhausted => notExhausted (Nat.le_trans more exhausted), backoff⟩ fresh unanswered, rfl⟩
+  case send => exact ⟨_, .send _ _ _ _ (by assumption) (by assumption), rfl⟩
+  case connected => exact ⟨_, .connected _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case timeout => exact ⟨_, .timeout _ _ _ (by assumption) (by assumption), rfl⟩
+  case runtimeRefused => exact ⟨_, .runtimeRefused _ _ _ (by assumption) (by assumption), rfl⟩
+  case retire => exact ⟨_, .retire _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case exitedWithoutAct => exact ⟨_, .exitedWithoutAct _ _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption), rfl⟩
+  case processExit => exact ⟨_, .processExit _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case processLost => exact ⟨_, .processLost _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case beginRelease episode _ _ _ _ => exact absurd rfl (noPause episode)
+  case finishRelease => exact ⟨_, .finishRelease _ _ _ _ (by assumption) (by assumption), rfl⟩
+  case parentDelivered => exact ⟨_, .parentDelivered _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case refusalDecided => exact ⟨_, .refusalDecided _ _ _ _ _ _ _ (by assumption) (by assumption)
+    (by assumption) (by assumption) (by assumption) (by assumption), rfl⟩
+  case waitFact => exact ⟨_, .waitFact _ _ _, rfl⟩
+
+theorem Step.rebudget {s t : State} {p : Part} {e : Event} (move : Step s p e t) (b : Nat)
+    (more : s.workerBudget ≤ b) (noPause : ∀ episode, e ≠ .beginRelease episode) :
+    Step { s with workerBudget := b } p e { t with workerBudget := b } := by
+  obtain ⟨next, step, same⟩ := move.rebudgetExists b more noPause
+  exact same ▸ step
+
+#print axioms Step.rebudget
+
+/-- R49: timed-fleet states reachable from the record `Boots` fixes, with a
+configured worker budget. -/
+inductive BootedAt (budget : Nat) : State → Prop where
+  | initial (capacity startLimit backoffCap : Nat) :
+      BootedAt budget
+        { fleet := { engine := { world := {}, capacity := capacity } }, startLimit := startLimit,
+          backoffCap := backoffCap, workerBudget := budget }
+  | next {s t : State} {p : Part} {e : Event} : BootedAt budget s → Step s p e t → BootedAt budget t
+
 structure Run where
   state : Nat → State
   owner : Nat → Part
