@@ -25,6 +25,7 @@ go_test(
         "refused_test.go",
         "session_account_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/positions/positions_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
     ],

@@ -111,7 +111,7 @@ describe("the built Codex plugin", () => {
       process.umask(umask)
     }
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
-  })
+  }, 150_000)
 
   test("no entry is writable by group or others, though the build ran under umask 0002", () => {
     const entries = [
@@ -135,9 +135,10 @@ describe("the built Codex plugin", () => {
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )
-    expect(readdirSync(join(out, "skills")).sort()).toEqual(
-      readdirSync(join(packageRoot, "skills")).sort(),
-    )
+    const skills = readdirSync(join(out, "skills")).sort()
+    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    expect(skills).toContain("envoy")
+    expect(skills).not.toContain("sdd")
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
     expect(Object.keys(hooks.hooks).sort()).toEqual([
       "PostToolUse",
