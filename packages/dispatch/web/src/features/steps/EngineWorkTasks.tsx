@@ -2,9 +2,12 @@ import type { EngineWorkRecord } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { issueWorkRecordQuery } from "../../api/queries";
+import { issueResultsQuery, issueWorkRecordQuery } from "../../api/queries";
+import type { CheckBlock } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { card, linkHoverText, linkText, pageMutedText } from "../../theme/shell-classes";
+import { NODE_STATE_WORDS } from "../issue-page/page-words";
+import { checkStanding } from "../issue-page/statement-rules";
 import { buildIssuePath } from "../refs/page-routes";
 
 type WorkAttempt = {
@@ -43,6 +46,21 @@ function attemptsByTask(record: EngineWorkRecord): Map<string, Map<string, WorkA
   return tasks;
 }
 
+function verificationNotPassed(checks: readonly CheckBlock[]): ReactNode {
+  const rows: ReactNode[] = [];
+  for (const check of checks) {
+    if (check.when !== "after_merge" && check.when !== "default_branch") continue;
+    const { state } = checkStanding(check);
+    if (state === "passed") continue;
+    rows.push(
+      <li key={check.block_id}>
+        {check.text || check.block_id}: {NODE_STATE_WORDS.check[state]}
+      </li>
+    );
+  }
+  return rows.length === 0 ? null : <ul aria-label="Verification not passed">{rows}</ul>;
+}
+
 export function EngineWorkTasks({
   issueKey,
   followChildren = true,
@@ -51,6 +69,7 @@ export function EngineWorkTasks({
   followChildren?: boolean;
 }): ReactNode {
   const work = useQuery(issueWorkRecordQuery(issueKey));
+  const results = useQuery(issueResultsQuery(issueKey));
   if (work.data === undefined) {
     return work.isError ? (
       <QueryError
@@ -66,6 +85,25 @@ export function EngineWorkTasks({
   const record = work.data;
   const tasks = record.tasks ?? [];
   const checks = record.checks ?? [];
+  let verification: ReactNode;
+  if (results.isError) {
+    verification = (
+      <QueryError
+        error={results.error}
+        message="Could not load verification checks."
+        onRetry={() => void results.refetch()}
+        retrying={results.isFetching}
+      />
+    );
+  } else if (results.isPending) {
+    verification = (
+      <p className={pageMutedText} role="status">
+        Loading verification checks…
+      </p>
+    );
+  } else {
+    verification = verificationNotPassed(results.data.checks ?? []);
+  }
   const attempts = attemptsByTask(record);
   return (
     <section aria-label={`${record.issue_key} work record`} className="space-y-3">
@@ -117,6 +155,7 @@ export function EngineWorkTasks({
           ))}
         </ul>
       )}
+      {verification}
     </section>
   );
 }

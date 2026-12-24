@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestWorkRecordDeliveryBindingsAndTaskTerminal(t *testing.T) {
@@ -464,8 +466,34 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T) {
 	t.Parallel()
 	rig, caller, parent, revision := newWorkLedgerRig(t)
+	const sourceRepo = "example/project"
+	const targetRepo = "example/receiving-team"
+	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
+	sourceAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "original-goal", "title": "Original goal", "owner": "alice",
+	}, "alice").ID
+	requireWorkEngineStatus(t, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"priority": 0, "advances": []string{sourceAdvance}}, "alice"), http.StatusOK)
 	issue := createChildIssue(t, rig.handler, "WORK", parent, "Keep the original record").Key
-	target := createChildIssue(t, rig.handler, "WORK", parent, "Receiving team").Key
+	receiving := createAdvancingIssue(t, rig.handler, map[string]any{
+		"project": "WORK", "title": "Receiving team", "repo": targetRepo, "priority": 3,
+	}, "alice")
+	target := receiving.Key
+	if receiving.ResolvedRepo == nil || *receiving.ResolvedRepo != targetRepo ||
+		receiving.ResolvedPriority == nil || *receiving.ResolvedPriority != 3 {
+		t.Fatalf("the receiving issue needs a different repository and priority: %+v", receiving)
+	}
+	loadSource := func() model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "alice")
+		requireWorkEngineStatus(t, response, http.StatusOK)
+		return decodeBody[model.Issue](t, response)
+	}
+	before := loadSource()
+	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
+		t.Fatalf("the source must inherit %q before handover: %+v", sourceRepo, before)
+	}
+	requireInheritedWorkMetadata(t, before, 0, sourceAdvance)
 	token := liveNamedToken(caller.jkt)
 	token.Session, token.Projects = "outgoing-owner", []string{"WORK"}
 	rig.broker.Says(token.Session, token)
@@ -479,7 +507,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	path := "/api/v2/issues/" + issue
 	set := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "authority_epoch": 1,
 		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "Original work",
-		"pull_requests": []any{map[string]any{"repo": "example/project", "number": 44, "task_id": "first", "carrier_issue": issue}}}
+		"pull_requests": []any{map[string]any{"repo": sourceRepo, "number": 44, "task_id": "first", "carrier_issue": issue}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "outgoing-owner", set)), http.StatusOK)
 	move := func() *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodPatch, path, "architect", map[string]any{"parent": target}))
@@ -491,6 +519,14 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	ack := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "outgoing-owner", decision))
 	requireWorkEngineStatus(t, ack, http.StatusOK)
 	requireWorkEngineStatus(t, move(), http.StatusOK)
+	after := loadSource()
+	if after.ResolvedRepo == nil {
+		t.Fatalf("handover cleared resolved_repo %q", sourceRepo)
+	}
+	if got := *after.ResolvedRepo; got != sourceRepo {
+		t.Fatalf("handover changed resolved_repo from %q to %q", sourceRepo, got)
+	}
+	requireKeptWorkMetadata(t, before, after)
 	read := func(actor string) *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", actor, nil))
 	}
@@ -505,5 +541,140 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	if linked != target || record.IssueKey != issue || record.DeliverySet == nil || len(record.DeliverySet.PullRequests) != 1 ||
 		record.DeliverySet.PullRequests[0].Number != 44 || record.DeliverySet.PullRequests[0].TaskID != "first" {
 		t.Fatalf("takeover changed work or lost its new parent: parent %s, work record %s", linked, updated.Body)
+	}
+}
+
+func requireInheritedWorkMetadata(t *testing.T, issue model.Issue, priority int, advance string) {
+	t.Helper()
+	if issue.Priority != nil || issue.ResolvedPriority == nil || *issue.ResolvedPriority != priority ||
+		!slices.Contains(issue.Advances, model.IssueAdvance{ID: advance, Inherited: true}) {
+		t.Fatalf("the source must inherit priority %d and advances %q: %+v", priority, advance, issue)
+	}
+}
+
+func requireKeptWorkMetadata(t *testing.T, before, after model.Issue) {
+	t.Helper()
+	if after.ResolvedPriority == nil {
+		t.Errorf("adoption cleared the source's resolved priority %d", *before.ResolvedPriority)
+	} else if *after.ResolvedPriority != *before.ResolvedPriority {
+		t.Errorf("adoption changed resolved priority from %d to %d", *before.ResolvedPriority, *after.ResolvedPriority)
+	}
+	for _, advance := range before.Advances {
+		if !slices.ContainsFunc(after.Advances, func(got model.IssueAdvance) bool { return got.ID == advance.ID }) {
+			t.Errorf("adoption lost advances %q: got %+v", advance.ID, after.Advances)
+		}
+	}
+}
+
+func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{parentStatusRuleProjects: []string{"WORK"}})
+	const sourceRepo = "example/project"
+	const parentRepo = "example/receiving-team"
+	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
+	sourceAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "source-goal", "title": "Source goal", "owner": "alice",
+	}, "alice").ID
+	parentAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "receiving-goal", "title": "Receiving goal", "owner": "alice",
+	}, "alice").ID
+	origin := createAdvancingIssue(t, rig.handler, map[string]any{
+		"project": "WORK", "title": "Source team", "priority": 2, "advances": []string{sourceAdvance},
+	}, "alice")
+	parentPatch := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"repo": parentRepo, "labels": []string{"legion"}, "priority": 3, "advances": []string{parentAdvance}}, "alice")
+	requireWorkEngineStatus(t, parentPatch, http.StatusOK)
+	if got := decodeBody[model.Issue](t, parentPatch).ResolvedRepo; got == nil || *got != parentRepo {
+		t.Fatalf("the receiving issue does not resolve to %q: %s", parentRepo, parentPatch.Body)
+	}
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "WORK", "title": "Unstarted work", "parent": origin.Key,
+	}, "alice")
+	requireWorkEngineStatus(t, created, http.StatusCreated)
+	before := decodeBody[model.Issue](t, created)
+	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
+		t.Fatalf("the source must inherit %q before take-in: %s", sourceRepo, created.Body)
+	}
+	requireInheritedWorkMetadata(t, before, 2, sourceAdvance)
+	child := before.Key
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode = 'a2',
+		status = case when key = $1 then 'triage' else 'in_progress' end where key in ($1, $2)`, child, parent); err != nil {
+		t.Fatal(err)
+	}
+	token := liveNamedToken(caller.jkt)
+	token.Session, token.Projects = "child-architect", []string{"WORK"}
+	rig.broker.Says(token.Session, token)
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut,
+		"/api/v2/issues/"+parent+"/role-holder-session-set", "daemon", map[string]any{
+			"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: "architect"}},
+		})), http.StatusOK)
+
+	childIssuePath := "/api/v1/issues/" + child
+	requireP0Refusal(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{
+		"parent": parent, "priority": 0,
+	})))
+	moved := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"parent": parent}))
+	requireWorkEngineStatus(t, moved, http.StatusOK)
+	admissionInput := decodeBody[model.Issue](t, moved)
+	if admissionInput.Parent == nil || *admissionInput.Parent != parent || admissionInput.Status != "triage" {
+		t.Fatalf("take-in must attach the child without starting it: %s", moved.Body)
+	}
+	if admissionInput.Claim != nil {
+		t.Fatalf("take-in claimed the unstarted child for %q", admissionInput.Claim.Actor.ID)
+	}
+	if admissionInput.ResolvedRepo == nil {
+		t.Fatalf("take-in cleared resolved_repo %q", sourceRepo)
+	}
+	if got := *admissionInput.ResolvedRepo; got != sourceRepo {
+		t.Fatalf("take-in changed resolved_repo from %q to %q", sourceRepo, got)
+	}
+	requireKeptWorkMetadata(t, before, admissionInput)
+	if !slices.Contains(admissionInput.Advances, model.IssueAdvance{ID: parentAdvance, Inherited: true}) {
+		t.Errorf("the child does not advance the receiving team's goal: %+v", admissionInput.Advances)
+	}
+
+	childPath := "/api/v2/issues/" + child
+	parentWork := "/api/v2/issues/" + parent + "/work-record"
+	decision := workLedgerBody(revision)
+	decision["actions"] = []any{engineevent.EnginePlanSelectAction{
+		ActionID: uuid.NewString(), Kind: "plan_select", PlanRevision: 1, Source: "architect",
+		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "subsystem", SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child},
+			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EngineEventPullRequest{}}},
+		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+	}}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/decisions", "architect", decision)), http.StatusOK)
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "worker", map[string]any{"status": "todo"})), http.StatusForbidden)
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"status": "todo"})), http.StatusOK)
+	admitted := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "daemon", map[string]any{"status": "in_progress"}))
+	requireWorkEngineStatus(t, admitted, http.StatusOK)
+	if got := decodeBody[model.Issue](t, admitted); got.Status != "in_progress" {
+		t.Fatalf("the child was not admitted: %s", admitted.Body)
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, childPath+"/claim", token.Session, map[string]any{
+		"actor": claimActorBody(token.Session, "Child architect"),
+	})), http.StatusOK)
+	childRead := rig.serve(caller.presenting(t, http.MethodGet, childPath+"/work-record", token.Session, nil))
+	requireWorkEngineStatus(t, childRead, http.StatusOK)
+	childRecord := decodeBody[engineevent.EngineWorkRecord](t, childRead)
+	if childRecord.Custodian == nil || *childRecord.Custodian != token.Session ||
+		len(childRecord.SubOwnerOf) != 1 || childRecord.SubOwnerOf[0].ParentIssue != parent || childRecord.SubOwnerOf[0].TaskID != "subsystem" {
+		t.Fatalf("the child's own architect did not receive the parent task: %s", childRead.Body)
+	}
+	requestID := childRecord.SubOwnerOf[0].RequestID
+	report := engineevent.EngineWorkReportRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
+		SessionRequestID: requestID, WorkRound: 1, Outcome: "pass", Summary: "Joined and passed",
+		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}},
+		Attests:  []string{}, FailedTasks: []string{},
+	}
+	posted := rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/reports", token.Session, report))
+	requireWorkEngineStatus(t, posted, http.StatusOK)
+	parentRead := rig.serve(caller.presenting(t, http.MethodGet, parentWork, "architect", nil))
+	requireWorkEngineStatus(t, parentRead, http.StatusOK)
+	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)
+	if len(parentRecord.Reports) != 1 || parentRecord.Reports[0].RequestID != requestID || parentRecord.Reports[0].Outcome != "pass" ||
+		parentRecord.Reports[0].Late || parentRecord.Reports[0].Author.Session != token.Session {
+		t.Fatalf("the parent did not credit the child architect's report: %s", parentRead.Body)
 	}
 }

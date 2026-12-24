@@ -476,6 +476,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
+	parentChanged := parentProvided && !stringPointersEqual(before.Parent, parent)
+	var adoption workAdoption
+	if parentChanged && parent != nil && !closes {
+		adoption, err = readWorkAdoption(ctx, tx, call.writer, &before, *parent, move.after.priority, priorityProvided)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if adoption.priority != nil {
+			move.setAfter(passedDownPriority(key, adoption.priority, nil, nil))
+		}
+	}
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
 		return issueWriteResult{}, err
@@ -566,11 +577,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	statusChanged := input.Status != nil && before.Status != status
 	stopping := statusChanged && isWorkStopStatus(status) ||
 		input.Labels != nil && carriesLegion(before.Labels) && !carriesLegion(labels)
-	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
-	var receivingCustodian *model.Actor
-	if parentChanged && parent != nil && !closing {
-		receivingCustodian, err = takeWorkCustody(ctx, tx, call.writer, before, *parent)
-		if err != nil {
+	if adoption.receiving && !closing {
+		if err := adoption.adoptWork(ctx, tx, call.writer.actor, &before, *parent, repoProvided); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -615,10 +623,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	writeAdvances := input.Advances != nil || len(adoption.advances) != 0
+	if writeAdvances {
 		heldAdvances = ownAdvances(before.Advances)
-		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
-			return issueWriteResult{}, err
+		if input.Advances != nil {
+			if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
+				return issueWriteResult{}, err
+			}
+		} else {
+			advances = heldAdvances
+		}
+		for _, id := range adoption.advances {
+			if !slices.Contains(advances, id) {
+				advances = append(advances, id)
+			}
 		}
 	}
 	var projectDefault string
@@ -662,6 +680,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if priorityProvided {
 		set("priority", priority)
+	} else if adoption.priority != nil {
+		set("priority", adoption.priority)
 	}
 	if assigneeProvided {
 		set("assignee", assignee)
@@ -691,6 +711,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if repoProvided {
 		set("repo", repo)
+	} else if adoption.repo != nil {
+		set("repo", adoption.repo)
 	}
 	if dueDateProvided {
 		set("due_date", dueDate)
@@ -780,8 +802,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if receivingCustodian != nil {
-		if err := writeIssueClaim(ctx, tx, key, receivingCustodian); err != nil {
+	if adoption.custodian != nil {
+		if err := writeIssueClaim(ctx, tx, key, adoption.custodian); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -800,7 +822,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if input.Advances != nil {
+	if writeAdvances {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1002,7 +1024,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		}
 		appended = append(appended, released)
 	}
-	if receivingCustodian != nil {
+	if adoption.custodian != nil {
 		transferred, err := s.queueEvent(ledger, claimEvent("issue.claimed", key, actor, after, before.Claim, "handover", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err
