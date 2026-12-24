@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	neturl "net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,8 +30,7 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set jit = on', current_database()); end $$`); err != nil {
 		t.Fatalf("make jit = on the database's own default: %v", err)
 	}
-	type querier func(ctx context.Context, sql string, args ...any) pgx.Row
-	read := func(t *testing.T, name, want string, query querier) {
+	read := func(t *testing.T, name, want string, query sessionQuery) {
 		t.Helper()
 		var jit string
 		if err := query(ctx, "show jit").Scan(&jit); err != nil {
@@ -50,92 +51,10 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		t.FailNow()
 	}
 
-	off := func(name string, query querier) {
+	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
 		t.Helper()
 		read(t, name, "off", query)
-	}
-	purpose := func(spec Purpose) *PurposePool {
-		t.Helper()
-		pool := NewPurposePool(store.Pool, spec)
-		t.Cleanup(pool.Close)
-		return pool
-	}
-	separate := func(spec Purpose) {
-		t.Helper()
-		pool, err := purpose(spec).Open()
-		if err != nil {
-			t.Fatalf("open the %s pool: %v", spec.Name, err)
-		}
-		off("the "+spec.Name+" pool", pool.QueryRow)
-	}
-
-	off("the shared pool", store.Pool.QueryRow)
-	conn, err := store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a shared connection: %v", err)
-	}
-	if err := pgmigrate.ResetSession(ctx, conn.Conn()); err != nil {
-		conn.Release()
-		t.Fatalf("reset the session as the migration runner does: %v", err)
-	}
-	off("a shared connection after discard all", conn.QueryRow)
-	watch, err := pgx.ConnectConfig(ctx, conn.Conn().Config())
-	conn.Release()
-	if err != nil {
-		t.Fatalf("connect from a pooled connection's configuration: %v", err)
-	}
-	t.Cleanup(func() { watch.Close(context.Background()) })
-	off("a connection opened from a pooled connection's configuration", watch.QueryRow)
-
-	for _, spec := range []Purpose{
-		testRoomsPurpose, testRoomAppendsPurpose, testCompactionPurpose, testHorizonPurpose, testHealthPurpose,
-	} {
-		separate(spec)
-	}
-	func() {
-		callers, err := NewLeaseCallers(purpose(testLeasePurpose), int(testLeasePurpose.Size))
-		if err != nil {
-			t.Fatalf("open the loop leases pool: %v", err)
-		}
-		leases, err := callers.For("session settings test")
-		if err != nil {
-			t.Fatalf("reserve a connection of the loop leases pool: %v", err)
-		}
-		leaseConn, err := leases.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a connection of the loop leases pool: %v", err)
-		}
-		defer leaseConn.Release()
-		off("the loop leases pool", leaseConn.QueryRow)
-	}()
-	for _, spec := range []Purpose{testOutboxPurpose, testTextTreesPurpose} {
-		opened, err := purpose(spec).Open()
-		if err != nil {
-			t.Fatalf("open the %s pool: %v", spec.Name, err)
-		}
-		off("the "+spec.Name+" pool under the shared pool's decorators", NewPool(opened, WithSameDecorators(store.Pool)).QueryRow)
-	}
-
-	listen := purpose(testListenerPurpose)
-	listener, err := Hijack(ctx, store.Pool, listen)
-	if err != nil {
-		t.Fatalf("open a listener connection: %v", err)
-	}
-	t.Cleanup(func() { listener.Close(context.Background()) })
-	off("a listener connection", listener.QueryRow)
-	dedicated, err := Dedicated(ctx, store.Pool, listen, "session settings test")
-	if err != nil {
-		t.Fatalf("open a dedicated connection: %v", err)
-	}
-	t.Cleanup(func() { dedicated.Close(context.Background()) })
-	off("a dedicated connection", dedicated.QueryRow)
-
-	copied, err := pgxpool.NewWithConfig(ctx, store.Pool.Config())
-	if err != nil {
-		t.Fatalf("open a pool from Pool.Config: %v", err)
-	}
-	t.Cleanup(copied.Close)
-	off("a pool opened from Pool.Config", copied.QueryRow)
+	})
 
 	swap := []string{
 		`create function session_settings_test_jit_off() returns boolean language plpgsql volatile as $$
@@ -185,4 +104,96 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	if got := asked.RuntimeParams["jit"]; got != "off" {
 		t.Errorf("a connection string asking jit = on leaves %q in the startup parameters, want off", got)
 	}
+}
+
+type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
+
+const testTextTreeStatementTimeout = time.Minute
+
+func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
+	t.Helper()
+	purpose := func(spec Purpose) *PurposePool {
+		t.Helper()
+		pool := NewPurposePool(s.Pool, spec)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	separate := func(spec Purpose) {
+		t.Helper()
+		pool, err := purpose(spec).Open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
+		}
+		read("the "+spec.Name+" pool", pool.QueryRow)
+	}
+
+	read("the shared pool", s.Pool.QueryRow)
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a shared connection: %v", err)
+	}
+	if err := pgmigrate.ResetSession(ctx, conn.Conn()); err != nil {
+		conn.Release()
+		t.Fatalf("reset the session as the migration runner does: %v", err)
+	}
+	read("a shared connection after discard all", conn.QueryRow)
+	watch, err := pgx.ConnectConfig(ctx, conn.Conn().Config())
+	conn.Release()
+	if err != nil {
+		t.Fatalf("connect from a pooled connection's configuration: %v", err)
+	}
+	t.Cleanup(func() { watch.Close(context.Background()) })
+	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
+
+	for _, spec := range []Purpose{
+		testRoomsPurpose, testRoomAppendsPurpose, testCompactionPurpose, testHorizonPurpose, testHealthPurpose, testRelayPurpose,
+	} {
+		separate(spec)
+	}
+	func() {
+		callers, err := NewLeaseCallers(purpose(testLeasePurpose), int(testLeasePurpose.Size))
+		if err != nil {
+			t.Fatalf("open the loop leases pool: %v", err)
+		}
+		leases, err := callers.For("session settings test")
+		if err != nil {
+			t.Fatalf("reserve a connection of the loop leases pool: %v", err)
+		}
+		leaseConn, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection of the loop leases pool: %v", err)
+		}
+		defer leaseConn.Release()
+		read("the loop leases pool", leaseConn.QueryRow)
+	}()
+	trees := testTextTreesPurpose
+	trees.Settings = map[string]string{"statement_timeout": strconv.FormatInt(StatementTimeout(testTextTreeStatementTimeout).Milliseconds(), 10)}
+	for _, spec := range []Purpose{testOutboxPurpose, trees} {
+		opened, err := purpose(spec).Open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
+		}
+		read("the "+spec.Name+" pool under the shared pool's decorators", NewPool(opened, WithSameDecorators(s.Pool)).QueryRow)
+	}
+
+	listen := purpose(testListenerPurpose)
+	listener, err := Hijack(ctx, s.Pool, listen)
+	if err != nil {
+		t.Fatalf("open a listener connection: %v", err)
+	}
+	t.Cleanup(func() { listener.Close(context.Background()) })
+	read("a listener connection", listener.QueryRow)
+	dedicated, err := Dedicated(ctx, s.Pool, listen, "session settings test")
+	if err != nil {
+		t.Fatalf("open a dedicated connection: %v", err)
+	}
+	t.Cleanup(func() { dedicated.Close(context.Background()) })
+	read("a dedicated connection", dedicated.QueryRow)
+
+	copied, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
+	if err != nil {
+		t.Fatalf("open a pool from Pool.Config: %v", err)
+	}
+	t.Cleanup(copied.Close)
+	read("a pool opened from Pool.Config", copied.QueryRow)
 }

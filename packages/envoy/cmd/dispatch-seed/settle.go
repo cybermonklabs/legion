@@ -235,11 +235,20 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 }
 
 func (r *seedRun) vacuum(ctx context.Context) error {
-	connection, err := r.database.Pool.Acquire(ctx)
+	dial := store.NewPurposePool(r.database.Pool, store.Purpose{Name: "dispatch-seed vacuum", Size: 1})
+	defer dial.Close()
+	connection, err := store.Dedicated(ctx, r.database.Pool, dial, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}
-	defer connection.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

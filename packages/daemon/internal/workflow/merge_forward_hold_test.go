@@ -223,34 +223,37 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
-	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name  string
-		held  bool
-		start intake.Fact
+		fresh bool
 	}{
-		{name: "the architect's retry of the held phase", held: true,
-			start: intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"}},
-		{name: "the operator's retry of the phase's worker", start: intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester}},
+		{name: "resumed session"},
+		{name: "fresh session", fresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			const why = record.ConflictRequiresCurrent
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
-			if tc.held {
-				heldByFailure(t, pool, readsAfter(2*time.Minute), "LEGION-208", claim.RoleTester, "")
-				if got := issuePhase(t, pool); got != phase.Held {
-					t.Fatalf("premise: the stored failure holds the issue in %s, want held", got)
-				}
+			run := entryOf(t, pool, key, claim.RoleTester)
+			if run.Claim == "" || run.Entry.Entry == 0 {
+				t.Fatalf("no current tester entry to retry: %+v", run)
 			}
-			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), tc.start)
+			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.RestartPhase{
+				Issue: key, Role: claim.RoleTester, Claim: run.Claim, FreshSession: tc.fresh,
+			})
 			if got := issuePhase(t, pool); got != phase.Testing {
-				t.Fatalf("after %s the issue is in %s, want testing", tc.name, got)
+				t.Fatalf("after the retry the issue is in %s, want testing", got)
+			}
+			if starts := roleStartsOf(t, pool, key, claim.RoleTester); len(starts) != 1 ||
+				starts[0].Entry != run.Entry.Entry || !starts[0].ResendEntry || starts[0].FreshSession != tc.fresh {
+				t.Fatalf("the tester has starts %+v, want one retry of entry %d, fresh session %t", starts, run.Entry.Entry, tc.fresh)
 			}
 			want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
 				heldIn(claim.RoleTester, phase.Testing, why)}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-				t.Errorf("after %s the merge-forward messages are %+v, want %+v: the tester starts again while the implementer merges", tc.name, got, want)
+				t.Errorf("after the retry the merge-forward messages are %+v, want %+v: the tester starts again while the implementer merges", got, want)
 			}
 		})
 	}

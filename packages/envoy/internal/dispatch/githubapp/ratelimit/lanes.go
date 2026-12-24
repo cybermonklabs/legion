@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -63,6 +65,13 @@ func NewGraphQLLanes(base *store.Pool, budget store.Budget) *GraphQLLanes {
 // connection of each in use has come back.
 func (l *GraphQLLanes) Close() {
 	store.ClosePurposePools(l.pools[:]...)
+}
+
+// Stats is the bulk and the targeted lanes' pools' Stat (store.PurposePool.Stat), each nil while
+// its pool has not been opened: reading them opens neither, so a reader of the pools' figures costs
+// no connection.
+func (l *GraphQLLanes) Stats() (bulk, targeted *pgxpool.Stat) {
+	return l.pools[graphQLBulkLane].Stat(), l.pools[graphQLTargetedLane].Stat()
 }
 
 // RegisterMetrics exposes observations of a full lane at connection acquisition.
@@ -157,7 +166,7 @@ func (l *GraphQLLanes) TakeGraphQLSlot(ctx context.Context, installation int64, 
 		return nil, err
 	}
 	index := l.track(lane, installation)
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	if err := store.ExecLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
 		// Cancellation can race the server granting the lock. Do not reuse that session.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()

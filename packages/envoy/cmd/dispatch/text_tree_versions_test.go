@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,7 +65,7 @@ func TestTheBootTheFillAndARequestCheckTheStoresOneSetOfDisplayTreeVersions(t *t
 	ran := make(chan struct{})
 	go func() {
 		defer close(ran)
-		runTextTreeFill(fillCtx, filled, store.Budget{}, leases)
+		runTextTreeFill(fillCtx, filled, store.NewPurposePool(filled.Pool, texttreefill.PoolPurpose), leases)
 	}()
 	testwait.Until(t, "the display tree fill to record its pass at this build's version done", func() (bool, bool) {
 		var done bool

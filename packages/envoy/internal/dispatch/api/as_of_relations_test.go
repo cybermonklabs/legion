@@ -233,8 +233,11 @@ var statementStart = regexp.MustCompile(`(?s)^(?:\s|--[^\n]*|/\*.*?\*/)*([A-Za-z
 
 func planned(sql string) bool {
 	match := statementStart.FindStringSubmatch(sql)
-	return match != nil && slices.Contains([]string{"select", "with", "values", "table", "("}, strings.ToLower(match[1]))
+	return match != nil && slices.Contains([]string{"select", "with", "values", "table", "("}, strings.ToLower(match[1])) &&
+		!settingSelect.MatchString(sql)
 }
+
+var settingSelect = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*select\s+set_config\s*\(`)
 
 func scannedRelations(node any, skip map[string]bool, relations map[string]bool) {
 	switch value := node.(type) {

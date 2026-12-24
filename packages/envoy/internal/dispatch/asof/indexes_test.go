@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The reads at a cut each have an index of their own on events (decision 15 of the plan, each
@@ -816,10 +817,13 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history,
+	const settle = `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history,
 		issues_history, issue_links_history, issue_external_links_history, issue_components_history, projects_history,
 		asks_history, ask_followers_history, comments_history, messages_history, comment_deliveries_history,
-		message_deliveries_history`)
+		message_deliveries_history`
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, settle); err != nil {
+		t.Fatalf("seed (%s): %v", settle, err)
+	}
 }
 
 func seedLongHistory(t *testing.T, w world) {

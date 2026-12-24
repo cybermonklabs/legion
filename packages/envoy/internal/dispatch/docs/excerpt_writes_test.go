@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1068,7 +1070,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefsAndClear(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -1204,7 +1206,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefsAndClear(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1355,7 +1357,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefsAndClear(ctx, tx, document, version, at, located, nil, cuts[i], true)
 					if err != nil {
 						return err
 					}
@@ -1442,4 +1444,12 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 			t.Fatalf("queued debt=%d, want settled", owed)
 		}
 	}
+}
+
+func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, blocksIndexed)
+	if err != nil || clearOwed == nil {
+		return changes, err
+	}
+	return changes, write(ctx, tx, clearOwed)
 }

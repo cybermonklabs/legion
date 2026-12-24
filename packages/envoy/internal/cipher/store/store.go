@@ -163,7 +163,16 @@ func MigrationsDigest() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest the embedded migrations: %w", err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	migrations, err := loadMigrationSet(migrationFiles, earlierTexts)
+	if err != nil {
+		return "", fmt.Errorf("load the embedded migrations: %w", err)
+	}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%s\x00", hex.EncodeToString(h.Sum(nil)))
+	for _, migration := range migrations {
+		fmt.Fprintf(digest, "%d %s\n", migration.Version, migration.AppliedChecksum())
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 const versionTable = "broker_schema_migrations"
@@ -200,12 +209,20 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{})
 }
 
-func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
+func loadMigrationSet(fsys fs.FS, texts pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return nil, err
 	}
 	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
+		return nil, err
+	}
+	return migrations, nil
+}
+
+func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
+	migrations, err := loadMigrationSet(fsys, texts)
+	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	hasConcurrent := false

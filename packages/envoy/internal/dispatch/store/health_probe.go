@@ -282,3 +282,7 @@ func (h *HealthProbe) Close() {
 	h.pool.Close()
 	h.retirementsDone.Wait()
 }
+
+// Stat is the health pool's Stat (PurposePool.Stat), nil until the probe's first read opens the
+// pool: reading it opens nothing, so a reader of the pool's figures costs no connection.
+func (h *HealthProbe) Stat() *pgxpool.Stat { return h.pool.Stat() }

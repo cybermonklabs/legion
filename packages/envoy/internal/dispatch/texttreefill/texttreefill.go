@@ -255,9 +255,11 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 // Run fills the display trees of the stored texts that have none at this build's display parser
 // version, and then retains the versions retainBoundQuery keeps, once an aligned hour across every
 // process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
-// newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends, on a
-// pool of its own beside pool (PoolPurpose) at the size budget gives it, which it closes as it
-// returns, making and checking partitions against versions, the database's set of ensured versions.
+// newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends, on
+// purpose, the pool of its own its caller declares beside pool (PoolPurpose at the size the
+// process's budget gives it), which it closes as it returns, making and checking partitions
+// against versions, the database's set of ensured versions. The caller keeps purpose to read its
+// figures (store.PurposePool.Stat).
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
@@ -269,9 +271,8 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 // A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
 // does not call Run. A pass it would have run is left where its cursor stands, and the next
 // process that runs Run takes the batch past that cursor.
-func Run(ctx context.Context, pool *store.Pool, versions *store.TextTreeVersions, budget store.Budget, leases duty.Leases, commit string) {
+func Run(ctx context.Context, pool *store.Pool, versions *store.TextTreeVersions, purpose *store.PurposePool, leases duty.Leases, commit string) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	purpose := store.NewPurposePool(pool, budget.Of(PoolPurpose))
 	defer purpose.Close()
 	pace := newPacer(clock.Real(), slog.Default())
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {

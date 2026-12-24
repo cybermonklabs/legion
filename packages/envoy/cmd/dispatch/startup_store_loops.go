@@ -59,6 +59,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 	}()
+	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	go api.RunPriorityMembersFill(ctx, database)
@@ -96,7 +97,7 @@ func (startup *startupState) startStoreLoops() {
 
 func (startup *startupState) startTextTreeFill() {
 	slog.Info(textTreeFillStartLine)
-	go runTextTreeFill(startup.ctx, startup.database, startup.budget, startup.leases.textTreeFill)
+	go runTextTreeFill(startup.ctx, startup.database, startup.textTrees, startup.leases.textTreeFill)
 }
 
 func (startup *startupState) startMeaningVectorIndexBuild() {
@@ -112,6 +113,6 @@ func decisionsStepInterval(boot bootConfig) time.Duration {
 	return docs.BlockIndexReconcileInterval
 }
 
-func runTextTreeFill(ctx context.Context, database *store.Store, budget store.Budget, leases duty.Leases) {
-	texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), budget, leases, buildCommit)
+func runTextTreeFill(ctx context.Context, database *store.Store, pool *store.PurposePool, leases duty.Leases) {
+	texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), pool, leases, buildCommit)
 }

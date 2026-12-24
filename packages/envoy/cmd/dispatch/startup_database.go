@@ -181,6 +181,7 @@ func (startup *startupState) openDatabase() {
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
 	startup.horizon = store.NewPurposePool(database.Pool, budget.Of(events.HorizonPurpose))
 	startup.leasePool = store.NewPurposePool(database.Pool, budget.Of(leasePurpose))
+	startup.textTrees = store.NewPurposePool(database.Pool, budget.Of(texttreefill.PoolPurpose))
 	startup.githubLanes = ratelimit.NewGraphQLLanes(database.Pool, budget)
 	listen := startup.listen
 	startup.listenDial = func(ctx context.Context) (*pgx.Conn, error) {
