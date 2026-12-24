@@ -1,0 +1,327 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const legacyBurstSize = 35_256
+
+func TestLegacyFeedBurst(t *testing.T) {
+	ctx := testwait.Context(t, testwait.Span(15*time.Minute))
+	const project, repo = "ACME", "acme/widgets"
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	seeder := &personHandoverRig{t: t, baseURL: board.base, cfg: config.Config{Project: project}}
+	scratchProject(t, board.base, project, repo)
+	busy := seeder.create(asPerson, "Burst of check states", nil)
+	other := seeder.create(asPerson, "Unrelated design approval", nil)
+	if busy.Key == other.Key {
+		t.Fatal("the legacy replay requires two issues")
+	}
+	review := seeder.approve(other.PrimaryArtifactID)
+	approval := seeder.newestEvent(other.Key, "artifact.approved", func(e scratchEvent) bool {
+		return e.version() == review.Version && e.Actor == review.Actor
+	})
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+	approvalWire, found, err := client.IssueEvent(ctx, other.Key, approval.ID)
+	if err != nil || !found || approval.Seq <= 0 || review.Version <= 0 {
+		t.Fatalf("read back the planted approval %s of %s: found=%t, err=%v", approval.factID(), other.Key, found, err)
+	}
+
+	pg := store.NewPool(testpg.ClonePool(t, "legion_feed_burst"))
+	pg.UseProject(project)
+	records := record.NewStore()
+	if err := store.Transact(ctx, pg, func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{busy.Key, other.Key} {
+			if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Admitted, "in_progress")); err != nil {
+				return err
+			}
+		}
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: other.Key, Step: record.DesignStepSpec,
+			ArtifactID: other.PrimaryArtifactID, LatestVersion: review.Version})
+	}); err != nil {
+		t.Fatalf("seed the two daemon issues and a closed gate: %v", err)
+	}
+	if legacyBurstApproval(t, ctx, pg, other.Key, other.PrimaryArtifactID, review.Version) != 0 {
+		t.Fatal("the gate was open before any approval arrived on JetStream")
+	}
+
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	en := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, en, 4, project, log)
+	w := &workflowRuntime{dispatch: client}
+	var durable jetstream.Consumer
+	var floorAtApproval atomic.Uint64
+	consumers, err := intake.OpenConsumers(ctx, js, pg, intake.ConsumerSpec{
+		Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: log,
+		ReadDispatchProjectEvent: client.ProjectEvent, PrepareArtifact: w.prepareArtifact,
+		ReadDispatchEvent: func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+			if key == other.Key && id == approval.ID {
+				info, err := durable.Info(ctx)
+				if err != nil {
+					return nil, false, err
+				}
+				floorAtApproval.CompareAndSwap(0, info.AckFloor.Stream)
+			}
+			return client.IssueEvent(ctx, key, id)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumers.Close()
+	durable, err = stream.Consumer(ctx, "legion-go-"+project+"-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := "notifications.dispatch.issue.>"
+	info := legacyBurstConsumer(t, ctx, durable)
+	if info.Config.FilterSubject != filter && !slices.Contains(info.Config.FilterSubjects, filter) {
+		t.Fatalf("%s does not subscribe to %s", info.Name, filter)
+	}
+	t.Logf("legacy durable=%s filter=%s hot_issue=%s gate_issue=%s approval=%s seq=%d version=%d",
+		info.Name, filter, busy.Key, other.Key, approval.factID(), approval.Seq, review.Version)
+
+	queued := seedLegacyBurst(t, ctx, board.database, busy.Key, repo)
+	defer queued.Close()
+	consumeCtx, stop := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- consumers.Run(consumeCtx, blockers.NewMirror(records, project), en, admission) }()
+	defer func() {
+		stop()
+		if err := <-stopped; err != nil {
+			t.Errorf("legacy intake stopped: %v", err)
+		}
+	}()
+
+	last := publishLegacyBurst(t, ctx, js, project, busy.Key, queued)
+	before := legacyBurstConsumer(t, ctx, durable)
+	waiting := before.NumPending + uint64(before.NumAckPending)
+	if waiting == 0 {
+		t.Fatal("there was no check backlog when the unrelated approval was ready to publish")
+	}
+	t.Logf("broker acknowledged %d check changes (last_check_stream_seq=%d ack_floor_before_approval=%d pending_at_approval=%d)",
+		legacyBurstSize, last, before.AckFloor.Stream, waiting)
+
+	started := time.Now()
+	target := last
+	if os.Getenv("LEGION_E2E_LEGACY_BURST_CONTROL") != "omit-legacy-update" {
+		subject := "notifications.dispatch.issue." + project + "." + other.Key + ".artifact.approved"
+		ack, err := js.Publish(ctx, subject, legacyBurstEnvelope(t, subject, approval.ID, approvalWire))
+		if err != nil || ack.Duplicate || ack.Sequence != last+1 {
+			t.Fatalf("the gate approval did not immediately follow the burst on JetStream: ack=%+v err=%v", ack, err)
+		}
+		target = ack.Sequence
+		t.Logf("published %s at stream_seq=%d", approval.factID(), target)
+	} else {
+		t.Logf("control withheld publication of stored approval %s", approval.factID())
+	}
+
+	var closedAt, appliedAt time.Duration
+	observe := func() {
+		elapsed := time.Since(started)
+		switch seq := legacyBurstApproval(t, ctx, pg, other.Key, other.PrimaryArtifactID, review.Version); seq {
+		case 0:
+			closedAt = elapsed
+		case approval.Seq:
+			if appliedAt == 0 {
+				appliedAt = time.Since(started)
+			}
+		default:
+			t.Fatalf("the gate took sequence %d, not the planted approval %d", seq, approval.Seq)
+		}
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		observe()
+		info = legacyBurstConsumer(t, ctx, durable)
+		if info.AckFloor.Stream >= target && info.NumAckPending == 0 && info.NumPending == 0 {
+			observe()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("legacy consumer did not drain: target=%d ack_floor=%d pending=%d unacknowledged=%d; %v",
+				target, info.AckFloor.Stream, info.NumPending, info.NumAckPending, ctx.Err())
+		case <-tick.C:
+		}
+	}
+	var held int
+	var marked bool
+	if err := pg.QueryRow(ctx, `select (select count(*) from check_states where issue = $1),
+		exists(select 1 from processed_events where source = 'dispatch' and event_id = $2)`, busy.Key, approval.factID()).Scan(&held, &marked); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("drain: check_rows=%d delivered=%d acknowledged=%d pending=%d unacknowledged=%d ack_floor=%d approval_marked=%t ack_floor_at_approval_read=%d",
+		held, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumPending, info.NumAckPending, info.AckFloor.Stream, marked, floorAtApproval.Load())
+	if held != legacyBurstSize || info.AckFloor.Consumer != target || info.Delivered.Consumer != target {
+		t.Fatal("the real legacy intake did not apply and acknowledge every check exactly once")
+	}
+	if target == last || !marked || appliedAt == 0 {
+		fmt.Printf("feed-burst legacy result: UNKNOWN: drained %d check changes but did not witness approval %s opening gate %s\n",
+			held, approval.factID(), other.Key)
+		return
+	}
+	if err := store.Transact(ctx, pg, func(ctx context.Context, tx pgx.Tx) error {
+		gates, err := records.GatesOf(ctx, tx, other.Key)
+		if err != nil {
+			return err
+		}
+		gate := record.SpecGate(gates)
+		if gate == nil || !record.GateOpen(*gate) {
+			return fmt.Errorf("the committed approval did not open the spec gate of %s", other.Key)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const limit = 10 * time.Second
+	if appliedAt <= limit {
+		fmt.Printf("feed-burst legacy result: PASS: gate %s took %s to apply %s during the %d-check replay\n",
+			other.Key, appliedAt.Round(time.Millisecond), approval.factID(), held)
+	} else if closedAt > limit && floorAtApproval.Load() == last {
+		fmt.Printf("feed-burst legacy result: FAIL: gate %s took %s to apply %s after all %d check changes drained (closed at %s; limit %s; last check and pre-approval ACK floor %d)\n",
+			other.Key, appliedAt.Round(time.Millisecond), approval.factID(), held, closedAt.Round(time.Millisecond), limit, last)
+	} else {
+		t.Fatalf("did not establish a delay over %s behind the checks: closed at %s, first open at %s, ACK floor at approval read %d, last check %d",
+			limit, closedAt, appliedAt, floorAtApproval.Load(), last)
+	}
+}
+
+func legacyBurstConsumer(t *testing.T, ctx context.Context, durable jetstream.Consumer) *jetstream.ConsumerInfo {
+	t.Helper()
+	info, err := durable.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+func legacyBurstApproval(t *testing.T, ctx context.Context, pg *store.Pool, issue, artifact string, version int) int64 {
+	t.Helper()
+	var seq int64
+	err := pg.QueryRow(ctx, `select case when approved_version = latest_version then approved_seq else 0 end
+		from design_gates where issue = $1 and step = 'spec' and artifact_id = $2 and latest_version = $3`,
+		issue, artifact, version).Scan(&seq)
+	if err != nil {
+		t.Fatalf("read the fixture's design gate for %s: %v", issue, err)
+	}
+	return seq
+}
+
+func seedLegacyBurst(t *testing.T, ctx context.Context, dsn, issue, repo string) pgx.Rows {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	tag, err := conn.Exec(ctx, `with next_seq as (
+			update issues set last_seq = last_seq + $2 where key = $1 returning last_seq - $2 as base
+		), check_names as (
+			select array(select 'check-' || k from generate_series(0, 102) k) as checks
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, base + n, 'check.state_changed', '{"kind":"system","id":"dispatch-check-states"}',
+			jsonb_build_object('issue', $1, 'repo', $3::text, 'head', lpad(to_hex(1 + (n-1)/103), 40, '0'),
+				'pull_requests', array[1 + (n-1)/103], 'checks', checks, 'check', 'check-' || ((n-1)%103),
+				'check_version', 1, 'state', 'unknown', 'reason', 'no_result', 'roles', '[]'::jsonb,
+				'results', '[]'::jsonb, 'ci_case', '', 'serial', n), false
+		from next_seq, check_names, generate_series(1, $2) n`, issue, legacyBurstSize, repo)
+	if err != nil || tag.RowsAffected() != legacyBurstSize {
+		t.Fatalf("store %d quiet check changes in scratch Dispatch: %s, %v", legacyBurstSize, tag, err)
+	}
+	rows, err := conn.Query(ctx, `select id, to_jsonb(events) from events where issue_key = $1 and type = 'check.state_changed' order by seq`, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func legacyBurstEnvelope(t *testing.T, subject string, id int64, wire json.RawMessage) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(dispatchEnvelope(subject, id, wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func publishLegacyBurst(t *testing.T, ctx context.Context, js jetstream.JetStream, project, issue string, rows pgx.Rows) uint64 {
+	t.Helper()
+	subject := "notifications.dispatch.issue." + project + "." + issue + ".check.state_changed"
+	var pending [256]jetstream.PubAckFuture
+	var published uint64
+	flush := func(n int) {
+		for _, f := range pending[:n] {
+			select {
+			case ack := <-f.Ok():
+				published++
+				if ack.Duplicate || ack.Sequence != published {
+					t.Fatalf("check %d was not acknowledged in an uninterrupted burst: %+v", published, ack)
+				}
+			case err := <-f.Err():
+				t.Fatal(err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	n := 0
+	for rows.Next() {
+		var id int64
+		var wire json.RawMessage
+		if err := rows.Scan(&id, &wire); err != nil {
+			t.Fatal(err)
+		}
+		f, err := js.PublishAsync(subject, legacyBurstEnvelope(t, subject, id, wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending[n] = f
+		n++
+		if n == len(pending) {
+			flush(n)
+			n = 0
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	flush(n)
+	if published != legacyBurstSize {
+		t.Fatalf("broker acknowledged %d check changes, want %d", published, legacyBurstSize)
+	}
+	return published
+}
