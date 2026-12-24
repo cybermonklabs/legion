@@ -325,7 +325,8 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 }
 
 // todaySubjects are the subjects the test makes stream with: a bucket's keys, the role mailboxes'
-// test family (mailboxTestFamily) for the mailbox stream, or the captures.
+// test family (mailboxTestFamily) for the mailbox stream, the captures, or else the subjects
+// topology declares for the store.
 func todaySubjects(t *testing.T, stream string) []string {
 	t.Helper()
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
@@ -334,9 +335,13 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if stream == native.MailboxStream {
 		return []string{mailboxTestFamily}
 	}
-	subjects, ok := todayCaptures()[stream]
-	require.True(t, ok, "the test makes no stream %s", stream)
-	return subjects
+	if subjects, ok := todayCaptures()[stream]; ok {
+		return subjects
+	}
+	declared := topology.Declared()
+	i := slices.IndexFunc(declared, func(s topology.Store) bool { return s.Name() == stream })
+	require.GreaterOrEqual(t, i, 0, "the test makes no stream %s", stream)
+	return declared[i].Config().Subjects
 }
 
 // seed is a subject stream captures, which a consumer of it with no filter delivers.

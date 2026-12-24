@@ -3,6 +3,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-webhook
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-topology
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 --- a/packages/envoy/natslayout/declared.go
