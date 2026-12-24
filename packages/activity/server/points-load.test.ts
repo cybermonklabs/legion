@@ -1,0 +1,169 @@
+import { expect } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { start } from "./index";
+import { openModel } from "./model";
+import { processRow } from "./process-row";
+import { serviceEntry, serviceSettings } from "./service.fixture";
+import type { Sources } from "./sources/types";
+
+// The service's read workers with a read model this test publishes itself, the way the writer
+// publishes: a model-lane worker loads a new generation's points in the background, and a
+// store-lane worker holds none.
+const temp = temporaryDirectories("activity-points-load");
+const entries = temporaryDirectories("activity-points-load-entry", { root: bunModuleRoot() });
+const headers = { "Tailscale-User-Login": "operator@example.com" };
+
+/** Ten sessions of host `good` whose IDs start with `prefix`. */
+function sessions(prefix: string): Sources {
+  return {
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    },
+    async *memberships() {},
+    async *activity() {
+      for (let index = 0; index < 10; index++)
+        yield { host: "good", sessionId: `${prefix}-${index}`, at: 50, count: 1 };
+    },
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+  };
+}
+const keys = (prefix: string) => Array.from({ length: 10 }, (_, index) => `${prefix}-${index}`);
+
+type Answer = { current: string | null; points: Record<string, string[] | null> };
+
+/**
+ * Starts the service on a read model with one published generation. Its writer process does
+ * nothing, so only this test publishes. `/api/points` (model lane) and `/api/points-store`
+ * (store lane) report, for each generation in `ids`, the sessions of host `good` whose points
+ * the answering worker holds, or null when it holds none for that generation.
+ */
+async function startWithModel() {
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const directory = await temp();
+  const settings = await serviceSettings(directory, store.url);
+  mkdirSync(dirname(settings.ACTIVITY_DB_PATH), { recursive: true });
+  const model = openModel(settings.ACTIVITY_DB_PATH);
+  const publish = (prefix: string, observedAt: number) =>
+    model.refresh(sessions(prefix), { from: 0, to: 100, observedAt }, new AbortController().signal);
+  const first = await publish("a", 200);
+  const entryPath = join(await entries(), "entry.ts");
+  await Bun.write(
+    entryPath,
+    `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+if (process.argv[2] === "--refresh") {
+  // The test publishes; this writer waits until the service goes.
+  process.once("disconnect", () => process.exit(0));
+  await new Promise(() => {});
+}
+const schema = z.strictObject({
+  current: z.string().nullable(),
+  points: z.record(z.string(), z.array(z.string()).nullable()),
+});
+const parameters = [{ name: "ids", required: true, description: "Generation IDs." }];
+const points = {
+  routes: ({ model }) => {
+    const handle = ({ url }) => ({
+      current: model.current()?.id ?? null,
+      points: Object.fromEntries(
+        (url.searchParams.get("ids") ?? "").split(",").map((id) => {
+          const held = model.activityPointsFor(id);
+          return [id, held === undefined ? null : [...(held.get("good")?.keys() ?? [])].sort()];
+        })
+      ),
+    });
+    return [
+      defineRoute({ path: "/api/points", parameters, schema, handle }),
+      defineRoute({ path: "/api/points-store", readsStore: true, parameters, schema, handle }),
+    ];
+  },
+};
+const entry = await serviceEntry();
+await runService({ path: import.meta.path, surfaces: [...entry.surfaces, points] });
+`
+  );
+  const service = await start(settings, { ...(await serviceEntry()), path: entryPath });
+  const get = async (path: string): Promise<[number, Answer]> => {
+    const response = await fetch(new URL(path, service.server.url), { headers });
+    return [response.status, await response.json()];
+  };
+  return {
+    first,
+    publish,
+    get,
+    async stop() {
+      await service.stop();
+      model.close();
+      await store.stop(true);
+    },
+    service,
+  };
+}
+
+processRow(
+  "a model-lane worker loads a new generation's points within its check, and until then answers from the old generation's points or SQLite, never a mix",
+  async () => {
+    const running = await startWithModel();
+    try {
+      await running.service.ready;
+      const g1 = running.first.id;
+      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+        200,
+        { current: g1, points: { [g1]: keys("a") } },
+      ]);
+      const g2 = (await running.publish("b", 300)).id;
+      const answers: Answer[] = [];
+      await until("a model-lane worker to load the new generation's points", async () => {
+        const [status, answer] = await running.get(`/api/points?ids=${g1},${g2}`);
+        expect(status).toBe(200);
+        answers.push(answer);
+        return answer.points[g2] !== null;
+      });
+      // Each answer holds exactly one generation's points, and they are that generation's own.
+      for (const { points } of answers) {
+        const held = [g1, g2].filter((id) => points[id] !== null);
+        expect(held).toHaveLength(1);
+        if (points[g1] !== null) expect(points[g1]).toEqual(keys("a"));
+        if (points[g2] !== null) expect(points[g2]).toEqual(keys("b"));
+      }
+      expect(answers.at(-1)).toEqual({ current: g2, points: { [g1]: null, [g2]: keys("b") } });
+    } finally {
+      await running.stop();
+    }
+  }
+);
+
+processRow(
+  "a store-lane worker opens the read model without points and answers store routes",
+  async () => {
+    const running = await startWithModel();
+    try {
+      await running.service.ready;
+      const g1 = running.first.id;
+      // A model-lane worker holds the generation's points; the store-lane worker does not.
+      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+        200,
+        { current: g1, points: { [g1]: keys("a") } },
+      ]);
+      expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
+        200,
+        { current: g1, points: { [g1]: null } },
+      ]);
+    } finally {
+      await running.stop();
+    }
+  }
+);

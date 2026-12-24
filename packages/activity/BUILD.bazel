@@ -11,6 +11,7 @@ _STORE_TESTS = ["server/read-pool-store.test.ts"]
 _EVICTION_TESTS = ["server/eviction.test.ts"]
 
 _SERVICE_TESTS = [
+    "server/points-load.test.ts",
     "server/refresh-retry.test.ts",
     "server/surface-child.test.ts",
     "server/warm.test.ts",
