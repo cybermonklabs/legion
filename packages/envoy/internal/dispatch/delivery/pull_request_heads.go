@@ -488,38 +488,24 @@ func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return repo, nil
 }
 
-func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (string, error) {
-	var readVia string
-	err := db.QueryRow(ctx, `
-		select coalesce(read_via, '') from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
-	`, repoFull, number).Scan(&readVia)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the repository %s#%d was learned through: %w", repoFull, number, err)
-	}
-	return readVia, nil
-}
-
-// pullRequestOwnRepository is the repository the row's url names where that is another one than
-// the row's key, with the row's own number, and the row has no read_via: a parent's pull request
-// a fork's commit read keyed under the fork, where the App is installed on the parent
-// (readThroughRowKey), by the rule the parent pull requests move reads such a row by
-// (pull_request_heads_moves_to). "" for every other row.
-func pullRequestOwnRepository(ctx context.Context, db store.Queryer, repoFull string, number int) (string, error) {
-	var own string
-	err := db.QueryRow(ctx, `
-		select coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
+// pullRequestReadVia reads, in one query, the repository the row was learned through (read_via)
+// and the repository its url names where that is another one than the row's key, with the row's
+// own number, and the row has no read_via: a parent's pull request a fork's commit read keyed
+// under the fork, where the App is installed on the parent (readThroughRowKey), by the rule the
+// parent pull requests move reads such a row by (pull_request_heads_moves_to). Each is "" where
+// the row has none, or no row is stored.
+func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (readVia, own string, err error) {
+	err = db.QueryRow(ctx, `
+		select coalesce(read_via, ''), coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
 		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
-	`, repoFull, number).Scan(&own)
+	`, repoFull, number).Scan(&readVia, &own)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return "", "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the repository the url of %s#%d names: %w", repoFull, number, err)
+		return "", "", fmt.Errorf("read the repository %s#%d was learned through: %w", repoFull, number, err)
 	}
-	return own, nil
+	return readVia, own, nil
 }
 
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
@@ -1888,7 +1874,7 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	held := err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource
 	if held && read.readVia != "" {
 		var readVia string
-		readVia, err = pullRequestReadVia(ctx, pool, read.head.Repo, read.head.Number)
+		readVia, _, err = pullRequestReadVia(ctx, pool, read.head.Repo, read.head.Number)
 		held = err == nil && readVia == read.readVia
 	}
 	if held {
@@ -2154,7 +2140,7 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // attributePayload attributes payload, the pull request keyed under pullRepo, held to heldTo. Its
 // commit messages are paged from commitsRepo's `/pulls/{n}/commits` with token: the pull request's
 // own repository, which is pullRepo but for a parent's pull request keyed under the fork
-// (readThroughRowKey, pullRequestOwnRepository).
+// (readThroughRowKey, readOwnRepository).
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
 	headRepo := heldHeadRepository(payload, heldTo, pullRepo)
 	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func() (string, error) { return token, nil },
@@ -2345,7 +2331,7 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, true, err
 	}
-	readVia, err := pullRequestReadVia(ctx, pool, repoFull, number)
+	readVia, ownRepo, err := pullRequestReadVia(ctx, pool, repoFull, number)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -2368,8 +2354,8 @@ func (a *Attributor) readPullRequestHead(
 	// A caller that acts on repoFull's own pull request of the number (the close step closes it,
 	// the merge window repairs it: headReadMode.ownPullRequest) must read that pull request, never
 	// the parent's the row's url may name.
-	if readVia == "" && !ownPullRequest {
-		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, pool, client, repoFull, number)
+	if ownRepo != "" && readVia == "" && !ownPullRequest {
+		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, client, repoFull, ownRepo, number)
 		if err != nil {
 			return headRead{}, false, err
 		}
@@ -2424,18 +2410,15 @@ func (a *Attributor) readPullRequestHead(
 }
 
 // readOwnRepository reads a parent's pull request a fork's commit read keyed under the fork
-// (repoFull), where the App is installed on the parent (readThroughRowKey), from its own
-// repository, the one the row's url names (pullRequestOwnRepository), with that repository's
-// installation token: the fork's pull request of the same number is another pull request. It
-// answers that repository, the pull request and the token, or "" where the row is no such row, the
-// App cannot read the repository its url names, or that repository's pull request of the number is
-// not one whose head lives in repoFull (a rename, a transfer); the refresh then reads repoFull as
-// for any other row. A rate limit, or a read that failed, is answered as the error.
-func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, repoFull string, number int) (string, pullRequestPayload, string, error) {
-	own, err := pullRequestOwnRepository(ctx, pool, repoFull, number)
-	if err != nil || own == "" {
-		return "", pullRequestPayload{}, "", err
-	}
+// (repoFull), where the App is installed on the parent (readThroughRowKey), from own, the
+// repository the row's url names (pullRequestReadVia), with that repository's installation token:
+// the fork's pull request of the same number is another pull request. It answers own, the pull
+// request and the token, or "" where the App cannot read own, or own's pull request of the number
+// is not one of another repository whose head lives in repoFull (crossRepositoryBase: a fork's
+// rename or a transfer names another head repository; a parent's rename keeps the head in
+// repoFull and is read). The refresh then reads repoFull as for any other row. A rate limit, or a
+// read that failed, is answered as the error.
+func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, client *githubapp.Client, repoFull, own string, number int) (string, pullRequestPayload, string, error) {
 	owner, repo, err := refs.SplitGitHubRepo(own)
 	if err != nil {
 		return "", pullRequestPayload{}, "", nil
@@ -2454,7 +2437,7 @@ func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, poo
 		}
 		return "", pullRequestPayload{}, "", err
 	}
-	if parentRepositoryOf(payload, repoFull, own) == "" {
+	if crossRepositoryBase(payload, repoFull) == "" {
 		return "", pullRequestPayload{}, "", nil
 	}
 	return own, payload, token, nil
