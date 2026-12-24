@@ -673,7 +673,7 @@ describe("dispatch issue-update with an option of the status change", () => {
 describe("a PARENT_STATUS_CONFLICT", () => {
   const childFlags = expect.stringMatching(/--unlink-children\b.*--include-children\b/);
   const reopenParent = expect.stringMatching(
-    /\bdispatch issue-update --issue ACME-4 --status in_progress\b.*\bdispatch issue\b.*--parent\b/
+    /\bdispatch issue-update --issue ACME-4 --status todo\b.*\ba person or the project's controller\b.*\bdispatch issue\b.*--parent\b/
   );
 
   function closedParentRefusal(
@@ -811,7 +811,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       `PARENT_STATUS_CONFLICT: ${errorOf(refusal)}`,
       "ACME-4 [done] Parent closed with its tree",
       expect.stringMatching(
-        /\bdispatch issue-update --issue ACME-4 --status in_progress\b.*\bdispatch issue-update --issue ACME-8 --parent ACME-4\b.*--clear-parent\b/
+        /\bdispatch issue-update --issue ACME-4 --status todo\b.*\ba person or the project's controller\b.*\bdispatch issue-update --issue ACME-8 --parent ACME-4\b.*--clear-parent\b/
       ),
       "",
     ]);
@@ -909,7 +909,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       expect(own).toEqual([
         `PARENT_STATUS_CONFLICT: ${errorOf(ownRefusal)}`,
         "ACME-4 [done] Parent closed with its tree",
-        expect.stringMatching(/\bdispatch issue-update --issue ACME-4 --status in_progress\b/),
+        expect.stringMatching(/\bdispatch issue-update --issue ACME-4 --status todo\b.*\ba person or the project's controller\b/),
         "",
       ]);
       const otherRefusal = closedParentRefusal("ACME-8", otherParent);

@@ -94,7 +94,7 @@ const DESCENDANT_FLAGS =
   "dispatch issue-update --status takes --include-children, which moves the open issues under the issue with it, at every depth. --unlink-children removes only its open children, so it leaves each issue named below a closed child.";
 
 function reopenCall(key: string): string {
-  return `${commandLine("dispatch_issue_update", { issue: key, status: "in_progress" })}, which also moves each closed issue above ${key} to in_progress where Dispatch keeps this rule`;
+  return `${commandLine("dispatch_issue_update", { issue: key, status: "todo" })} run by a person or the project's controller`;
 }
 
 function nextSteps(
