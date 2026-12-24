@@ -3,13 +3,16 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,22 +23,33 @@ type committedCIMessage struct {
 	written storedMessageWrite
 }
 
-func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	type ciFailure struct {
-		repo, head, check, link string
-		version                 int
-		ci                      bool
-	}
+type ciFailure struct {
+	repo, head, check, link string
+	version                 int
+	ci, repeat              bool
+}
+
+func prepareCIFailureDelivery(ctx context.Context, c *checkStatesSettler, issue string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
 	var failures []ciFailure
 	for _, head := range computed.heads {
 		for _, check := range head.states {
 			if !check.isCI && check.state == model.PassStandsNo && check.reason == model.PassSubjectReasonFail {
-				failures = append(failures, ciFailure{head.repo, head.head, check.check, "", check.version, false})
-			} else if check.isCI && check.ciRun != "" {
-				link, err := url.Parse(check.ciLink)
-				if err == nil && link.Scheme == "https" && link.Host != "" {
-					failures = append(failures, ciFailure{head.repo, head.head, check.check, check.ciLink, check.version, true})
-				}
+				failures = append(failures, ciFailure{repo: head.repo, head: head.head, check: check.check, version: check.version})
+				continue
+			}
+			if !check.isCI || check.ciRun == "" || !httpsLink(check.ciLink) {
+				continue
+			}
+			var published, repeat bool
+			if err := c.pool.QueryRow(ctx, `select coalesce(bool_or(payload->'results' ? $5), false),
+				coalesce(bool_or(payload->>'state' = 'no' and payload->>'reason' = 'fail' and payload->>'ci_case' <> ''), false)
+				from events where issue_key = $1 and type = $6
+				  and payload->>'repo' = $2 and payload->>'head' = $3 and payload->>'check' = $4`,
+				issue, head.repo, head.head, check.check, check.ciRun, model.CheckStateChangedEventType).Scan(&published, &repeat); err != nil {
+				return nil, fmt.Errorf("read the published states of %s at %s of %s: %w", check.check, head.head, issue, err)
+			}
+			if !published {
+				failures = append(failures, ciFailure{head.repo, head.head, check.check, check.ciLink, check.version, true, repeat})
 			}
 		}
 	}
@@ -53,6 +67,13 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 			return nil, nil
 		}
 		var published []model.Event
+		openForArchitect := func(failure ciFailure) error {
+			event, err := c.openCheckFailure(ctx, tx, issue.Key, failure.repo, failure.head, failure.check, failure.version)
+			if err == nil && event.ID != 0 {
+				published = append(published, event)
+			}
+			return err
+		}
 		for _, failure := range failures {
 			rows, err := tx.Query(ctx, `select distinct b.task_id from work_pr_bindings b
 				join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number
@@ -67,34 +88,16 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 			if err != nil {
 				return nil, err
 			}
-			if !failure.ci {
-				if len(tasks) != 0 {
-					event, err := c.openCheckFailure(ctx, tx, issue.Key, failure.repo, failure.head, failure.check, failure.version)
-					if err != nil {
-						return nil, err
-					}
-					if event.ID != 0 {
-						published = append(published, event)
-					}
+			if len(tasks) == 0 {
+				continue
+			}
+			if !failure.ci || failure.repeat {
+				if err := openForArchitect(failure); err != nil {
+					return nil, err
 				}
 				continue
 			}
 			for _, task := range tasks {
-				source := failure.repo + ":" + failure.head + ":" + failure.check
-				created, err := tx.Exec(ctx, `insert into work_ci_failures
-					(issue_key,task_id,source_id,repo,head,check_id,failure_link,run_epoch,mode_epoch)
-					values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing`, issue.Key, task, source,
-					failure.repo, failure.head, failure.check, failure.link, issue.RunEpoch, issue.ModeEpoch)
-				if err != nil {
-					return nil, err
-				}
-				if created.RowsAffected() == 0 {
-					if _, err := tx.Exec(ctx, `update work_ci_failures set failure_link=$4 where issue_key=$1 and task_id=$2 and source_id=$3
-						and run_epoch=$5 and mode_epoch=$6`, issue.Key, task, source, failure.link, issue.RunEpoch, issue.ModeEpoch); err != nil {
-						return nil, err
-					}
-					continue
-				}
 				var target sql.NullString
 				var open bool
 				if err := tx.QueryRow(ctx, `select count(*)<>0,(array_agg(session_id order by (role='tester') desc,request_id)
@@ -118,12 +121,8 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 					messages = append(messages, pending)
 				}
 				if !open {
-					event, err := c.openCheckFailure(ctx, tx, issue.Key, failure.repo, failure.head, failure.check, failure.version)
-					if err != nil {
+					if err := openForArchitect(failure); err != nil {
 						return nil, err
-					}
-					if event.ID != 0 {
-						published = append(published, event)
 					}
 				}
 			}
@@ -141,4 +140,68 @@ func (c *checkStatesSettler) openCheckFailure(ctx context.Context, tx pgx.Tx, ke
 		AddressedIssue: key, Kind: "check_state", SourceKind: "check_state", SourceID: fmt.Sprintf("%s:%s:%s:%d", repo, head, check, version), OwedSince: workTime(now),
 	})
 	return event, err
+}
+
+func httpsLink(raw string) bool {
+	link, err := url.Parse(raw)
+	return err == nil && link.Scheme == "https" && link.Host != ""
+}
+
+type failedCICheck struct {
+	artifact, check, repo, rowRepo, head string
+	number                               int
+}
+
+func readFailedCIChecks(ctx context.Context, tx pgx.Tx, issue, task string) ([]failedCICheck, error) {
+	rows, err := tx.Query(ctx, `select s.check_artifact_id::text, s.check_block_id, b.repo, h.repo, h.head_sha, b.number
+		from work_pr_bindings b
+		join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number and h.state='open' and h.read_via is null
+		join check_states s on s.issue_key=b.issue_key and lower(s.repo)=b.repo and s.head_sha=h.head_sha
+		where b.issue_key=$1 and b.task_id=$2 and s.state='no' and s.reason='fail' and s.ci_case<>''
+		order by s.check_block_id, b.repo, b.number`, issue, task)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (failedCICheck, error) {
+		var f failedCICheck
+		err := row.Scan(&f.artifact, &f.check, &f.repo, &f.rowRepo, &f.head, &f.number)
+		return f, err
+	})
+}
+
+func (s *server) ciFailureInputs(ctx context.Context, failed []failedCICheck) ([]engineevent.EngineRuntimeInput, error) {
+	var inputs []engineevent.EngineRuntimeInput
+	documents := map[string][]displaymodel.CheckBlock{}
+	for _, f := range failed {
+		checks, read := documents[f.artifact]
+		if !read {
+			markdown, err := s.deps.Docs.Text(ctx, f.artifact)
+			if err != nil {
+				return nil, fmt.Errorf("read the Verification document %s: %w", f.artifact, err)
+			}
+			if checks, err = checkBlocksOfRendering(f.artifact, markdown, nil, nil); err != nil {
+				return nil, err
+			}
+			documents[f.artifact] = checks
+		}
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == f.check })
+		if at < 0 {
+			continue
+		}
+		answers, _, err := checkStatesCIAt(ctx, s.deps.CIRecords, checkStateHead{repo: f.repo, sha: f.head, checks: checks[at : at+1],
+			pullRequests: []checkStatePullRequest{{number: f.number, rowRepo: f.rowRepo}}})
+		if err != nil && !ciReadSettles(err) {
+			return nil, err
+		}
+		answer := answers[f.check]
+		if answer.ci == nil || answer.ci.State != model.CIStateFail || !httpsLink(answer.url) {
+			continue
+		}
+		input, err := json.Marshal(engineevent.EngineRuntimeCheckInput{CheckID: f.check, FailureLink: answer.url})
+		if err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, input)
+	}
+	return inputs, nil
 }

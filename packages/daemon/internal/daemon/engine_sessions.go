@@ -124,6 +124,9 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting"); err != nil {
 		return start, err
 	}
+	if attempt.RequestID != "" {
+		w.signalEngineWait()
+	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
 		AttemptID: attempt.ID, SessionID: attempt.SessionID, RunEpoch: attempt.RunEpoch, Mode: "a2", ModeEpoch: attempt.ModeEpoch,
 		RuntimeHandle: attempt.RuntimeHandle, Architect: c.Role == claim.RoleArchitect, AgentKey: attempt.AgentKey}, nil
@@ -196,10 +199,16 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {
 		return err
 	}
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, w.clockNow())
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if attempt.RequestID != "" {
+		w.signalEngineWait()
+	}
+	return nil
 }
 
 func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {

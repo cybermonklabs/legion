@@ -162,10 +162,13 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 		[]string{"implementation"}, []string{"implementation"}, "fail", evidence()
 	requireWorkEngineStatus(t, r.postReport(t, r.worker, failedWithoutHeads), http.StatusOK)
 	var holdsFrom []string
-	if err := r.database.Pool.QueryRow(ctx, `select coalesce(array_agg(report_id::text),'{}'::text[])
-		from work_report_evidence where issue_key=$1 and standing='holds'`, r.issueKey).Scan(&holdsFrom); err != nil ||
-		len(holdsFrom) != 1 || holdsFrom[0] != reviewPass["request_id"] {
-		t.Fatalf("a failure without heads must revoke this step, and not the review step: %v (%v)", holdsFrom, err)
+	for _, check := range read().Checks {
+		if check.Standing == "holds" {
+			holdsFrom = append(holdsFrom, check.EvidenceID)
+		}
+	}
+	if want := reportEvidenceID(reviewPass["request_id"].(string), repo, 31); len(holdsFrom) != 1 || holdsFrom[0] != want {
+		t.Fatalf("a failure without heads must revoke this step, and not the review step: %v, want [%s]", holdsFrom, want)
 	}
 	start("retro", "implementation")
 	retro := r.report()

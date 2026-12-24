@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { z } from "zod";
-import waitPredicates from "../fixtures/daemon-api/validation/wait-predicates.json";
 import {
   type LegionEngineWaitRequest,
   LegionWaitEnd,
@@ -33,14 +32,6 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
   expect(LegionWaitResponse.parse({ wait: view })).toEqual({ wait: view });
 });
 
-test("a review or acceptance wait names the specific Dispatch record it follows", () => {
-  const id = "00000000-0000-4000-8000-000000000022";
-  for (const type of ["review.ready_changed", "evidence.standing_changed"] as const) {
-    expect(LegionWaitEnd.parse({ type, id })).toEqual({ type, id });
-    expect(LegionWaitEnd.safeParse({ type }).success).toBe(false);
-  }
-});
-
 test("a session fact wait names an exact Dispatch request and state", () => {
   const type = "session.fact_recorded";
   const request_id = "00000000-0000-4000-8000-000000000022";
@@ -50,17 +41,11 @@ test("a session fact wait names an exact Dispatch request and state", () => {
   expect(LegionWaitEnd.safeParse({ type, request_id }).success).toBe(false);
   expect(LegionWaitEnd.safeParse({ ...predicate, request_id: "not-a-uuid" }).success).toBe(false);
   expect(LegionWaitEnd.safeParse({ ...predicate, state: "ready" }).success).toBe(false);
-  const review = { type: "review.ready_changed", id: request_id, state: "running" };
+  const obligation = { type: "work.obligation_opened", request_id, state: "running" };
+  expect(LegionWaitEnd.safeParse(obligation).success).toBe(false);
+  const review = { type: "review.ready_changed", id: request_id };
   expect(LegionWaitEnd.safeParse(review).success).toBe(false);
 });
-
-for (const { name, predicate, verdict } of waitPredicates.cases) {
-  test(`wait predicate parity: ${name}`, () => {
-    const result = LegionWaitEnd.safeParse(predicate);
-    expect(result.success).toBe(verdict === "accepted");
-    if (result.success) expect<unknown>(result.data).toEqual(predicate);
-  });
-}
 
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {
   const wait = {

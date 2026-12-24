@@ -1,9 +1,6 @@
 kind: Added
 body: >-
-  A typed wait can name a review round or evidence record by ID, or a session request by ID
-  and state. Unsupported predicates and invalid selector values, including null and empty strings,
-  return `WAIT_PREDICATE_INVALID` (400). Numbers, booleans, arrays and objects in selector fields
-  get the invalid-body refusal.
+  A typed wait can name a session request by ID and a session state (`session.fact_recorded`).
 time: 2026-12-23T13:49:18Z
 custom:
     Issue: INFRA-3570

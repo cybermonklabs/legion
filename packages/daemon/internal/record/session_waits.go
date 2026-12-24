@@ -24,6 +24,7 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
+	w.DeclaredEventSeq = issue.AppliedEventSeq
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -33,6 +34,8 @@ type WaitPredicate struct {
 	RequestID string `json:"request_id,omitempty"`
 	State     string `json:"state,omitempty"`
 }
+
+var SessionFactStates = []string{SessionStarting, SessionRunning, SessionWaiting, SessionFailed, SessionEnded, "exhausted"}
 
 type EngineWait struct {
 	ID, AttemptID, Issue, SessionID, WaitingOn, State string
@@ -93,13 +96,10 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
 		 deadline, state, declared_at, declared_event_seq)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10,
-		 greatest(0, (select max(applied_event_seq) from engine_obligations where issue_key = $3),
-		     (select greatest(i.applied_event_seq, (select max(s.event_seq)
-		         from engine_wait_signals s where s.project = i.project))
-		      from engine_issues i where i.issue_key = $3)))
+		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3)))
 		returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
-		w.Deadline, w.DeclaredAt))
+		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
 	if err != nil {
 		return EngineWait{}, false, err
 	}
@@ -113,6 +113,13 @@ const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
 	  and (p->>'id' is null or p->>'id' = o.obligation_id::text)`
 
 const newlyOpenedEngineWaitObligation = `o.first_open_event_seq > w.declared_event_seq`
+
+const matchingSessionFact = `exists (select 1 from jsonb_array_elements(w.ends_on) p
+	join session_attempts a on a.request_id::text = lower(p->>'request_id')
+	where p->>'type' = 'session.fact_recorded' and a.issue_key = w.issue_key
+	  and a.run_epoch = w.run_epoch and a.mode_epoch = w.mode_epoch
+	  and not exists (select 1 from session_attempts n where n.replaces_attempt_id = a.attempt_id)
+	  and (a.state = p->>'state' or p->>'state' = 'running' and a.receipt_at is not null and a.ended_at is null))`
 
 const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 	and i.mode_epoch = w.mode_epoch and i.mode = 'a2'`
@@ -135,7 +142,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		  and w.fact_recorded_at is not null
 		  and exists (select 1 from engine_issues i where `+currentEngineWaitRun+`)
 		  and (w.deadline <= $3 or exists (select 1 `+matchingEngineWaitObligations+`
-		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)) or `+engineWaitMatches+`)`, attemptID, waitID, at)
+		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)) or `+matchingSessionFact+`)`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -173,7 +180,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join engine_issues i on `+currentEngineWaitRun+` where w.state = 'open'
 		and w.fact_recorded_at is not null
 		and (w.deadline <= $1 or exists (select 1 `+matchingEngineWaitObligations+`
-		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)) or `+engineWaitMatches+`)
+		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)) or `+matchingSessionFact+`)
 		order by w.deadline, w.attempt_id`, at)
 	if err != nil {
 		return nil, err

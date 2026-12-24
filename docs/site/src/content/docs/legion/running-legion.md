@@ -2137,12 +2137,6 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 ## Upgrade
 
-Before upgrading or rolling forward across `20261223134742_engine_wait_signals`,
-let active architect-directed (A2) work finish.
-The daemon does not replay Dispatch receipts it read before this migration created the wait signal table.
-If an A2 issue must stay open, have its architect read the current session receipt in the Dispatch work record before declaring a wait.
-If a wait is already open, let its deadline wake the architect, then read that work record before waiting again.
-
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
    `legion` binary and both plugins from it.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run

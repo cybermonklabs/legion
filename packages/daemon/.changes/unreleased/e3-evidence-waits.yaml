@@ -1,12 +1,8 @@
 kind: Added
 body: >-
-  The daemon wakes architect-directed (A2) waits on matching review, evidence, or session facts from Dispatch.
-  A running receipt can satisfy a wait declared later unless a newer start, failure, end or exhaustion is recorded
-  for the same request in the same run and mode epochs. Other session states match only after registration.
-  Unsupported predicates and invalid selector values, including null and empty strings, return
-  `WAIT_PREDICATE_INVALID` (400). Numbers, booleans, arrays and objects in selector fields get the invalid-body refusal.
-  See [Upgrade](https://cybermonklabs.github.io/legion/legion/running-legion/#upgrade)
-  before applying `20261223134742_engine_wait_signals` with active A2 work.
+  An architect-directed (A2) wait can name a session request by ID and a session state.
+  The daemon wakes it from its own record of that request's current attempt: when the attempt holds the state,
+  and for running while the attempt holds its receipt and has not ended.
 time: 2026-12-23T13:49:18Z
 custom:
     Issue: INFRA-3570

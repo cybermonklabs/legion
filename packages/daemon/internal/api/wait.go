@@ -19,13 +19,13 @@ import (
 )
 
 type WaitRequest struct {
-	ClaimToken claim.Token         `json:"claimToken"`
-	SessionID  string              `json:"sessionId"`
-	Secret     string              `json:"secret"`
-	WaitingOn  string              `json:"waitingOn"`
-	WakeAt     string              `json:"wakeAt"`
-	WaitID     string              `json:"waitId,omitempty"`
-	EndsOn     []waitWirePredicate `json:"endsOn,omitempty"`
+	ClaimToken claim.Token            `json:"claimToken"`
+	SessionID  string                 `json:"sessionId"`
+	Secret     string                 `json:"secret"`
+	WaitingOn  string                 `json:"waitingOn"`
+	WakeAt     string                 `json:"wakeAt"`
+	WaitID     string                 `json:"waitId,omitempty"`
+	EndsOn     []record.WaitPredicate `json:"endsOn,omitempty"`
 }
 
 type WaitView struct {
@@ -91,7 +91,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engineOwned {
-		s.waitForEngineEvents(w, r, held, &req, wakeAt)
+		s.waitForEngineEvents(w, r, held, req, wakeAt)
 		return
 	}
 	if req.WaitID != "" || req.EndsOn != nil {

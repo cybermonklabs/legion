@@ -162,11 +162,7 @@ func proveReviewRound(t *testing.T, implementer string, independent bool, scenar
 	requireWorkEngineStatus(t, approved, http.StatusOK)
 	requireSameWorkAnswer(t, approved, send("worker"))
 	report.RequestID, report.Outcome = uuid.NewString(), "fail"
-	refused := send("worker")
-	requireWorkEngineStatus(t, refused, http.StatusConflict)
-	if answer := decodeBody[engineevent.EngineHTTPAnswer](t, refused); answer.Reason == nil || *answer.Reason != "round_already_decided" {
-		t.Fatalf("a conflicting verdict did not name the decided round: %s", refused.Body)
-	}
+	requireSameWorkAnswer(t, approved, send("worker"))
 	standing := rig.serve(caller.presenting(t, http.MethodGet, path+"/review-standing", "architect", nil))
 	requireWorkEngineStatus(t, standing, http.StatusOK)
 	got := decodeBody[[]engineevent.EngineReviewStanding](t, standing)

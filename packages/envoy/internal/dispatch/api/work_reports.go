@@ -121,12 +121,9 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 }
 
 func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineWorkReportRequest, proof workReportProof) (engineevent.EngineHTTPAnswer, error) {
-	round, decided, err := reviewReportRound(ctx, tx, issue, in)
+	round, err := reviewReportRound(ctx, tx, issue, in)
 	if err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
-	}
-	if decided {
-		return engineAnswerRefused("round_already_decided"), nil
 	}
 	var report engineevent.EngineWorkReport
 	err = tx.QueryRow(ctx, `

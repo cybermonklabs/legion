@@ -92,58 +92,6 @@ func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
 	}
 }
 
-func TestOnlyTheCurrentRunningAttemptPublishesAnEngineReceipt(t *testing.T) {
-	for _, state := range []string{"failed", "replacement_starting"} {
-		t.Run(state, func(t *testing.T) {
-			r := newWorkReportRig(t)
-			daemon := r.credential(t, legionDaemonToken)
-			post := func(body map[string]any) {
-				t.Helper()
-				requireWorkEngineStatus(t, r.postFact(t, daemon, body), http.StatusOK)
-			}
-			assertRunningSignals := func(want int) {
-				t.Helper()
-				var got int
-				err := r.database.Pool.QueryRow(t.Context(), `select count(*) from events
-					where issue_key = $1 and type = 'session.fact_recorded'
-					  and engine_payload->'payload'->>'request_id' = $2
-					  and engine_payload->'payload'->>'state' = 'running'`, r.issueKey, r.sessionRequest).Scan(&got)
-				if err != nil || got != want {
-					t.Fatalf("engine running receipts = %d, %v; want %d", got, err, want)
-				}
-			}
-
-			post(r.fact("starting", reportWorkerSession))
-			post(r.fact("running", reportWorkerSession))
-			assertRunningSignals(1)
-			lateWake := r.fact("running", reportWorkerSession)
-			running := r
-			running.attempt = uuid.NewString()
-			const replacement = "engine-next-worker"
-			if state == "failed" {
-				failed := r.fact("failed", reportWorkerSession)
-				failed["cause"] = "process_lost"
-				post(failed)
-			} else {
-				post(running.fact("starting", replacement))
-			}
-			post(lateWake)
-			assertRunningSignals(1)
-			var provesRunning bool
-			err := r.database.Pool.QueryRow(t.Context(), `select proves_running from issue_session_facts
-				where issue_key = $1 and fact_id = $2`, r.issueKey, lateWake["request_id"]).Scan(&provesRunning)
-			if err != nil || provesRunning {
-				t.Fatalf("the late receipt was not kept as history only: proves_running=%t, %v", provesRunning, err)
-			}
-			if state == "failed" {
-				post(running.fact("starting", replacement))
-			}
-			post(running.fact("running", replacement))
-			assertRunningSignals(2)
-		})
-	}
-}
-
 func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
 	r := newWorkReportRig(t)
 	daemon := r.credential(t, legionDaemonToken)

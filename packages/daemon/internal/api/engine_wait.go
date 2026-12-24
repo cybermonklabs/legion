@@ -2,9 +2,9 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,32 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type waitWirePredicate struct {
-	Type      string       `json:"type"`
-	ID        waitSelector `json:"id,omitzero"`
-	RequestID waitSelector `json:"request_id,omitzero"`
-	State     waitSelector `json:"state,omitzero"`
-}
-
-type waitSelector struct {
-	value   string
-	present bool
-}
-
-func (s *waitSelector) UnmarshalJSON(data []byte) error {
-	*s = waitSelector{present: true}
-	return json.Unmarshal(data, &s.value)
-}
-
-func (s waitSelector) MarshalJSON() ([]byte, error) {
-	return json.Marshal(s.value)
-}
-
-func (s waitSelector) invalid() bool {
-	return s.present && s.value == ""
-}
-
-func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req *WaitRequest, wakeAt time.Time) {
+func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req WaitRequest, wakeAt time.Time) {
 	text := strings.TrimSpace(req.WaitingOn)
 	if text == "" {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for; nothing was recorded")
@@ -60,18 +35,14 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		s.refuseBadBody(w, r, errors.New("endsOn must contain at least one predicate"))
 		return
 	}
-	predicates := make([]record.WaitPredicate, len(req.EndsOn))
-	for i := range req.EndsOn {
-		wire := &req.EndsOn[i]
-		if !wire.valid() {
-			s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_PREDICATE_INVALID",
-				"endsOn must name a supported event with its required selectors; nothing was recorded")
+	for _, predicate := range req.EndsOn {
+		if !validWaitPredicate(predicate) {
+			s.refuseBadBody(w, r, errors.New("endsOn must name work.obligation_opened, or session.fact_recorded with a request_id and a session state"))
 			return
 		}
-		predicates[i] = record.WaitPredicate{Type: wire.Type, ID: wire.ID.value, RequestID: wire.RequestID.value, State: wire.State.value}
 	}
 	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
-		WaitingOn: text, EndsOn: predicates, Deadline: wakeAt, DeclaredAt: at}
+		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
 	var stored record.EngineWait
 	var accepted bool
 	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -101,42 +72,13 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 	}})
 }
 
-func (predicate *waitWirePredicate) valid() bool {
-	if predicate.ID.invalid() || predicate.RequestID.invalid() || predicate.State.invalid() {
-		return false
-	}
+func validWaitPredicate(predicate record.WaitPredicate) bool {
 	switch predicate.Type {
 	case "work.obligation_opened":
-		return !predicate.RequestID.present && !predicate.State.present
-	case "review.ready_changed", "evidence.standing_changed":
-		return predicate.ID.present && !predicate.RequestID.present && !predicate.State.present
+		return predicate.RequestID == "" && predicate.State == ""
 	case "session.fact_recorded":
-	default:
-		return false
+		_, err := uuid.Parse(predicate.RequestID)
+		return predicate.ID == "" && len(predicate.RequestID) == 36 && err == nil && slices.Contains(record.SessionFactStates, predicate.State)
 	}
-	if predicate.ID.present || !validWaitRequestUUID(predicate.RequestID.value) {
-		return false
-	}
-	switch predicate.State.value {
-	case record.SessionStarting, record.SessionRunning, record.SessionWaiting,
-		record.SessionFailed, record.SessionEnded, "exhausted":
-		return true
-	default:
-		return false
-	}
-}
-
-func validWaitRequestUUID(value string) bool {
-	if len(value) != 36 {
-		return false
-	}
-	id, err := uuid.Parse(value)
-	if err != nil {
-		return false
-	}
-	switch value {
-	case "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff":
-		return true
-	}
-	return id.Variant() == uuid.RFC4122 && id.Version() >= 1 && id.Version() <= 8
+	return false
 }
