@@ -71,10 +71,6 @@ type ShakeOptions struct {
 	Tokens func(event.Item) int
 }
 
-// placeholderTokens is the rough token cost of a placeholder, which the savings check takes off
-// each output a shake clears (Oh My Pi's PLACEHOLDER_TOKEN_ESTIMATE).
-const placeholderTokens = 16
-
 // Shake is the window items a shake at coversTo opens the next window with, calling no model: the
 // covered items as they stand, less the replies' reasoning, with the text of each call output
 // outside the protected newest part replaced by a placeholder that names the event holding it; an
@@ -121,7 +117,11 @@ func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
 		if item.Type == event.ItemFunctionCallOutput && after >= opts.ProtectTokens && !protected(item.CallID) && !cleared(item) {
 			if n := outputTextBytes(item); n > 0 {
 				clear[i] = true
-				savings += max(0, modelcall.TextTokens(text(item.Output))-placeholderTokens)
+				// As Oh My Pi counts savings against the placeholder's own token count
+				// (session-maintenance.ts:1384-1395).
+				placed := item
+				placed.Output = shaken(item)
+				savings += max(0, tokens(item)-tokens(placed))
 			}
 		}
 		after += tokens(item)

@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -503,7 +503,7 @@
+@@ -575,7 +575,7 @@
  			return "", event.Usage{}, setupErr
  		}
  		req.Time = bound

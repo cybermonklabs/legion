@@ -318,12 +318,24 @@ func reserveTokens(window int) int {
 // compactFinished writes as a checkpoint or a compaction_failed.
 type compaction struct {
 	e        core.Compact
+	options  compactionOptions
 	order    []event.Method
 	head     event.WindowHead
 	best     candidate
 	have     bool
 	attempts []event.Attempt
 	spent    event.Usage
+}
+
+// compactionOptions are what a caller asks of a compaction beyond the core's Compact.
+// summaryRoutes are the routes a summary may call: nil for the session's, empty for none, so no
+// model-backed method runs. notice opens the new window, before the checkpoint's items.
+// refusedReplySeq is the seq of the reply whose provider refused the session's history, when a
+// compaction recovers from that.
+type compactionOptions struct {
+	summaryRoutes   []modelcall.Route
+	notice          string
+	refusedReplySeq int64
 }
 
 // candidate is the window items one method made, the size they leave the next request at, what
@@ -336,60 +348,108 @@ type candidate struct {
 	attempt int
 }
 
-// compact starts the compaction e asks for beside the session's loop, as a model call runs: it
-// tries each method in order until the next request fits the compaction size, and keeps the
-// smallest usable checkpoint when none does. A cancel or close request the loop reads meanwhile
-// stops it, as Oh My Pi aborts a compaction; each summary call is bounded as a model attempt is
-// (ModelTime). compactFinished writes what it made.
+// compact starts the compaction e asks for beside the session's loop, as a model call runs; choose
+// picks what it writes. A cancel or close request the loop reads meanwhile stops it, as Oh My Pi
+// aborts a compaction; each summary call is bounded as a model attempt is (ModelTime).
+// compactFinished writes what it made.
 func (s *session) compact(e core.Compact) error {
-	c := &compaction{e: e, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(), attempts: []event.Attempt{}}
+	return s.compactWithOptions(e, compactionOptions{})
+}
+
+// compactWithOptions is compact with what the caller asks beyond the core's Compact.
+func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
+	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
+		attempts: []event.Attempt{}}
 	at := s.compactAt()
 	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
 		at = window
 	}
 	sizing := s.imageEstimate()
-	base := windowHeadTokens(&c.head)
-	// Metering after CoversTo describes the old request, not the new checkpoint.
-	for _, ev := range s.window.Events {
-		if ev.Seq > e.CoversTo {
-			base += sizing.eventTokens(ev)
-		}
-	}
-	run := s.methods(at, sizing)
+	base, before := s.compactionSizes(&c.head, e.CoversTo, sizing)
+	run := s.methods(at, sizing, options.summaryRoutes)
+	minimum := s.methodMinimum
 	ctx, cancel := context.WithCancel(s.ctx())
 	model := &modelRun{cancel: cancel}
 	s.model = model
 	done, logger, sid := s.modelDone, s.d.cfg.Logger, s.id
 	go func() {
 		defer cancel()
-		for _, method := range c.order {
-			items, usage, err := run(ctx, method, e.CoversTo)
-			c.spent = addUsage(c.spent, usage)
-			if err != nil {
-				logger.Warn("driver: compaction method fell through", "session", sid, "method", method, "error", err)
-				c.attempts = append(c.attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
-				if ctx.Err() != nil {
-					break
-				}
-				continue
-			}
-			size := base + sizing.itemTokens(items)
-			current := candidate{method, items, usage, size, len(c.attempts)}
-			// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
-			// recovery band, 80% of the compaction size, so the next request does not compact again.
-			if at <= 0 || size <= at*4/5 {
-				c.best, c.have = current, true
-				break
-			}
-			if !c.have || size < c.best.tokens {
-				c.best, c.have = current, true
-			}
-			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
-				Reason: fmt.Sprintf("left the request at about %d tokens, above the recovery band %d of the compaction size %d", size, at*4/5, at)})
-		}
+		c.choose(ctx, run, base, before, at, sizing.itemTokens, minimum, func(method event.Method, err error) {
+			logger.Warn("driver: compaction method fell through", "session", sid, "method", method, "error", err)
+		})
 		done <- modelResult{run: model, compaction: c}
 	}()
 	return nil
+}
+
+// compactionSizes is, in estimated tokens, the part of the next request a compaction at coversTo
+// keeps as it is (head and the events after coversTo), and the whole request before it (that and
+// the window's opening items and covered events).
+func (s *session) compactionSizes(head *event.WindowHead, coversTo int64, sizing imageEstimate) (base, before int) {
+	base = windowHeadTokens(head)
+	before = base
+	if cp := s.window.Checkpoint; cp != nil {
+		before += sizing.itemTokens(cp.WindowItems)
+	}
+	// Metering after CoversTo describes the old request, not the new checkpoint.
+	for _, ev := range s.window.Events {
+		if ev.Seq > coversTo {
+			base += sizing.eventTokens(ev)
+		}
+		before += sizing.eventTokens(ev)
+	}
+	return base, before
+}
+
+// methodMinimum is how much smaller a method's checkpoint must make the next request: the shake's
+// MinSavings, and at least a token. Soft's own minimum is that it summarizes at least one covered
+// item, which reqctx.Soft enforces ("nothing to summarize", as Oh My Pi's prepareCompaction makes
+// no compaction then), not a size: Oh My Pi keeps a summary longer than a short conversation.
+func (s *session) methodMinimum(method event.Method) int {
+	if method == event.MethodShake {
+		return max(1, s.d.cfg.ShakeMinSavings)
+	}
+	return 0
+}
+
+// choose runs the compaction's methods in order until one leaves the next request inside the
+// recovery band, 80% of the compaction size, as Oh My Pi's auto-shake falls back above it, and
+// keeps the smallest result when none does. A result that does not make the request smaller than
+// before by its method's minimum is no candidate: a shake that frees nothing would only be asked
+// for again at the next step. base is the size of what the compaction keeps as it is, before the
+// request's size now; failed reports a method that fell through.
+func (c *compaction) choose(ctx context.Context, run func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error),
+	base, before, at int, size func([]event.Item) int, minimum func(event.Method) int, failed func(event.Method, error)) {
+	for _, method := range c.order {
+		items, usage, err := run(ctx, method, c.e.CoversTo)
+		c.spent = addUsage(c.spent, usage)
+		if err != nil {
+			failed(method, err)
+			c.attempts = append(c.attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		after := base + size(items)
+		if min := minimum(method); min > 0 && before-after < min {
+			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
+				Reason: fmt.Sprintf("left the request at about %d tokens from %d, less than %d smaller", after, before, minimum(method))})
+			continue
+		}
+		current := candidate{method, items, usage, after, len(c.attempts)}
+		// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
+		// recovery band, 80% of the compaction size, so the next request does not compact again.
+		if at <= 0 || after <= at*4/5 {
+			c.best, c.have = current, true
+			break
+		}
+		if !c.have || after < c.best.tokens {
+			c.best, c.have = current, true
+		}
+		c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
+			Reason: fmt.Sprintf("left the request at about %d tokens, above the recovery band %d of the compaction size %d", after, at*4/5, at)})
+	}
 }
 
 // compactFinished takes a compaction's end and writes what it made: the checkpoint of the method
@@ -412,7 +472,11 @@ func (s *session) compactFinished(r modelResult) error {
 			attempts = slices.Delete(attempts, c.best.attempt, c.best.attempt+1)
 		}
 		state, f := s.at(e.CoversTo)
-		ev, err := reqctx.Checkpoint(c.best.method, e.CoversTo, c.best.items, core.EncodeState(state), c.head)
+		items := c.best.items
+		if c.options.notice != "" {
+			items = append([]event.Item{event.Text(event.RoleUser, c.options.notice)}, items...)
+		}
+		ev, err := reqctx.Checkpoint(c.best.method, e.CoversTo, items, core.EncodeState(state), c.head)
 		if err != nil {
 			return err
 		}
@@ -450,8 +514,9 @@ func (s *session) largestRouteWindow() int {
 
 // methods answers what runs one compaction method over the window as it stands now, beside the
 // session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
-// the compaction size, which bounds the tail a soft compaction keeps word for word.
-func (s *session) methods(at int, sizing imageEstimate) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
+// the compaction size, which bounds the tail a soft compaction keeps word for word; summaryRoutes
+// are the routes a summary may call, nil for the session's (compactionOptions).
+func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcall.Route) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
 	window, protect, savings := s.window, s.d.cfg.ShakeProtectTokens, s.d.cfg.ShakeMinSavings
 	largest, output := s.largestRouteWindow(), s.d.cfg.OutputTokens
 	active := 0
@@ -460,7 +525,7 @@ func (s *session) methods(at int, sizing imageEstimate) func(context.Context, ev
 	}
 	keep := keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active, s.meteredRatio())
 	tokens := func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }
-	summarize := s.summarizer()
+	summarize := s.summarizer(summaryRoutes)
 	var skills []string
 	for _, skill := range s.reqHead.Skills {
 		skills = append(skills, skill.Path)
@@ -495,9 +560,16 @@ func (s *session) methods(at int, sizing imageEstimate) func(context.Context, ev
 }
 
 // summarizer answers what asks the session's models for a soft compaction's summary, and answers
-// what the attempts spent, with the routes and the client as they stand now.
-func (s *session) summarizer() func(context.Context, modelcall.Request) (string, event.Usage, error) {
+// what the attempts spent, with the routes and the client as they stand now: summaryRoutes where
+// not nil, an empty list leaving no route, so the summary fails at once.
+func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Context, modelcall.Request) (string, event.Usage, error) {
 	setupErr, routes, client, kind, bound := s.setupErr, s.routes, s.client(), s.apiKind(), s.d.cfg.ModelTime
+	if summaryRoutes != nil {
+		routes = summaryRoutes
+		if len(routes) == 0 {
+			setupErr = errors.New("no summary route")
+		}
+	}
 	return func(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
 		if setupErr != nil {
 			return "", event.Usage{}, setupErr
@@ -516,7 +588,7 @@ func (s *session) summarizer() func(context.Context, modelcall.Request) (string,
 		}
 		if out.Answer == nil {
 			if out.Code == event.CodeContextOverflow {
-				return "", spent, fmt.Errorf("no model wrote the summary: %w", reqctx.ErrContextOverflow)
+				return "", spent, fmt.Errorf("no model wrote the summary: %s: %w", out.Code, reqctx.ErrContextOverflow)
 			}
 			return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
 		}

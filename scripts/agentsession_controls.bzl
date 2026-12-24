@@ -9,6 +9,7 @@ def agentsession_controls():
         size = "small",
         controls = [
             "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_ineffective_shake",
+            "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_unshrinking_shake",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_oversized_prompt",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_fail_when_no_compaction_fits",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_anthropic_many_image_limit",

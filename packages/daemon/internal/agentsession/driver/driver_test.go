@@ -1604,9 +1604,13 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
-	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\nYou code.\n")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-		res := calls(toolCall{"c", "bash", `{"command":"printf x"}`})
+		if req.system != "You code." {
+			// The first step's compaction has no output to shake, so soft summarizes the input.
+			return say("The coder started."), nil
+		}
+		res := calls(toolCall{"c", "bash", `{"command":"head -c 2000 /dev/zero | tr '\\0' x"}`})
 		if len(req.results()) >= 6 {
 			res = say("done")
 		}
@@ -1778,7 +1782,7 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
-	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\nYou code.\n")
 	var asked sync.Map
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		n, _ := asked.LoadOrStore(req.lastUser(), new(atomic.Int32))
@@ -1822,8 +1826,8 @@ func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 
 // A method that falls through is recorded on the checkpoint the next method writes: a soft
 // compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
-// the checkpoint. The model's window is small, so soft keeps no tail and asks for a summary.
-// Control: a driver that drops the attempts writes a checkpoint with none.
+// the checkpoint, clearing the turn's large output. Control: a driver that drops the attempts
+// writes a checkpoint with none.
 func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1832,10 +1836,13 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 		if req.system != "You code." {
 			return failed("the summary model is down"), nil
 		}
+		if len(req.results()) == 0 {
+			return calls(toolCall{"c", "bash", `{"command":"head -c 3000 /dev/zero | tr '\\0' x"}`}), nil
+		}
 		return say("answered"), nil
 	}
-	r.start("driver", withContextWindow(8000, "m1"))
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
@@ -2077,12 +2084,13 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 }
 
 // A session whose next request passes 85% of its model's context window compacts before the model
-// call, with no client request, when the driver keeps the default compaction size. Control: a
-// driver whose default size ignores the context window writes no checkpoint before turn 2's reply.
+// call, with no client request, when the driver keeps the default compaction size: shake has no
+// output to clear, so soft summarizes turn 1. Control: a driver whose default size ignores the
+// context window writes no checkpoint before turn 2's reply.
 func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
-	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\nYou code.\n")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		return say("answered"), nil
 	}
@@ -2115,8 +2123,8 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	if !compacted {
 		t.Fatalf("no checkpoint came before turn 2's model reply; log %v", kinds(r.events(sid)))
 	}
-	if n := len(r.model.seen()); n != 2 {
-		t.Fatalf("the model was asked %d times, want 2: compaction by shake calls no model", n)
+	if n := len(r.model.seen()); n != 3 {
+		t.Fatalf("the model was asked %d times, want 3: turn 1, the summary and turn 2", n)
 	}
 }
 
