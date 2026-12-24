@@ -267,16 +267,18 @@ private theorem mutantBoot (n : Nat) (bound : n < 6) :
 
 def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 private def reboot (s : RuleRunner.State) : RuleRunner.State :=
-  { s with native := s.native.captureFleet s.fleet rebootLabel s.fleet }
+  let f := s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet
+  { s with fleet := f, native := s.native.captureFleet s.fleet rebootLabel f }
 
 private theorem rebootStep (s : RuleRunner.State) (mode : s.modeIssue = none) (gap : s.gap = none)
     (quiet : s.native.pendingInput = none) (configured : s.native.limits = some {}) :
     RuleRunner.Step Original s .daemon (.fleet rebootLabel) (reboot s) := by
-  have edge : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
+  let f := (reboot s).fleet
+  have edge : TimedFleet.Step s.fleet .daemon rebootLabel f :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-  have sampled : Original.permitsNativeFleet s rebootLabel s.fleet := by
+  have sampled : Original.permitsNativeFleet s rebootLabel f := by
     simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, quiet, rebootLabel]
-  have drain : Original.permitsDrainFleet s rebootLabel s.fleet := by
+  have drain : Original.permitsDrainFleet s rebootLabel f := by
     simp only [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
