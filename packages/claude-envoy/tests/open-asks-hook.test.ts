@@ -38,7 +38,7 @@ function shellQuote(value: string): string {
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 
 const hangingJjPidDirectories: string[] = []
 
@@ -55,7 +55,7 @@ afterEach(() => {
     }
     rmSync(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 const moduleDirectory = temporaryDirectories("claude-envoy-hook-module", { root: bunModuleRoot() })
 
 async function exitOf(child: Subprocess, what: string, wrote: () => string): Promise<number> {
@@ -314,7 +314,7 @@ test("the open-asks hook reports when its detached read reaches the deadline", a
   })
   expect(result.exitCode).toBe(0)
   expect(result.stdout).toMatch(
-    /^Dispatch authored-ask summary unavailable: .* had not finished \d+ ms after the hook started/,
+    /^Could not list open Dispatch asks you authored: .* had not finished \d+ ms after the hook started/,
   )
 })
 

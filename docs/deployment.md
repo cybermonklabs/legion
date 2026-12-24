@@ -7,6 +7,9 @@ daemon and its panes, unless `runtime.tmux.pane_user` names a user of the panes'
 ([Running panes as their own user](#running-panes-as-their-own-user)).
 Kubernetes deployments (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`) get a pod boundary instead.
 
+Install `legion` and `legiond` from the same release beside each other.
+The launcher `legion start` replaces itself with `legiond`; a supervisor tracks that same process.
+
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
 This runbook's daemon holds no App private key.
@@ -24,12 +27,12 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-Dispatch issues are the controller's durable work list.
+The project's Dispatch issue board is the controller's durable work list.
 The controller keeps each person's request on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
-It closes a request by closing an issue filed for it, or by taking the label off an existing issue.
-After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks, and the records closed since its last read with their outcomes: the labelled issues closed, the issues whose label came off, and the asks answered or resolved.
-That labelled subset is not the complete work list: the controller reads the project's issue board and relevant plans directly.
-The projection writes nothing to Dispatch and keeps no list of its own.
+It closes a request by closing an issue filed for it, or by taking the label off an existing issue once no request there remains open.
+The controller reads the board, open requests, asks and plan tasks directly from Dispatch. The label finds requests, not all of the project's work.
+The plugin does not add request records to model requests, including after compaction, restart or recovery from a stuck tool.
+To recover a controller's stuck call, it cancels the call without exiting the process.
 
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
@@ -166,11 +169,10 @@ The command's environment is the daemon's, less the NATS seeds and every variabl
 `LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
 installation the command may release, which the boot's read of the App's login asks for);
 `LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise;
-`LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a role of Legion's by its name
-(`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner`
-or `acceptance`), and a role of an issue's plan by its type, including a role the plan read from a
-repository file: `implementer` for `implementation`, and `architect` for `design`, `planning`,
-`testing` and `review`.
+`LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a running Legion role by name
+(`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer` or `controller`), or a role
+of an issue's plan by type, including a role the plan read from a repository file:
+`implementer` for `implementation`, and `architect` for `design`, `planning`, `testing` and `review`.
 It is empty for a call that is no role's: a read-only token, the read of every installation and of
 the App's login, and a token the daemon asks for its own reads and writes.
 A role of the plan with any other type (or no type) gets no token from a `token_command`: its gh
@@ -1221,8 +1223,8 @@ of the repository listed for the issue in Dispatch, Legion's issue tracker.
 For `planner`, `implementer` or `tester`, use that role's name instead of `reviewer`.
 By default, the file adds to Legion's instructions when a new agent starts.
 The default keeps all of Legion's text for the role.
-`mode: replace` replaces the built-in role's own prompt files in full; the daemon does not select sections by heading.
-Legion keeps the shared `pod.md` and `common.md` parts for issue roles, or `common.md` and the launch-mode part for the controller.
+`mode: replace` replaces the built-in role's own prompt files in full. The daemon does not select sections by heading.
+The [retained prompt parts](#rebuilt-role-resources) depend on the role.
 To use `mode: replace`, put these lines at the top of the file:
 
 ```yaml
@@ -1251,7 +1253,8 @@ See the [issue plan guide](site/src/content/docs/legion/concepts.md#the-plan-of-
 
 A role beyond Legion's own comes from an issue's plan: a `plan_role` block names the role, its type and, where it names one, its model, and the block's text is the role's prompt ([Concepts](site/src/content/docs/legion/concepts.md), "The plan of an issue").
 It also comes from a role file of the issue's repository (below).
-A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, and a plan gives a role of its own none of the names Legion holds already (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance` among them).
+A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters.
+A plan cannot reuse a Legion role name or a reserved name such as `sub-owner` or `acceptance`.
 A repository's role file, `.legion/roles/<role>.md`, adds to or replaces the text of one of Legion's roles in that repository's work ("Rebuilt role resources", above).
 
 A role file for a name none of Legion's defines a role of its own, which a step of the plan of an issue in that repository may name.
@@ -1950,8 +1953,8 @@ The switch is one sudo rule, which the operator writes and the daemon never inst
 legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
 ```
 
-`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path is the very
-`legion` binary the daemon runs (`readlink /proc/<the daemon's pid>/exe` prints it).
+`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path names the
+`legion` binary installed beside `legiond`.
 Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it with `visudo -c`.
 Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session, as the paragraphs on each act's bound below say.
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
@@ -2474,7 +2477,7 @@ A role of type `review` that the issue's plan defines starts, and receives tasks
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
-Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
+Before the daemon sends a review task or a conflict notice to the reviewer, it compares the recorded head with the head the review process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
 The daemon also compares the head when a review role's own turn ends.
 A replacement process uses the daemon's recorded head, which can lag GitHub after a push.

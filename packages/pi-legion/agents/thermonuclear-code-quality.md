@@ -24,9 +24,9 @@ Ground every claim in evidence.
 ## Boundaries
 
 Use the rubric's evidence rule for new abstractions.
-Report only issues in code the pull request changes.
-The supplied commit range limits what you must read.
-Report issues still present at the reviewed head if you see them in code the pull request changed before that range.
+Report only issues the pull request causes, including in existing code it makes harder to follow.
+On a repeat, check the open findings and only what the supplied diff can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 
 ## Working with Legion
 

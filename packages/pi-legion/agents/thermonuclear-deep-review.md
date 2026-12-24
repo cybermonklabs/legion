@@ -24,8 +24,10 @@ Review the supplied diff and changed-file context. Read beyond them to trace the
 
 Report defects the pull request causes, including defects in consumers that it leaves unchanged.
 The supplied range limits which changes you must read, not which source files you read to trace their effects.
-Include defects you see at the reviewed head that earlier commits of the same pull request introduced.
+On a repeat, check the open findings and only what the supplied diff can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 Use the rubric's “Intended breakage” step to decide which effects to report.
+Ground each finding in evidence.
 
 ## Working with Legion
 

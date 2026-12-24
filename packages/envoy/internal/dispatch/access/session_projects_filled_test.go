@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,73 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('OUTPUB', 'Unseen public project', 'alice');
+		insert into session_projects (session_id, project_key) values
+			('self', 'PRIV'), ('public', 'PUB'), ('private', 'PRIV'),
+			('mixed-private', 'PUB'), ('mixed-private', 'PRIV'),
+			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB');
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[
+			{"session_id":"listed-public","projects":["PUB"]},
+			{"session_id":"listed-mixed","projects":["PUB","PRIV"]},
+			{"session_id":"listed-empty","projects":[]},
+			{"session_id":"listed-unknown"},
+			{"session_id":"private","projects":["PUB"]}
+		]', now(), now() + interval '1 hour');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"self", "public", "public", "private", "mixed-private", "mixed-public",
+		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed"}
+	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
+	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, statement, ids, VisibilityArgument(viewer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(visible)
+		return visible
+	}
+	for _, filled := range []bool{false, true} {
+		if filled {
+			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, open := range []bool{false, true} {
+			for _, private := range []bool{false, true} {
+				for _, sees := range [][]string{nil, {"PUB"}, {"PUB", "PRIV"}} {
+					viewer := model.Viewer{Open: open, AnyPrivate: private, Session: "self", Sees: sees}
+					t.Run(fmt.Sprintf("filled=%t/open=%t/private=%t/sees=%v", filled, open, private, sees), func(t *testing.T) {
+						want := rowsOf(t, scalar, viewer)
+						if !slices.Contains(want, "self") {
+							t.Fatal("scalar control did not return the viewer's own session")
+						}
+						if private && !filled && !slices.Equal(want, []string{"self"}) {
+							t.Fatalf("unfilled control exposed %v, want only the viewer's session", want)
+						}
+						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
+							t.Errorf("batch returned %v, scalar returned %v", got, want)
+						}
+					})
+				}
+			}
+		}
+	}
+	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
+		t.Errorf("server batch returned %v, scalar returned %v", got, want)
+	}
+}
 
 func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()

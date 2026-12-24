@@ -10,17 +10,17 @@ Leave full suites to CI.
 
 A base conflict alone is not a defect.
 
-Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. Treat flaky tests as defects.
+Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. A circular test, whose expected value copies what the code declares, fails the round. Treat flaky tests as defects.
 
 ## Workflow
 
-For each new run of a non-CI `before_merge` check, run a negative control first. Use a case that breaks the behavior the check tests. Fail the check if it misses the break.
+For each new run of a non-CI `before_merge` check, run a negative control first. Use a case that breaks the behavior the check tests. An edit of the declaration that a test copies is no negative control. Fail the check if it misses the break.
 
-1. **Checks.** Read the requirements and the issue's Verification document. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
+1. **Checks.** Read the requirements and the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets.
 3. **Later heads.** A `carry` reuses a qualifying pass from an earlier head. Carry only if the diff since that pass cannot affect the check. Cite the original pass and control. Explain from the diff why the check is unaffected.
    Ask a fresh reader to challenge each carry against its check and diff. Run every other applicable non-CI `before_merge` check. Do not rerun a carried check or its control, even as part of another run.
-4. **Evidence.** Record each non-CI `before_merge` result for the current head as `run` or `carry`. Judge the implementer's evidence separately. Ask a fresh reader to find unproven requirements and weak tests.
+4. **Evidence.** Record each non-CI `before_merge` result for the current head as `run` or `carry`. Judge the implementer's evidence separately. Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Assess each head with the reviewer. Give your own verdict. Send each finding and its reproduction to the implementer as soon as you find it. Return both roles' findings together.
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions.
    An open defect prevents a pass. Report `fail` for an open defect unless “Three rounds, then a step back” in “In an issue's pod” calls for joint repair.

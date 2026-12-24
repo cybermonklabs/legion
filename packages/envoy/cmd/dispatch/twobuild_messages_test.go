@@ -290,7 +290,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 		SourceEventID: delivery,
 		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
 		DedupeKey:     delivery,
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 		Payload:       string(payload),
 		TraceID:       delivery,
 	}

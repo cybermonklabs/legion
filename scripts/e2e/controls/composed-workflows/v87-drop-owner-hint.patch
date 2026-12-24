@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -57,7 +57,3 @@
+ - **Register the plan.** Use `register_plan` after writing your issue's `plan.md`.
+-- **Default plan blocks.** If the active plan is still version 0 of the default steps with a `planner` step, check the existing `plan_task` blocks. If none has `steps`, `owner`, `issue`, `merges`, `parent` or id `default`, make these changes on the next edit:
+-  - Add a top-level `plan_task` with id `default` and no `steps`.
+-  - Set each other block's `parent` to `dispatch://<issue>/artifact/plan-md#b-default`. Leave the rest unchanged.
+-  - Do not stop current work for this edit.
+
+ When you do a worker's step, apply its skills:

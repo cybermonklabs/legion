@@ -357,16 +357,10 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record reads your issue unless you specify `issue`. " +
-    "For a held issue, `heldFrom` gives the previous phase if known. `holdReason`, when present, explains the hold:\n" +
-    "- `escalated`: the architect sent the issue to the controller.\n" +
-    "- `task-stopped`: the owner stopped a task, or Legion stopped it because a role or model is no longer defined.\n" +
-    "- `children`: the last step passed. The issue still waits for child issues or roots that depend on its approval.\n" +
-    "- `plan-sinks`: Legion records several tasks with no dependencies. No task is at its merge with all the others done.\n\n" +
-    "Setting a held root to `todo` restarts the held phase, with these exceptions:\n" +
-    "- `task-stopped`: a missing role or model keeps the task stopped until its definition returns or the plan changes. " +
-    "Otherwise `todo` restarts the task at its first step. If it never started, its gate and prerequisites still apply.\n" +
-    "- `children`: setting `todo` does not lift this hold. Wait for child issues and dependent roots to finish blocking it.\n" +
-    "- `plan-sinks`: the architect must register a new plan version.\n\n" +
+    "For a held issue, `heldFrom` gives the previous phase if known. " +
+    "`holdReason: task-stopped` means the owner stopped a task, or Legion stopped it because a role or model is no longer defined. " +
+    "When a person sets a root held for a stopped task to `todo`, the task restarts at its first step. " +
+    "If it never started, its gate and prerequisites still apply. A missing role or model keeps the task stopped.\n\n" +
     "Read a failed claim's `failure` for its cause, detail, time and attempt counts. " +
     "Use `submittedReviews` to tell which claim and session posted a review through the review app. " +
     "It lists reviews newest first, with each pull request, review ID, event, head and submission time. `entry` identifies the phase start the claim served.\n\n",
@@ -390,7 +384,7 @@ export const PHASE_OP_SENTENCES = {
     "The implementer can report in `retro`. The merger can report in `merging`, or in `verifying` until it completes the merge. " +
     "Other workers can report during an open retro assigned to them. " +
     "The owning architect can report in `retro`, `merging` or `verifying`. " +
-    "The architect can also report on a hold from `retro` or `merging`, or a hold for children before `retro`. " +
+    "The architect can also report on a stopped task held from `retro` or `merging`. " +
     "Before these stages, use `request_backward_move` to return work for a fix instead of filing a defect for a later change. " +
     "Put the problem and evidence in `defect` without a Dispatch decision block. " +
     "Set `head` to the pull request head where you found the defect (" +
@@ -447,7 +441,7 @@ export function legionToolDescription(host: {
     "A review role defined by the plan uses `verdict: fail`.\n\n" +
     "Legion can return a failed input to its last implementation step if its work is not on main. " +
     "Merging into a join branch or another issue's branch does not put the work on main. " +
-    "Once the repaired inputs are ready, Legion joins them and resumes the first testing or review step in that step's session. " +
+    "Once the repaired inputs are ready, Legion asks the first testing or review step to check the updated inputs in its existing session. " +
     "On `FAILED_INPUTS_ON_MAIN`, tell the architect what failed on main and pass the step instead. " +
     "If you are the reviewer and the target is still open, approve it before you complete.\n\n" +
     "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block. Keep that block unchanged. " +
@@ -464,7 +458,8 @@ export function legionToolDescription(host: {
     "Give `failures` as entries with `check` and `evidence`; for a finding about no check, name the requirement or test in `check`. Give their count as `failed`. " +
     "Legion saves the report on the Dispatch issue and gives it to the next step. " +
     "Use the report for the phase you worked, even if the task has moved on. " +
-    "A custom role defined by the plan omits `report`. The built-in planner is not a custom role. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit.\n\n" +
+    "A custom role defined by the plan omits `report`. The built-in planner is not a custom role. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +
+    "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "Use an open pull request at that head, or your task's own pull request with a recorded merge at that head. " +
     "A merge into a join branch or another issue's branch does not qualify. " +
@@ -502,7 +497,6 @@ export function legionToolDescription(host: {
     "- `HANDOFF_STALE_ENTRY`: your completion refers to a different step start than Legion's record. Follow the refusal and end the turn without completing. " +
     "Tell the architect if the refusal says your run is ahead of the record. If a new task arrives, do its work afresh and use its normal completion fields.\n" +
     "- `HANDOFF_RUN_SUPERSEDED`: end the turn without completing and tell the architect.\n" +
-    "- `PLAN_SINKS_HELD`: keep your work and end the turn. Resend the same completion after the architect registers a new plan version.\n" +
     "- `HANDOFF_NO_PULL_REQUEST`: open a pull request for repository work. If the existing one has another head, follow the refusal's commands. " +
     "Run them in the working copy named in your task. If the pull request contains your commit, complete at its head. " +
     "If your pushed commit is newer, push the empty commit the refusal asks for and complete at that new `@-`. " +
