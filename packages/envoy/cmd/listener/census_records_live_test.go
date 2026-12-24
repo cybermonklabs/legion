@@ -214,11 +214,11 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			return len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordProcess }))
 		}
 		deadline := time.Now().Add(time.Duration(5-processRecords()+2) * recordsInterval)
-		for processRecords() < 5 {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s wrote %d process records, want 5 by now, one each %s", l.name, processRecords(), recordsInterval)
-			}
-			time.Sleep(50 * time.Millisecond)
+		if n := testwait.Until(t, l.name+" to write 5 process records", func() (int, bool) {
+			n := processRecords()
+			return n, n >= 5 || time.Now().After(deadline)
+		}); n < 5 {
+			t.Fatalf("%s wrote %d process records, want 5 by now, one each %s", l.name, n, recordsInterval)
 		}
 
 		// The graceful shutdown, with the fifth socket released once the sockets' stop has begun.
@@ -591,7 +591,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		var stopped time.Duration
 		var inFlight int
 		run := shortStop(t, l, func(signalled time.Time) {
-			stopped = testwait.Receive(t, "HTTP to stop accepting", stopAccepting(l, signalled))
+			stopped = stopAccepting(t, l, signalled)
 			inFlight = slow.finish(t)
 		}, func() {
 			if holdSocket {
@@ -770,6 +770,16 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			registered = append(registered, sent{l, causedRegistration{session, topics, false}, inside})
 		}
 		within := 3 * max(recordsInterval, recordsMarkInterval)
+		pastEdge := func(edge time.Time) {
+			t.Helper()
+			timer := time.NewTimer(time.Until(edge.Add(time.Second + 100*time.Millisecond)))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-testwait.Context(t).Done():
+				t.Fatal("the window's edge outlasted the test")
+			}
+		}
 
 		first, second, fifth := r.startShared(t, "records-win-1"), r.startShared(t, "records-win-2"), r.startShared(t, "records-win-5")
 		registerShared(first, "ses_records_win_1_before", 1, false)
@@ -784,7 +794,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		registerShared(second, "ses_records_win_2_inside", 2, true)
 		// The third lifetime starts inside the window by its stamp too, which gives its start to
 		// the second.
-		time.Sleep(time.Until(windowStart.Add(time.Second + 100*time.Millisecond)))
+		pastEdge(windowStart)
 		third := r.startShared(t, "records-win-3")
 		registerShared(third, "ses_records_win_3_first", 1, true)
 		registerShared(third, "ses_records_win_3_second", 2, true)
@@ -801,7 +811,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		windowEnd := time.Now()
 
 		registerShared(first, "ses_records_win_1_after", 1, false)
-		time.Sleep(time.Until(windowEnd.Add(time.Second + 100*time.Millisecond)))
+		pastEdge(windowEnd)
 		fourth := r.startShared(t, "records-win-4")
 		registerShared(fourth, "ses_records_win_4", 1, false)
 		fourth.awaitKept(t, "its second record", time.Time{}, within, func(k keptLine) bool { return k.record() && k.seq() == 2 })
