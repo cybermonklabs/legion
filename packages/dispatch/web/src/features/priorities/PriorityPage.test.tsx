@@ -409,8 +409,11 @@ test("a press on a task's box before the editor arrives ticks that task once it 
     expect(found).toHaveLength(2);
     return found;
   });
+  const drawn = (task: HTMLElement) =>
+    [task.className, task.getAttribute("aria-label"), task.parentElement?.tagName].join(" | ");
   const pressed = boxes[1];
   if (pressed === undefined) throw new Error("no second task box");
+  const standIn = boxes.map(drawn);
   await user.click(pressed);
   const { box: editor, handle } = await description();
   await waitFor(() =>
@@ -421,16 +424,50 @@ test("a press on a task's box before the editor arrives ticks that task once it 
     ).toEqual([false, true])
   );
   expect(handle.getMarkdown()).toMatch(/\[ \] Ship it\n[^\n]*\[x\] Check it/);
+  const first = within(editor).getAllByRole("checkbox")[0];
+  if (first === undefined) throw new Error("no first task box in the editor");
+  expect(drawn(first), "the stand-in draws an open task's box as the editor does").toBe(
+    standIn[0]
+  );
+});
+
+test("a press made before the editor arrives is not replayed on a text someone else changed meanwhile", async () => {
+  const user = userEvent.setup();
+  const { description, writtenElsewhere } = page();
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: "- [ ] Ship it\n- [ ] Check it" });
+  const pressed = await waitFor(() => {
+    const found = within(box).getAllByRole("checkbox");
+    expect(found).toHaveLength(2);
+    return found[1];
+  });
+  if (pressed === undefined) throw new Error("no second task box");
+  await user.click(pressed);
+  const { box: editor, handle } = await description(() =>
+    writtenElsewhere({ description: "- [ ] Plan it\n- [ ] Ship it\n- [ ] Check it" })
+  );
+  expect(
+    within(editor)
+      .getAllByRole("checkbox")
+      .map((task) => (task as HTMLInputElement).checked)
+  ).toEqual([false, false, false]);
+  expect(handle.getMarkdown()).not.toContain("[x]");
 });
 
 test("keys typed before the editor arrives are written into it once it has", async () => {
   const { description } = page();
   const box = await descriptionBox();
+  expect(box.getAttribute("aria-readonly"), "a writer's field takes keys before the editor").toBe(
+    null
+  );
   const { handle } = await description(() => {
     fireEvent.keyDown(box, { key: "H" });
     fireEvent.keyDown(box, { key: "i" });
+    fireEvent.keyDown(box, { key: "Backspace" });
+    fireEvent.keyDown(box, { key: "!" });
   });
-  expect(handle.getMarkdown()).toContain("Speedruns run again.Hi");
+  expect(handle.getMarkdown()).toContain("Speedruns run again.H!");
 });
 
 test("the reader's description kept beside the editor outlives the disclosure closing, and is written when they use it", async () => {

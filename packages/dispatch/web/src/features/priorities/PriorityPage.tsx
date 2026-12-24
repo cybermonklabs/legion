@@ -16,10 +16,10 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
+import { useDescriptionEntrance } from "./description-entrance";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
-import { useDescriptionEntrance } from "./description-entrance";
 import {
   buildPriorityItems,
   ownerOf,

@@ -272,7 +272,7 @@ export const DocumentReferences = memo(function DocumentReferences({
   );
 });
 
-function dispatchHrefOf(anchor: Element): string | null {
+export function dispatchHrefOf(anchor: Element): string | null {
   const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href");
   return href?.startsWith("dispatch://") ? href : null;
 }

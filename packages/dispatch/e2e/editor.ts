@@ -30,6 +30,7 @@ export function documentEditor(page: Page): Locator {
 
 export async function focusEditable(editor: Locator, timeout?: number): Promise<void> {
   await editor.focus({ timeout });
+  await expect(editor).toHaveAttribute("contenteditable", "true", { timeout });
   await expect(editor).toBeEditable({ timeout });
 }
 

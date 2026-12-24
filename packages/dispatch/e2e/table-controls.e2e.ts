@@ -565,47 +565,41 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const listed = async (address: string): Promise<string[]> => {
+  const listed = async (address: string, message: string, expected: string[]): Promise<void> => {
     await page.goto(address);
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    return page
-      .locator("[data-issue-row]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-issue-row]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? "")),
+        { message }
+      )
+      .toEqual(expected);
   };
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
-  expect(await listed("/projects/CORE/issues?sort=-key"), "?sort= orders by a column").toEqual(
-    [...every].reverse()
-  );
-  expect(await listed("/projects/CORE/issues?q=Rollout"), "?q= searches the rows").toEqual([
-    "CORE-1",
-    "CORE-2",
-  ]);
-  expect(await listed("/projects/CORE/issues?label=frontend"), "?label= picks a label").toEqual([
+  await listed("/projects/CORE/issues?sort=-key", "?sort= orders by a column", [...every].reverse());
+  await listed("/projects/CORE/issues?q=Rollout", "?q= searches the rows", ["CORE-1", "CORE-2"]);
+  await listed("/projects/CORE/issues?label=frontend", "?label= picks a label", [
     "CORE-1",
     "CORE-3",
     "CORE-5",
   ]);
-  expect(await listed("/projects/CORE/issues?status=todo"), "?status= picks a status").toEqual(
+  await listed("/projects/CORE/issues?status=todo", "?status= picks a status", every);
+  await listed(
+    "/projects/CORE/issues?f.assignee=alice",
+    "?f.<column>= picks another column's value",
     every
   );
-  expect(
-    await listed("/projects/CORE/issues?f.assignee=alice"),
-    "?f.<column>= picks another column's value"
-  ).toEqual(every);
-  expect(await listed("/projects/CORE/issues?needs-you=1"), "?needs-you=1 keeps the asked").toEqual(
+  await listed("/projects/CORE/issues?needs-you=1", "?needs-you=1 keeps the asked", every);
+  await listed("/projects/CORE/issues?unread=1", "?unread=1 keeps the unread", every);
+  await listed("/projects/CORE/issues?unclaimed=1", "?unclaimed=1 keeps the unclaimed", every);
+  await listed(
+    "/projects/CORE/issues?nofilter=1&size=10&page=1",
+    "?nofilter=, ?size= and ?page= page the whole list",
     every
   );
-  expect(await listed("/projects/CORE/issues?unread=1"), "?unread=1 keeps the unread").toEqual(
-    every
-  );
-  expect(
-    await listed("/projects/CORE/issues?unclaimed=1"),
-    "?unclaimed=1 keeps the unclaimed"
-  ).toEqual(every);
-  expect(
-    await listed("/projects/CORE/issues?nofilter=1&size=10&page=1"),
-    "?nofilter=, ?size= and ?page= page the whole list"
-  ).toEqual(every);
   await page.goto("/projects/CORE/issues?group=status");
   await expect(
     page
@@ -615,27 +609,29 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string): Promise<string[]> => {
+  const carded = async (address: string, message: string, expected: string[]): Promise<void> => {
     await page.goto(address);
     await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    return page
-      .locator("[data-board-card]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-board-card]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")),
+        { message }
+      )
+      .toEqual(expected);
   };
   await openIssuesTab(page, "CORE", "Board");
-  expect(await carded("/projects/CORE/issues?label=backend"), "the Board's ?label=").toEqual([
+  await carded("/projects/CORE/issues?label=backend", "the Board's ?label=", [
     "CORE-2",
     "CORE-4",
     "CORE-6",
   ]);
-  expect(await carded("/projects/CORE/issues?q=Ledger"), "the Board's ?q=").toEqual(["CORE-3"]);
-  expect(await carded("/projects/CORE/issues?needs-you=1"), "the Board's ?needs-you=").toEqual(
-    every
-  );
-  expect(await carded("/projects/CORE/issues?unread=1"), "the Board's ?unread=").toEqual(every);
-  expect(await carded("/projects/CORE/issues?unclaimed=1"), "the Board's ?unclaimed=").toEqual(
-    every
-  );
+  await carded("/projects/CORE/issues?q=Ledger", "the Board's ?q=", ["CORE-3"]);
+  await carded("/projects/CORE/issues?needs-you=1", "the Board's ?needs-you=", every);
+  await carded("/projects/CORE/issues?unread=1", "the Board's ?unread=", every);
+  await carded("/projects/CORE/issues?unclaimed=1", "the Board's ?unclaimed=", every);
 
   await setLiveSessions([plannerSession, reviewerSession]);
   await page.goto("/agents?q=Reviewer");

@@ -1,25 +1,25 @@
-import type { TextSelection } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import {
-  type EditorReferences,
-  type OfferedReference,
-  type ReferenceTitles,
-  readsReferences,
-  textblockCandidates,
+import { candidatesBetween, offeredKeys } from "@legion/proof-editor/reference-candidates";
+import type {
+  EditorReferences,
+  OfferedReference,
+  ReferenceTitles,
 } from "@legion/proof-editor/reference-titles";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
+  type ClipboardEvent as ReactClipboardEvent,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { dispatchHrefOf } from "../doc/document-references";
 import { scanReferences } from "../doc/drawn-titles";
 import type { EditorHandle } from "../doc/editor";
+import { isPlainClick } from "../refs/picture-lightbox";
 import { drawnTree } from "../refs/task-comments";
 import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
 import { type DescriptionEntrance, descriptionPaint } from "./PriorityDescription";
@@ -27,22 +27,19 @@ import { type DescriptionEntrance, descriptionPaint } from "./PriorityDescriptio
 const NO_OFFERS: readonly OfferedReference[] = [];
 const TASK_BOX = "input[data-task-checkbox]";
 const MOVED_PX = 4;
+const SURROGATE_PAIR = /^[\ud800-\udbff][\udc00-\udfff]$/;
 
-type Press = { readonly left: number; readonly top: number } | { readonly task: number };
+type Spot = { readonly left: number; readonly top: number };
 
-function offeredIn(tree: ProseMirrorNode): readonly OfferedReference[] {
-  const offered = new Map<string, OfferedReference>();
-  tree.descendants((block) => {
-    if (!block.isTextblock) return true;
-    if (readsReferences(block)) {
-      for (const { key, mention } of textblockCandidates(block, scanReferences)) {
-        offered.set(`${mention}:${key}`, { key, mention });
-      }
-    }
-    return false;
-  });
-  return [...offered.values()];
-}
+type Step =
+  | { readonly caret: Spot }
+  | { readonly anchor: Spot; readonly head: Spot }
+  | { readonly task: number }
+  | { readonly text: string }
+  | { readonly paste: string }
+  | { readonly key: "Backspace" | "Delete" | "Enter" };
+
+type View = EditorHandle["view"];
 
 function drawTaskBoxes(body: ParentNode): void {
   for (const item of body.querySelectorAll<HTMLLIElement>('li[data-item-type="task"]')) {
@@ -62,25 +59,86 @@ function drawTaskBoxes(body: ParentNode): void {
   }
 }
 
-function handOver(
-  view: EditorHandle["view"],
-  box: HTMLElement,
-  at: Press | undefined,
-  typed: string
-): void {
+function characterSpot(field: HTMLElement, text: Text, offset: number): Spot {
+  const end = offset >= text.length;
+  const character = document.createRange();
+  character.setStart(text, end ? text.length - 1 : offset);
+  character.setEnd(text, end ? text.length : offset + 1);
+  const { bottom, left, right, top } = character.getBoundingClientRect();
+  const origin = field.getBoundingClientRect();
+  return {
+    left: (end ? right - 1 : left + 1) - origin.left,
+    top: (top + bottom) / 2 - origin.top,
+  };
+}
+
+function spotAt(field: HTMLElement, node: Node, offset: number): Spot | undefined {
+  const point = document.createRange();
+  point.setStart(node, offset);
+  const texts = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+  let last: Text | undefined;
+  for (let next = texts.nextNode(); next !== null; next = texts.nextNode()) {
+    const text = next as Text;
+    if (text.length === 0) continue;
+    if (text === node) return characterSpot(field, text, offset);
+    if (point.comparePoint(text, 0) >= 0) return characterSpot(field, text, 0);
+    last = text;
+  }
+  return last === undefined ? undefined : characterSpot(field, last, last.length);
+}
+
+function selectedIn(field: HTMLElement): Step | undefined {
+  const selection = document.getSelection();
+  if (selection === null || selection.isCollapsed) return undefined;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (anchorNode === null || focusNode === null) return undefined;
+  if (!field.contains(anchorNode) || !field.contains(focusNode)) return undefined;
+  const anchor = spotAt(field, anchorNode, anchorOffset);
+  const head = spotAt(field, focusNode, focusOffset);
+  return anchor === undefined || head === undefined ? undefined : { anchor, head };
+}
+
+function deleteCharacter(view: View, forward: boolean): void {
+  const { $from, empty } = view.state.selection;
+  const at = $from.parentOffset;
+  const size = $from.parent.content.size;
+  if (!empty || (forward ? at >= size : at <= 0)) return;
+  const near = forward
+    ? $from.parent.textBetween(at, Math.min(size, at + 2))
+    : $from.parent.textBetween(Math.max(0, at - 2), at);
+  const width = SURROGATE_PAIR.test(near) ? 2 : 1;
+  const { pos } = $from;
+  view.dispatch(view.state.tr.delete(forward ? pos : pos - width, forward ? pos + width : pos));
+}
+
+function replay(handle: EditorHandle, field: HTMLElement, steps: readonly Step[]): void {
+  const { view } = handle;
   if (!view.editable) return;
-  if (at !== undefined && "task" in at) {
-    view.dom.querySelectorAll<HTMLInputElement>(TASK_BOX)[at.task]?.click();
-  } else if (at !== undefined) {
-    const { left, top } = box.getBoundingClientRect();
-    const place = view.posAtCoords({ left: left + at.left, top: top + at.top });
-    if (place !== null) {
-      const selection = view.state.selection.constructor as typeof TextSelection;
-      view.dispatch(view.state.tr.setSelection(selection.near(view.state.doc.resolve(place.pos))));
+  const origin = field.getBoundingClientRect();
+  const at = ({ left, top }: Spot) =>
+    view.posAtCoords({ left: origin.left + left, top: origin.top + top })?.pos;
+  for (const step of steps) {
+    if ("task" in step) {
+      view.dom.querySelectorAll<HTMLInputElement>(TASK_BOX)[step.task]?.click();
+    } else if ("caret" in step || "anchor" in step) {
+      const anchor = at("caret" in step ? step.caret : step.anchor);
+      const head = at("caret" in step ? step.caret : step.head);
+      if (anchor !== undefined && head !== undefined) handle.selectBetween(anchor, head);
+    } else if ("text" in step) {
+      const { from, to } = view.state.selection;
+      const typed = () => view.state.tr.insertText(step.text, from, to);
+      const taken = view.someProp("handleTextInput", (input) =>
+        input(view, from, to, step.text, typed)
+      );
+      if (taken !== true) view.dispatch(typed());
+    } else if ("paste" in step) {
+      view.pasteText(step.paste);
+    } else {
+      const press = new KeyboardEvent("keydown", { key: step.key });
+      const taken = view.someProp("handleKeyDown", (keys) => keys(view, press));
+      if (taken !== true && step.key !== "Enter") deleteCharacter(view, step.key === "Delete");
     }
   }
-  view.focus();
-  if (typed !== "") view.dispatch(view.state.tr.insertText(typed));
 }
 
 function seedFirst(
@@ -100,10 +158,23 @@ export function useDescriptionEntrance(): DescriptionEntrance {
   const [answers, setAnswers] = useState<EditorReferences>();
   const box = useRef<HTMLDivElement>(null);
   const pointer = useRef<{ readonly x: number; readonly y: number } | undefined>(undefined);
-  const press = useRef<Press | undefined>(undefined);
-  const typed = useRef("");
+  const steps = useRef<Step[]>([]);
+  const shown = useRef("");
+  const stepsOn = useRef("");
+  const inside = useRef(false);
   const keys = useRef(NO_OFFERS);
   const told = useRef<EditorReferences | undefined>(undefined);
+
+  useEffect(() => {
+    if (!requested || ready) return;
+    const away = (event: PointerEvent) => {
+      if (!(event.target instanceof Node && box.current?.contains(event.target))) {
+        inside.current = false;
+      }
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [ready, requested]);
 
   const references = useMemo(
     () => ({
@@ -117,90 +188,134 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     []
   );
 
-  const offer = useCallback((found: readonly OfferedReference[]) => {
-    const next = replaceEqualDeep(keys.current, found);
-    if (next === keys.current) return;
-    keys.current = next;
-    told.current?.onKeys(next);
-  }, []);
-
   const paint = useCallback(
     (seeded: ReferenceTitles | undefined): PaintMarkdown => {
       const draw = descriptionPaint(seedFirst(answers, seeded));
       return (element, parsed, engine, taskComments) => {
-        offer(offeredIn(drawnTree(parsed, taskComments)));
+        const tree = drawnTree(parsed, taskComments);
+        const found = candidatesBetween(tree, 0, tree.content.size, scanReferences);
+        const offered = offeredKeys(found, keys.current);
+        if (offered !== keys.current) {
+          keys.current = offered;
+          told.current?.onKeys(offered);
+        }
         draw(element, parsed, engine, taskComments, drawTaskBoxes);
       };
     },
-    [answers, offer]
+    [answers]
   );
 
-  const onReveal = useCallback(({ view }: EditorHandle) => {
+  const onReveal = useCallback((handle: EditorHandle) => {
     const field = box.current;
-    if (field?.contains(document.activeElement)) {
-      handOver(view, field, press.current, typed.current);
-    }
-    press.current = undefined;
-    typed.current = "";
+    const active = document.activeElement;
+    const kept =
+      field !== null &&
+      (field.contains(active) || (inside.current && (active === null || active === document.body)));
+    if (field !== null && stepsOn.current === shown.current) replay(handle, field, steps.current);
+    steps.current = [];
+    if (kept) handle.view.focus();
     setReady(true);
   }, []);
 
-  const field: DescriptionEntrance["field"] = ({ describedBy, label, writes }) => {
+  const take = (step: Step) => {
+    const taken = steps.current;
+    if (taken.length === 0) stepsOn.current = shown.current;
+    const last = taken.at(-1);
+    const aims = (one: Step | undefined) => one !== undefined && ("caret" in one || "anchor" in one);
+    if (aims(step) && aims(last)) taken[taken.length - 1] = step;
+    else if ("text" in step && last !== undefined && "text" in last) {
+      taken[taken.length - 1] = { text: last.text + step.text };
+    } else taken.push(step);
+    setRequested(true);
+  };
+
+  const takeSelection = (field: HTMLElement) => {
+    const selected = selectedIn(field);
+    if (selected === undefined) return;
+    take(selected);
+    document.getSelection()?.collapseToEnd();
+  };
+
+  const field: DescriptionEntrance["field"] = ({ describedBy, description, label, writes }) => {
+    shown.current = description;
     if (ready) return undefined;
     return {
       "aria-busy": requested || undefined,
       "aria-describedby": describedBy,
       "aria-label": label,
       "aria-multiline": true,
-      "aria-readonly": true,
+      "aria-readonly": !writes || undefined,
       onBlurCapture: ({ currentTarget, relatedTarget }: ReactFocusEvent<HTMLDivElement>) => {
-        if (!(relatedTarget instanceof Node && currentTarget.contains(relatedTarget))) {
+        if (relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) {
+          inside.current = false;
           pointer.current = undefined;
         }
       },
       onClickCapture: (event: ReactMouseEvent<HTMLDivElement>) => {
         const start = pointer.current;
         pointer.current = undefined;
-        const { button, clientX, clientY, currentTarget, target } = event;
-        if (button !== 0 || !(target instanceof Element)) return;
+        const { clientX, clientY, currentTarget, nativeEvent, target } = event;
+        if (nativeEvent.button !== 0 || !(target instanceof Element)) return;
         const task = target.closest<HTMLInputElement>(TASK_BOX);
         if (task !== null) event.preventDefault();
         if (!writes) return;
-        if (task !== null) {
-          press.current = { task: [...currentTarget.querySelectorAll(TASK_BOX)].indexOf(task) };
-        } else {
-          const dragged =
-            start !== undefined && Math.hypot(clientX - start.x, clientY - start.y) >= MOVED_PX;
-          if (dragged || target.closest("a, button") !== null) return;
-          const { left, top } = currentTarget.getBoundingClientRect();
-          press.current = { left: clientX - left, top: clientY - top };
+        if (start !== undefined && Math.hypot(clientX - start.x, clientY - start.y) >= MOVED_PX) {
+          return;
         }
-        setRequested(true);
+        const link = target.closest("a");
+        if (link !== null) {
+          if (dispatchHrefOf(link) !== null || !isPlainClick(nativeEvent)) return;
+          event.preventDefault();
+        } else if (task === null && target.closest("button") !== null) {
+          return;
+        }
+        const origin = currentTarget.getBoundingClientRect();
+        take(
+          task !== null
+            ? { task: [...currentTarget.querySelectorAll(TASK_BOX)].indexOf(task) }
+            : (selectedIn(currentTarget) ?? {
+                caret: { left: clientX - origin.left, top: clientY - origin.top },
+              })
+        );
         currentTarget.focus({ preventScroll: true });
       },
       onFocus: (event: ReactFocusEvent<HTMLDivElement>) => {
+        inside.current = true;
         if (writes && event.target === event.currentTarget && pointer.current === undefined) {
           setRequested(true);
         }
       },
       onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (!writes || event.target !== event.currentTarget || event.nativeEvent.isComposing) {
-          return;
-        }
-        if (event.key === "Enter") {
+        const { altKey, ctrlKey, currentTarget, key, metaKey, nativeEvent, target } = event;
+        if (!writes || target !== currentTarget || altKey || ctrlKey || metaKey) return;
+        if (nativeEvent.isComposing || key === "Dead" || key === "Process") {
+          setRequested(true);
+        } else if (key === "Enter" && !requested) {
           event.preventDefault();
           setRequested(true);
-        } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        } else if (key === "Enter" || key === "Backspace" || key === "Delete") {
           event.preventDefault();
-          typed.current += event.key;
-          setRequested(true);
+          takeSelection(currentTarget);
+          take({ key });
+        } else if ([...key].length === 1) {
+          event.preventDefault();
+          takeSelection(currentTarget);
+          take({ text: key });
         }
       },
+      onPaste: (event: ReactClipboardEvent<HTMLDivElement>) => {
+        if (!writes) return;
+        event.preventDefault();
+        takeSelection(event.currentTarget);
+        take({ paste: event.clipboardData.getData("text/plain") });
+      },
       onPointerDownCapture: ({ button, clientX, clientY }: ReactPointerEvent<HTMLDivElement>) => {
+        inside.current = true;
         pointer.current = button === 0 ? { x: clientX, y: clientY } : undefined;
       },
       ref: box,
       role: "textbox",
+      style: requested ? { cursor: "progress" } : undefined,
       tabIndex: writes ? 0 : undefined,
     };
   };

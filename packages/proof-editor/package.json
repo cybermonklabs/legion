@@ -48,6 +48,11 @@
       "bun": "./src/document-reading.ts",
       "default": "./src/document-reading.ts"
     },
+    "./reference-candidates": {
+      "types": "./src/reference-candidates.ts",
+      "bun": "./src/reference-candidates.ts",
+      "default": "./src/reference-candidates.ts"
+    },
     "./reference-titles": {
       "types": "./src/reference-titles.ts",
       "bun": "./src/reference-titles.ts",

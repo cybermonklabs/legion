@@ -102,17 +102,20 @@ export type EntranceField = Pick<
   | "onClickCapture"
   | "onFocus"
   | "onKeyDown"
+  | "onPaste"
   | "onPointerDownCapture"
   | "ref"
   | "role"
+  | "style"
   | "tabIndex"
 >;
 
 export interface DescriptionEntrance {
   readonly requested: boolean;
-  readonly references: Pick<EditorHandle, "setReferences"> | undefined;
+  readonly references: Pick<EditorHandle, "setReferences">;
   field(own: {
     readonly describedBy: string | undefined;
+    readonly description: string;
     readonly label: string;
     readonly writes: boolean;
   }): EntranceField | undefined;
@@ -439,7 +442,12 @@ export function PriorityDescription({
       {drawn ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
-          {...entrance?.field({ describedBy: unreadable ? why : undefined, label, writes })}
+          {...entrance?.field({
+            describedBy: unreadable ? why : undefined,
+            description,
+            label,
+            writes,
+          })}
           className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
           data-read-only={!writes}
           onBlur={(event) => {

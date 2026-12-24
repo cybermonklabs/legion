@@ -12,6 +12,7 @@ import {
 } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
@@ -359,6 +360,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  selectBetween(anchor: number, head: number): void;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -842,6 +844,11 @@ async function theConstruction(
         if (id !== null) return id;
       }
       return null;
+    },
+    selectBetween(anchor: number, head: number): void {
+      if (!alive) return;
+      const { doc, tr } = view.state;
+      view.dispatch(tr.setSelection(TextSelection.between(doc.resolve(anchor), doc.resolve(head))));
     },
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
