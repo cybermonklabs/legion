@@ -2381,6 +2381,12 @@ func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *
 
 func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
+	handler, sessions, cookie, request, documentService, _ := newCookieServerWithBackground(t, database, check)
+	return handler, sessions, cookie, request, documentService
+}
+
+func newCookieServerWithBackground(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service, Background) {
+	t.Helper()
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
@@ -2396,7 +2402,8 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	background := Register(handler, t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2427,7 +2434,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		handler.ServeHTTP(response, req)
 		return response
 	}
-	return handler, sessions, cookie, request, documentService
+	return handler, sessions, cookie, request, documentService, background
 }
 
 func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {

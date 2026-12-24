@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -671,13 +673,23 @@ const tokenExpiresHeader = "Dispatch-Token-Expires"
 // nameTokenExpiry sets tokenExpiresHeader on w where the caller r carries resolved to a personal
 // token (model.Credential.TokenExpiresAt), and sets nothing for every other request: one that
 // presents no personal token, and one whose token did not resolve (revoked, expired or unknown),
-// for which resolvedCredential answers nil. The limited-token gate calls it once it has resolved
-// the caller and before it answers anything (refuseLimitedToken), so a refusal by the gate or by
-// any layer behind it carries the header as a success does.
-func nameTokenExpiry(w http.ResponseWriter, r *http.Request) {
-	if credential := resolvedCredential(r.Context()); credential != nil && !credential.TokenExpiresAt.IsZero() {
-		w.Header().Set(tokenExpiresHeader, credential.TokenExpiresAt.Format(time.RFC3339Nano))
+// for which resolvedCredential answers nil. It answers the writer r's answer goes through: w, or,
+// for a socket's upgrade, whose 101 is written to the connection it takes over and not from w's
+// header map, w with the header written into that 101 too (docs.WithUpgradeHeader). Each place
+// that resolves a personal token calls it once it has and before it answers anything, the
+// limited-token gate (refuseLimitedToken) and the page's admission (pageLogin), so a refusal there
+// or by any layer behind carries the header as a success does.
+func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	credential := resolvedCredential(r.Context())
+	if credential == nil || credential.TokenExpiresAt.IsZero() {
+		return w
 	}
+	expires := credential.TokenExpiresAt.Format(time.RFC3339Nano)
+	w.Header().Set(tokenExpiresHeader, expires)
+	if gws.IsWebSocketUpgrade(r) {
+		return docs.WithUpgradeHeader(w, tokenExpiresHeader, expires)
+	}
+	return w
 }
 
 func newAgentToken() (string, [sha256.Size]byte) {

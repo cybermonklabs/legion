@@ -135,7 +135,7 @@ type Verifier struct {
 	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
 	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
-	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	// that clock (LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
 
