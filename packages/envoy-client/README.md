@@ -619,7 +619,11 @@ Services errors also reject with `NativeChangeRefused`.
 A tail check or a registration over a head that holds no registration answers a challenge. The context replaces
 no such state before its host reported it: the library hands its host the report and only after
 `applied` or `already-applied` registers again, under a new change id with `acknowledges` set to
-the challenge's binding. `endNativeSession` is the one operation that ends a session: it retires
+the challenge's binding. A registration refused `registration_moved`, which catch-up answers when
+another registration took the context since, commits nothing: the library reads a tail check
+flagged `registration_set`, then registers again under a new change id, acknowledging that
+check's challenge after its report, or with no `acknowledges` where the context is registered or
+gone. `endNativeSession` is the one operation that ends a session: it retires
 every context it is given and closes each connection, and reports a retirement refused `retired`
 or `unknown` with no tail check, no report and no registration again, while a context's `close()`
 only suspends it.

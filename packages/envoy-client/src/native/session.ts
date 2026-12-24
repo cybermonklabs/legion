@@ -234,7 +234,11 @@ import { wireText } from "./wire-text";
  * `acknowledges` set to the challenge's binding, whose retry after a lost answer keeps that id; a
  * challenge with another binding takes the same path again. A tail check, a catch-up read or an
  * inherited read refused `retired` or `unknown` registers again the same way, its registration
- * meeting the challenge.
+ * meeting the challenge. A registration refused `registration_moved`, which catch-up answers when
+ * another registration took the context since, as one acknowledging a challenge whose state moved,
+ * commits nothing: the library reads a tail check flagged `registration_set`, then registers again
+ * under a new change id, acknowledging that check's challenge after its report, or with no
+ * `acknowledges` where the context is registered or gone.
  *
  * A registration marker of the context's own mailbox naming another pair than the registration
  * in force waits, with every frame behind it, until every item before it is handled; then a tail
@@ -1191,8 +1195,9 @@ class Session implements NativeSession {
    * retry refusal's interval and after a lost answer, so a retry is the same registration. A
    * challenge, `challenged` or one the registration is answered with, is settled with the host
    * first (`settleChallenge`), and the registration then goes again under a new change id with
-   * `acknowledges` set to its binding. False when the context closed first, or `open` (that the
-   * session has not stopped, unless given) turned false.
+   * `acknowledges` set to its binding. A registration refused `registration_moved` goes again under
+   * a new change id once a flagged tail check decides how (`movedRead`). False when the context
+   * closed first, or `open` (that the session has not stopped, unless given) turned false.
    */
   private async register(
     open: () => boolean = () => !this.stopped,
@@ -1217,20 +1222,22 @@ class Session implements NativeSession {
       if (settled === "new") this.ownCreationRecord = true;
       const registered = await this.registerChange(staged, topics, open);
       if (typeof registered === "boolean") return registered;
-      challenge = registered;
+      challenge = registered.challenge;
     }
   }
 
   /**
    * Sends registration `staged` until it is answered: again after a retry refusal's interval and
-   * after a lost answer. True once it is registered; the challenge it was answered with; false
-   * when the context closed or `open` turned false first.
+   * after a lost answer. True once it is registered; the challenge the next registration
+   * acknowledges, the one this one was answered with or the one `movedRead` read, or none where
+   * `movedRead` found the context registered or gone; false when the context closed or `open`
+   * turned false first.
    */
   private async registerChange(
     staged: ContextChange<"register">,
     topics: readonly string[],
     open: () => boolean
-  ): Promise<boolean | EnvoyContextChallenge> {
+  ): Promise<boolean | { readonly challenge?: EnvoyContextChallenge }> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
     for (;;) {
@@ -1241,8 +1248,11 @@ class Session implements NativeSession {
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
-          if ("challenge" in reply) return reply.challenge;
+          if ("challenge" in reply) return { challenge: reply.challenge };
           if (!("result" in reply)) {
+            if ("refusal" in reply && reply.refusal.refused === "registration_moved") {
+              return this.movedRead(open);
+            }
             if (!("refusal" in reply) || !isRetryChangeRefusal(reply.refusal)) {
               throw new RefusedRequest("register", changeRefusalWord(reply));
             }
@@ -1252,6 +1262,43 @@ class Session implements NativeSession {
           this.follows = topics;
           this.takeRegistration(reply.result);
           return true;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          return false;
+      }
+    }
+  }
+
+  /**
+   * What the registration after one refused `registration_moved` acknowledges, read from a tail
+   * check flagged `registration_set`: the check's challenge, or none where it finds the context
+   * registered or is refused `retired` or `unknown`, so that registration goes under the rules of
+   * the class catch-up finds then. The check is sent again after a retry refusal's or no
+   * responder's interval and at once after a lost answer. False when the context closed or `open`
+   * turned false first. It goes on the client alone, not through `sendTail`, whose challenge
+   * would start a second registration.
+   */
+  private async movedRead(
+    open: () => boolean
+  ): Promise<false | { readonly challenge?: EnvoyContextChallenge }> {
+    const client = this.client as CatchupClient;
+    for (;;) {
+      if (!open()) return false;
+      const outcome = await client.send("tail", client.newRequestId(), { registration_set: true });
+      if (!open()) return false;
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if ("challenge" in reply) return { challenge: reply.challenge };
+          if ("result" in reply || isContextGone(reply.refusal)) return {};
+          if (!isRetryRefusal(reply.refusal)) throw new RefusedRequest("tail", reply.refusal.code);
+          await this.sleep(reply.refusal.retry_after_ms);
+          break;
         }
         case "no_responders":
           await this.sleep(this.periods.unavailableRetryMs);

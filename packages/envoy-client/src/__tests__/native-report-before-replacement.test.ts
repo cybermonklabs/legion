@@ -89,7 +89,7 @@ import {
   streamState,
 } from "../../test/native/notifications-restore";
 import { refuseTails } from "../../test/native/refused-tails";
-import { requestLog } from "../../test/native/request-log";
+import { type LoggedRequest, requestLog } from "../../test/native/request-log";
 import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
@@ -173,7 +173,7 @@ const LOSS_A: NativeSessionUser = {
 };
 const MARKER_LOST = sessionUser("sess-rbr-marker-lost");
 const COMPETING = sessionUser("sess-rbr-competing");
-const STALE_UNEQUAL = sessionUser("sess-rbr-stale-unequal");
+const MOVED_EQUAL = sessionUser("sess-rbr-moved-equal");
 const STALE_COLLECTED = sessionUser("sess-rbr-stale-collected");
 const STALE_AGED = sessionUser("sess-rbr-stale-aged");
 const PARTS_LOSS = {
@@ -273,7 +273,7 @@ interface BeginOptions {
         LOSS_A,
         MARKER_LOST,
         COMPETING,
-        STALE_UNEQUAL,
+        MOVED_EQUAL,
         STALE_COLLECTED,
         STALE_AGED,
         PARTS_LOSS,
@@ -1365,82 +1365,119 @@ interface BeginOptions {
       expect(steps(restarted.host, "gap", "recorded")).toHaveLength(1);
     });
 
-    test("(3) another instance sends an unequal registration while the first holds a challenge: each reports before committing, and both commit in order", async () => {
-      await registerFirst(COMPETING);
-      await loseHead(harness, COMPETING, "kept");
-      const before = registrations(COMPETING).length;
-      const first = await begin(COMPETING, {
-        follows: [SEED],
-        prepare: (stand) => stand.answerReports(["wait"]),
-      });
-      await until("first instance's report", () => steps(first.host, "gap", "called").length === 1);
-      await reportRetryArmed(first.clock, COMPETING, before);
-      // As in (4, exact E1/E2): the second instance's refused tail check would fire this retry.
-      const paced = rowDrivesRetries(first.clock);
-      expect(acknowledged(COMPETING, before)).toEqual([]);
+    /** A request of `requestLog` as rows (3) and (6) read their order: a registration that
+     *  acknowledges a challenge, one that does not, or a tail check flagged `registration_set`. */
+    function movedKind({ verb, data }: LoggedRequest): string | undefined {
+      const body = JSON.parse(data) as {
+        readonly acknowledges?: unknown;
+        readonly registration_set?: boolean;
+      };
+      if (verb === "register") {
+        return body.acknowledges === undefined ? "registration" : "acknowledged registration";
+      }
+      return verb === "tail" && body.registration_set === true ? "flagged tail check" : undefined;
+    }
 
-      const second = await begin(COMPETING, {
-        follows: [COMMITTED],
-        prepare: (stand) => stand.answerReports(["wait"]),
-      });
-      await until(
-        "second instance's report",
-        () => steps(second.host, "gap", "called").length === 1
-      );
-      expect(acknowledged(COMPETING, before)).toEqual([]);
-      await pass(second.clock, periods.hostRetryMs, "second instance's report retry");
-      await until("second instance committed", () => commits(COMPETING).length === 2);
-      expect(steps(second.host, "gap", "recorded")).toHaveLength(1);
+    /**
+     * Two instances of `user`'s context meet the same challenge over a lost head, and each holds
+     * its report until the row lets it go. The first's acknowledged registration commits and
+     * activates, and only then does the second's report go. The second's acknowledged registration
+     * is refused `registration_moved` with nothing committed; it reads a flagged tail check, which
+     * finds the first's registration in force, and only after that registers with no
+     * `acknowledges`. Answers that registration's result and the first's commit.
+     */
+    async function movedUnderSecond(
+      user: NativeSessionUser,
+      follows: { readonly first: readonly string[]; readonly second: readonly string[] }
+    ): Promise<{ readonly again: CatchupRegisterResult; readonly first: CatchupRegisterResult }> {
+      await registerFirst(user, { follows: follows.first });
+      await loseHead(harness, user, "kept");
+      const before = registrations(user).length;
+      const holding = async (topics: readonly string[], which: string) => {
+        const begun = await begin(user, {
+          follows: topics,
+          prepare: (stand) => stand.answerReports(["wait"]),
+        });
+        await until(`${which} report`, () => steps(begun.host, "gap", "called").length === 1);
+        await reportRetryArmed(begun.clock, user, before);
+        // As in (4, exact E1/E2): the other instance's requests would fire this retry.
+        return { ...begun, paced: rowDrivesRetries(begun.clock) };
+      };
+      const first = await holding(follows.first, "the first instance's");
+      const second = await holding(follows.second, "the second instance's");
+      expect(acknowledged(user, before)).toEqual([]);
 
-      await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
-      paced();
-      await until("first instance committed", () => commits(COMPETING).length === 3);
-      expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
-      expect(commits(COMPETING)).toHaveLength(3);
-    });
+      await pass(first.clock, periods.hostRetryMs, "the first instance's report retry");
+      first.paced();
+      await until("the first instance committed", () => commits(user).length === 2);
+      await activated(user, first.clock);
+      const firstCommit = commits(user)[1] as CatchupRegisterResult;
+      const firstAcknowledged = acknowledgesOf(acknowledged(user, before)[0]);
 
-    test("(6, unequal registration) an acknowledgement made stale by another instance's unequal registration classifies registered and takes the registration in force with no second challenge", async () => {
-      await registerFirst(STALE_UNEQUAL, { follows: [COMMITTED] });
-      await loseHead(harness, STALE_UNEQUAL, "kept");
-      const before = registrations(STALE_UNEQUAL).length;
-      const first = await begin(STALE_UNEQUAL, {
-        follows: [COMMITTED],
-        prepare: (stand) => stand.answerReports(["wait"]),
-      });
-      await until(
-        "first holds its challenge",
-        () => steps(first.host, "gap", "called").length === 1
-      );
-      await reportRetryArmed(first.clock, STALE_UNEQUAL, before);
-      // As in (4, exact E1/E2): the rival's refused tail check would fire this retry.
-      const paced = rowDrivesRetries(first.clock);
-      expect(acknowledged(STALE_UNEQUAL, before)).toEqual([]);
-
-      const rival = await begin(STALE_UNEQUAL, { follows: [SEED] });
-      await until("rival committed", () => commits(STALE_UNEQUAL).length === 2);
-      forget(rival.session);
-      await rival.session.close();
-      const equal = await begin(STALE_UNEQUAL, { follows: [COMMITTED] });
-      await until("equal registration in force", () => commits(STALE_UNEQUAL).length === 3);
-      const inForce = commits(STALE_UNEQUAL)[2]?.commit.change;
-      forget(equal.session);
-      await equal.session.close();
-
-      const sent = service.requestsOf("register", STALE_UNEQUAL).length;
-      await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
-      paced();
-      const result = await until("stale acknowledgement answered registered", () =>
-        service
-          .requestsOf("register", STALE_UNEQUAL)
-          .slice(sent)
+      const from = registrations(user).length;
+      const log = await requestLog(cluster, harness, user);
+      await pass(second.clock, periods.hostRetryMs, "the second instance's report retry");
+      second.paced();
+      const again = await until("the second instance's registration again answered", () =>
+        registrations(user, from)
+          .filter((request) => acknowledgesOf(request) === undefined)
           .map((request) =>
             answerAs(request, (answer) => decodeCatchup("CatchupRegisterResult", answer))
           )
           .find((answer) => answer !== undefined)
       );
-      expect(result.commit.change).toBe(inForce);
-      expect(commits(STALE_UNEQUAL)).toHaveLength(3);
+      log.stop();
+
+      const refused = await observedAnswer("the second instance's acknowledged registration", () =>
+        registrations(user, from).find((request) => acknowledgesOf(request) !== undefined)
+      );
+      expect({ ...acknowledgesOf(refused), at: "" }).toEqual({ ...firstAcknowledged, at: "" });
+      expect(answerAs(refused, decodeEnvoyContextRefusal)?.refused).toBe("registration_moved");
+      const tail = await observedAnswer("the flagged tail check", () =>
+        service
+          .requestsOf("tail", user)
+          .find(
+            (request) =>
+              (request.body as { readonly registration_set?: boolean } | undefined)
+                ?.registration_set === true
+          )
+      );
+      const read = decodeCatchup("CatchupTailAnswer", tail.answer as string);
+      expect("result" in read ? read.result.registration.change : undefined).toBe(
+        firstCommit.commit.change
+      );
+      const order = log.requests.map(movedKind);
+      const flagged = order.indexOf("flagged tail check");
+      expect(order.lastIndexOf("acknowledged registration")).toBeLessThan(flagged);
+      expect(order.indexOf("acknowledged registration")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("registration")).toBeGreaterThan(flagged);
+
       expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
+      expect(new Set(steps(second.host, "gap", "called").map((event) => event.key)).size).toBe(1);
+      expect(steps(second.host, "gap", "recorded")).toHaveLength(1);
+      return { again, first: firstCommit };
+    }
+
+    test("(3) two instances acknowledge the same challenge, each after its own report: the first's registration commits and activates, and the second's, refused registration_moved, reads a flagged tail check and registers again with no acknowledges, committing its other follow set after the first", async () => {
+      const { again, first } = await movedUnderSecond(COMPETING, {
+        first: [SEED],
+        second: [COMMITTED],
+      });
+      expect(again.commit.change).not.toBe(first.commit.change);
+      expect(commits(COMPETING).map((result) => result.commit.change)).toEqual([
+        expect.any(String),
+        first.commit.change,
+        again.commit.change,
+      ]);
+    });
+
+    test("(6, moved registration) an acknowledgement whose context another instance's acknowledged registration took, with the same follow set, is refused registration_moved, reads a flagged tail check, and registers again with no acknowledges, answered with that registration in force and no second challenge", async () => {
+      const { again, first } = await movedUnderSecond(MOVED_EQUAL, {
+        first: [COMMITTED],
+        second: [COMMITTED],
+      });
+      expect(again.commit.change).toBe(first.commit.change);
+      expect(commits(MOVED_EQUAL)).toHaveLength(2);
     });
 
     test("(6, collection of retired head) an acknowledgement made stale by a collection of a retired head meets a new unknown challenge, reported under its own key before committing under a new change id", async () => {

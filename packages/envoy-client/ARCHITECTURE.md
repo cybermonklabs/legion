@@ -52,6 +52,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head for that context in this run.
   A challenge withholds the registration until then, and only the registration that acknowledges the challenge's binding replaces the state.
+  An acknowledged registration whose context another registration took since is refused `registration_moved` and commits nothing, and the library registers again only after a tail check flagged `registration_set` reads the context anew, so it never takes a state its challenge no longer binds.
   A challenge over the creation record of the context's own acknowledged registration in that run takes neither the question nor a report, since a commit catch-up refused under its fence leaves that record with nothing delivered under the context.
   The library keeps none of this across runs, so a later run asks its host again.
 
