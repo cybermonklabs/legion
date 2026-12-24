@@ -553,9 +553,9 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
-	// absent, empty or whitespace alone.
-	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// is absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
@@ -698,12 +698,8 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
-	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
-	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
-	CIVerificationNotFound = Condition{"ci verification context or head not found"}
+	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -889,9 +885,27 @@ var (
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
-	// it reads anything.
+	// checks the resolved caller with listsServiceAccount before reading anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
