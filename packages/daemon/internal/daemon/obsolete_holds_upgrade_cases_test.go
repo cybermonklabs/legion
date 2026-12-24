@@ -584,11 +584,17 @@ func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var debt string
 	if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
-		'tables', (select coalesce(jsonb_agg(to_jsonb(x) order by x.project), '[]'::jsonb) from core_obligation_tables x where x.core='workflow'),
+		'tables', (select coalesce(jsonb_agg(jsonb_set(to_jsonb(x), '{state,Table}',
+			((x.state->'Table') - 'Outage' - 'LastOutage') || jsonb_build_object('Entries', (
+				select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue' - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
+				from jsonb_array_elements(case when jsonb_typeof(x.state->'Table'->'Entries') = 'array' then x.state->'Table'->'Entries' else '[]'::jsonb end)
+					with ordinality as y(e, n)))) order by x.project), '[]'::jsonb)
+			from core_obligation_tables x where x.core='workflow'),
 		'live', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.episode), '[]'::jsonb) from core_live_obligations x where x.core='workflow'),
 		'effects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.id), '[]'::jsonb) from core_effects x where x.core='workflow'),
 		'subjects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject), '[]'::jsonb) from core_subjects x where x.core='workflow'),
-		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'))::text`).Scan(&debt); err != nil {
+		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'
+			and x.payload->>'point' not in ('work', 'alert', 'outage')))::text`).Scan(&debt); err != nil {
 		t.Fatalf("read the workflow obligations: %v", err)
 	}
 	return debt

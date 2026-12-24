@@ -58,7 +58,8 @@ func TestTheTimersRemovedMigrationKeepsEachObligationAndEndsTheOpenOutage(t *tes
 	if got := rowsAsText(t, st, `select count(*) from outbox where kind = 'core_point'`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the declared wait's points after the way back = %q, want none", got)
 	}
-	if got := rowsAsText(t, st, `select count(*) from core_obligation_tables, jsonb_array_elements(state->'Table'->'Entries') e where e ? 'Until'`); !reflect.DeepEqual(got, []string{"0"}) {
+	if got := rowsAsText(t, st, `select count(*) from core_obligation_tables t, jsonb_array_elements(case when jsonb_typeof(t.state->'Table'->'Entries') = 'array'
+		then t.state->'Table'->'Entries' else '[]'::jsonb end) e where e ? 'Until'`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the entries that keep their Until key after the way back = %q, want none", got)
 	}
 	if got := rowsAsText(t, st, `select count(*) from core_outage_origins`); !reflect.DeepEqual(got, []string{"0"}) {
