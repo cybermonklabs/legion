@@ -26,6 +26,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { openedRecord, recordEntry, threadsPath } from "./issue-page-threads";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -497,12 +498,13 @@ const hiddenEditorJourneys = [
   {
     name: "a hidden spec editor withdraws its report before Open in document returns to it",
     namedVersion: false,
-    async hide(page: Page): Promise<() => Promise<void>> {
-      await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = page.getByRole("tabpanel", { name: "Conversation" });
-      await expect(conversation).toBeVisible();
+    async hide(page: Page, issueKey: string, commentId: string): Promise<() => Promise<void>> {
+      const tab = page.getByRole("tab", { name: /^Threads(?: |$)/ });
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await navigateInApp(page, threadsPath(issueKey, commentId));
       return async () => {
-        await conversation.getByRole("link", { name: "Open in document" }).click();
+        await openedRecord(page).getByRole("link", { name: "Open in document" }).click();
         await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
       };
     },
@@ -510,7 +512,12 @@ const hiddenEditorJourneys = [
   {
     name: "a hidden live editor withdraws its report before returning from a historical version",
     namedVersion: true,
-    async hide(page: Page, issueKey: string, link: string): Promise<() => Promise<void>> {
+    async hide(
+      page: Page,
+      issueKey: string,
+      _commentId: string,
+      link: string
+    ): Promise<() => Promise<void>> {
       await pickVersion(page, 1);
       await expect(page.getByTestId("version-view")).toBeVisible();
       await expect(page).toHaveURL(`/issues/${issueKey}/artifacts/spec?v=1`);
@@ -543,7 +550,7 @@ for (const journey of hiddenEditorJourneys) {
       await expect(markSpan(page, markId)).toBeInViewport();
       await landingSettled(sheet);
 
-      const returnToDocument = await journey.hide(page, issue.key, link);
+      const returnToDocument = await journey.hide(page, issue.key, comment.id, link);
       await expect
         .poll(() => placement.evaluate((element) => (element as HTMLElement).style.top))
         .toBe("0px");
@@ -884,7 +891,7 @@ test("an unanchored project-document comment is selected in its only discussion 
   }
 });
 
-test("an unanchored comment deep link still focuses its Conversation turn", async ({ browser }) => {
+test("an unanchored comment deep link focuses its entry in Threads", async ({ browser }) => {
   const { issue } = await seedIssue();
   const comment = await createComment(issue.key, { body: "No quote, just a note." });
   const context = await asUser(browser, "alice");
@@ -893,9 +900,10 @@ test("an unanchored comment deep link still focuses its Conversation turn", asyn
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/comments/${comment.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/comments/${comment.id}`);
-    const turn = page.locator(`li[data-turn="comment:${comment.id}"][aria-current="true"]`);
-    await expect(turn).toContainText("No quote, just a note.");
-    await expect(turn).toBeInViewport();
+    const entry = recordEntry(page, comment.id);
+    await expect(entry).toContainText("No quote, just a note.");
+    await expect(entry).toBeFocused();
+    await expect(entry).toBeInViewport();
   } finally {
     await context.close();
   }

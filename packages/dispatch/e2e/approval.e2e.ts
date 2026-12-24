@@ -575,14 +575,10 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
     await page.reload();
     await expect(handBackLine).toHaveCount(1);
 
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    const askTurn = page.locator(`[data-turn="ask:${requested.ask.id}"]`);
-    await expect(askTurn).toHaveCount(1);
-    await expect(
-      page
-        .getByRole("list", { name: "Conversation turns" })
-        .getByText("back for approval", { exact: false })
-    ).toHaveCount(0);
+    await page.goto(`/issues/${issue.key}/threads/${requested.ask.id}`);
+    const askCard = page.getByTestId(`ask-${requested.ask.id}`);
+    await expect(askCard).toHaveCount(1);
+    await expect(askCard.getByText("back for approval", { exact: false })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -968,10 +964,10 @@ test("an open approval ask's document link reaches its issue's document, and a p
     const page = await alice.newPage();
 
     await page.goto(`/issues/${issue.key}/threads/${requested.ask.id}`);
-    const conversationCard = page.getByTestId(`ask-${requested.ask.id}`);
-    const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
-    await expect(conversationLink).toBeVisible();
-    await conversationLink.click();
+    const askCard = page.getByTestId(`ask-${requested.ask.id}`);
+    const documentLink = askCard.getByRole("link", { name: "spec.md, version 1" });
+    await expect(documentLink).toBeVisible();
+    await documentLink.click();
     await expect(page).toHaveURL(`/issues/${issue.key}/spec?ask=${requested.ask.id}`);
 
     const marginCard = needsYouCards(page).getByTestId(`ask-${requested.ask.id}`);
@@ -1022,9 +1018,9 @@ test("an approval ask keeps its document link and the version it asked about onc
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/threads/${requested.ask.id}`);
-    const conversationCard = page.getByTestId(`ask-${requested.ask.id}`);
-    await expect(conversationCard).toContainText("Answered by");
-    const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
+    const askCard = page.getByTestId(`ask-${requested.ask.id}`);
+    await expect(askCard).toContainText("Answered by");
+    const link = askCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();
     await link.click();
     await expect(page).toHaveURL(`/issues/${issue.key}/spec?ask=${requested.ask.id}`);
