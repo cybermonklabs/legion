@@ -1043,7 +1043,7 @@ apply to that server and to the daemon's sessions and windows.
 ## Inspecting A2 runtime work on the rig
 
 Set `dispatch.runtime_token_file` to a file holding the runtime's Dispatch access token and its proof key.
-The file is JSON with `access_token` and `dpop_key`; the proof key uses PKCS #8 PEM.
+The file is JSON with `access_token` and `dpop_key`; the proof key is an ECDSA private key encoded as PKCS #8 PEM.
 Keep it readable by the runtime only, outside any directory shared with panes.
 Run `legion runtime resolve --config legion.yaml --handle HANDLE` as the runtime's operating-system user to inspect the role, model, checkout and prompt without printing the credential.
 For a checkout with a base, the diagnostic reads the role overlay from the configured Git origin with a read lease from the configured Review App.
