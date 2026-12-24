@@ -58,8 +58,8 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 		// read as one: nothing the read does tells the test it returned while the insert waits,
 		// since a read that waits for its detached work does not return before the release.
 		testwait.Pause(time.Second)
-		released <- waits
 		_ = lock.Rollback(context.Background())
+		released <- waits
 	}()
 
 	rig.statements.take()
