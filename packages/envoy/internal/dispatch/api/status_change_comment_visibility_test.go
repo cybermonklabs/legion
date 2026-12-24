@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -207,7 +210,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 
 func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	t.Parallel()
-	trace := &statementTrace{}
+	trace := batchStatementTrace{&statementTrace{}}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: trace})
 	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible issue named in the comment", nil)
@@ -269,6 +272,22 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 		t.Errorf("restricted response contains the private issue: %s", restricted.Body)
 	}
 }
+
+// batchStatementTrace is statementTrace that also records each statement a batch sends, as a
+// start: refs.Edges sends the reference list's edge read in a batch, which a QueryTracer never sees.
+type batchStatementTrace struct{ *statementTrace }
+
+func (b batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.events = append(b.events, statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL})
+}
+
+func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body string) string {
 	t.Helper()
