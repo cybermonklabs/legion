@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -153,7 +154,7 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog := appRepositoryCatalog{client}
+	catalog := &appRepositoryCatalog{client: client}
 	ctx := t.Context()
 	ids := func(list []githubapp.Installation) []int64 {
 		out := make([]int64, len(list))
@@ -194,5 +195,73 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	defer mu.Unlock()
 	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) || reads != 2 {
 		t.Fatalf("after the catalog's read the client's cache holds %v (%v) after %d reads of GitHub; want the cached subset kept and 2 reads", cached, err, reads)
+	}
+}
+
+func TestMergeStateAppAnswersLastingAuthorityErrorsAsNoInstalledRepository(t *testing.T) {
+	t.Parallel()
+	suspendedAt := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	installation := fmt.Sprintf(`{"id":7,"account":{"login":"acme"},"suspended_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, suspendedAt)
+	var mu sync.Mutex
+	mints := 0
+	base := githubtest.Server(t, githubtest.Spec{
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /app/installations":
+				if r.URL.Query().Get("page") != "1" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				fmt.Fprint(w, "["+installation+"]")
+			case "GET /repos/acme/paused/installation":
+				fmt.Fprint(w, installation)
+			case "GET /repos/acme/gone/installation":
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+			case "GET /repos/acme/flaky/installation":
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, `{"message":"Server Error"}`)
+			case "GET /app/installations/7":
+				fmt.Fprint(w, installation)
+			case "POST /app/installations/7/access_tokens":
+				mu.Lock()
+				mints++
+				mu.Unlock()
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"This installation has been suspended"}`)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	catalog := &appRepositoryCatalog{client: client}
+	installations, err := catalog.ReadInstallations(ctx)
+	if err != nil || !slices.Equal(installations, []mergestate.Installation{{ID: 7, AccountLogin: "acme"}}) {
+		t.Fatalf("the catalog answered installations %+v, %v; want acme's suspended installation", installations, err)
+	}
+	if names, err := catalog.ReadInstallationRepositoriesByID(ctx, 7); !errors.Is(err, mergestate.ErrNoInstalledRepository) {
+		t.Errorf("the repositories of a suspended installation answered %v, %v; want mergestate.ErrNoInstalledRepository", names, err)
+	}
+	mu.Lock()
+	minted := mints
+	mu.Unlock()
+	if minted != 0 {
+		t.Errorf("asked GitHub %d times for a token of an installation its listing names suspended, want none", minted)
+	}
+	github := appMergeStates{client}
+	for _, row := range []struct {
+		repo    string
+		lasting bool
+	}{{"paused", true}, {"gone", true}, {"flaky", false}} {
+		answers, err := github.MergeStates(ctx, "acme", row.repo, []string{"1"})
+		if err == nil || answers != nil || errors.Is(err, mergestate.ErrNoInstalledRepository) != row.lasting {
+			t.Errorf("acme/%s answered %v, %v; want an error that is mergestate.ErrNoInstalledRepository: %t", row.repo, answers, err, row.lasting)
+		}
 	}
 }

@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  The repository authority payloads document installation `created` and `unsuspend` and installation_repositories `added`. Their payloads carry no `repository_ids` and no `repositories_truncated`, so a reader that ends authority by those fields ends none for them; an `added` payload lists the added repositories' ids as `added_repository_ids`, or `added_repositories_truncated: "true"` past 2,048 characters.
+custom:
+  Issue: INFRA-3663

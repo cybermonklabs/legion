@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -41,7 +42,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		GitHub: appMergeStates{github},
 		Log:    logger,
 		NewResolver: func() mergestate.RepositoryResolver {
-			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
+			return mergestate.NewRepositoryResolver(&appRepositoryCatalog{client: github})
 		},
 	}
 	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
@@ -56,6 +57,9 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 		return nil, err
 	}
 	token, err := g.client.RepositoryToken(ctx, owner, repo)
+	if errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoInstallation) {
+		return nil, fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -69,20 +73,30 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	return mergestate.ParseAnswer(owner, repo, numbers, body)
 }
 
-type appRepositoryCatalog struct{ client *githubapp.Client }
+type appRepositoryCatalog struct {
+	client    *githubapp.Client
+	suspended map[int64]string
+}
 
-func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
+func (c *appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
 	installations, err := c.client.ReadInstallations(ctx)
 	if err != nil {
 		return nil, err
 	}
 	read := make([]mergestate.Installation, len(installations))
+	c.suspended = map[int64]string{}
 	for i, installation := range installations {
 		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin}
+		if !installation.Live() {
+			c.suspended[installation.ID] = installation.AccountLogin
+		}
 	}
 	return read, nil
 }
 
-func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+func (c *appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+	if account, suspended := c.suspended[id]; suspended {
+		return nil, fmt.Errorf("%w: installation %d of %s is suspended", mergestate.ErrNoInstalledRepository, id, account)
+	}
 	return c.client.ReadInstallationRepositoriesByID(ctx, id)
 }

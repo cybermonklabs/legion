@@ -10,6 +10,7 @@ import (
 type mergeCatalog struct {
 	repositories      []string
 	err               error
+	repositoriesErr   error
 	installationsRead []int64
 	installationLists int
 }
@@ -21,6 +22,9 @@ func (c *mergeCatalog) ReadInstallations(context.Context) ([]Installation, error
 
 func (c *mergeCatalog) ReadInstallationRepositoriesByID(_ context.Context, id int64) ([]string, error) {
 	c.installationsRead = append(c.installationsRead, id)
+	if c.repositoriesErr != nil {
+		return nil, c.repositoriesErr
+	}
 	return c.repositories, c.err
 }
 

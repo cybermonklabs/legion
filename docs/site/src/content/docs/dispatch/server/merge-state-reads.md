@@ -24,13 +24,18 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A failed read or an `UNKNOWN` answer is read again 30 seconds later (`mergestate.LadderWait`), with no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.
+  A read that fails because the repository's installation is suspended or GitHub has no installation for it (`mergestate.ErrNoInstalledRepository`) is not retried on any clock: it waits for one of the events below that end an installation wait.
   Two `CONFLICTING` reads of one head and base a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
   It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
-  A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
+  A topic no installed repository matches, or whose installation is suspended, records nothing and is not listed again on any clock.
+
+- The listener ends such an installation wait, and the next pass lists the installations or reads the pull request, when it observes an installation's `created` or `unsuspend`, repositories `added` to an installation, or a repository's `created`, `renamed` or `transferred`, each for the record's owner without regard to letter case and, where the event names repositories, for the record's repository; when a webhook owes the record a read; when a new session subscribes to the topic; and at a listener process's first scan and when its store becomes ready.
+  A redelivered event ends the wait again: a topic it finds unresolved is listed once more, and a topic already resolved or a record already read is not.
+  No timer backs these up: GitHub sends the installation events to the App's webhook, a delivery whose handling failed is redelivered by Dispatch's webhook redelivery sweep until GitHub records one answered or 72 hours pass, and a listener that answered an event before its store was ready ends the wait of every record it scans once the store is.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
@@ -49,6 +54,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A listener whose new permissions lag keeps its webhook routes open, accepts the merge-state triggers and retries its store in the background; once the store opens, it owes a fresh read of every retained record with a live subscriber.
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
+  The listener goes first for the installation wait too: a listener older than the reader ends no wait at an installation event, so a record the reader set waiting could wait until the listener is upgraded.
 
 - Dispatch can be rolled back alone: an older Dispatch runs no reader, so the owed reads and the notices they decide wait in the bucket until a reader runs again.
+  A Dispatch of the release before the installation wait does not read a record that waits for an installation either; the listener ends that wait as above.
   A listener can be rolled back too, but keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.

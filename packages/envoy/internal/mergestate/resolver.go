@@ -10,9 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ErrNoInstalledRepository is a topic's resolution that no installation of the App names: only an
-// installation of the App on the repository changes it, so the reader waits UnresolvedWait before
-// it resolves the topic again.
+// ErrNoInstalledRepository is an answer only a change of the App's installations changes: no
+// installation names the repository, the installation that covers it is suspended, or GitHub has
+// no installation for it. A record that gets it is due on no clock. Its next read time is the
+// largest time, so that a reader of an earlier release does not read it either. The listener ends
+// the wait at an installation's creation or unsuspension, at repositories added to an
+// installation, at a repository's creation, rename or transfer, at any webhook that owes the record
+// a read, at a new session, and at its own first scan and store readiness. No timer is needed:
+// GitHub sends those events to the App's webhook, Dispatch asks GitHub to redeliver a delivery the
+// listener failed until one is answered or 72 hours pass, and a listener whose store was not ready
+// when it answered one ends every wait it scans once its store is.
 var ErrNoInstalledRepository = errors.New("no installed repository")
 
 type Installation struct {

@@ -78,11 +78,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		}
 		if err != nil {
 			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-			wait := LadderWait
-			if errors.Is(err, ErrNoInstalledRepository) {
-				wait = UnresolvedWait
-			}
-			recs[i].NextReadAt = ms(r.now().Add(wait))
+			recs[i].NextReadAt = retryAt(r.now(), err)
 			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq != rec.OwedSeq || current.Resolved {
 					return ErrUnchanged
@@ -174,7 +170,7 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 		p := PullRequest{Owner: owner, Repo: repo, Number: n}
 		a, ok := answers[n]
 		if readErr != nil || !ok {
-			errs = append(errs, fail(b, p, claims[n], at))
+			errs = append(errs, fail(b, p, claims[n], at, readErr))
 			continue
 		}
 		if _, err := apply(b, a, claims[n], at); err != nil {
@@ -209,12 +205,12 @@ func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
 	return decided, err
 }
 
-func fail(b Bucket, p PullRequest, claim Claim, now time.Time) error {
+func fail(b Bucket, p PullRequest, claim Claim, now time.Time, readErr error) error {
 	_, _, err := update(b, p, false, func(r *Record) error {
 		if r.Claim == nil || *r.Claim != claim {
 			return ErrUnchanged
 		}
-		r.Fail(now)
+		r.Fail(now, readErr)
 		return nil
 	})
 	return err

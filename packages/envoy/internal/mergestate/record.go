@@ -2,7 +2,9 @@ package mergestate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,11 +18,9 @@ const (
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
-
-	// UnresolvedWait is how long a topic that resolves to no installed repository waits before its
-	// next resolution. Only an installation of the App on the repository can change that answer.
-	UnresolvedWait = 10 * time.Minute
 )
+
+const awaitingInstallation int64 = math.MaxInt64
 
 const (
 	Mergeable   = "MERGEABLE"
@@ -140,6 +140,9 @@ func (r *Record) Owe(base string) {
 	if base != "" {
 		r.Base = base
 	}
+	if r.awaitsInstallation() {
+		r.NextReadAt = 0
+	}
 }
 
 func (r *Record) Take(now time.Time) Claim {
@@ -147,9 +150,21 @@ func (r *Record) Take(now time.Time) Claim {
 	return *r.Claim
 }
 
-func (r *Record) Fail(now time.Time) {
+func (r *Record) Fail(now time.Time, err error) {
+	r.NextReadAt = retryAt(now, err)
+	if r.Claim != nil && r.Claim.Seq != r.OwedSeq {
+		r.NextReadAt = ms(now.Add(LadderWait))
+	}
 	r.Claim = nil
-	r.NextReadAt = ms(now) + LadderWait.Milliseconds()
+}
+
+func (r Record) awaitsInstallation() bool { return r.NextReadAt == awaitingInstallation }
+
+func retryAt(now time.Time, err error) int64 {
+	if errors.Is(err, ErrNoInstalledRepository) {
+		return awaitingInstallation
+	}
+	return ms(now.Add(LadderWait))
 }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
