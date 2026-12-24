@@ -48,7 +48,7 @@ func collectConnectionBudget(env settingValues, perProcess int, problems *settin
 func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
 	err := sizes.Check(set)
 	if err == nil {
-		return store.ConnectionsFor(set, sizes)
+		return store.ConnectionsPerProcess
 	}
 	var refused *store.PoolSizeError
 	if errors.As(err, &refused) {
