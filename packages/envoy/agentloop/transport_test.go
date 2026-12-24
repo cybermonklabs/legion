@@ -894,6 +894,72 @@ func TestAStreamingReplyDoesNotHoldTheRequestBytes(t *testing.T) {
 	}
 }
 
+// The newest role run's long texts reach the request through spliceNewest, so they are the
+// request's bytes too: once the request is sent, nothing the call keeps holds them while its reply
+// streams. Not parallel: it reads the process's live heap.
+func TestAStreamingReplyDoesNotHoldTheSplicedTexts(t *testing.T) {
+	const size = 16 << 20
+	base := &streamingReply{
+		body:    anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 1}, anthropicText("OK")).body,
+		reading: make(chan struct{}), release: make(chan struct{}),
+	}
+	var prefix RequestPrefix
+	req := CallRequest{
+		Model: memoryRequest(AnthropicMessages, base).Model, Prefix: &prefix,
+		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: strings.Repeat("a", size)}}}},
+		OutputTokens: 100, Time: time.Minute, base: base,
+	}
+	before := liveHeap()
+	called := make(chan error, 1)
+	go func() {
+		r, err := Call(context.Background(), req)
+		if err == nil && r.Fault != "" {
+			err = fmt.Errorf("the call ended on %s: %s", r.Fault, r.Detail)
+		}
+		called <- err
+	}()
+	testwait.Receive(t, "the reply to start streaming", base.reading)
+	held := liveHeap() - before
+	close(base.release)
+	if err := testwait.Receive(t, "the call to end", called); err != nil {
+		t.Fatal(err)
+	}
+	if prefix.spliced != 1 {
+		t.Fatalf("%d texts were spliced in, want the one", prefix.spliced)
+	}
+	if held > size/4 {
+		t.Errorf("while the reply streamed, the call held %d bytes of a %d-byte spliced text", held, size)
+	}
+}
+
+// streamingReply reads and drops the request, and answers with body, whose first read waits until
+// release closes: a reply that is still streaming.
+type streamingReply struct {
+	body             []byte
+	reading, release chan struct{}
+	once             sync.Once
+}
+
+func (s *streamingReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, err := io.Copy(io.Discard, req.Body)
+	_ = req.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(&waitingBody{s: s, rest: bytes.NewReader(s.body)}), Request: req}, err
+}
+
+type waitingBody struct {
+	s    *streamingReply
+	rest *bytes.Reader
+}
+
+func (b *waitingBody) Read(p []byte) (int, error) {
+	b.s.once.Do(func() {
+		close(b.s.reading)
+		<-b.s.release
+	})
+	return b.rest.Read(p)
+}
+
 func sendBytes(t *testing.T, tr *modelTransport, size int) *http.Response {
 	t.Helper()
 	payload := slices.Concat([]byte(`{"text":"`), bytes.Repeat([]byte("a"), size), []byte(`"}`))

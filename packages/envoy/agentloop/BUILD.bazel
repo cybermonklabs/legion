@@ -8,6 +8,7 @@ go_library(
     name = "agentloop",
     srcs = [
         "agentloop.go",
+        "anthropichistory.go",
         "call.go",
         "chat_images.go",
         "convert.go",
@@ -44,6 +45,7 @@ go_test(
     name = "agentloop_test",
     size = "small",
     srcs = [
+        "anthropichistory_test.go",
         "cache_test.go",
         "call_test.go",
         "chat_images_test.go",

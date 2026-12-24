@@ -286,6 +286,9 @@ type caller struct {
 	history   int
 	at        []int
 	clock     Clock
+	// marked is how many cache marks the request holds before its messages: the system
+	// prompt's (callSpec.cacheSystem). Tools carry none (sdkTool).
+	marked int
 	// price, replyLimit and the callbacks are the spec's.
 	price      Price
 	replyLimit int
@@ -421,6 +424,7 @@ func newCaller(spec callSpec) (*caller, error) {
 		c.opts = append(c.opts, aisdk.WithSystemMessages(aisdk.SystemModelMessage{
 			Content: spec.system, ProviderOptions: withOption(nil, anthropicSDK().CacheMark()),
 		}))
+		c.marked = 1
 	} else if spec.system != "" {
 		c.opts = append(c.opts, aisdk.WithSystem(spec.system))
 	}
