@@ -1,7 +1,11 @@
 // Command natstail writes Dispatch and Envoy envelopes from a NATS subject to stdout. It reads the
-// NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json and connects
-// as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it
-// never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
+// NATS servers from NATS_URLS where that variable is set, else from envoy.natsUrls in
+// ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, and connects with the credential bus.Connect
+// reads from its environment: the service token NATS_SERVICE_TOKEN_FILE names, or one minted for
+// NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; a
+// service variable set beside any other of these is an error. It never uses envoy.natsSeed, whether
+// that holds a seed or a `!` command, so a run against a NATS that requires a credential needs one
+// of those variables.
 //
 // It is an operator tool: no image or release ships it.
 package main
