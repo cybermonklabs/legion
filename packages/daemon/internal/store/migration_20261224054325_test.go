@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const claimsOverVersion = 20261223203748
+const claimsOverVersion = 20261224054325
 
 func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testing.T) {
 	t.Parallel()

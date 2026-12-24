@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const pauseStopsOfTheControllerVersion = 20261223203745
+const pauseStopsOfTheControllerVersion = 20261224054323
 
 func TestTheUpgradeAdmitsTheControllersPauseStopAlone(t *testing.T) {
 	t.Parallel()

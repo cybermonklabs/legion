@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const claimSuspensionRemovedVersion = 20261223203744
+const claimSuspensionRemovedVersion = 20261224054322
 
 func TestTheUpgradeQueuesEverySuspendedClaimWithItsSession(t *testing.T) {
 	t.Parallel()
