@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -65,12 +67,20 @@ func TestAPassListsNoDeployRuns(t *testing.T) {
 	}
 }
 
-func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged string) {
+func nonTaskLabel() []string { return []string{"non-task"} }
+
+// answerCutMergedPull answers the merged pull request number of acme/widgets, asking labels for its
+// labels at each read of it.
+func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged string, labels func() []string) {
 	t.Helper()
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		answered := []any{}
+		for _, label := range labels() {
+			answered = append(answered, map[string]any{"name": label})
+		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: a widget", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+			"user": map[string]any{"login": "octocat"}, "labels": answered,
 			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
 		})
 	})
@@ -297,7 +307,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
 		deployListing:   refuseDeliveryRead(t, "deploy run listing"),
 	})
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	var runReads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
 		if runReads.Add(1) == 1 {
@@ -411,7 +421,7 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			fake := newFakeGitHub(t)
 			const closeAt = "2024-01-01T02:00:00Z"
-			answerCutMergedPull(t, fake, 42, closeAt)
+			answerCutMergedPull(t, fake, 42, closeAt, nonTaskLabel)
 			natsClient := intakeTestClient(t)
 			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
@@ -463,7 +473,7 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
 	const closedAt = "2024-01-01T02:00:00Z"
-	answerCutMergedPull(t, fake, 42, closedAt)
+	answerCutMergedPull(t, fake, 42, closedAt, nonTaskLabel)
 	client := intakeTestClient(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 1
@@ -661,7 +671,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	fake.answerInstallation("acme/widgets", http.StatusNotFound)
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -686,9 +696,9 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	}
 }
 
-// A merge into the deploy repository that carries neither the task nor the non-task label waits
-// on a person's label, so it is saved at its first delivery instead of holding an intake slot
-// through its redeliveries, and the reconcile stores it once the label is there.
+// A merge into the deploy repository that carries neither the task nor the non-task label cannot be
+// stored while neither label is set, so it is saved at its first delivery instead of holding an
+// intake slot through its redeliveries, and the reconcile stores it once it carries non-task.
 func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -697,22 +707,12 @@ func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testin
 	answerGitHub(t, fake, nil)
 	var labeled atomic.Bool
 	var reads atomic.Int32
-	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", func() []string {
 		reads.Add(1)
-		labels := []any{}
 		if labeled.Load() {
-			labels = append(labels, map[string]any{"name": "non-task"})
+			return nonTaskLabel()
 		}
-		mustEncode(t, w, map[string]any{
-			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"user": map[string]any{"login": "octocat"}, "labels": labels,
-			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
-			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
-		}}})
+		return nil
 	})
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -721,11 +721,7 @@ func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testin
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
-		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
-		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
-		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
-	})
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, unlabeledMergeOf42())
 	awaitAcknowledged(t, natsClient)
 	if got, saved := reads.Load(), owedCount(t, ctx, pool); got != 1 || saved != 1 {
 		t.Fatalf("an unlabeled merge of the deploy repository: %d reads of it and %d saved envelopes; want 1 and 1, saved at its first delivery", got, saved)
@@ -733,7 +729,57 @@ func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testin
 	labeled.Store(true)
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
-		t.Errorf("after the merge was labeled: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
+		t.Errorf("after the merge was labeled non-task: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
+	}
+}
+
+func unlabeledMergeOf42() map[string]string {
+	return map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
+		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
+	}
+}
+
+type failingFirstHeadRead struct{ reads atomic.Int64 }
+
+func (f *failingFirstHeadRead) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	if f.reads.Add(1) == 1 {
+		return cistore.State{}, false, errors.New("the CI record read failed")
+	}
+	return cistore.State{}, false, nil
+}
+
+// A refusal no redelivery can repair is saved at once only when nothing beside it owes a
+// redelivery: an unlabeled merge whose merged head's CI read failed is handed back first.
+func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	logs := captureIntakeLogs(t)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", func() []string { return nil })
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	records := &failingFirstHeadRead{}
+	intake.mergedHeadRecords = records
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, unlabeledMergeOf42())
+	awaitAcknowledged(t, natsClient)
+	handBacks := 0
+	for _, record := range logs() {
+		if record["msg"] == mergedHeadHandBackLine {
+			handBacks++
+		}
+	}
+	if reads, saved := records.reads.Load(), owedCount(t, ctx, pool); handBacks != 1 || reads != 2 || saved != 1 {
+		t.Errorf("an unlabeled merge whose first CI read failed: handed back %d times over %d CI reads, %d saved envelopes; want handed back once over two reads, then saved", handBacks, reads, saved)
 	}
 }
 
@@ -841,7 +887,7 @@ func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	guid := testID(t)
 	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "a refused read")
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
@@ -866,7 +912,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	fake.permissions["actions"] = "none"
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
 	records := newMergedHeadRecords(intakeTestClient(t))
@@ -950,7 +996,7 @@ func TestAMisdatedReopenHoldsOffNoLaterMerge(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
@@ -985,7 +1031,7 @@ func TestAMisdatedReopenReceivedBeforeAMergeDoesNotRetractIt(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", nonTaskLabel)
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))

@@ -26,7 +26,7 @@ type RawPullRequest struct {
 }
 
 // errUnclassifiedPullRequest is a pull request of the deploy repository that carries neither the
-// task nor the non-task label. Only a person's label settles it, so no redelivery can store it.
+// task nor the non-task label. While neither label is set, no redelivery can store it.
 var errUnclassifiedPullRequest = errors.New("delivery: unclassified pull request")
 
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)

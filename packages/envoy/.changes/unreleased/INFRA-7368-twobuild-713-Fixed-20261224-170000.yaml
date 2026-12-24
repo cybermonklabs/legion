@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A merged pull request of the deploy repository that carries neither the `task` nor the `non-task` label is saved for reconcile at its first delivery, as a refused deploy run is, instead of being handed back to NATS for every delivery the intake allows. Only a person's label settles such a pull request, so the redeliveries could not store it; while they ran, each one held one of the intake's four in-flight slots, and four of them stopped every other GitHub message for minutes. The reconcile stores the merge once the label is there.
+  A merged pull request of the deploy repository that carries neither the `task` nor the `non-task` label is saved for reconcile at its first delivery, as a refused deploy run is, instead of being handed back to NATS for every delivery the intake allows; while neither label is set, no redelivery can store it, and each one held one of the intake's four in-flight slots, so four such merges stopped every other GitHub message for minutes. A head write or a merged head's CI runs that failed beside the refusal are still handed back first. Once the pull request carries `non-task`, the reconcile stores the merge; `task` excludes it.
 time: 2026-12-24T17:00:00Z
 custom:
   Issue: INFRA-7368
