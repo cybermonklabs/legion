@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A left-out row's head is part of the group: a pass that leaves the same pull request out at a
-// new head records a new row, and LastGroup answers that head, so a member of a split's half is
-// told about the head the group read (mergebot.StagingDrop). A row stored before heads were kept
-// reads back with no head.
 func TestRecordGroupKeepsEachLeftOutHead(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)

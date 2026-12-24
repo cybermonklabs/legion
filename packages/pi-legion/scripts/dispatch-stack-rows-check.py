@@ -1,42 +1,9 @@
 #!/usr/bin/env python3
-"""Check that the Dispatch-backed controller-start-omp-handover.test.ts rows ran and passed.
-
-This is the check for //packages/pi-legion:bun_test (see bazel/bun/defs.bzl).
-
-Those rows skip unless LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`,
-packages/envoy-client/test/dispatch-stack.ts), and Bun passes a run whose rows skipped, so a run
-that lost the variable stays green while it runs none of them. The target sets the variable in its
-env; this check reads the run's JUnit report, which bazel/bun/runner.sh hands it once the run has
-passed, and fails, naming each, when one of ROWS:
-  - is absent from the report: renamed or removed, so ROWS is out of date;
-  - is written more than once, so the report does not say which entry is the row;
-  - failed;
-  - skipped, or is to do (`test.todo`): it did not run.
-Outside CI (CI unset or empty) the rows skip by design where LEGION_TEST_OMP or
-LEGION_TEST_NATS_URL is unset (`ompNatsGuard`, packages/pi-shared/test/omp-harness.ts), so there a
-skipped or to-do row is reported and passes, as packages/envoy/scripts/database-skips-check.sh
-passes outside CI; an absent, repeated or failed row fails everywhere.
-
-The report is Bun 1.4.4's JUnit: a <testsuites> root, a <testsuite> for each file and one inside it
-for each describe, and a <testcase> for each test, whose `file` is the test file's path from the
-directory Bun ran in, holding <skipped/> for a skip, <skipped message="TODO"/> for a to-do and
-<failure/> for a failure. A test's name is its describes' names and its own, joined by " > "; the
-rows are at each file's top, so each is its title.
-
-Usage:
-  dispatch-stack-rows-check.py <Bun's JUnit report>   the runner's call
-  dispatch-stack-rows-check.py --list                 prints the rows, one a line: its file, a tab,
-                                                      the row's name
-Exits 0 when every row ran and passed (or, outside CI, skipped), 1 when one did not, and 2 on a
-usage error or a report it cannot read.
-"""
 import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
-# The rows that run only where dispatchStackEnabled is true: test.skipIf(skip ||
-# !dispatchStackEnabled), each as (file, title as the file writes it).
-HANDOVER = "extensions/controller-start-omp-handover.test.ts"
+HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
 ROWS = (
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "

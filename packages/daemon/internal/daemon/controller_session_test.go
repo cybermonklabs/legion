@@ -17,33 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// controllerSessionFile is the transcript every kept controller of these tests records.
 const controllerSessionFile = "/sessions/controller.jsonl"
 
-// The machine's lines of R3 (supervise's replaceAgedSession, dispatch://INFRA-2045 R3 and R4),
-// which an operator and the after-merge check read whole.
 const (
 	agedOutLine = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
 	unagedLine  = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 )
 
-// sessionAged is an Oh My Pi session id (a UUIDv7) whose recorded start is age before now.
 func sessionAged(now time.Time, age time.Duration) string {
 	ms := now.Add(-age).UnixMilli()
 	return fmt.Sprintf("%08x-%04x-7abc-8def-0123456789ab", ms>>16, ms&0xffff)
 }
 
-// keptController is the daemon's own controller claim c, stored with a process the fake runtime
-// runs (none for a failed or suspended claim) and a shim connected to this daemon, its machines
-// built with the shipped session age (72 hours), and its keeper with the shipped turn bound (90
-// minutes) and the real clock the supervisor's machines read (stillClock). The keeper's and the
-// machines' lines are both written to logs, as JSON.
 func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
 	return keptControllerAged(t, c, 72*time.Hour)
 }
 
-// keptControllerAged is keptController with the machines' session age maxAge, 0 for the rule off.
 func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -66,7 +56,6 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 	return k, sup, rt, logs
 }
 
-// controllerOf is the controller's claim as its machine holds it now.
 func controllerOf(t *testing.T, sup *supervisor) supervise.Claim {
 	t.Helper()
 	m, ok := sup.Machine(claim.ControllerToken("legion"))
@@ -76,8 +65,6 @@ func controllerOf(t *testing.T, sup *supervisor) supervise.Claim {
 	return m.Claim()
 }
 
-// controllerDies is the runtime reporting the controller's process gone, displaced or not: a death
-// the machine relaunches.
 func controllerDies(t *testing.T, sup *supervisor, displaced bool) {
 	t.Helper()
 	m, _ := sup.Machine(claim.ControllerToken("legion"))
@@ -88,7 +75,6 @@ func controllerDies(t *testing.T, sup *supervisor, displaced bool) {
 	}
 }
 
-// keepOnce is one look of the keeper, which must answer nothing its loop logs at Error.
 func keepOnce(t *testing.T, k *controllerKeeper) {
 	t.Helper()
 	if err := k.keep(); err != nil {
@@ -96,8 +82,6 @@ func keepOnce(t *testing.T, k *controllerKeeper) {
 	}
 }
 
-// wantUntouched is a controller the keeper's look left as it was: no process stopped, started or
-// resumed, and the session it recorded still recorded.
 func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state supervise.ClaimState, session string) {
 	t.Helper()
 	for _, method := range []string{"Suspend", "Spawn", "Resume"} {
@@ -110,9 +94,6 @@ func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state superv
 	}
 }
 
-// wantFreshFor is the controller's latest launch a fresh agent in place of old, for its age: a
-// spawn that resumes nothing, no resume, the old session recorded as the one left behind for its
-// age, and one R3 Warn line naming it.
 func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, old string) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 0 || len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {
@@ -128,7 +109,6 @@ func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuf
 	}
 }
 
-// wantResumed is the controller's latest launch a resume of session, with no spawn.
 func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.ResumeSessionFile != controllerSessionFile {
@@ -139,7 +119,6 @@ func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
 	}
 }
 
-// linesOf is every JSON line of logs whose message is msg, decoded.
 func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -158,20 +137,12 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 	return lines
 }
 
-// The keeper's half of dispatch://INFRA-2045 R2: a controller turn open longer than
-// controller_turn_bound_minutes is ended, whether or not steps still arrive in it, and the end
-// counts under R1; the next launch resumes the same session unless that end was the session's
-// second in a row. internal/supervise's test of the same name holds the machine's side, and
-// internal/config's the default of 90. The control: on main the keeper does nothing for a working
-// claim, so row (a) fails.
 func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	working := func(turnStart time.Time, run supervise.SessionRun) supervise.Claim {
 		return supervise.Claim{State: supervise.StateWorking, Session: "ses_controller", LastTurnStart: turnStart,
 			LastTurnEnd: turnStart.Add(-time.Minute), SessionRun: run,
-			// Steps still arrive in the turn, so the stall backstop, which measures silence, would
-			// end nothing.
 			Step: supervise.StepRecord{At: now.Add(-time.Minute), TurnStartedAt: turnStart, Tool: "bash", CallID: "toolu_1"}}
 	}
 
@@ -208,7 +179,6 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		if err := m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: m.Claim().Token}); err != nil {
 			t.Fatalf("end the turn: %v", err)
 		}
-		// The keeper's clock moves past the moment the turn would have passed its bound.
 		k.now = func() time.Time { return now.Add(2 * time.Minute) }
 		keepOnce(t, k)
 		wantUntouched(t, sup, rt, supervise.StateIdle, "ses_controller")
@@ -225,7 +195,6 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	})
 
 	t.Run("a compaction with no turn under it, its last turn begun past the bound, is asked nothing at each look", func(t *testing.T) {
-		// compactStart closed the last turn, so the claim stored working shows none open.
 		c := working(now.Add(-3*time.Hour), supervise.SessionRun{TurnFinished: true})
 		c.LastTurnEnd = now.Add(-2 * time.Hour)
 		k, sup, rt, logs := keptController(t, c)
@@ -238,13 +207,6 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2045 R3: a relaunch the daemon makes of a controller whose session id (a UUIDv7)
-// is older than controller_session_max_age_hours forgets the old session inside that relaunch and
-// starts a fresh one, with R4's Warn line; the keeper stops no live controller for its age; an
-// operator's own resume keeps the session; a session younger than the age, a rule set to 0, and an
-// id that is no UUIDv7 keep theirs. internal/config's test of the same name holds the default of
-// 72. The control: on main no code reads the age of the controller's session, so every relaunch
-// resumes the old session and the (a) rows fail.
 func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -333,8 +295,6 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	})
 }
 
-// storedDelivery is the delivery the test store holds for the controller's claim, and whether it
-// holds one: what the machine wrote as queued for the controller (Store.PutDelivery).
 func storedDelivery(sup *supervisor) (supervise.Delivery, bool) {
 	store := sup.deps.Store.(*outboxClaimStore)
 	store.mu.Lock()
@@ -378,7 +338,6 @@ func TestControllerReadyDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 	t.Run("an operator's suspension of a launching controller, held until its ready", func(t *testing.T) {
 		young := sessionAged(now, time.Hour)
 		k, sup, rt, _ := keptController(t, supervise.Claim{State: supervise.StateFailed, Session: young})
-		// The keeper retries the failed controller after its first wait, which resumes its session.
 		start := time.Now()
 		k.now = func() time.Time { return start }
 		keepOnce(t, k)
@@ -389,11 +348,9 @@ func TestControllerReadyDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 		if state := m.Claim().State; state != supervise.StateLaunching {
 			t.Fatalf("the controller is %s after the keeper's retry, want launching", state)
 		}
-		// The operator suspends the launching controller: the suspension is held until its ready.
 		if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "an operator stops the controller", By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
 			t.Fatalf("the operator's suspension of a launching controller answered %v, want it held until ready", err)
 		}
-		// The resumed agent comes up, and its ready ends in the held suspension.
 		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		generation := m.Claim().Generation
 		handleAll(t, m,
@@ -434,7 +391,6 @@ func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
 		t.Errorf("the replacement line's reason is %q, want it to name the age bound", reason)
 	}
 
-	// The ready log must name both sessions even though the replacement gets no prompt.
 	m, _ := sup.Machine(claim.ControllerToken("legion"))
 	token := m.Claim().Token
 	conn := fake.NewConn()
@@ -463,13 +419,6 @@ func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
 	}
 }
 
-// Row (f) of dispatch://INFRA-2045's c-fresh-after-two-ends, through the keeper: a fresh
-// controller session that has never finished a turn ends two launches in a row, is not replaced
-// again, and one Error line says so and names the session it replaced; the claim fails at its
-// launch budget (two in this supervisor), and the keeper retries it only after its first wait, on
-// the same session. internal/supervise's test of the same name holds rows (a) to (g) on the
-// machine, and its turn-bound test the same line for the controller's first session. The
-// control: on main no Error line is written.
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("f: a fresh session that never finished a turn is retried with the keeper's waits, not replaced", func(t *testing.T) {
@@ -499,8 +448,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		if got := len(rt.CallsOf("Resume")); got != resumes {
 			t.Fatalf("the keeper relaunched the failed controller %d times inside its first wait, want none", got-resumes)
 		}
-		// The two ends filled the controller's hour of failed launches, and the keeper's retry does
-		// not clear it, so the retry after the wait comes after that hour.
 		sup.deps.Clock.(*hourClock).pass(time.Hour)
 		k.now = func() time.Time { return start.Add(61 * time.Second) }
 		keepOnce(t, k)

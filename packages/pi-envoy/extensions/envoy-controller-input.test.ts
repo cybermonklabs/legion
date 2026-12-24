@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { legacyDispatchIssueSubject, type SessionAnswer } from "@legion/contracts";
+import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { userTextMessage } from "@legion/pi-shared/context-request";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
@@ -341,32 +342,14 @@ test(
 );
 
 test(
-  "the controller omits synthetic context, but another session gets both blocks",
+  "the controller omits synthetic context and another session gets only Dispatch-first",
   inRow(async () => {
     const reads: string[] = [];
-    const item: SessionAnswer = {
-      kind: "answer",
-      relation: "answered_your_ask",
-      id: "ask_1",
-      at: new Date(Date.now() - 60_000).toISOString(),
-      author: { kind: "user", id: "alice" },
-      text: "Choose the documented option.",
-      ask: { id: "ask_1", question: "Which option?" },
-      owner: { issue: { key: "CORE-1", title: "The work" } },
-      ref: "dispatch://CORE-1/ask/ask_1",
-      href: "/issues/CORE-1#ask-ask_1",
-    };
     const session = await bootConsumer("controller-context", {
       beforeStart: markController,
       dispatch: (url) => {
-        if (!url.pathname.endsWith("/answers")) return undefined;
-        reads.push(url.pathname);
-        return response({
-          session_id: url.pathname.split("/")[4],
-          since: item.at,
-          total: 1,
-          items: [item],
-        });
+        if (url.pathname.endsWith("/answers")) reads.push(url.pathname);
+        return undefined;
       },
     });
     const hook = session.fixture.handlers.get("context");
@@ -416,9 +399,8 @@ test(
     envoyPluginInterface().controllerSession = OTHER;
     const result = JSON.stringify(await hook({ messages: [summary, tail] }, session.context));
     expect(result).toContain("<dispatch-first-skill>");
-    expect(result).toContain(SESSION_ANSWERS_MARKER);
-    expect(result).toContain(item.text);
-    expect(reads).toEqual([`/api/v1/agents/${SESSION}/answers`]);
+    expect(result).not.toContain(SESSION_ANSWERS_MARKER);
+    expect(reads).toEqual([]);
   })
 );
 
@@ -663,20 +645,30 @@ test(
 );
 
 test(
-  "an answered handover failure marks the live holder but still asks Legion to retry",
+  "an incomplete handover marks the holder and a restart after failed release retries its predecessor",
   inRow(async () => {
     const restore = captureEnvironment(["LEGION_PROJECT"]);
     process.env.LEGION_PROJECT = "demo";
     try {
-      const session = await bootConsumer("controller-handover-pending", {
-        respond: (url) =>
-          url.pathname === "/v1/roles/set"
-            ? Response.json(
-                { error: "handover was not recorded", code: "handover_unrecorded" },
-                { status: 503 }
-              )
-            : undefined,
-      });
+      const predecessors: string[] = [];
+      const released: string[] = [];
+      let restarted = false;
+      const respond = (url: URL, init?: RequestInit) => {
+        if (!restarted && url.pathname === "/v1/interests/unsubscribe") {
+          released.push(...JSON.parse(String(init?.body)).topics);
+          return Response.json({ error: "release refused" }, { status: 409 });
+        }
+        if (url.pathname !== "/v1/roles/set") return undefined;
+        const body = JSON.parse(String(init?.body));
+        if (!body.soft) predecessors.push(body.previous_session_id);
+        return restarted
+          ? response({ session_id: SESSION, machine_id: "test", dir: "/tmp", topics: [] })
+          : Response.json(
+              { error: "handover was not recorded", code: "handover_unrecorded" },
+              { status: 503 }
+            );
+      };
+      const session = await bootConsumer("controller-handover-pending", { respond });
       const iface = envoyPluginInterface();
       const host = iface.roleClaim.instances[0];
       if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
@@ -689,6 +681,20 @@ test(
           data: expect.objectContaining({ role: ROLE, session_id: SESSION }),
         })
       );
+      expect(predecessors).toEqual([OTHER, OTHER]);
+      await session.stop();
+      expect(released).toContain(`notifications.role.${ROLE}`);
+      expect(iface.controllerSession).toBeUndefined();
+
+      restarted = true;
+      const resumed = await bootConsumer("controller-handover-restart", {
+        entries: session.entries(),
+        respond,
+      });
+      await claimEnvoyRole(SESSION, ROLE, undefined, OTHER);
+      expect(predecessors).toEqual([OTHER, OTHER, OTHER]);
+      expect(iface.controllerSession).toBe(SESSION);
+      await resumed.stop();
     } finally {
       restore();
     }
@@ -802,7 +808,6 @@ test(
             holder = body.session_id;
             if (holder === SESSION) {
               predecessors.push(body.previous_session_id);
-              // The HTTP client retries once before it reports the 503.
               if (predecessors.length <= 2) {
                 return Response.json(
                   { error: "handover was not recorded", code: "handover_unrecorded" },
@@ -828,7 +833,6 @@ test(
       expect(handoverRecorded).toBe(true);
       expect(envoyPluginInterface().controllerSession).toBe(SESSION);
 
-      // The stand-in only relays the old queue once the receiver records that handover.
       const inboxes = received.flatMap((label, index) => {
         if (!handoverRecorded) return [];
         const seq = 20 + index;

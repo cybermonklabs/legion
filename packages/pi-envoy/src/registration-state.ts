@@ -356,8 +356,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           clientInstanceID,
         })
         .catch((error: unknown) => {
-          // A soft restore must retry with its predecessor before it can settle the hold.
-          // The explicit controller bridge retries even when the listener already moved the role.
           if (
             options.soft ||
             options.controllerClaim !== true ||
@@ -430,7 +428,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
-      // Ownership landed. The caller still has to retry the handover.
       if (handoverError !== undefined) throw handoverError;
       return { claimed: true, warnings: result.warnings };
     };

@@ -16,7 +16,6 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
   copyToClipboard: async () => undefined,
   ...hostAgentRegistryMock,
 }));
-// Evaluate the entry after Bun installs the host-only module double.
 const { default: legion, setLegionBootstrapExitForTests } = await import("../extensions/legion");
 
 const directories = temporaryDirectories("controller-no-reread");
@@ -52,7 +51,7 @@ test("a claimed controller does not read or replay Dispatch records in any model
   });
   onTestFinished(() => {
     stopLog();
-    setLegionBootstrapExitForTests((code) => process.exit(code));
+    setLegionBootstrapExitForTests();
     globalThis.fetch = fetchBefore;
     roster.splice(0, roster.length, ...rosterBefore);
     resetEnvoyPluginInterfaceForTests();

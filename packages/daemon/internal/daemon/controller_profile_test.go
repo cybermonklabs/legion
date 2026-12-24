@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// rowProfile stands in for the claim_launches row of every generation of the controller under a
-// runtime that keeps no record of its own (tmux): it names held, "" for a row that names none, and
-// counts its reads.
 func rowProfile(held string, reads *int) func(context.Context, claim.Token, uint64) (string, error) {
 	return func(context.Context, claim.Token, uint64) (string, error) {
 		*reads++
@@ -22,12 +19,6 @@ func rowProfile(held string, reads *int) func(context.Context, claim.Token, uint
 	}
 }
 
-// Under tmux the keeper compares the role profile the controller's running generation was launched
-// on, as its claim_launches row names it, with the project's setting (compareProfile), a row that
-// names none read as legacy. A row that matches relaunches nothing and is read once per generation;
-// one that does not relaunches the controller once, resuming its session, and a controller in a
-// turn only once that turn ends. The control: a keeper that reads no row (launchProfile nil, as
-// before this change) leaves the controller on the profile it was launched on.
 func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -134,7 +125,6 @@ func TestTheKeeperReadyConfirmsTheLaunchAndDeliversNothing(t *testing.T) {
 	}
 }
 
-// A ready can confirm its own generation, but not a generation that is still launching.
 func TestTheKeeperConfirmsTheGenerationWhoseReadyItTook(t *testing.T) {
 	t.Parallel()
 	k, sup, _, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})

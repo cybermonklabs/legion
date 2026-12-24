@@ -11,15 +11,15 @@ It uses [`envoy-session-delivery.sh --serve`](./envoy-session-delivery.md#envoy-
 Set `LEGION_TEST_PG_DSN`, `SESSION_DELIVERY_OMP` (or the pod's `LEGION_OMP_PATH`), and the delivery stack's model settings.
 Pass a Chromium executable with `--chromium` or use Playwright's installed Chromium.
 Put `TMPDIR` on a volume with room for the evidence and build outputs.
-Go and Bun have separate caches.
+On a shared development box, keep its exported `GOCACHE` and `GOMODCACHE`; the scratch paths below are fallbacks for pods without cache settings.
 
 From the head checkout, install the locked dependencies first.
 The driver loads the Dispatch Playwright package before it starts the stack.
 
 ```sh
-export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
+export GOCACHE="${GOCACHE:-$TMPDIR/go-build}" GOMODCACHE="${GOMODCACHE:-$TMPDIR/go-mod}"
 export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
-mkdir -p "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR"
+mkdir -p "$BUN_INSTALL_CACHE_DIR"
 bun install --frozen-lockfile
 bunx tsc --noEmit -p scripts/e2e/lib
 ```
@@ -133,7 +133,7 @@ The fixture does not emit terminal-only `irc:relay` or `irc:workpool` observatio
 It does not turn `source_session_init` or `task-launch-discarded` bookkeeping into messages.
 
 The fixture tells the Oh My Pi model to give a fixed acknowledgement if the answer to the color ask starts a turn.
-The driver still checks the native Dispatch answer record and does not ignore any browser errors.
+On a head run, the driver rejects an automatic Dispatch answer-list row in the Oh My Pi view without excluding a direct Envoy delivery.
 
 An ordinary Pi prompt enters through the host's typed-input API.
 The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.

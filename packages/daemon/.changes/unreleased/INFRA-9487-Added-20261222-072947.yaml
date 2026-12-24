@@ -1,9 +1,7 @@
 kind: Added
 body: |-
-    `legion controller prompt` prints the headless or terminal controller's role text.
-    It can apply a repository role file without starting a session. Controller startup
-    no longer sends a message. The supervisor logs session replacements without adding
-    a preface to operator tasks.
+    Controller startup no longer sends a message. The supervisor logs session replacements
+    without adding a preface to operator tasks.
 time: 2026-12-22T07:29:47Z
 custom:
     Issue: INFRA-9487

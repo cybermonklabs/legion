@@ -153,8 +153,6 @@ func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 	for _, id := range first {
 		awaitExpired(id)
 	}
-	// The same sweeper emits its receipts synchronously before its next sweep.
-	// Expiring the fallback request now makes its receipt a barrier for the earlier receipts.
 	expire(fallbackRequest)
 	seen := testwait.UntilPolling(t, 100*time.Millisecond, "the fallback worker's receipt after its request expires", func() ([]listenerwire.SendRequest, bool) {
 		mu.Lock()

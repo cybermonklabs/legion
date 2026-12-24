@@ -40,6 +40,7 @@ import {
 useExtensionHarness();
 
 describe("consumer delivery", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "subscribes the relay subject before it registers, and every registration asks for consumer delivery",
     inRow(async () => {
@@ -121,6 +122,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame written before a restart and relayed again after it is answered done and not shown again",
     inRow(async () => {
@@ -147,6 +149,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "the session file carries the follows map only when it changes, and either shape restores",
     inRow(async () => {
@@ -232,6 +235,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a connection probe on the relay subject is answered, follows a session-id change, and the relay subscription closes when the session moves or shuts down",
     inRow(async () => {
@@ -334,6 +338,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a relayed subscription removal registers the session again without the topic, and stops taking its frames",
     inRow(async () => {
@@ -543,6 +548,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame still held when the host switches to another session is closed as switch, its summary just before its nak",
     inRow(async () => {

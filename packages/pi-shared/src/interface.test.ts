@@ -20,7 +20,6 @@ import {
 
 const store = globalThis as typeof globalThis & { [key: symbol]: unknown };
 
-/** An Envoy instance as envoy.ts binds one, recording the claims that reach it. */
 function instance(sessionID: string, claims: string[]): LegionRoleClaimInstance {
   return {
     claim: async (_sessionID, role) => {
@@ -31,7 +30,6 @@ function instance(sessionID: string, claims: string[]): LegionRoleClaimInstance 
   };
 }
 
-/** The object a build at `version` of this module would have created, published from `from`. */
 function foreignInterface(version: number, from: string): EnvoyPluginInterface {
   return {
     version,
@@ -76,8 +74,6 @@ describe("the Envoy plugin interface", () => {
   });
 
   test("is created by whoever touches it first, and a later publisher joins that same object with the consumer's state intact", () => {
-    // A Legion consumer runs before any Envoy entry published: it records a sent turn on the
-    // object it created.
     noteInjectedUserTurn("ses_1", "ship it", "m-1");
     const consumerView = envoyPluginInterface();
     expect(readEnvoyPluginInterface()).toEqual({ kind: "absent" });
@@ -133,7 +129,6 @@ describe("the Envoy plugin interface", () => {
     expect(warning?.message).toContain(`version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
     expect(warning?.message).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
     expect(warning?.message).toContain("file:///plugins/pi-envoy/dist/envoy.js");
-    // Consumers keep reading the one object, whatever its version.
     expect(envoyPluginInterface()).toBe(foreign);
   });
 
@@ -160,6 +155,7 @@ describe("the Envoy plugin interface", () => {
     expect(readEnvoyPluginInterface()).toEqual({ kind: "present", iface: published });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the symbols the daemon's probe reads from globalThis, the old package's marker among them", () => {
     expect(Symbol.keyFor(ENVOY_PLUGIN_INTERFACE_KEY)).toBe(
       "legion.pi-shared.envoy-plugin-interface"

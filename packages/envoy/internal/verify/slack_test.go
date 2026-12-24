@@ -4,14 +4,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 )
 
-// TestSlack: Slack accepts only a signature its secret made over a timestamp inside the 5-minute
-// window. An empty secret checks nothing, so it answers false for every signature, the one made
-// with the empty key too.
 func TestSlack(t *testing.T) {
 	body := []byte(`{"type":"event_callback"}`)
 	now := time.Unix(1_700_000_000, 0)
@@ -46,5 +46,33 @@ func TestSlack(t *testing.T) {
 				t.Fatalf("Slack(secret=%q, timestamp=%s, signature=%q) = %v, want %v", tc.secret, tc.timestamp, tc.signature, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSlackAcceptsThePublishedSigningExample(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/signing-vector.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vector struct {
+		Secret    string `json:"signing_secret"`
+		Timestamp string `json:"x_slack_request_timestamp"`
+		Body      string `json:"body"`
+		Signature string `json:"x_slack_signature"`
+	}
+	if err := json.Unmarshal(data, &vector); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := strconv.ParseInt(vector.Timestamp, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(ts, 0)
+	if !Slack(vector.Secret, []byte(vector.Body), vector.Timestamp, vector.Signature, now) {
+		t.Fatal("Slack's published signature was refused")
+	}
+	if Slack(vector.Secret, []byte(vector.Body+"x"), vector.Timestamp, vector.Signature, now) {
+		t.Fatal("Slack's signature accepted a changed body")
 	}
 }
