@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The walk keeps the nearest visible parent without exposing hidden issue
-// identities. The path makes a corrupt parent cycle finite. Closed ancestors
-// keep their tasks visible but out of the active schedule.
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (
 	select i.key,i.title,i.status,''::text,array[i.key],true,(i.closed_at is not null or i.status='done'),''::text collate "C"
 	from issues i where i.key=$1
@@ -231,8 +228,6 @@ func newPlanSchedule(keys []string, issues map[string]*planIssue, blocks map[str
 	return g
 }
 
-// Tarjan emits prerequisites before the components that depend on them. The
-// input order breaks ties; sorted component members retain authored order.
 func (g *planSchedule) findComponents() {
 	n := len(g.vertices)
 	index, low, active := make([]int, n), make([]int, n), make([]bool, n)

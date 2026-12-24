@@ -1222,7 +1222,7 @@ func commitKey(owner, repo, sha string) string {
 	return strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + sha
 }
 
-func (s *Store) storedLocked(key string, row cachedRecord) {
+func (s *Store) storedLocked(key string, row, _ cachedRecord, _ bool) {
 	if row.Number == "" {
 		return
 	}

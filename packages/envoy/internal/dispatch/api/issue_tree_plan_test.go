@@ -32,8 +32,6 @@ One end of the cycle.
 The other end of the cycle.
 :::
 `, parentLink(grand, "cycle-b"), parentLink(grand, "cycle-a")))
-	// A schema-24 writer can record cross-issue needs. This server can read
-	// them but cannot create them yet, so seed those two indexed links below.
 	childPlan := createIssueDocument(t, handler, child, "plan.md", `:::plan_task{#same}
 Child's shared task.
 :::

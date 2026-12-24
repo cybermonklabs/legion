@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -48,33 +47,18 @@ func (c treeCursor) encode() *string {
 	return &text
 }
 
-func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string) (treeQuery, error) {
-	asked := treeQuery{branch: values.Get("branch"), kind: values.Get("kind"), view: values.Get("view")}
+func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
+	asked := treeQuery{branch: query.Branch, kind: query.Kind, view: query.View}
 	identity, err := json.Marshal(refs.VisibilityArg(who))
 	if err != nil {
 		return treeQuery{}, err
 	}
 	digest := sha256.Sum256(append(append(identity, 0), projectScope...))
 	asked.reader = hex.EncodeToString(digest[:16])
-	for name := range values {
-		switch name {
-		case "branch", "kind", "cursor", "comments_before", "view":
-		default:
-			return treeQuery{}, errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", name)
-		}
-	}
-	for _, name := range []string{"branch", "kind", "cursor", "comments_before", "view"} {
-		if values.Has(name) && (len(values[name]) != 1 || values.Get(name) == "") {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name)
-		}
-	}
-	if asked.kind != "" && asked.kind != "issue" {
-		return treeQuery{}, errorf(apicode.InvalidQuery, "unknown kind")
-	}
-	if asked.view != "" && (asked.view != "plan" || asked.branch != "" || asked.kind != "" || values.Has("comments_before")) {
+	if asked.view != "" && (asked.branch != "" || asked.kind != "" || query.CommentsBefore != "") {
 		return treeQuery{}, errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
 	}
-	if before := values.Get("comments_before"); before != "" {
+	if before := query.CommentsBefore; before != "" {
 		if asked.branch != "" || asked.kind != "" {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
 		}
@@ -86,13 +70,13 @@ func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string
 		}
 		asked.before = &treeCommentPosition{madeAt: stamp, id: parsed.String()}
 	}
-	if text := values.Get("cursor"); text != "" {
+	if text := query.Cursor; text != "" {
 		if len(text) > 4096 {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor")
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != values.Get("comments_before") {
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != query.CommentsBefore {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.cursor = &cursor
@@ -134,7 +118,19 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	asked, err := parseIssueTreeQuery(r.URL.Query(), who, treeProjectScope(r))
+	query := v2Query[issueTreeQuery](r)
+	decoded, _ := decodedV2(r)
+	if _, present := decoded.values["session"]; present {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
+		return
+	}
+	for _, name := range []string{"branch", "cursor", "comments_before"} {
+		if values := decoded.values[name]; len(values) != 0 && values[0] == "" {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
+			return
+		}
+	}
+	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -168,7 +164,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	before := r.URL.Query().Get("comments_before")
+	before := query.CommentsBefore
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || c.Branch != position.ID {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))

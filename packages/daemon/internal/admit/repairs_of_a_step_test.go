@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -213,8 +214,6 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	return reviewer
 }
 
-// The tick list and stalled-tree measure read b's own phase. Its own reviewing work covers b;
-// another phase, generation or claim does not. Admission sends only the entry that b still owes.
 func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -384,7 +383,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					}
 				}
 				if tc == "a held task" {
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+					if err := recordtest.SeedHeldTask(ctx, tx, task, record.HoldEscalated); err != nil {
 						t.Fatal(err)
 					}
 				}
