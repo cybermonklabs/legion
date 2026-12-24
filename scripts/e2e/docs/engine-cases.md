@@ -67,6 +67,18 @@ The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential
 An omission counts as `FAIL` (exit 1) only when the selected case reports the omission's own failure.
 Missing observations and other failures of an omission run report `UNKNOWN` (exit 3).
 
+## Backlog writer freeze
+
+`backlog-freeze --source CHECKOUT [--no-freeze]` uses the single-node model and App inputs, with `SINGLE_NODE_REPOSITORY=OWNER/REPO` naming the test repository.
+The candidate must contain the run-epoch stop.
+The test needs an empty native queue on `main`, a required `gate` check, and a singleton merge wait of at least two minutes.
+It checks that no other pull request to `main` is open before it enqueues its disposable fixture.
+Teardown removes only that fixture's queue entry and branch.
+It records the person CLI move, the Dispatch commit time, both writers and claim reads, the saved-work store, and the native queue entry.
+`--no-freeze` builds the same source with only the pane writer drain removed.
+Its expected exit is 1 with late detached writes and all other checks holding.
+Exit 3 means the fixture could not establish the observation, for example another entry joined the queue or the fixture merged.
+
 ## Daemon fault controls
 
 Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legion` from `packages/daemon`.
