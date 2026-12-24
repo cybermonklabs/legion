@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestAHoldIsAppliedWithinTheBound probes each credential on its own one-second slots from R, the
+// moment the row's bound runs from, to the first slot after the bound plus its tolerance of a
+// quarter slot (250 ms). The pass rule:
+//  1. every scheduled probe starts;
+//  2. no probe that starts after the bound plus its tolerance is admitted;
+//  3. at least one probe completes after the bound and is refused;
+//  4. if any gap between consecutive probe starts after R exceeds 2 s, or no probe satisfies (3), the run reports INCONCLUSIVE with the gap: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the gap, so CI shows it and nobody reads it as a pass).
+//
+// The first gap runs from the first slot to the first start. A probe answered with neither 200 nor
+// the credential's MEMBERSHIP_HELD refusal fails the row, and so does a probe that starts at or after
+// the first refusal completed and is admitted. A probe with no answer within its 8 seconds is neither
+// admitted nor refused. Every run logs each credential's jitter and largest gap.
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, email       string
@@ -70,11 +84,17 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 			if tc.alreadyLapsed {
 				start = time.Now()
 			}
-			pollBoundReads(t, p.email, start, start, tc.bound, reads)
+			reportBoundInconclusive(t, pollBoundReads(t, p.email, start, start, tc.bound, reads))
 		})
 	}
 }
 
+// TestAHoldIsAppliedWithinTheBoundByThePass's worst schedule rests on a premise: the pass's
+// signed-out step starts its three broker asks before the step's 10-second ask cutoff. When a
+// signed-out row is not asked once or not forgotten, the row reports INCONCLUSIVE if its own trace
+// shows the premise failed (a row went unasked after a claim, token read, ask or forget of the step
+// ended at or after the cutoff, or an ask failed after the broker client's 5 seconds), and fails
+// if the premise held. Ada's probes follow TestAHoldIsAppliedWithinTheBound's pass rule.
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 	t.Run("worst schedule", testHoldBoundWorstSchedule)
 	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
@@ -151,13 +171,19 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 		People: r.people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: signInFlow(boot), Rule: signInRule(boot),
 	}
 	brokerTokenFile := writeFile(t, "pass-broker-account-token", r.broker.UIToken+"\n")
+	outliving := dispatchcipher.PassOutlivingAsk(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile))
 	pass := identity.MembershipPass{
 		People: people, Membership: membership,
-		Outliving: dispatchcipher.PassOutlivingAsk(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile)),
+		Outliving: func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error) {
+			began := time.Now()
+			outlives, err := outliving(ctx, beforeStart, email, mayStart)
+			people.signedOutStep.Load().add("ask", email, began, err)
+			return outlives, err
+		},
 	}
 	leases := storetest.Leases(t, pool)
 	const sweepDelay = 29*time.Second + 500*time.Millisecond
-	counts := make(chan identity.PassCounts, 1)
+	results := make(chan boundPassResult, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	finished := make(chan struct{})
 	defer func() { cancel(); <-finished }()
@@ -169,9 +195,11 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 			}
 			return nil
 		}, func(ctx context.Context) {
+			step := &boundSignedOutStep{}
+			people.signedOutStep.Store(step)
 			if n := pass.Run(ctx); n.Held != 0 || n.Confirmed != 0 || n.CouldNotAsk != 0 {
 				select {
-				case counts <- n:
+				case results <- boundPassResult{counts: n, signedOutStep: step}:
 				default:
 				}
 			}
@@ -208,19 +236,100 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 	if delay < 110*time.Second {
 		t.Fatalf("%s's refresh reached Google after %s, short of 110 seconds: the schedule is not near the worst case", ada.email, delay)
 	}
-	for _, email := range signedOut {
-		if got := r.personAccessAsks(email); got != 1 {
-			t.Errorf("the pass made %d person-access asks at the broker for %s, want 1", got, email)
-		}
+	asks := make([]int, len(signedOut))
+	for i, email := range signedOut {
+		asks[i] = r.personAccessAsks(email)
 	}
 
-	pollBoundReads(t, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
-	if n := receiveBound(t, counts, time.Now().Add(time.Second), "the membership pass result"); n != (identity.PassCounts{Confirmed: len(ahead), Held: 1, Forgot: len(signedOut)}) {
-		t.Errorf("the membership pass counted %+v; want %d confirmations, one hold and %d forgotten tokens", n, len(ahead), len(signedOut))
+	inconclusive := pollBoundReads(t, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
+	result := receiveBound(t, results, time.Now().Add(time.Second), "the membership pass result")
+	n := result.counts
+	if n.Confirmed != len(ahead) || n.Held != 1 || n.Kept != 0 || n.CouldNotAsk != 0 {
+		t.Errorf("the membership pass counted %+v; want %d confirmations, one hold, nothing kept and no failed ask", n, len(ahead))
+	}
+	result.signedOutStep.log(t)
+	var unasked, wrong []string
+	for i, email := range signedOut {
+		if asks[i] != 1 {
+			wrong = append(wrong, fmt.Sprintf("%d person-access asks at the broker for %s, want 1", asks[i], email))
+		}
+		if asks[i] == 0 {
+			unasked = append(unasked, email)
+		}
+	}
+	if n.Forgot != len(signedOut) {
+		wrong = append(wrong, fmt.Sprintf("%d forgotten tokens, want %d", n.Forgot, len(signedOut)))
+	}
+	if len(wrong) > 0 {
+		if premise := result.signedOutStep.premiseFailure(unasked); premise != "" {
+			inconclusive = append(inconclusive, fmt.Sprintf("the worst schedule's premise failed: %s; the pass's signed-out step made %s",
+				premise, strings.Join(wrong, "; ")))
+		} else {
+			t.Errorf("the pass's signed-out step started its asks in time and made %s", strings.Join(wrong, "; "))
+		}
 	}
 	if row := r.membership(ada.email); !row.Held || row.RefreshToken != "" {
 		t.Errorf("%s's row after the pass: held=%v, refresh token kept=%v; want a recorded hold and no token", ada.email, row.Held, row.RefreshToken != "")
 	}
+	reportBoundInconclusive(t, inconclusive)
+}
+
+type boundPassResult struct {
+	counts        identity.PassCounts
+	signedOutStep *boundSignedOutStep
+}
+
+type boundSignedOutStep struct {
+	mu     sync.Mutex
+	cutoff time.Time
+	events []boundStepEvent
+}
+
+type boundStepEvent struct {
+	what, email  string
+	began, ended time.Time
+	err          error
+}
+
+func (s *boundSignedOutStep) add(what, email string, began time.Time, err error) {
+	ended := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, boundStepEvent{what: what, email: email, began: began, ended: ended, err: err})
+}
+
+func (s *boundSignedOutStep) log(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events {
+		t.Logf("signed-out step: %s %q from %+.3fs to %+.3fs of its ask cutoff (error %v)",
+			e.what, e.email, e.began.Sub(s.cutoff).Seconds(), e.ended.Sub(s.cutoff).Seconds(), e.err)
+	}
+}
+
+func (s *boundSignedOutStep) premiseFailure(unasked []string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events {
+		if e.what == "ask" && e.err != nil && !errors.Is(e.err, auth.ErrOutlivingStartWindow) && e.ended.Sub(e.began) >= dispatchcipher.CallTimeout {
+			return fmt.Sprintf("the ask about %s failed after %.3fs, past the broker client's %s", e.email, e.ended.Sub(e.began).Seconds(), dispatchcipher.CallTimeout)
+		}
+	}
+	if len(unasked) == 0 || s.cutoff.IsZero() {
+		return ""
+	}
+	var late *boundStepEvent
+	for i, e := range s.events {
+		if !e.ended.Before(s.cutoff) && (late == nil || e.ended.Before(late.ended)) {
+			late = &s.events[i]
+		}
+	}
+	if late == nil {
+		return ""
+	}
+	return fmt.Sprintf("the step's %s %q ended %.3fs after its ask cutoff, and %s went unasked",
+		late.what, late.email, late.ended.Sub(s.cutoff).Seconds(), strings.Join(unasked, ", "))
 }
 
 type boundLapse struct {
@@ -235,8 +344,42 @@ type boundClaim struct {
 
 type boundPassPeople struct {
 	identity.PassPeople
-	claimed    chan<- boundClaim
-	afterEmpty func(context.Context)
+	claimed       chan<- boundClaim
+	afterEmpty    func(context.Context)
+	signedOutStep atomic.Pointer[boundSignedOutStep]
+}
+
+func (p *boundPassPeople) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (auth.SignedOutClaim, bool, error) {
+	began := time.Now()
+	claim, ok, err := p.PassPeople.ClaimSignedOutHolder(ctx, age)
+	step := p.signedOutStep.Load()
+	if cutoff, set := ctx.Deadline(); set {
+		step.mu.Lock()
+		if step.cutoff.IsZero() {
+			step.cutoff = cutoff
+		}
+		step.mu.Unlock()
+	}
+	what := "claim"
+	if !ok && err == nil {
+		what = "claim of no row"
+	}
+	step.add(what, claim.Email, began, err)
+	return claim, ok, err
+}
+
+func (p *boundPassPeople) ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error {
+	began := time.Now()
+	err := p.PassPeople.ReleaseSignedOutHolder(ctx, claim)
+	p.signedOutStep.Load().add("release", claim.Email, began, err)
+	return err
+}
+
+func (p *boundPassPeople) ForgetSignedOut(ctx context.Context, email string, signedOutAt, signedInAt time.Time) (bool, error) {
+	began := time.Now()
+	forgot, err := p.PassPeople.ForgetSignedOut(ctx, email, signedOutAt, signedInAt)
+	p.signedOutStep.Load().add("forget", email, began, err)
+	return forgot, err
 }
 
 func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
@@ -396,7 +539,7 @@ type boundSample struct {
 	err                    error
 }
 
-func pollBoundReads(t *testing.T, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) {
+func pollBoundReads(t *testing.T, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) (inconclusive []string) {
 	t.Helper()
 	deadline := start.Add(bound)
 	samples := make([][]boundSample, len(reads))
@@ -408,62 +551,142 @@ func pollBoundReads(t *testing.T, email string, start, firstSlot time.Time, boun
 	}
 	schedulers.Wait()
 	for i, read := range reads {
-		checkBoundSamples(t, email, read.name, start, deadline, samples[i])
+		if reason := checkBoundSamples(t, email, read.name, start, deadline, samples[i]); reason != "" {
+			inconclusive = append(inconclusive, reason)
+		}
+	}
+	return inconclusive
+}
+
+func reportBoundInconclusive(t *testing.T, reasons []string) {
+	t.Helper()
+	failed := t.Failed()
+	for _, reason := range reasons {
+		if failed {
+			t.Logf("the failed run also could not see: %s", reason)
+		} else {
+			t.Errorf("INCONCLUSIVE: %s", reason)
+		}
 	}
 }
 
+const (
+	boundProbePeriod   = time.Second
+	boundProbeTimeout  = 8 * time.Second
+	boundTolerance     = 250 * time.Millisecond
+	boundProbeGapLimit = 2 * time.Second
+)
+
+var errBoundNoAnswer = errors.New("no answer within the probe's 8 seconds")
+
 func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline time.Time) []boundSample {
-	const period = time.Second
-	last := max(0, int((deadline.Sub(firstSlot)+period-1)/period))
+	last := 0
+	if end := deadline.Add(boundTolerance); !end.Before(firstSlot) {
+		last = int(end.Sub(firstSlot)/boundProbePeriod) + 1
+	}
 	samples := make([]boundSample, last+1)
 	var inFlight sync.WaitGroup
 	for i := range samples {
-		due := firstSlot.Add(time.Duration(i) * period)
+		due := firstSlot.Add(time.Duration(i) * boundProbePeriod)
 		samples[i].due = due
 		if err := clock.Real().Sleep(ctx, time.Until(due)); err != nil {
 			break
 		}
 		inFlight.Go(func() {
-			request, cancel := context.WithTimeout(ctx, 8*time.Second)
+			request, cancel := context.WithTimeout(ctx, boundProbeTimeout)
 			defer cancel()
 			sample := &samples[i]
 			sample.started = time.Now()
 			sample.held, sample.err = read.held(request)
 			sample.finished = time.Now()
+			if sample.err != nil && request.Err() != nil {
+				sample.err = fmt.Errorf("%w: %w", errBoundNoAnswer, sample.err)
+			}
 		})
 	}
 	inFlight.Wait()
 	return samples
 }
 
-func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) {
+func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) (inconclusive string) {
 	t.Helper()
-	const startSlack = 250 * time.Millisecond
-	var firstRefusal time.Time
+	second := func(at time.Time) float64 { return at.Sub(start).Seconds() }
+	failed := false
+	var starts []time.Time
+	var maxJitter, sumJitter time.Duration
+	var maxJitterDue, firstRefusal time.Time
+	unanswered := 0
+	refusedAfterBound := false
 	for _, sample := range samples {
-		if sample.started.IsZero() || sample.started.Sub(sample.due) > startSlack {
-			t.Errorf("%s's %s missed its one-second probe interval at second %.3f (probe start %v; tolerance %s)",
-				email, name, sample.due.Sub(start).Seconds(), sample.started, startSlack)
-			return
+		if sample.started.IsZero() {
+			t.Errorf("%s's %s did not start its probe due at second %.3f", email, name, second(sample.due))
+			failed = true
+			continue
 		}
-		if sample.err != nil {
-			t.Errorf("%s's %s at second %.3f: %v", email, name, sample.started.Sub(start).Seconds(), sample.err)
-			return
+		starts = append(starts, sample.started)
+		jitter := sample.started.Sub(sample.due)
+		sumJitter += jitter
+		if jitter > maxJitter || maxJitterDue.IsZero() {
+			maxJitter, maxJitterDue = jitter, sample.due
 		}
-		if sample.held && (firstRefusal.IsZero() || sample.finished.Before(firstRefusal)) {
-			firstRefusal = sample.finished
+		switch {
+		case errors.Is(sample.err, errBoundNoAnswer):
+			unanswered++
+		case sample.err != nil:
+			t.Errorf("%s's %s at second %.3f: %v", email, name, second(sample.started), sample.err)
+			failed = true
+		case sample.held:
+			if firstRefusal.IsZero() || sample.finished.Before(firstRefusal) {
+				firstRefusal = sample.finished
+			}
+			refusedAfterBound = refusedAfterBound || sample.finished.After(deadline)
 		}
 	}
+	slices.SortFunc(starts, time.Time.Compare)
+	var gap time.Duration
+	var gapEnd time.Time
+	previous := samples[0].due
+	for _, started := range starts {
+		if started.Sub(previous) > gap {
+			gap, gapEnd = started.Sub(previous), started
+		}
+		previous = started
+	}
+	meanJitter := time.Duration(0)
+	if len(starts) > 0 {
+		meanJitter = sumJitter / time.Duration(len(starts))
+	}
+	t.Logf("%s's %s: %d of %d probes started; jitter max %.3fs (slot at second %.3f), mean %.3fs; largest gap between probe starts %.3fs, ending at second %.3f; %d without an answer",
+		email, name, len(starts), len(samples), maxJitter.Seconds(), second(maxJitterDue), meanJitter.Seconds(), gap.Seconds(), second(gapEnd), unanswered)
 	if !firstRefusal.IsZero() {
-		t.Logf("%s's %s first refused at second %.3f", email, name, firstRefusal.Sub(start).Seconds())
+		t.Logf("%s's %s first refused at second %.3f", email, name, second(firstRefusal))
 	}
 	for _, sample := range samples {
-		if !sample.held && (!sample.started.Before(deadline) || (!firstRefusal.IsZero() && !sample.started.Before(firstRefusal))) {
-			t.Errorf("%s's %s is still served at second %.3f (bound %s)", email, name, sample.started.Sub(start).Seconds(), deadline.Sub(start))
-			return
+		if sample.started.IsZero() || sample.err != nil || sample.held {
+			continue
+		}
+		if sample.started.After(deadline.Add(boundTolerance)) {
+			t.Errorf("%s's %s is still served at second %.3f, after the %s bound plus its %s tolerance",
+				email, name, second(sample.started), deadline.Sub(start), boundTolerance)
+			failed = true
+			break
+		}
+		if !firstRefusal.IsZero() && !sample.started.Before(firstRefusal) {
+			t.Errorf("%s's %s is served at second %.3f, after its first refusal at second %.3f",
+				email, name, second(sample.started), second(firstRefusal))
+			failed = true
+			break
 		}
 	}
-	if firstRefusal.IsZero() || firstRefusal.After(deadline) {
-		t.Errorf("%s's %s had no refusal by the %s bound", email, name, deadline.Sub(start))
+	switch {
+	case failed:
+		return ""
+	case gap > boundProbeGapLimit:
+		return fmt.Sprintf("%s's %s: a gap of %.3fs between probe starts, ending at second %.3f, exceeds %s",
+			email, name, gap.Seconds(), second(gapEnd), boundProbeGapLimit)
+	case !refusedAfterBound:
+		return fmt.Sprintf("%s's %s: no probe completed after the %s bound with a refusal; largest gap between probe starts %.3fs, ending at second %.3f",
+			email, name, deadline.Sub(start), gap.Seconds(), second(gapEnd))
 	}
+	return ""
 }
