@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,9 +37,10 @@ const (
 )
 
 type missingBuckets struct {
-	mu     sync.Mutex
-	names  []string
-	warned bool
+	mu       sync.Mutex
+	names    []string
+	warned   bool
+	logEvery time.Duration
 }
 
 func (m *missingBuckets) foundMissingAtStart() {
@@ -253,7 +255,7 @@ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.J
 		if len(reads.missing) == 0 && len(reads.unread) == 0 {
 			return nil
 		}
-		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
+		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= cmp.Or(missing.logEvery, missingBucketLogInterval) {
 			missing.report(logger)
 			logged = now
 		}

@@ -68,18 +68,3 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 		return msg, false, errors.New("the session's repository permission could not be confirmed for the resolved CI copy")
 	}
 }
-
-// firstUnresolvedCopy reports whether this is this process's first CI copy reference for sessionID
-// that it could not resolve, and records it.
-func (m *sessionRelays) firstUnresolvedCopy(sessionID string) bool {
-	m.unresolvedMu.Lock()
-	defer m.unresolvedMu.Unlock()
-	if m.unresolved[sessionID] {
-		return false
-	}
-	if m.unresolved == nil {
-		m.unresolved = map[string]bool{}
-	}
-	m.unresolved[sessionID] = true
-	return true
-}

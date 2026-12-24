@@ -539,3 +539,45 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 		}
 	}
 }
+
+func TestTheKnownSessionSweepAndMarkerPurgeRunAtThePeriodsTheOptionSets(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		options      []KnownSessionsOption
+		sweep, purge time.Duration
+	}{
+		{name: "the default periods", sweep: KnownSessionSweepInterval, purge: kvchunk.MarkerGrace},
+		{name: "the periods WithKnownSessionPeriods sets", options: []KnownSessionsOption{WithKnownSessionPeriods(5*time.Second, 3*time.Second)},
+			sweep: 5 * time.Second, purge: 3 * time.Second},
+		{name: "the defaults in place of periods that are not positive", options: []KnownSessionsOption{WithKnownSessionPeriods(0, -time.Second)},
+			sweep: KnownSessionSweepInterval, purge: kvchunk.MarkerGrace},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Unix(0, 0)
+			timers := clocktest.New(start)
+			opts := knownSessionsOpts{now: timers.Now}
+			for _, option := range append([]KnownSessionsOption{WithKnownSessionTimers(timers)}, row.options...) {
+				option(&opts)
+			}
+			known := newKnownSessions(nil, opts)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				known.sweepUntilStopped()
+			}()
+			t.Cleanup(func() {
+				known.stopSweep()
+				<-done
+			})
+			armed := timers.AwaitArmed(t, "the sweep's and the marker purge's tickers", 2)
+			want := []time.Time{start.Add(row.sweep), start.Add(row.purge)}
+			slices.SortFunc(armed, time.Time.Compare)
+			slices.SortFunc(want, time.Time.Compare)
+			if !slices.EqualFunc(armed, want, time.Time.Equal) {
+				t.Fatalf("the tickers are armed for %v, want %v: the sweep's first period %s and the marker purge's %s", armed, want, row.sweep, row.purge)
+			}
+		})
+	}
+}

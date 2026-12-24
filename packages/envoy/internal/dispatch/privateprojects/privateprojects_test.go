@@ -70,7 +70,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 			return seed, true
 		}
 		return "", false
-	})
+	}, 0)
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)

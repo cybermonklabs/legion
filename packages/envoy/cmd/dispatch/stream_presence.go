@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"sync/atomic"
@@ -64,6 +65,7 @@ type streamPresenceReader interface {
 type streamPresence struct {
 	current atomic.Uint32
 	missing error
+	every   time.Duration
 }
 
 func newStreamPresence(state streamState, missing error) *streamPresence {
@@ -91,9 +93,9 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 			continue
 		}
 		if timer == nil {
-			timer = clk.NewTimer(streamFollowEvery)
+			timer = clk.NewTimer(cmp.Or(p.every, streamFollowEvery))
 		} else {
-			timer.Reset(streamFollowEvery)
+			timer.Reset(cmp.Or(p.every, streamFollowEvery))
 		}
 		p.followRead(ctx, changed, publisher, clk, log)
 		select {

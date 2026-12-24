@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -157,7 +156,7 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 			}
 			slog.Error("dispatch outbox: post the message about events undelivered to a role",
 				"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "error", err)
-			if err := backOffUndeliveredWindow(ctx, deps, instance, window, retry.Delay(window.failures+1)); err != nil {
+			if err := backOffUndeliveredWindow(ctx, deps, instance, window, deps.retryDelay(window.failures+1)); err != nil {
 				slog.Error("dispatch outbox: back off the message about events undelivered to a role",
 					"issue_key", window.issueKey, "role", window.role, "error", err)
 			}
