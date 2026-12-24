@@ -1403,7 +1403,8 @@ private theorem workTailNoPending {merge arm n id ticket}
   rcases workTailOnlyAttempt pending.2.2 with ⟨_, shape⟩ | ⟨_, shape⟩ <;>
     cases congrArg Attempt.phase shape
 
-private theorem workTailNoFreshWorker {merge arm n k req payload id}
+private theorem workTailNoFreshWorker {merge arm n} {k : EscalationKey} {req : V3.RequestKey}
+    {payload : V3.WorkRequest} {id : SessionId}
     (committed : (world (workTailPoint merge arm n)).dispatch.work k.issue req = some payload)
     (chosen : payload.worker = id) (fresh : (world (workTailPoint merge arm n)).daemon.attempts id = none) :
     False := by
@@ -1474,7 +1475,7 @@ private theorem workTailDaemonBase {merge arm n action next}
           expose_names
           cases arm <;> have same : _ = 4 := onlyRecoveryCell recorded
           all_goals subst_vars
-          all_goals first | cases openAct | cases once
+          all_goals first | (have impossible : (some 1 : Option Nat) = none := once; cases impossible) | cases openAct
   · cases step
     exact workTailNoDuplicateEnqueue (by assumption)
 
@@ -1512,17 +1513,17 @@ private theorem workTailDaemonTimedOffer {merge arm n e t label}
     cases asTimed
     cases ‹Audit.MoveWith _ _ _ _ _› <;> first
       | exact workTailDaemonFromTimed (by assumption) selected
-      | contradiction
+      | (cases arm <;> contradiction)
   case admission =>
     cases asTimed
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact workTailDaemonFromTimed (by assumption) selected
-      | contradiction
+      | (cases arm <;> contradiction)
   case parent =>
     cases asTimed
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact workTailDaemonFromTimed (by assumption) selected
-      | contradiction
+      | (cases arm <;> contradiction)
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> cases asTimed
     exact selected
@@ -1531,6 +1532,17 @@ private theorem workTailDaemonTimedOffer {merge arm n e t label}
     all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at asTimed)
     all_goals cases asTimed
     all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h)
+  case gap =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (workTailPoint merge arm n).gap = some cursor := ⟨_, by assumption⟩
+    cases arm <;> cases tracked
+  case dropChildFailureDuty =>
+    cases asTimed
+    exact workTailDaemonFromTimed (by assumption) selected
+  case gapDropChildFailureDuty =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (workTailPoint merge arm n).gap = some cursor := ⟨_, by assumption⟩
+    cases arm <;> cases tracked
+  case acceptReady => cases asTimed; exact selected
+  case recoverReady => cases asTimed; exact selected
 
 private theorem workTailNoRetirement {merge arm n id a issue}
     (found : (world (workTailPoint merge arm n)).daemon.attempts id = some a)
@@ -1546,7 +1558,7 @@ private theorem workTailNoRetirement {merge arm n id a issue}
     have exactEpoch : epoch = 0 := by
       cases arm <;> exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp).symm
     subst epoch
-    exact Nat.lt_irrefl 0 below
+    cases arm <;> exact Nat.lt_irrefl 0 below
   · cases stale.2.1
 
 private theorem workTailRequestQuiet (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
@@ -1557,7 +1569,8 @@ private theorem workTailRequestQuiet (merge : OpaqueMerge.State) (arm : WorkArm)
     · intro id t step
       cases step
       cases ‹RequestTransport.Step _ _ _ _ _ _›
-      have blank : (droppedAt merge n).fleet.fleet.workReplies _ = some _ := by assumption
+      obtain ⟨id, reply, blank⟩ : ∃ id reply, (droppedAt merge n).fleet.fleet.workReplies id = some reply :=
+        ⟨_, _, by assumption⟩
       cases blank
     · intro id t step
       cases step
@@ -1599,8 +1612,8 @@ private theorem workTailDaemon {merge arm n e t}
     cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
-    all_goals have running : ∃ id k, (world (workTailPoint merge arm n)).daemon.attempts id =
-        some ⟨k, .worker, .running⟩ := ⟨_, _, by assumption⟩
+    all_goals have running : ∃ id k, ((world (workTailPoint merge arm n)).daemon.attempts id =
+          some ⟨k, .worker, .running⟩) := ⟨_, _, by assumption⟩
     all_goals obtain ⟨_, _, found⟩ := running
     all_goals rcases workTailOnlyAttempt found with ⟨_, same⟩ | ⟨_, same⟩
     all_goals cases same
@@ -1724,6 +1737,9 @@ private theorem workTailDispatchTimedOffer {merge arm n e t event}
     all_goals cases label
     all_goals first | exact False.elim selected |
       exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
+  case gap =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (workTailPoint merge arm n).gap = some cursor := ⟨_, by assumption⟩
+    cases arm <;> cases tracked
 
 private theorem workTailDispatch {merge arm n e t}
     (edge : RuleRunner.Step arm.rules (workTailPoint merge arm n) .dispatch e t)

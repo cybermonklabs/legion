@@ -247,9 +247,16 @@ theorem terminalCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
   · intro n req; rw [atSender]; cases faulty <;> terminal_cases n <;> simp
   · intro n req; rw [atSender]; cases faulty <;> terminal_cases n <;> simp
   · intro n e; rw [atOwner, atEvent]; cases faulty <;> terminal_cases n <;> simp [terminalPulseAt] <;> split <;> simp
-  · intro n e; simp only [Seen, atOwner, atEvent]
-    cases faulty <;> terminal_cases n <;> simp [terminalPulseAt] <;>
-      first | (split <;> simp) | (intro h; cases h <;> rfl)
+  · intro n e isDispatch selected command
+    by_cases early : n < 37
+    · rw [atOwner] at isDispatch
+      simp only [Seen, atEvent] at selected
+      cases faulty <;> terminal_cases n <;> first | omega |
+        (simp at isDispatch selected; subst e; first | rfl | cases command)
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 37 ≤ n by omega)
+      unfold Seen at selected
+      rw [(terminalTailLabels merge faulty k).2.1, tailTimed] at selected
+      split at selected <;> cases selected <;> cases command
   · apply sampleScriptDelivers
     intro n command entry mandatory
     by_cases optional : n = 28 ∨ n = 35

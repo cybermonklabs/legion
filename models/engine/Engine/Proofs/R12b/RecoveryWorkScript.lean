@@ -213,9 +213,16 @@ theorem workRecoveryFitsInputs (merge : OpaqueMerge.State) (arm : WorkArm) :
   · intro n req; rw [atSender]; work_cases n <;> simp
   · intro n e; rw [atOwner, atEvent]; cases arm <;> work_cases n <;>
       simp [workRecoveryPulse] <;> split <;> simp
-  · intro n e; simp only [Seen, atOwner, atEvent]
-    cases arm <;> work_cases n <;> simp [workRecoveryPulse] <;>
-      first | (split <;> simp) | (intro h; cases h <;> rfl)
+  · intro n e isDispatch selected command
+    by_cases early : n < 30
+    · rw [atOwner] at isDispatch
+      simp only [Seen, atEvent] at selected
+      cases arm <;> work_cases n <;> first | omega |
+        (simp at isDispatch selected; subst e; first | rfl | cases command)
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+      unfold Seen at selected
+      rw [(workRecoveryTailLabels merge arm k).2.1, tailTimed] at selected
+      split at selected <;> cases selected <;> cases command
   · rw [(before.1 0 (by decide)).1]; cases arm <;> rfl
   · intro n id seen
     rw [atEvent] at seen
