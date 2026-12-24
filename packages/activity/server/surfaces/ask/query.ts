@@ -35,6 +35,7 @@ import {
   type ReadRequest,
   type ReadResult,
   readModel,
+  tablesRead,
 } from "./read";
 import { checkExploratorySql } from "./sql-guard";
 
@@ -361,7 +362,7 @@ export function createQuery({
     };
     let { read, result, ctx, tables } = snapshot();
     let republished = false;
-    const names = (sql: string, table: string) => new RegExp(`\\b${table}\\b`, "i").test(sql);
+    let readsPulls = false;
     let pulls: PullRead | undefined;
     let explored: NonNullable<ReadResult["explore"]> | undefined;
     let copied: ExploreTable[] = [];
@@ -374,17 +375,18 @@ export function createQuery({
         sql = await writeSql(run, { sql, error: cause.message });
         continue;
       }
-      const readsPulls = names(checked, pullTableName);
-      if (readsPulls && !pulls)
-        pulls = await readPulls(ctx, {
-          issueKeys: allIssues(run) ? "all" : keysOf(result.results.keys),
-          mergedOnly: false,
-          number: 0,
-          limit: 5_000,
-        });
-      copied = tables.filter(({ name }) => names(checked, name));
-      run.signal.throwIfAborted();
       try {
+        const opened = tablesRead(run.deps.model, tables, [pullTable([])], checked);
+        readsPulls = opened.includes(pullTableName);
+        if (readsPulls && !pulls)
+          pulls = await readPulls(ctx, {
+            issueKeys: allIssues(run) ? "all" : keysOf(result.results.keys),
+            mergedOnly: false,
+            number: 0,
+            limit: 5_000,
+          });
+        copied = tables.filter(({ name }) => opened.includes(name));
+        run.signal.throwIfAborted();
         explored = reader(run.deps.model, {
           generation: read.receipt.generation,
           statements: [],
@@ -416,6 +418,7 @@ export function createQuery({
       }
       sql = checked;
     }
+    const used = readsPulls ? pulls : undefined;
     const summary = summarySchema.safeParse(
       await complete(
         summaryPrompt,
@@ -427,7 +430,7 @@ export function createQuery({
           columns: explored.columns,
           rows: explored.rows,
           truncated: explored.truncated,
-          pullRowsTruncated: pulls?.truncated,
+          pullRowsTruncated: used?.truncated,
         }),
         run.signal
       )
@@ -436,14 +439,11 @@ export function createQuery({
     if (!summary.success)
       throw new HttpError(502, "model_failed", "The model did not summarize the rows.");
     const parts: Evidence[] = [];
-    if (pulls)
+    if (used)
       parts.push({
-        query: pulls.query(
-          pulls.rows.slice(0, shown),
-          pulls.truncated || pulls.rows.length > shown
-        ),
+        query: used.query(used.rows.slice(0, shown), used.truncated || used.rows.length > shown),
         text: "",
-        coverage: [pulls.coverage],
+        coverage: [used.coverage],
       });
     if (copied.length)
       parts.push({
@@ -466,7 +466,7 @@ export function createQuery({
       },
       text: "",
     });
-    const truncatedNote = pulls?.truncated
+    const truncatedNote = used?.truncated
       ? " The pull request table held only the first 5,000 events in the window."
       : "";
     return answer(

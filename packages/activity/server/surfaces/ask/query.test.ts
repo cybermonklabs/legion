@@ -183,6 +183,29 @@ test("a count with a filter goes to the planner, not the fixed count", async () 
   }
 });
 
+// Fails if the tables to copy come from the SQL text: the literal below names the pull request
+// table, which would cause a store read and put it in the receipt.
+test("exploration reads and lists only the tables SQLite opens", async () => {
+  let storeReads = 0;
+  const { deps } = fixture(() => {
+    storeReads++;
+    return (async function* () {})();
+  });
+  const result = await ask(deps, "Which issue has the most session links?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT 'pull_request_events' AS label, count(*) AS n FROM issues" }
+        : { text: "45 issues." },
+  });
+  expect(storeReads).toBe(0);
+  expect(result.queries.map(({ source }) => source)).toEqual([
+    "Selection rows copied for the model's SQL",
+    "Exploratory SQL written by the model",
+  ]);
+  expect(result.queries[0]?.rows).toEqual([{ table: "issues", rows: 45 }]);
+});
+
 // Fails if a publish between the explore step's first read and its exploratory read fails the
 // question instead of reading the new snapshot once.
 test("a publish before the exploratory read is read again once, and the answer completes", async () => {

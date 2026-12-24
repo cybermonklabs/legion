@@ -66,7 +66,7 @@ const unusable = new Proxy(
   }
 );
 
-type Child = SurfaceChild & { killed: boolean; message?: RunMessage };
+type Child = SurfaceChild & { killed: boolean; rss: number; message?: RunMessage };
 
 /** Runs the Ask child process in this process, so a test can see what each side sent. */
 async function service(query: typeof runQuery, store: StoreReader = async function* () {}) {
@@ -81,6 +81,8 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
       pid: children.length + 1,
       exited: exited.promise,
       killed: false,
+      rss: 100_000_000,
+      residentBytes: () => child.rss,
       send(message) {
         child.message = message as RunMessage;
         queueMicrotask(() => handler(message));
@@ -215,6 +217,25 @@ test("acknowledges a negated widening at once and cancel kills only the owner's 
   const stopped = await handle(request(`/cancel?id=${job.id}`, alice, {}));
   expect(askJobSchema.parse(await stopped.json()).status).toBe("cancelled");
   expect(children[0]?.killed).toBe(true);
+});
+
+// Fails if nothing stops a question whose process grows without bound, for example model SQL that
+// builds a huge string or sort; SQLite's own heap limit is not enforced in this build.
+test("a question process over its memory limit is killed and the question fails", async () => {
+  const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
+  const started = askJobSchema.parse(
+    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+  );
+  const child = children[0];
+  if (!child) throw new Error("No Ask process started.");
+  child.rss = 3 * 1024 ** 3;
+  let job = await status(handle, started.id);
+  for (let reads = 0; reads < 40 && job.status !== "failed"; reads++) {
+    await Bun.sleep(50);
+    job = await status(handle, started.id);
+  }
+  expect(job).toMatchObject({ status: "failed", error: { code: "memory_limit" } });
+  expect(child.killed).toBe(true);
 });
 
 test("a job process that stops before it answers gives an unknown result, not a hang", async () => {

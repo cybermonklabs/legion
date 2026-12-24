@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type Model, openModel } from "../../model";
-import { ReaderError, type ReadRequest, readModel } from "./read";
+import { ReaderError, type ReadRequest, readModel, tablesRead } from "./read";
 
 const temp = temporaryDirectories("activity-ask-read");
 const generation = "read-generation";
@@ -131,4 +131,52 @@ test("model SQL cannot see the read model", () => {
 test("model SQL cannot write to the memory database", () => {
   const error = failure(() => explore(fixture(), "DELETE FROM issues RETURNING issue_key"));
   expect(error.code).toBe("invalid_sql");
+});
+
+const candidates = [
+  { name: "issues", sql: "SELECT issue_key, project FROM issues", params: {} },
+  { name: "session_links", sql: "SELECT issue_key, title AS session_id FROM issues", params: {} },
+];
+const given = [{ name: "pull_request_events", columns: ["number", "issue_key"], rows: [] }];
+
+// Fails if the tables come from the SQL text: a string literal or a CTE with a table's name
+// would then count as a read.
+test("tablesRead lists only the tables that SQLite's plan opens", () => {
+  const model = fixture();
+  const read = (sql: string) => tablesRead(model, candidates, given, sql).sort();
+  expect(read("SELECT 'pull_request_events' AS label, count(*) AS n FROM issues")).toEqual([
+    "issues",
+  ]);
+  expect(read("WITH issues AS (SELECT 1 AS n) SELECT n FROM issues")).toEqual([]);
+  expect(read("SELECT 1 AS n")).toEqual([]);
+  expect(
+    read(
+      "SELECT i.issue_key FROM issues i JOIN pull_request_events p USING (issue_key) WHERE i.issue_key IN (SELECT issue_key FROM session_links)"
+    )
+  ).toEqual(["issues", "pull_request_events", "session_links"]);
+});
+
+// Fails if a statement that writes, or one that does not compile, gets a table list.
+test("tablesRead refuses a write cursor and SQL that does not compile", () => {
+  const model = fixture();
+  for (const sql of ["DELETE FROM issues RETURNING issue_key", "SELECT missing FROM issues"])
+    expect(failure(() => tablesRead(model, candidates, given, sql)).code).toBe("invalid_sql");
+});
+
+// Fails if exploration returns more than about 1 MB of row data.
+test("explore stops at the result byte cap and marks the result truncated", () => {
+  const result = explore(
+    fixture(),
+    "SELECT issue_key, replace(hex(zeroblob(300000)), '0', 'x') AS big FROM issues ORDER BY issue_key"
+  ).explore;
+  expect(result?.rows.map(({ issue_key }) => issue_key)).toEqual(["DEMO-1"]);
+  expect(result?.truncated).toBe(true);
+});
+
+// Fails if model SQL can spill sorts and temporary tables to files (this SQLite build defaults to
+// files, TEMP_STORE=1), which no memory limit on the process would bound.
+test("model SQL keeps temporary data in memory", () => {
+  expect(explore(fixture(), "SELECT temp_store FROM pragma_temp_store").explore?.rows).toEqual([
+    { temp_store: 2 },
+  ]);
 });

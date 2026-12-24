@@ -40,6 +40,7 @@ export const askResultSchema = z.strictObject({
 
 export const askFailureCodes = [
   "deadline",
+  "memory_limit",
   "stale_generation",
   "scope_conflict",
   "window_conflict",

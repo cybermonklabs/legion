@@ -191,9 +191,12 @@ On a generation conflict, restart the list rather than joining pages from differ
 Ask runs each question as a job.
 `POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` run in the main process, which holds the job table and reads nothing.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask child process per question, and answers at once.
-The child checks project and issue names against the snapshot before any model call, then plans, reads and answers.
+The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Its read model reads use one generation in one transaction; a newer generation restarts that step once, before any store read.
-Model-written SQL runs in the child on an in-memory copy of only the tables it names, after the copy finishes.
-Cancel and the 90 s deadline kill the child.
+Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens (`EXPLAIN`, `tablesRead` in `server/surfaces/ask/read.ts`).
+A statement whose plan opens a write cursor is refused.
+The copy keeps temporary data in memory, and the result holds at most 50 rows and about 1 MB.
+Bun's SQLite does not enforce `PRAGMA hard_heap_limit`, so the main process kills a question's process when its resident memory passes 2 GiB.
+Cancel and the 90 s deadline also kill the child.
 `/api/ask/transcript` is a read worker route.
 The agent guide is `server/agent-guide.md`, served at `GET /api`.

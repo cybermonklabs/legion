@@ -18,6 +18,10 @@ import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 
 const deadlineMs = 90_000;
+/** Bun's SQLite ignores PRAGMA hard_heap_limit, so the question's process is the memory bound. The
+ * copy of all projects' rows for exploration needs a few hundred MB. */
+const memoryLimitBytes = 2 * 1024 ** 3;
+const memoryCheckMs = 250;
 const retentionMs = 20 * 60_000;
 const maxRequestBytes = 32_768;
 const maxJobs = 256;
@@ -45,6 +49,7 @@ type Job = {
   focus: string[];
   child?: SurfaceChild;
   timer?: Timer;
+  watchdog?: Timer;
 };
 
 function jobView(job: Job): AskJob {
@@ -148,6 +153,7 @@ export function routes(deps: SurfaceDependencies) {
     job.finished = performance.now();
     job.state = state;
     clearTimeout(job.timer);
+    clearInterval(job.watchdog);
     // SIGKILL stops a running SQLite statement, and the closed sockets hang up the job's store reads.
     job.child?.kill("SIGKILL");
   }
@@ -170,6 +176,17 @@ export function routes(deps: SurfaceDependencies) {
     };
     const child = deps.spawnSurface("ask", receive);
     job.child = child;
+    job.watchdog = setInterval(() => {
+      if ((child.residentBytes() ?? 0) > memoryLimitBytes)
+        finish(job, {
+          status: "failed",
+          error: {
+            code: "memory_limit",
+            message:
+              "The question used more than 2 GiB of memory, so Ask stopped it. Ask a narrower question.",
+          },
+        });
+    }, memoryCheckMs);
     void child.exited.then(() =>
       finish(job, {
         status: "failed",
