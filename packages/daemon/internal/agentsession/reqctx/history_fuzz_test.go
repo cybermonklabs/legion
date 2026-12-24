@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop/requestcheck"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Bazel runs the test binary directly, without the cache path that go test supplies.
@@ -32,7 +33,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 func FuzzWindowBuildsValidRequests(f *testing.F) {
