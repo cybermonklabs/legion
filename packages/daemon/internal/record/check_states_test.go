@@ -197,4 +197,45 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	}); err == nil {
 		t.Fatal("SetCheckStatesSeq took -1, want a negative sequence refused")
 	}
+
+	heldSerial := func() int64 {
+		t.Helper()
+		var held int64
+		if err := st.Pool().QueryRow(ctx, `select check_states_serial from issues where key = $1`, issue.Key).Scan(&held); err != nil {
+			t.Fatalf("read the issue's serial: %v", err)
+		}
+		return held
+	}
+	for _, step := range []struct {
+		what             string
+		seq, serial      int64
+		raise            bool
+		cursor, wantHeld int64
+	}{
+		{"a live state event of serial 2 at 9, with serial 1 unapplied, raises nothing", 9, 2, true, 7, 0},
+		{"a live state event of serial 1 at 8 raises both", 8, 1, true, 8, 1},
+		{"the live state event of serial 2 at 9 then raises both", 9, 2, true, 9, 2},
+		{"a live state event with no serial raises nothing", 12, 0, true, 9, 2},
+		{"a redelivered state event of serial 1 at 5 lowers nothing", 5, 1, true, 9, 2},
+		{"the catch-up's write of serial 6 at 20 raises both", 20, 6, false, 20, 6},
+		{"the catch-up's write of no serial at 15 lowers nothing", 15, 0, false, 20, 6},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if step.raise {
+				must(t, records.RaiseCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
+				return
+			}
+			must(t, records.SetCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
+		})
+		if got, held := cursor(), heldSerial(); got != step.cursor || held != step.wantHeld {
+			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.cursor, step.wantHeld)
+		}
+	}
+	for _, write := range []func(context.Context, pgx.Tx, string, int64, int64) error{records.SetCheckStatesSerial, records.RaiseCheckStatesSerial} {
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return write(ctx, tx, issue.Key, 21, -1)
+		}); err == nil {
+			t.Fatal("a write of the check states cursor took serial -1, want a negative serial refused")
+		}
+	}
 }

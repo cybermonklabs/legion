@@ -40,6 +40,7 @@ const (
 
 	checkStatesMigrationFile       = "internal/store/migrations/20261207134402_check_states.up.sql"
 	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
+	checkStatesSerialMigrationFile = "internal/store/migrations/20261224064840_check_states_serial.up.sql"
 )
 
 type stateLogs struct {
@@ -813,7 +814,7 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	}
 	recorded := textRows(t, pool, `select source || ':' || event_id from processed_events order by 1`)
 
-	for _, file := range []string{checkStatesCursorMigrationFile, checkStatesMigrationFile} {
+	for _, file := range []string{checkStatesSerialMigrationFile, checkStatesCursorMigrationFile, checkStatesMigrationFile} {
 		block := wayBackOf(t, filepath.Base(file))
 		if _, err := pool.Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", file, err)
@@ -824,8 +825,8 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' two migrations alone", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' three migrations alone", applied, err)
 	}
 	if got := heldStates(t, pool, "ACME-1", statesHeadOne); len(got) != 0 || statesCursor(t, pool, "ACME-1") != 0 {
 		t.Fatalf("after the roll-forward ACME-1 holds %v at cursor %d, want nothing at 0: the case's own premise", got, statesCursor(t, pool, "ACME-1"))

@@ -171,7 +171,11 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 		w.log.Warn("boot catch-up read a state event with fields it took as unknown", "issue", key, "seq", seq, "unread", unread)
 	}
 	raised := checkStatesProgress{after: seq, failed: progress.failed}
-	if err := w.applyCheckStateCatchUp(ctx, key, seq, raised.cursor(), fact); err != nil {
+	var serial int64
+	if state, ok := fact.(intake.DispatchCheckState); ok && progress.failed == 0 {
+		serial = state.Serial
+	}
+	if err := w.applyCheckStateCatchUp(ctx, key, seq, raised.cursor(), serial, fact); err != nil {
 		if ctx.Err() != nil {
 			return 0, err
 		}
@@ -184,9 +188,9 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 	return raised.cursor(), nil
 }
 
-func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq, cursor int64, fact intake.Fact) error {
+func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq, cursor, serial int64, fact intake.Fact) error {
 	id := fmt.Sprintf("check-states-catch-up:%s:%d:%s", issue, seq, w.bootID)
-	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], checkStatesCursor{records: w.records, issue: issue, seq: cursor})
+	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], checkStatesCursor{records: w.records, issue: issue, seq: cursor, serial: serial})
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, id, fact, handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", id, err)
 	}
@@ -194,11 +198,11 @@ func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue stri
 }
 
 type checkStatesCursor struct {
-	records record.Store
-	issue   string
-	seq     int64
+	records     record.Store
+	issue       string
+	seq, serial int64
 }
 
 func (c checkStatesCursor) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, c.records.SetCheckStatesSeq(ctx, tx, c.issue, c.seq)
+	return intake.Result{}, c.records.SetCheckStatesSerial(ctx, tx, c.issue, c.seq, c.serial)
 }

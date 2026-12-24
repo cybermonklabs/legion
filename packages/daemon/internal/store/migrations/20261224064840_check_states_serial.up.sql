@@ -1,0 +1,23 @@
+-- 20261224064840_check_states_serial.up.sql — how far the daemon applied an issue's state events,
+-- by the serial Dispatch gives each one.
+--
+-- issues.check_states_serial is the highest serial of the issue's check.state_changed events at
+-- and below which the daemon applied every one (record.Store.SetCheckStatesSerial and
+-- RaiseCheckStatesSerial). Dispatch numbers an issue's state events 1, 2, 3 in the order of their
+-- sequences, so when a fact applies the state event whose serial is one more, every state event
+-- at or below its sequence is applied, and issues.check_states_seq, the cursor of the boot's
+-- catch-up, is raised to that sequence in the same transaction. A sequence alone cannot show
+-- this: the issue's sequences also number events the daemon's consumer never receives. Every row
+-- takes 0, so the live consumer raises the cursor of an issue whose state events came before this
+-- release only once a boot's catch-up applies one of them. The release before names each column of
+-- issues it reads and writes, so it runs with the column in place.
+--
+-- The way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with the daemon stopped: it drops the column, with the row
+-- schema_version records for this migration. A roll forward adds the column at 0 again.
+--
+-- begin;
+-- alter table issues drop column if exists check_states_serial;
+-- delete from schema_version where version = 20261224064840;
+-- commit;
+alter table issues add column check_states_serial bigint not null default 0 check (check_states_serial >= 0);

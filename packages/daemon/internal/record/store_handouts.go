@@ -128,3 +128,27 @@ func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	return nil
 }
+
+const (
+	setCheckStatesSerial = `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2),
+		check_states_serial = greatest(check_states_serial, $3) where key = $1`
+	raiseCheckStatesSerial = setCheckStatesSerial + ` and $3::bigint > 0 and check_states_serial >= $3::bigint - 1`
+)
+
+func (s *Postgres) SetCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error {
+	return writeCheckStatesSerial(ctx, tx, setCheckStatesSerial, issue, seq, serial)
+}
+
+func (s *Postgres) RaiseCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error {
+	return writeCheckStatesSerial(ctx, tx, raiseCheckStatesSerial, issue, seq, serial)
+}
+
+func writeCheckStatesSerial(ctx context.Context, tx pgx.Tx, statement, issue string, seq, serial int64) error {
+	if seq < 0 || serial < 0 {
+		return fmt.Errorf("set the check states cursor of %s: sequence %d or serial %d is negative", issue, seq, serial)
+	}
+	if _, err := tx.Exec(ctx, statement, issue, seq, serial); err != nil {
+		return fmt.Errorf("set the check states cursor of %s at %d, serial %d: %w", issue, seq, serial, err)
+	}
+	return nil
+}
