@@ -76,7 +76,7 @@ import (
 // words around the client's address and the cipher suites it offered, and for the panic's error,
 // which is shorter, its whole first line: the client's address and the value the clock panicked
 // with. Every row but the panic's holds more than answer.FieldBytes bytes.
-
+//
 // The named reverts: let one field pass answer.ClipFields uncut, slogWriter's among them; that
 // field's row writes a field past answer.FieldBytes bytes and fails, and all but net/http's a line
 // of about 300 KB. Or pass net/http's whole text through answer.ClipFields as its error with no

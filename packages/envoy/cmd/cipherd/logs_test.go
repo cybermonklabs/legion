@@ -191,8 +191,6 @@ func stringOf(v any) string {
 	return text
 }
 
-//
-
 func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv).
 	isolateAWS(t)
