@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -658,6 +659,24 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
+		{"a legacy status of a reserved name counts for nothing", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1, Statuses: []cistore.StatusRef{
+				{Context: checknames.DispatchVerificationCheck, State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+				{Context: "lint", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+			}})
+			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+			if i < 0 || read.PullRequests[i].Facts == nil {
+				t.Fatalf("ReadWindow answered no facts of #7: %+v", read.PullRequests)
+			}
+			if got := read.PullRequests[i].Facts.SuccessfulChecks; !slices.Equal(got, []string{"lint"}) {
+				t.Fatalf("#7's SuccessfulChecks = %v, want [lint]", got)
+			}
+		}, "checks=h1 failed=[] passed=[lint] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
