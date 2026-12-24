@@ -482,6 +482,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		}
 		b.expireStopIfReady()
+		b.endLeftRehand()
 		b.trackUntaken()
 		var claudeSettled <-chan struct{}
 		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited && !b.recording {

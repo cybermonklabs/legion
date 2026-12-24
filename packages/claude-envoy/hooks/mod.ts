@@ -201,6 +201,7 @@ interface ArmedComposer {
   ready: boolean
   claimed: boolean
   matching: boolean
+  sent?: boolean
   uuid?: string
   finishing?: Promise<Admission>
 }
@@ -429,10 +430,11 @@ function createLink(): SessionLink {
     armed: ArmedComposer,
     sent: boolean,
   ): Promise<Admission> => {
+    if (sent) armed.sent = true
     const missing = {
       kind: "refused",
       reason: "Claude Code did not report the guarded composer submission",
-      wrote: sent || armed.matching ? "maybe" : "nothing",
+      wrote: sent || armed.sent || armed.matching ? "maybe" : "nothing",
     } as const
     if (!sent) {
       armed.ready = false
