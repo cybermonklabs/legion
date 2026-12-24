@@ -144,8 +144,10 @@ export function useMarginSheet(
   const [showResolved, setShowResolved] = useState(false);
   const [reachedIssue, setReachedIssue] = useState<string>();
   const reach = useCallback(() => {
-    if (issueKey !== undefined) setReachedIssue(issueKey);
-  }, [issueKey]);
+    if (issueKey !== undefined && !newPage && reachedIssue !== issueKey) {
+      setReachedIssue(issueKey);
+    }
+  }, [issueKey, newPage, reachedIssue]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
