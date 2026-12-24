@@ -18,8 +18,9 @@ set -u
 # search (INVARIANTS_ONLY=1 after its invariants), and LEAVE_OUT names invariants that the combined run
 # leaves out; after a violation whose last state names failure bits, the run repeats without them. DIAG
 # names a TLA+ expression that a split or guided run checks as its one invariant instead, ONLY_FAULTS
-# names catalog faults that it runs instead, each against the property it violates, and PROPS names the
-# temporal properties that a guided run checks in place of its case's.
+# names catalog faults that it runs instead, each against the property it violates, PROPS names the
+# temporal properties that a guided run checks in place of its case's, and TEMPORAL_ONLY=1 makes a split
+# run check only its temporal properties, whatever its invariant run would give.
 kind=$1 config=$2
 shift 2
 out=${OUT:-/work/fi-out}
@@ -225,6 +226,12 @@ case $kind in
     fi
     if [ -n "${ONLY_FAULTS:-}" ]; then
       fault_runs "$prefix" "$ONLY_FAULTS" "${rules[@]}"
+      exit 0
+    fi
+    if [ -n "${TEMPORAL_ONLY:-}" ]; then
+      for prop in ${TEMPORAL:-$temporal}; do
+        temporal_run "$d" "$prefix" "$prop"
+      done
       exit 0
     fi
     inv_runs "$d" "$prefix"
