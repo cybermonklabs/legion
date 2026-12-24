@@ -324,8 +324,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	ran()
 }
 
+//nolint:paralleltest // it writes virtualRoot and virtualStateDir.
 func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
-	// Not parallel: it writes virtualRoot and virtualStateDir.
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")

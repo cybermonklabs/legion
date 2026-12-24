@@ -632,9 +632,8 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 	return true
 }
 
+//nolint:paralleltest // parallel test load can prevent the link swap from reaching the kernel's removal window (raceSwaps).
 func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles(t *testing.T) {
-	// Not parallel: parallel test load can prevent the link swap from reaching the kernel's
-	// removal window (raceSwaps).
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
@@ -717,9 +716,8 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 	f.assertProtected()
 }
 
+//nolint:paralleltest // parallel test load can prevent the link swap from reaching the kernel's removal window (raceSwaps).
 func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.T) {
-	// Not parallel: parallel test load can prevent the link swap from reaching the kernel's
-	// removal window (raceSwaps).
 	if !inMicroVMStage(t) {
 		return
 	}
