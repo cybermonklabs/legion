@@ -26,12 +26,14 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     data = _APP,
+    tools = ["node"],
 )
 
 bun_script_test(
     name = "build",
     size = "small",
     data = _APP,
+    tools = ["node"],
 )
 
 exports_files(
