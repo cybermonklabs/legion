@@ -502,9 +502,9 @@ type LeaseCallers struct {
 	pool    LeasePool
 	purpose *PurposePool
 	size    int
-	// mu guards the reserved names: the server takes them one at a time from the goroutine
-	// that wires it, and a caller reserving from a goroutine of its own must not be lost from
-	// the count.
+	// mu guards the reserved names and the exit deadline ArmExit sets: the server takes the
+	// names one at a time from the goroutine that wires it, and a caller reserving from a
+	// goroutine of its own must not be lost from the count.
 	mu       sync.Mutex
 	reserved []string
 	exit     time.Time

@@ -116,9 +116,11 @@ func readLockName(r *headReader) string {
 	return ""
 }
 
+const indexNameForm = `(?:"(?:[^"]|"")*"|\w+)(?:\.(?:"(?:[^"]|"")*"|\w+))*`
+
 var touchedIndexPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
-	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
+	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?(` + indexNameForm + `)`),
+	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?(` + indexNameForm + `)`),
 }
 
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above ACCESS
@@ -207,7 +209,11 @@ func (c *scrubbedCode) token(text string) {
 func indexMatches(code string) []string {
 	var out []string
 	for _, pattern := range touchedIndexPatterns {
-		out = append(out, matchedNames(code, pattern, nil)...)
+		for _, match := range pattern.FindAllStringSubmatch(code, -1) {
+			if name := TableName(match[1]); name != "" {
+				out = append(out, name)
+			}
+		}
 	}
 	return out
 }
