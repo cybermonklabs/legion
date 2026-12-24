@@ -1275,10 +1275,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${issue}/subscribers`,
   ]);
   const project = data.key.split("-")[0];
+  const issueRead = `${issue}?artifacts=documents&versions=latest`;
   const issuePage = new Set([
-    issue,
+    issueRead,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
+    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1289,6 +1291,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${specArtifact}/blocks`,
     `${issue}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
+    `${issue}/decisions?view=spec-marks`,
   ]);
   const askReads = new Set(
     [
@@ -1298,7 +1302,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1402,7 +1406,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab) expect(paths).toContain(`${issue}/decisions`);
+  if (specSurface) expect(paths).toContain(`${issue}/decisions?view=spec-marks`);
 }
 
 interface Control {
