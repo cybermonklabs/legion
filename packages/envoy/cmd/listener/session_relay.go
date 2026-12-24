@@ -2947,10 +2947,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			} else {
 				takenLine = false
 			}
-		}
-		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
-		if owesReceipt && !frame.probed {
-			m.lines.Add()
+			owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+			if owesReceipt && !frame.probed {
+				m.lines.Add()
+			}
 		}
 	}
 	if acts && (reply == bus.RelayReplyDone || reply == bus.RelayReplyNak) {
