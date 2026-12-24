@@ -42,7 +42,6 @@ type busRig struct {
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	proof.board.parkedListing = true
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	return &busRig{liveProof: proof, rt: rt, built: &built{}, logs: &syncBuffer{}, nextID: 7000}
@@ -443,17 +442,6 @@ func (r *busRig) rootAsk(key, ask string) record.RootAsk {
 		r.t.Fatalf("the store holds no mirror row of %s's ask %s", key, ask)
 	}
 	return *row
-}
-
-func (r *busRig) handoverPending(key string) bool {
-	r.t.Helper()
-	var pending bool
-	r.seed("a read of the handover of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pending, err = r.records.PersonHandoverPending(ctx, tx, key)
-		return err
-	})
-	return pending
 }
 
 func (r *busRig) lines(msg string, fields map[string]any) []map[string]any {

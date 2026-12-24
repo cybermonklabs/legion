@@ -322,7 +322,7 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 	if released && verdict.Decision != nil {
 		relayed, err := l.cfg.Decisions.Relayed(ctx, *verdict.Decision)
 		if err != nil {
-			return false, fmt.Errorf("read whether the parked-decision relay carries the decision %s of %s: %w", verdict.Decision.ID, h.Envelope.EventID, err)
+			return false, fmt.Errorf("read the forwarding state of decision %s in event %s: %w", verdict.Decision.ID, h.Envelope.EventID, err)
 		}
 		verdict.Decision.Relayed = relayed
 		held = &verdict.Decision.AgentMessageDecision

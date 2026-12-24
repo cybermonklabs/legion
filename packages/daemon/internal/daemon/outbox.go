@@ -2508,6 +2508,9 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	if payload.Kind == record.ParkedDecisionNotice {
+		return nil
+	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
@@ -2520,28 +2523,6 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	}
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	if _, asks := record.ChangesRequest(payload); asks {
-		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
-		})
-		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
-			"version", payload.Version}
-		var superseded changesSuperseded
-		switch {
-		case errors.Is(err, errNoticeRowGone):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"its row was deleted under its lease", args...)
-			return nil
-		case errors.As(err, &superseded):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"the person's approval followed it", append(args, "approved", superseded.approved)...)
-			return nil
-		case err != nil:
-			return fmt.Errorf("read whether the changes request relayed for %s is still the "+
-				"person's word: %w", row.Issue, err)
-		}
 	}
 	role := claim.ControllerToken(r.project)
 	if err := r.controllerHolds(ctx, row, role); err != nil {

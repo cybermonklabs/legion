@@ -167,7 +167,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeAsk(ctx, tx, fact); err != nil || record.DaemonPersonAsk(fact.Ask) || !record.RelaysAskAnswer(fact.Kind) {
+	if err := e.closeAsk(ctx, tx, fact); err != nil || record.DaemonPersonAsk(fact.Ask) || fact.Kind != record.AskQuestion {
 		return intake.Result{}, err
 	}
 	row, err := e.store.RootAsk(ctx, tx, fact.Key, fact.Ask)
@@ -178,7 +178,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if fact.State == "answered" {
 		decision = record.DecisionAskAnswered
 	}
-	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: itemRef(fact.Key, "ask", fact.Ask),
+	return intake.Result{}, e.keepParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: itemRef(fact.Key, "ask", fact.Ask),
 		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
 }
 
@@ -244,7 +244,7 @@ func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if fact.Comment != "" {
 		ref = itemRef(fact.Key, "comment", fact.Comment)
 	}
-	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: ref, Decision: record.DecisionAskReply,
+	return intake.Result{}, e.keepParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: ref, Decision: record.DecisionAskReply,
 		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
 }
 

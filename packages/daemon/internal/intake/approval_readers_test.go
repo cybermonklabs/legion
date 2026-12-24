@@ -37,14 +37,14 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	cases := []struct {
 		scenario, eventType string
 		want                Fact
-		carried, person     bool
+		carried, opens      bool
 	}{
 		{"own_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3),
 			ReviewKind: new("person"), CarryKnown: true}, false, true},
 		{"carried_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8),
-			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, false},
+			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, true},
 		{"plan_review_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11),
 			ReviewKind: new("plan_review"), CarryKnown: true}, false, false},
@@ -91,9 +91,9 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
 				}
 				if review, ok := fact.(DispatchArtifact); ok && tc.want.(DispatchArtifact).Kind != DispatchArtifactVersion {
-					if review.Carry() != tc.carried || review.PersonApproval() != tc.person {
-						t.Fatalf("%s: Carry = %t and PersonApproval = %t, want %t and %t",
-							name, review.Carry(), review.PersonApproval(), tc.carried, tc.person)
+					if review.Carry() != tc.carried || review.OpensGate() != tc.opens {
+						t.Fatalf("%s: Carry = %t and OpensGate = %t, want %t and %t",
+							name, review.Carry(), review.OpensGate(), tc.carried, tc.opens)
 					}
 				}
 			}

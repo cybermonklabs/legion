@@ -309,6 +309,9 @@ type FirstPublish struct {
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
+	if write, ok := payload.(StatusWrite); ok && write.Kind == PersonHandoverStatusRow && write.ObservedStatus != "triage" {
+		return OutboxRow{}, fmt.Errorf("a person's handover must observe triage, not %q", write.ObservedStatus)
+	}
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}

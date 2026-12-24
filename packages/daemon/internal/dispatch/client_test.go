@@ -206,45 +206,6 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	}
 }
 
-func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
-		}
-		query := r.URL.Query()
-		if got := query.Get("project"); got != "LEGION" {
-			t.Fatalf("project query = %q, want LEGION", got)
-		}
-		if got := query["label"]; !reflect.DeepEqual(got, []string{LegionLabel}) {
-			t.Fatalf("label query = %q, want [%s]", got, LegionLabel)
-		}
-		if got := query["status"]; !reflect.DeepEqual(got, []string{"backlog", "icebox"}) {
-			t.Fatalf("status query = %q, want [backlog icebox]", got)
-		}
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
-			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
-		})
-	}))
-	defer server.Close()
-
-	issues, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
-	if err != nil {
-		t.Fatalf("read the parked labelled issues: %v", err)
-	}
-	if len(issues) != 2 {
-		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
-	}
-	root, child := issues[0].Issue(), issues[1].Issue()
-	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
-		t.Fatalf("first issue = %#v, want LEGION-4 in icebox with no parent, handed over, its spec artifact-4, at sequence 12", root)
-	}
-	if child.Key != "LEGION-5" || child.Status != "backlog" || child.Parent == nil || *child.Parent != "LEGION-4" || !child.HandedOver || child.PrimaryArtifactID != "" {
-		t.Fatalf("second issue = %#v, want LEGION-5 in backlog under LEGION-4, handed over, with no spec", child)
-	}
-}
-
 func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

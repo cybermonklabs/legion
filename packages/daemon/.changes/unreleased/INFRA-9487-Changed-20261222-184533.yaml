@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+    An answer or approval on a backlog or icebox root neither changes its status nor notifies the
+    controller. Set the root to todo to restart it. For a tree Legion ran before, the next
+    architect task includes the saved decision. Pending controller copies from earlier builds
+    finish without sending.
+time: 2026-12-22T18:45:33Z
+custom:
+    Issue: INFRA-9487

@@ -26,11 +26,11 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 		}
 		outcome, err := record.RelayParkedDecision(ctx, tx, records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: fixedNow}, record.Notice{}, nil)
+				Actor: "user:alice", At: fixedNow}, nil)
 		if err != nil {
 			t.Fatalf("keep the decision %s: %v", ref, err)
 		}
-		if outcome != record.RelaySent && outcome != record.RelayKept {
+		if outcome != record.RelayKept {
 			t.Fatalf("the decision %s on %s was not kept: outcome %d", ref, issue, outcome)
 		}
 	})
@@ -53,18 +53,25 @@ func architectStartTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 
 func keptRefs(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
-	ctx := context.Background()
 	var refs []string
+	for _, decision := range keptDecisionsOfTree(t, pool, root) {
+		refs = append(refs, decision.Ref)
+	}
+	return refs
+}
+
+func keptDecisionsOfTree(t *testing.T, pool *pgxpool.Pool, root string) []record.ParkedDecision {
+	t.Helper()
+	ctx := t.Context()
+	var kept []record.ParkedDecision
 	inTx(t, pool, func(tx pgx.Tx) {
-		kept, err := record.NewStore().ParkedDecisions(ctx, tx, root)
+		var err error
+		kept, err = record.NewStore().ParkedDecisions(ctx, tx, root)
 		if err != nil {
 			t.Fatalf("read the decisions kept for %s: %v", root, err)
 		}
-		for _, decision := range kept {
-			refs = append(refs, decision.Ref)
-		}
 	})
-	return refs
+	return kept
 }
 
 func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {

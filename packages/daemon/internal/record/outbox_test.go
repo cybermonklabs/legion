@@ -427,6 +427,21 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 // workflow's other status rows suppress nothing, so a hand-over row (also a todo) on another
 // issue, and an ordinary todo on the same issue, count for nothing; a finished row is deleted, so
 // once the person's handover is gone nothing is pending.
+func TestAPersonHandoverOnlyQueuesATriageStatusWrite(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"triage", "backlog", "icebox", "in_progress", ""} {
+		_, err := NewOutboxRow("LEGION-208", PersonHandoverStatusWrite("todo", status), time.Now())
+		if (err == nil) != (status == "triage") {
+			t.Errorf("person-handover observed %q: %v; want a row only for triage", status, err)
+		}
+	}
+	old := OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208",
+		Payload: []byte(`{"kind":"person-handover","status":"todo","observedStatus":"backlog"}`)}
+	if got, err := DecodeOutboxPayload(old); err != nil || got != PersonHandoverStatusWrite("todo", "backlog") {
+		t.Fatalf("decode of an older row = %+v, %v; want its recorded backlog handover", got, err)
+	}
+}
+
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)

@@ -225,10 +225,6 @@ func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispa
 	return children, nil
 }
 
-func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
-
 func (r *statusRecorder) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if r.beforeRead != nil {
 		r.beforeRead(ctx, key)

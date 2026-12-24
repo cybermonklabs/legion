@@ -1042,6 +1042,6 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 			"ref", ref, "root", root, "issue", issue, "where", where)
 		return
 	}
-	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
+	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect",
 		"ref", ref, "root", root, "issue", issue, "where", where)
 }

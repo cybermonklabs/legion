@@ -14,46 +14,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
+func (e *Engine) keepParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
 	if err != nil || root == nil {
 		return err
 	}
 	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
-		decision, record.Notice{}, e.cfg.Steps)
+		decision, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
 	switch outcome {
-	case record.RelaySent:
-		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree goes to the controller", args...)
 	case record.RelayKept:
-		e.logOnCommit(ctx, "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", args...)
-	case record.RelayNoPerson:
-		if decision.Decision == record.DecisionAskReply {
-			e.logOnCommit(ctx, "workflow: a session's reply on a parked tree is not relayed", args...)
-		} else {
-			e.logOnCommit(ctx, "workflow: a session's answer or resolution on a parked tree is not relayed", args...)
-		}
-	case record.RelayNoPersonWaiting:
-		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)
+		e.logOnCommit(ctx, "workflow: a person's decision is kept for the next architect start", args...)
+	case record.RelayNoPerson, record.RelayNoPersonWaiting:
+		e.logOnCommit(ctx, "workflow: a session's decision is not kept", args...)
 	case record.RelayNotParked:
-		e.logOnCommit(ctx, "workflow: a decision on a lingering root someone moved back into the workflow is not relayed", args...)
+		e.logOnCommit(ctx, "workflow: a decision is not kept because its root is back in the workflow", args...)
 	}
 	return nil
-}
-
-func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
-	root, err := treeRootOf(ctx, tx, store, key)
-	if err != nil || root == nil {
-		return false, err
-	}
-	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
-	if err != nil {
-		return false, err
-	}
-	return outcome == record.RelaySent || outcome == record.RelayKept, nil
 }
 
 func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {

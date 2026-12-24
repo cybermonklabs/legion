@@ -147,7 +147,10 @@ func TestRigLaunch(t *testing.T) {
 		req := rigOwnLaunch(t, listener.URL)
 		controllerNotice := rigTick(t)
 		req.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
-		req.Notices = []rigLaunchNotice{controllerNotice}
+		req.Notices = []rigLaunchNotice{controllerNotice, {
+			Row: controllerNotice.Row + 1, Issue: "RIG-1", Kind: "parked-decision",
+			Payload: json.RawMessage(`{"kind":"parked-decision","decision":"ask-answered","root":"RIG-1","ref":"dispatch://RIG-1/ask/ask-1","actor":"user:alice"}`),
+		}}
 		encoded, err := json.Marshal(req)
 		if err != nil {
 			t.Fatal(err)
@@ -580,6 +583,9 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 			sent, sentKey := notice.Published(queued.Row)
 			kind, published, key = sent.Kind, sent, sentKey
 		case record.ControllerNotice:
+			if notice.Kind == record.ParkedDecisionNotice {
+				continue
+			}
 			class, _ := record.ControllerNoticeClass(notice.Kind)
 			if class == record.ClassAlert {
 				t.Fatalf("notice row %d is a %s, an alert, which the daemon sends to its alert route and never to the controller", queued.Row, notice.Kind)

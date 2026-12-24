@@ -16,25 +16,25 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	const carryWords = "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it."
 	for _, tc := range []struct {
-		name                    string
-		review                  DispatchArtifact
-		opens, carry, ownAndNew bool
+		name         string
+		review       DispatchArtifact
+		opens, carry bool
 	}{
 		{name: "the words of a carry with carries_version present and null are no carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person"), CarryKnown: true},
-			opens:  true, ownAndNew: true},
+			opens:  true},
 		{name: "the words of a carry with no carries_version key are no carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person")},
-			opens:  true, ownAndNew: true},
+			opens:  true},
 		{name: "other words with carries_version set are a carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: "Approved", ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true},
 			opens:  true, carry: true},
 		{name: "a user's approval with no kind key opens",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, CarryKnown: true},
-			opens:  true, ownAndNew: true},
+			opens:  true},
 		{name: "a user's approval of kind person opens",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new("person"), CarryKnown: true},
-			opens:  true, ownAndNew: true},
+			opens:  true},
 		{name: "a user's approval of a kind present and empty opens nothing",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new(""), CarryKnown: true}},
 		{name: "a user's approval of kind plan_review opens nothing",
@@ -50,9 +50,6 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 			}
 			if got := tc.review.Carry(); got != tc.carry {
 				t.Errorf("Carry() = %t, want %t", got, tc.carry)
-			}
-			if got := tc.review.PersonApproval(); got != tc.ownAndNew {
-				t.Errorf("PersonApproval() = %t, want %t: a person's own approval is one that opens and is no carry", got, tc.ownAndNew)
 			}
 		})
 	}

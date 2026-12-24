@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -28,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -979,11 +982,6 @@ func (r *personHandoverRig) triageNotices(key string) int {
 	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))
 }
 
-func (r *personHandoverRig) designApprovedNotices(key string) int {
-	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindNotice, "design-approved")
-}
-
 func (r *personHandoverRig) personHandoverLogLines(key, source string) int {
 	r.t.Helper()
 	lines := 0
@@ -1031,7 +1029,7 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 		t.Fatalf("the daemon queued a person's handover on %s: %+v; want none", key, rows)
 	}
 	total := 0
-	for _, source := range []string{"event", "listing", "approval"} {
+	for _, source := range []string{"event", "listing"} {
 		total += r.personHandoverLogLines(key, source)
 	}
 	if total != lines {
@@ -1135,7 +1133,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	if notices := r.triageNotices(handed.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
 	}
-	if lines := r.personHandoverLogLines(handed.Key, "listing") + r.personHandoverLogLines(handed.Key, "approval"); lines != 0 {
+	if lines := r.personHandoverLogLines(handed.Key, "listing"); lines != 0 {
 		t.Fatalf("the daemon logged %d queues of %s from a source other than its label's event; its log:\n%s", lines, handed.Key, r.logs.String())
 	}
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
@@ -1179,63 +1177,11 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
 }
 
-func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
+func TestAnswerAndReadingCarryThePersonsApprovalAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
 	labelled := map[string]any{"labels": []string{"legion"}}
-
-	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
-	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
-	parkedRecorded := r.setStatus(recorded.Key, "backlog")
-	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
-		return !slices.Contains(s.Admission.Active, recorded.Key)
-	})
-	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
-
-	running := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.registerGate(running.Key, running.PrimaryArtifactID, r.admit(running.Key))
-
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
-	if status, answer, _ := r.approveDocument(parked.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
-		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
-		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED: it holds no scope and so acts as no person", parked.Key, status, answer)
-	}
-	notes := r.uploadDocument(parked.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
-	notesReview := r.approve(notes)
-	r.applied(r.newestEvent(parked.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version }))
-	r.notQueued(parked.Key, "backlog", 0)
-	t.Logf("the shared token's approval of %s's spec was refused for the scope it does not hold, and the person's approval of its second document %s queued nothing", parked.Key, notes)
-	first := r.approve(parked.PrimaryArtifactID)
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the person's approval of %s's spec at version %d queued the root", parked.Key, first.Version)
-
-	unlabelled := r.create(asPerson, "Nobody delegated this chore", nil)
-	r.setStatus(unlabelled.Key, "backlog")
-	review := r.approve(unlabelled.PrimaryArtifactID)
-	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(unlabelled.Key, "backlog", 0)
-
-	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
-	r.setStatus(child.Key, "backlog")
-	review = r.approve(child.PrimaryArtifactID)
-	r.applied(r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(child.Key, "backlog", 0)
-	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
-
-	review = r.approve(running.PrimaryArtifactID)
-	state, body := settled(t, r.d, "open the design gate of "+running.Key, func(s api.State) bool {
-		gate := s.Issues[running.Key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
-	if got := *state.Issues[running.Key].DesignGate.ApprovedVersion; got != review.Version {
-		t.Fatalf("the design gate of %s opened at version %d; want %d, the version the person approved\nstate %s", running.Key, got, review.Version, body)
-	}
-	r.notQueued(running.Key, "in_progress", 0)
-	t.Logf("the person's approval of the running root %s's registered gate document opened its gate and queued no handover:\n%s", running.Key, body)
-
 	carried := r.create(asSession, "Regional wave decision pending", labelled)
 	r.setStatus(carried.Key, "backlog")
 	blockVersion := r.editDocument(carried.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
@@ -1245,9 +1191,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		t.Fatalf("the person approved %s's spec at version %d; want %d, the version holding the ask block: an open ask keeps no state in the stored bytes, so the settlement that opens its row writes no version",
 			carried.Key, approved.Version, blockVersion)
 	}
-	r.queuedByThePerson(carried.Key, "approval", 1)
-	reparked := r.setStatus(carried.Key, "backlog")
-	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
+	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+	r.notQueued(carried.Key, "backlog", 0)
 	r.answerBlock(askID, personHandoverAnswer)
 	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
 	if latest := r.approvedLatest(carried.PrimaryArtifactID); answerCarry.Version != approved.Version+1 || latest != answerCarry.Version {
@@ -1255,6 +1200,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, answerCarry.Version, latest, approved.Version+1)
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
+	r.notQueued(carried.Key, "backlog", 0)
 	readingVersion := r.addReading(carried.Key, carried.PrimaryArtifactID, "wave", personHandoverReading)
 	if readingVersion != answerCarry.Version+1 {
 		t.Fatalf("the reading wrote version %d of %s's spec; want %d, the version after the one the answer wrote",
@@ -1266,46 +1212,143 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, carry.Version, latest, readingVersion)
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
-	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
-		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
+	r.notQueued(carried.Key, "backlog", 0)
+}
 
-	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")
-	noticesBefore := r.designApprovedNotices(recorded.Key)
-	review = r.approve(recorded.PrimaryArtifactID)
-	if review.Version != revised {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, the revised version", recorded.Key, review.Version, revised)
+func TestAnAnswerOnANeverRunBacklogRootChangesNoStatus(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	root := r.create(asSession, "Decision before admission", nil)
+	root = r.setStatus(root.Key, "backlog")
+	root = r.addLabel(root.Key, asPerson, "legion")
+	r.quiet(root.Key)
+	if issue := readIssue(t, r.pool, root.Key); issue != nil {
+		t.Fatalf("test setup recorded %s before its first admission: %+v", root.Key, issue)
 	}
-	r.queuedByThePerson(recorded.Key, "approval", 1)
-	if after := r.designApprovedNotices(recorded.Key); after != noticesBefore {
-		t.Fatalf("the daemon queued %d design-approved notices on %s for the approval that queued its todo; want none: a recorded parked root's own gate only records the approval",
-			after-noticesBefore, recorded.Key)
+	var ask scratchAsk
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root.Key+"/asks",
+		map[string]any{"question": "Which part should run first?"}, &ask, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"text": "Start with the north side.", "expected_edited_at": nil}, nil, asPerson)
+	answer := r.newestEvent(root.Key, "ask.answered", nil)
+	r.applied(answer)
+	if answer.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
+		t.Fatalf("stored answer actor = %+v; want the person", answer.Actor)
 	}
-	t.Logf("the person's approval of the recorded parked root %s at version %d queued it again with no design-approved notice", recorded.Key, review.Version)
+	r.notQueued(root.Key, "backlog", 0)
+	for _, event := range r.issueEvents(root.Key) {
+		if event.Type == "issue.updated" && event.Seq > root.LastSeq && event.status() != "backlog" {
+			t.Fatalf("Dispatch recorded a status change for %s after backlog: %+v", root.Key, event)
+		}
+	}
+	var queued int
+	if err := r.pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1", root.Key).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("answer queued %d rows for the never-run root: %v; want none", queued, err)
+	}
+}
 
-	again := r.setStatus(parked.Key, "backlog")
-	r.applied(r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
-	revised = r.revise(parked.PrimaryArtifactID, "behind a flag", "behind a flag, gradually")
-	review = r.approve(parked.PrimaryArtifactID)
-	if review.Version != revised || review.Version <= first.Version {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, a version later than the first approval's %d", parked.Key, review.Version, revised, first.Version)
+func TestAnswersOnInactiveRootsReachTheNextArchitectButNotTheController(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 2)
+	listener := newControllerRoleListener()
+	listener.answer("ses-controller", notify.StateLive)
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
+	registerProjectControllerAs(t, r.cfg.PostgresDSN, r.cfg.Project, "ses-controller")
+	records := record.NewStore()
+	type scenario struct {
+		root   scratchIssue
+		status string
+		ref    string
 	}
-	r.queuedByThePerson(parked.Key, "approval", 2)
-	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
+	var cases []scenario
+	for _, tc := range []struct{ title, status string }{
+		{"Reservoir levels", "backlog"},
+		{"Orchard irrigation", "icebox"},
+	} {
+		root := r.create(asSession, tc.title, map[string]any{"labels": []string{"legion"}})
+		root = r.setStatus(root.Key, tc.status)
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := seedIssueAt(ctx, tx, records, record.Issue{
+				Key: root.Key, Tree: root.Key, Project: r.cfg.Project, Title: root.Key, Generation: 1,
+				Status: tc.status, DispatchStatus: tc.status, Rank: "U", HandedOver: true, LastDispatchSeq: root.LastSeq,
+				LingerUntil: new(time.Now().Add(time.Hour)), Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+			}, phase.Done)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, scenario{root: root, status: tc.status})
+	}
+	r.boot()
+	for i := range cases {
+		tc := &cases[i]
+		var ask scratchAsk
+		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+tc.root.Key+"/asks",
+			map[string]any{"question": "Which part should run first?"}, &ask, asSession)
+		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+			map[string]any{"text": "Start with the north side.", "expected_edited_at": nil}, nil, asPerson)
+		r.applied(r.newestEvent(tc.root.Key, "ask.answered", nil))
+		tc.ref = "dispatch://" + tc.root.Key + "/ask/" + ask.ID
+		kept := keptDecisions(t, r.pool, records, tc.root.Key)
+		if len(kept) != 1 || kept[0].Ref != tc.ref || kept[0].Decision != record.DecisionAskAnswered {
+			t.Fatalf("%s decisions = %+v; want one saved answer at %s", tc.status, kept, tc.ref)
+		}
+		r.notQueued(tc.root.Key, tc.status, 0)
+	}
+	for _, tc := range cases {
+		r.handovers.hold(tc.root.Key, 2)
+		r.admit(tc.root.Key)
+		task := r.heldStartTask(tc.root.Key)
+		if len(task.Kept.Decisions) != 1 || task.Kept.Decisions[0].Ref != tc.ref {
+			t.Errorf("%s first architect task decisions = %+v; want %s", tc.status, task.Kept, tc.ref)
+		}
+	}
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(project))
+	for _, message := range listener.publishes() {
+		if message.Topic == topic && strings.HasPrefix(message.Message, "parked-decision on ") {
+			t.Errorf("the controller received %q; want no decision copy", message.Message)
+		}
+	}
+	if pending := parkedDecisions(t, r.pool); len(pending) != 0 {
+		t.Errorf("controller copies still pending: %+v", pending)
+	}
+}
 
-	forged := r.create(asSession, "A root whose approval is forged first", labelled)
-	parkedForged := r.setStatus(forged.Key, "backlog")
-	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
+func TestAStoredApprovalOfTheRegisteredDocumentOpensTheGateAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	root := r.create(asSession, "Flagship tree occupies everything", map[string]any{"labels": []string{"legion"}})
+	r.registerGate(root.Key, root.PrimaryArtifactID, r.admit(root.Key))
+	assertClosed := func(after string) {
+		t.Helper()
+		if gate := r.gates(root.Key)[record.DesignStepSpec]; gate.ArtifactID != root.PrimaryArtifactID || gate.ApprovedVersion != nil {
+			t.Fatalf("the gate of %s after %s = %+v, want the registered spec with no approval", root.Key, after, gate)
+		}
+	}
+	notes := r.uploadDocument(root.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
+	notesReview := r.approve(notes)
+	notesEvent := r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version })
+	r.applied(notesEvent)
+	assertClosed("a person's approval of the notes")
+
 	const forgedID = "9223372036854775807"
 	person := map[string]any{"kind": "user", "id": "smoke"}
-	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
-		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
+	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": root.Key, "artifact_id": nil, "project": r.cfg.Project,
+		"seq": notesEvent.Seq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"artifact_id": root.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
 			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := dispatchSubject(forged.Key, "artifact.approved")
+	subject := dispatchSubject(root.Key, "artifact.approved")
 	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
 	if err != nil {
 		t.Fatal(err)
@@ -1320,17 +1363,20 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
 	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
-		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
+		return line["issue"] != root.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
 	})
 	if len(dropped) != 1 {
 		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
-			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
+			intake.DispatchEventNotStoredLine, root.Key, forgedID, dropped)
 	}
-	r.notQueued(forged.Key, "backlog", 0)
-	r.approve(forged.PrimaryArtifactID)
-	r.queuedByThePerson(forged.Key, "approval", 1)
-	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
-		forged.Key, forgedID)
+	assertClosed("a forged copy of the spec approval")
+
+	review := r.approve(root.PrimaryArtifactID)
+	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.Seq > notesEvent.Seq && e.version() == review.Version }))
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != review.Version {
+		t.Fatalf("the gate of %s after the stored approval = %+v, want it open at version %d", root.Key, gate, review.Version)
+	}
+	r.notQueued(root.Key, "in_progress", 0)
 }
 
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
@@ -1392,21 +1438,28 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
-func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch(t *testing.T) {
+func TestAnApprovalMadeWithThePersonsTokenOpensTheGateAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
-	labelled := map[string]any{"labels": []string{"legion"}}
+	root := r.create(asSession, "Approval from a personal token", map[string]any{"labels": []string{"legion"}})
+	r.registerGate(root.Key, root.PrimaryArtifactID, r.admit(root.Key))
+	if status, answer, _ := r.approveDocument(root.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
+		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
+		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED", root.Key, status, answer)
+	}
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; gate.ArtifactID != root.PrimaryArtifactID || gate.ApprovedVersion != nil {
+		t.Fatalf("the gate of %s after the refused approval = %+v, want the registered spec with no approval", root.Key, gate)
+	}
 
-	occupant := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.admit(occupant.Key)
-
-	token := r.mintPersonalToken("handover-approver", "person", "approve")
-
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
-	review := r.approvedBy(parked.PrimaryArtifactID, bearing(token), "the person's token's")
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
-		parked.Key, review.Version)
+	token := r.mintPersonalToken("spec-approver", "person", "approve")
+	review := r.approvedBy(root.PrimaryArtifactID, bearing(token), "the person's token's")
+	event := r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version })
+	r.applied(event)
+	if event.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
+		t.Fatalf("the approval event of %s names actor %+v, want user:smoke", root.Key, event.Actor)
+	}
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != review.Version {
+		t.Fatalf("the gate of %s after the personal token's approval = %+v, want it open at version %d", root.Key, gate, review.Version)
+	}
 }

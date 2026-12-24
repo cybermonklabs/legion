@@ -18,7 +18,6 @@ type RelayOutcome int
 const (
 	RelayNone RelayOutcome = iota
 	RelayKept
-	RelaySent
 	RelayNoPerson
 	RelayNoPersonWaiting
 	RelayNotParked
@@ -44,38 +43,22 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
 
-func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
-
 func DaemonPersonAsk(ask string) bool {
 	id, err := uuid.Parse(ask)
 	return err == nil && id.Variant() == uuid.RFC4122 && id.Version() == 8
 }
 
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+	if err != nil || outcome != RelayKept {
 		return outcome, err
 	}
-	waiting := outcome == RelayKept
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
-		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
-		Version: spec.Version, Reason: spec.Reason, Review: spec.Review, Artifact: spec.Artifact},
-		decision.At)
-	if err != nil {
-		return RelayNone, err
-	}
-	if err := store.Enqueue(ctx, tx, row); err != nil {
-		return RelayNone, err
-	}
-	return RelaySent, nil
+	return RelayKept, nil
 }
 
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
@@ -98,10 +81,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 		}
 		return RelayNoPerson, nil
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	return RelaySent, nil
+	return RelayKept, nil
 }
 
 type DecisionMark struct {
