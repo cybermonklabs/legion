@@ -124,7 +124,7 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
-			Setup: onIssue(nil, nil), Missing: issueMissing,
+			Setup: onIssue(nil, nil), Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.NotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,

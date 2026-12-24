@@ -228,8 +228,15 @@ func infra979Steps() []tourStep {
 		{
 			Method: http.MethodPut, Pattern: "/settings/delivery", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				repo := tour.architectureRepo(t)
+				for _, workflow := range []string{".github/workflows/deploy.yml", ".github/workflows/pr-checks.yml"} {
+					tour.github.answer(http.MethodGet, "/repos/"+repo+"/actions/workflows/"+workflow, func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = fmt.Fprintf(w, `{"path":%q}`, workflow)
+					})
+				}
 				return tourRequest{Body: map[string]any{
-					"deploy_repo": tour.architectureRepo(t), "deploy_workflow_path": ".github/workflows/deploy.yml",
+					"deploy_repo": repo, "deploy_workflow_path": ".github/workflows/deploy.yml",
 					"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 					"population_authors": []string{"octocat"},
 				}, As: alice}

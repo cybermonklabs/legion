@@ -222,7 +222,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	rows.record(t, "v2/status-change-refusal", "STATUS_CHANGE_INPUT", http.StatusBadRequest, patch(parent, map[string]any{"include_children": true}), nil)
 
 	foreignParent := rule.file(t, "Problem parent of a foreign child", "in_progress", "")
-	foreignChild := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open problem child in another project"}, "alice")).Key
+	foreignChild := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open problem child in another project", "force": true}, "alice")).Key
 	seedExec(t, database, "a foreign child of the problem parent", `update issues set parent_key = $1 where key = $2`, foreignParent, foreignChild)
 	rows.record(t, "v2/foreign-child-open", "FOREIGN_CHILD_OPEN", http.StatusConflict, patch(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true}), nil)
 

@@ -860,7 +860,7 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clocktest.New(refusalFixtureTime)})
 	originalDocs := served.deps.Docs
-	served.deps.Docs = hookRefusalDocs{originalDocs.(*docs.Service)}
+	served.deps.Docs = hookRefusalDocs{deps.Docs.(*docs.Service)}
 	hooked := chosenID("f0000100", 2)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+hooked+"/ask-attributes", nil, "alice")
 	v1Response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+hooked+"/_test/ask-attributes", nil, "alice")
