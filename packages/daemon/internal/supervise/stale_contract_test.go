@@ -7,9 +7,9 @@ import (
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract-1)
+		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
-		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginContract = podUpdateContract
 		recorded := h.locator()
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
@@ -17,8 +17,8 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.wantState(StateLaunching)
 		h.wantPrompts(0)
 		c := h.wantRound("")
-		if c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		if c.PluginRelaunchFor != podUpdateContract {
+			t.Errorf("PluginRelaunchFor = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 		resume := h.wantCalls("Resume", 1)[0]
 		if resume.Previous == nil || *resume.Previous != recorded {
@@ -30,11 +30,11 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 	})
 
 	t.Run("in a turn, so it is relaunched once that turn ends", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract-1)
+		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginContract = podUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
@@ -51,20 +51,20 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 
 		h.wantState(StateLaunching)
 		h.wantCalls("Resume", 1)
-		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		if c := h.claim(); c.PluginRelaunchFor != podUpdateContract {
+			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 	})
 }
 
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
 	sent := h.wantPrompts(1)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -79,11 +79,11 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
@@ -99,11 +99,11 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
@@ -112,7 +112,7 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	sent := len(h.prompts())
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract,
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract,
 	})
 
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -131,14 +131,14 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 		name     string
 		declared int
 	}{
-		{name: "below the update contract", declared: PodUpdateContract - 1},
-		{name: "at the update contract, under a later daemon", declared: PodUpdateContract},
-		{name: "above the update contract, under a later daemon still", declared: PodUpdateContract + 1},
+		{name: "below the update contract", declared: podUpdateContract - 1},
+		{name: "at the update contract, under a later daemon", declared: podUpdateContract},
+		{name: "above the update contract, under a later daemon still", declared: podUpdateContract + 1},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			h := updateHarness(t, testCase.declared)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 2
+			h.m.deps.PluginContract = podUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true
 			h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 			h.m.claim.PluginRelaunchFor = h.m.deps.PluginContract

@@ -1066,8 +1066,6 @@ type SlotView struct {
 
 const WaitingLineField = "waitingLine"
 
-const MergeWaitField = "mergeWait"
-
 type WaitingLineView struct {
 	Place      int           `json:"place"`
 	Length     int           `json:"length"`
@@ -1109,11 +1107,6 @@ const (
 	WhyWaiting  WhyState = "waiting"
 	WhyBlocked  WhyState = "blocked"
 	WhyUnlisted WhyState = "unlisted"
-)
-
-const (
-	TreeMovedAtField = "treeMovedAt"
-	QuietHoursField  = "quietHours"
 )
 
 type CheckView struct {

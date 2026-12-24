@@ -531,6 +531,23 @@ func capabilityRowsServed(t *testing.T, body []byte) []map[string]any {
 	return state.Capabilities
 }
 
+func bodyWithoutContract(t *testing.T, body []byte) string {
+	t.Helper()
+	var served map[string]json.RawMessage
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	if _, marked := served["contract"]; !marked {
+		t.Fatalf("the state %s carries no contract mark: this comparison proves nothing", body)
+	}
+	delete(served, "contract")
+	encoded, err := json.Marshal(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
@@ -561,6 +578,9 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 			if string(record) != string(issues[key]) {
 				t.Errorf("%s served a caller at %d a record other than the issue its state holds: %s,\nwant %s", route, below, record, issues[key])
 			}
+		}
+		if got, want := bodyWithoutContract(t, body), bodyWithoutContract(t, stateStating(t, handler, caller, ServingFloor)); got != want {
+			t.Errorf("a caller at %d was served %s,\nwant the body the floor is served, but for its contract mark, %s", below, got, want)
 		}
 	})
 

@@ -321,10 +321,6 @@ func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, lim
 	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
 }
 
-func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	return s.store.ReadClaim(ctx, token)
-}
-
 func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	return s.store.ClaimStep(ctx, token)
 }

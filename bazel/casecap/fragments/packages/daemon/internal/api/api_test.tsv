@@ -536,7 +536,6 @@
 ["TestLogRequestFailureLogsWarnOnceTheRequestItselfHasEnded"]	300
 ["TestNoRegistrationWithoutTheKey"]	300
 ["TestNoRouteTakesABodyStringHoldingANul"]	300
-["TestNoSupportedContractIsServedStrandedClaims"]	300
 ["TestNoTwoEntriesShareAnId"]	300
 ["TestObservedStateGolden"]	300
 ["TestOldWaitNewsAndTimeCannotCancelAReplacement"]	300

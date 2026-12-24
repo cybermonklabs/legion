@@ -212,11 +212,6 @@ func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session st
 	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
 }
 
-func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	s.noteRead("ReadClaim(%s)", token)
-	return s.store.ReadClaim(ctx, token)
-}
-
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr

@@ -1115,7 +1115,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	t.Parallel()
 	cfg := waveConfig(t)
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1204,7 +1204,7 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1231,7 +1231,7 @@ func staleController(t *testing.T, cfg config.Config) claim.Token {
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	c := liveClaim(0, token, supervise.PodUpdateContract-1)
+	c := liveClaim(0, token, podUpdateContract-1)
 	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
 	c.LaunchProfile = runtime.RebuiltRoleProfile
 	putClaim(t, cfg, c)
@@ -1298,7 +1298,7 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	stale := 3 * testWakeRate
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1370,10 +1370,10 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 	cfg := waveConfig(t)
 	inATurn := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, 2*testWakeRate,
 		func(i int, token claim.Token) supervise.Claim {
-			return liveClaim(i, token, supervise.PodUpdateContract-1)
+			return liveClaim(i, token, podUpdateContract-1)
 		})
 	idle := waveClaimsFrom(t, cfg, claim.RoleImplementer, 2*testWakeRate+1, 2*testWakeRate, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, podUpdateContract-1)
 		c.State = supervise.StateIdle
 		return c
 	})

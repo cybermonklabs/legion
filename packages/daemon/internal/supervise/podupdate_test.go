@@ -131,7 +131,7 @@ func (h *harness) diesIntoPod(pod string) {
 
 func TestPodUpdateOpensARoundAndSendsTheWorkerNothing(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 
 	h.openUpdate(testRound, testReasons)
@@ -158,7 +158,7 @@ func TestPodUpdateOpensARoundAndSendsTheWorkerNothing(t *testing.T) {
 
 func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	settled := len(h.store.history())
@@ -185,7 +185,7 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 
 func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	settled := len(h.store.history())
@@ -221,7 +221,7 @@ func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testi
 	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
 	const third = "pod:6a2d9e14-0b57-4c83-b1f6-3e8a5c7d2f90"
 	built := ghrepo.MustParse("acme/widgets")
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 
 	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: built})
@@ -256,7 +256,7 @@ func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testi
 
 func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
@@ -275,7 +275,7 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 
 func TestPodUpdateRecordsTheRoundOnAnEndedClaimAndRevivesNothing(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateIdle)
 	h.must(RequestEnd{Claim: h.token})
 	h.wantState(StateQueued)
@@ -313,7 +313,7 @@ func (h *harness) markAsked(round string) {
 func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivered ask marks the claim once, and a later ask of the round publishes nothing", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		h.advance(time.Minute)
@@ -343,7 +343,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 
 	t.Run("an ask no session took marks nothing, and the next ask publishes again", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		unheld := &askPublisher{}
@@ -357,7 +357,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 
 	t.Run("a round the claim is not in is published nothing", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		reached := &askPublisher{delivered: true}
@@ -370,7 +370,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 
 	t.Run("a claim that has answered its round is published nothing and marked nothing", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		h.signalUpdate("c0ffee")
@@ -384,7 +384,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 
 	t.Run("a publish that fails marks nothing and answers the publisher's error", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		failing := &askPublisher{err: errBoom}
@@ -397,7 +397,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 
 	t.Run("a mark the store does not take is written by the next ask, which publishes nothing", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		reached := &askPublisher{delivered: true}
@@ -427,7 +427,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 
 func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	reached := &askPublisher{delivered: true}
@@ -472,7 +472,7 @@ func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 	} {
 		restart, release := tc.restart, tc.release
 		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateIdle)
 			h.must(RequestEnd{Claim: h.token, ProjectRelease: release})
 			if restart {
@@ -503,17 +503,17 @@ func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const next = "review the pull request"
-	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
+	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract
+			h.m.deps.PluginContract = podUpdateContract
 			h.openUpdate(testRound, testReasons)
 			h.must(StreamTurnStart{Claim: h.token})
 			ask := h.unsentAsk(testRound)
-			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != PodUpdateContract || plugin != contract {
+			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != podUpdateContract || plugin != contract {
 				t.Fatalf("the daemon speaks contract %d and the claim's plugin %d, want %d and %d",
-					daemon, plugin, PodUpdateContract, contract)
+					daemon, plugin, podUpdateContract, contract)
 			}
 			h.wantState(StateWorking)
 			h.wantPrompts(0)
@@ -549,7 +549,7 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 
 func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
@@ -579,7 +579,7 @@ func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 func TestPodUpdateANewRoundSendsTheTaskTheAnsweredRoundHeld(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
@@ -600,7 +600,7 @@ func TestPodUpdateANewRoundSendsTheTaskTheAnsweredRoundHeld(t *testing.T) {
 func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
@@ -678,11 +678,11 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 
 func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 	t.Parallel()
-	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
+	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginContract = podUpdateContract + 1
 
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -690,8 +690,8 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 			h.wantCalls("Resume", 1)
 			h.wantPrompts(0)
 			c := h.wantRound("")
-			if c.PluginRelaunchFor != PodUpdateContract+1 {
-				t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, PodUpdateContract+1)
+			if c.PluginRelaunchFor != podUpdateContract+1 {
+				t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, podUpdateContract+1)
 			}
 		})
 	}
@@ -699,9 +699,9 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 
 func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract = podUpdateContract + 1
 	h.m.deps.PluginRelaunchable = true
 
 	err := h.handle(RequestRegister{
@@ -710,7 +710,7 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 		Session:        session,
 		SessionFile:    sessionFile,
 		CapabilityHash: []byte("capability"),
-		PluginContract: PodUpdateContract,
+		PluginContract: podUpdateContract,
 	})
 
 	if err == nil {
@@ -720,8 +720,8 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	h.wantCalls("Resume", 1)
 	h.wantPrompts(0)
 	c := h.wantRound("")
-	if c.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, PodUpdateContract+1)
+	if c.PluginRelaunchFor != podUpdateContract+1 {
+		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, podUpdateContract+1)
 	}
 }
 
@@ -729,7 +729,7 @@ func TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateQueued, StateLaunching, StateShimConnected} {
 		t.Run(string(state), func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(state)
 
 			h.openUpdate(testRound, testReasons)
@@ -745,7 +745,7 @@ func TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent(t *testing.T) {
 
 func TestPodUpdateSignalIsFenced(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 
@@ -779,7 +779,7 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 		"the daemon ends it":         func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateIdle)
 			h.openUpdate(testRound, testReasons)
 			h.signalUpdate("c0ffee")
@@ -811,7 +811,7 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 
 func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -839,7 +839,7 @@ func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T)
 
 func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.markAsked(testRound)
@@ -871,7 +871,7 @@ func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) 
 func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
@@ -901,7 +901,7 @@ func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(
 
 func TestPodUpdateAnEndedRoundLeavesNoTaskPending(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -929,7 +929,7 @@ func TestPodUpdateAnEndedRoundLeavesNoTaskPending(t *testing.T) {
 func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	t.Parallel()
 	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -954,7 +954,7 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.PluginContract = PodUpdateContract
+	h.deps.PluginContract = podUpdateContract
 	c := queuedClaim()
 	c.Token, c.Role, c.Issue, c.Tree = claim.ControllerToken("legion"), claim.RoleController, "", ""
 	h.token = c.Token
@@ -963,7 +963,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	}
 	h.start(c)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract = podUpdateContract + 1
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -971,18 +971,18 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	h.wantCalls("Resume", 1)
 	h.wantPrompts(0)
 	got := h.wantRound("")
-	if got.PluginRelaunchFor != PodUpdateContract+1 {
+	if got.PluginRelaunchFor != podUpdateContract+1 {
 		t.Errorf("PluginRelaunchFor = %d, want the contract the relaunch was made for %d",
-			got.PluginRelaunchFor, PodUpdateContract+1)
+			got.PluginRelaunchFor, podUpdateContract+1)
 	}
 }
 
 func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateIdle)
 	sent := len(h.prompts())
-	round := PluginRoundPrefix + strconv.Itoa(PodUpdateContract+1)
+	round := PluginRoundPrefix + strconv.Itoa(podUpdateContract+1)
 	h.openUpdate(round, testReasons)
 	h.leftAsk(round)
 	h.wantPrompts(sent + 1)
@@ -991,12 +991,12 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	h.wantPrompts(sent + 1)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract = podUpdateContract + 1
 	h.m.deps.PluginRelaunchable = true
 
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract + 1,
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract + 1,
 	})
 
 	c := h.wantRound("")
@@ -1046,7 +1046,7 @@ func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *test
 func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.T) {
 	t.Parallel()
 	const next = "review the pull request"
-	round := PluginRoundPrefix + strconv.Itoa(PodUpdateContract+1)
+	round := PluginRoundPrefix + strconv.Itoa(podUpdateContract+1)
 	for _, tc := range []struct {
 		name    string
 		suspend bool
@@ -1055,15 +1055,15 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 		{name: "suspended", suspend: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateIdle)
 			sent := len(h.prompts())
-			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginContract = podUpdateContract + 1
 			h.openUpdate(round, testReasons)
 			h.leftAsk(round)
-			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != PodUpdateContract+1 || plugin != PodUpdateContract {
+			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != podUpdateContract+1 || plugin != podUpdateContract {
 				t.Fatalf("the daemon speaks contract %d and the claim's plugin %d, want %d and %d",
-					daemon, plugin, PodUpdateContract+1, PodUpdateContract)
+					daemon, plugin, podUpdateContract+1, podUpdateContract)
 			}
 			h.wantPrompts(sent + 1)
 			h.must(StreamTurnStart{Claim: h.token})
@@ -1111,7 +1111,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 func TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
@@ -1130,7 +1130,7 @@ func TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing(t *testing.T) {
 func TestPodUpdateAnAnswerForARoundTheClaimIsNotInIsRefused(t *testing.T) {
 	t.Parallel()
 	other := PodRound(testOtherPod)
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	writes := len(h.store.history())
@@ -1167,7 +1167,7 @@ func TestPodUpdateAnAnswerForARoundTheClaimIsNotInIsRefused(t *testing.T) {
 
 func TestPodUpdateAnAnswerForTheClaimsOwnRoundIsRecorded(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 
@@ -1202,7 +1202,7 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateReady)
 			h.openUpdate(first, testReasons)
 			h.leftAsk(first)
@@ -1248,7 +1248,7 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 
 func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	ask := h.leftAsk(testRound)
@@ -1290,7 +1290,7 @@ func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1311,7 +1311,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 
 func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1357,7 +1357,7 @@ func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t 
 func TestPodUpdateADroppedAskLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1403,7 +1403,7 @@ func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.
 		{name: "a claim that had answered the round", answers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.inPod(testRoundPod)
 			h.openUpdate(testRound, testReasons)
 			h.leftAsk(testRound)
@@ -1432,7 +1432,7 @@ func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.
 func TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft(t *testing.T) {
 	t.Parallel()
 	t.Run("the claim comes up in its round's own pod", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.inPod(testRoundPod)
 		h.openUpdate(testRound, testReasons)
 		h.leftAsk(testRound)
@@ -1445,7 +1445,7 @@ func TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft(t *testing.T) {
 		}
 	})
 	t.Run("the claim is in no round", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.inPod(testRoundPod)
 
 		h.diesIntoPod(testOtherPod)
@@ -1458,7 +1458,7 @@ func TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft(t *testing.T) {
 
 func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1492,7 +1492,7 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 
 func TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1519,7 +1519,7 @@ func TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft(t *testing.T) {
 func TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1550,7 +1550,7 @@ func TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask(t *testing.T) 
 func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1586,7 +1586,7 @@ func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t 
 func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
-	h := updateHarness(t, PodUpdateContract)
+	h := updateHarness(t, podUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
@@ -1628,7 +1628,7 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 		{name: "a round the worker answered", answers: true, wantRun: 0, wantHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
+			h := updateHarness(t, podUpdateContract)
 			h.reach(StateReady)
 			h.openUpdate(testRound, testReasons)
 			h.leftAsk(testRound)

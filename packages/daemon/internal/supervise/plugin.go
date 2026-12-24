@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const PodUpdateContract = 46
-
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
 	if credit != nil {
 		if m.refreshCredit != nil {
