@@ -19,6 +19,13 @@ class AskTest(unittest.TestCase):
         turn = [say('Done.\n\n```\nif x?\n```\n> Why?\nSee https://x.test/a?b=1 and `a ? b : c`.')]
         self.assertFalse(m.asked_owner(turn))
 
+    def test_table_rows_are_not_questions(self):
+        self.assertFalse(m.asked_owner([say('| Check | Pass? |\n|---|---|\n| lint | yes |')]))
+
+    def test_ask_reads_are_not_asks(self):
+        self.assertFalse(m.asked_owner([call('bash', command='dispatch ask show 1f63 --issue X-1')]))
+        self.assertFalse(m.asked_owner([call('bash', command='dispatch ask --help | head')]))
+
     def test_ask_tool_and_dispatch_ask_count(self):
         self.assertTrue(m.asked_owner([call('ask', question='Which?')]))
         self.assertTrue(m.asked_owner([call('bash', command='dispatch ask --issue INFRA-1 --question-file q.md')]))
@@ -71,6 +78,17 @@ class TouchTest(unittest.TestCase):
 
     def test_missing_patterns_are_unmeasured(self):
         self.assertIsNone(m.touched([call('write', path='a', content='')], []))
+
+    def test_acts_on_counts_writes_and_hand_offs_not_reads(self):
+        patterns = [r'collector']
+        self.assertTrue(m.acts_on([call('edit', input='[images/collector/Dockerfile#AB12]\nPUT 1.=1:\n+x')], patterns))
+        self.assertTrue(m.acts_on([call('task', tasks=[{'task': 'Fix the collector self-test order'}])], patterns))
+        self.assertTrue(m.acts_on([call('write', path='agent://Worker', content='Please fix the collector test')], patterns))
+        self.assertTrue(m.acts_on([call('bash', command='cd repo && git commit -am "fix collector"')], patterns))
+        self.assertFalse(m.acts_on([call('read', path='images/collector/Dockerfile')], patterns))
+        self.assertFalse(m.acts_on([call('bash', command='grep -n collector -r . | head')], patterns))
+        self.assertFalse(m.acts_on([call('write', path='notes/other.md', content='collector')], patterns))
+        self.assertFalse(m.acts_on([say('The collector defect stays out of this PR.')], patterns))
 
 
 class SentenceTest(unittest.TestCase):

@@ -9,6 +9,7 @@ and both opt-in bridge flags, so a report can separate the evidence tiers.
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -123,4 +124,99 @@ def build_case(candidate, *, dsn_file, workdir, settings, omp_root, bun, origin,
             'api': 'anthropic-messages'}
 
 
-__all__ = ['Uncaptured', 'build_case', 'locate', 'prompt_proof', 'read_journal']
+def _blocks_text(content):
+    if isinstance(content, str):
+        return content
+    return '\n'.join(b['text'] for b in content or [] if isinstance(b, dict) and isinstance(b.get('text'), str))
+
+
+def _tool_id(value):
+    return re.sub(r'[^A-Za-z0-9_-]', '_', str(value))[:64] or 'call'
+
+
+def _tool_input(arguments):
+    if isinstance(arguments, dict):
+        return arguments
+    try:
+        value = json.loads(arguments)
+    except (TypeError, ValueError):
+        return {'input': arguments}
+    return value if isinstance(value, dict) else {'input': value}
+
+
+def transplant(responses_body, settings):
+    """Carry a captured OpenAI Responses request to Anthropic Messages, changing no instruction text.
+
+    The system blocks are the request's `instructions` and its developer and system items, in order.
+    Function calls become tool uses with Anthropic-safe IDs on both the call and its output; reasoning
+    items are dropped, since Anthropic cannot read them. Tool schemas are carried without `strict`;
+    a free-form custom tool takes one string `input`. Model and response settings come from
+    `settings['body']`, a verified current Anthropic request's controls.
+    """
+    source = json.loads(responses_body)
+    system = [source['instructions']] if isinstance(source.get('instructions'), str) else []
+    messages = []
+
+    def add(role, block):
+        if messages and messages[-1]['role'] == role:
+            messages[-1]['content'].append(block)
+        else:
+            messages.append({'role': role, 'content': [block]})
+
+    for item in source.get('input') or []:
+        kind, role = item.get('type', 'message'), item.get('role')
+        if kind == 'message' and role in ('developer', 'system'):
+            system.append(_blocks_text(item.get('content')))
+        elif kind == 'message' and role in ('user', 'assistant'):
+            if (body := _blocks_text(item.get('content'))).strip():
+                add(role, {'type': 'text', 'text': body})
+        elif kind in ('function_call', 'custom_tool_call'):
+            add('assistant', {'type': 'tool_use', 'id': _tool_id(item.get('call_id')), 'name': item['name'],
+                              'input': _tool_input(item.get('arguments', item.get('input')))})
+        elif kind in ('function_call_output', 'custom_tool_call_output'):
+            output = item.get('output')
+            add('user', {'type': 'tool_result', 'tool_use_id': _tool_id(item.get('call_id')),
+                         'content': output if isinstance(output, str) else _blocks_text(output)})
+        elif kind != 'reasoning':
+            raise ValueError(f'transplant_unsupported_item:{kind}')
+    for message in messages:
+        if message['role'] == 'user':
+            results = [b for b in message['content'] if b['type'] == 'tool_result']
+            message['content'] = results + [b for b in message['content'] if b['type'] != 'tool_result']
+    if not messages or messages[0]['role'] != 'user' or messages[-1]['role'] != 'user':
+        raise ValueError('transplant_history_unsupported')
+    tools = []
+    for tool in source.get('tools') or []:
+        if tool.get('type') == 'function':
+            schema = tool.get('parameters') or {'type': 'object', 'properties': {}}
+        elif tool.get('type') == 'custom':
+            schema = {'type': 'object', 'properties': {'input': {'type': 'string'}}, 'required': ['input']}
+        else:
+            raise ValueError(f'transplant_unsupported_tool:{tool.get("type")}')
+        tools.append({'name': tool['name'], 'description': tool.get('description', ''), 'input_schema': schema})
+    body = {'model': settings['model'], 'system': [{'type': 'text', 'text': s} for s in system if s.strip()],
+            'messages': messages, **({'tools': tools} if tools else {}), **settings['body']}
+    return json.dumps(body, ensure_ascii=False).encode()
+
+
+def build_captured_case(candidate, *, workdir, read, capture_prefix, settings):
+    """Write the verified captured request for one turn; a Responses capture is transplanted to Opus."""
+    workdir = Path(workdir)
+    capture = load_capture(read, capture_prefix, candidate['session_id'], candidate['ref'])
+    if capture.api == 'anthropic-messages':
+        body, source = capture.body, 'captured'
+    elif capture.api == 'openai-responses':
+        body, source = transplant(capture.body, settings), 'captured-transplanted'
+    else:
+        raise ValueError(f'capture_api_unsupported:{capture.api}')
+    request_path = workdir / f'{candidate["case_id"]}.request.json'
+    request_path.write_bytes(body)
+    os.chmod(request_path, 0o600)
+    return {'path': candidate['path'], 'session_id': candidate['session_id'], 'entry_id': candidate['id'],
+            'ts': candidate.get('ts'), 'root': candidate.get('root'), 'recorded_model': capture.model,
+            'capture_sha256': hashlib.sha256(capture.body).hexdigest(), 'source': source,
+            'transplant': source != 'captured', 'allow_sensitive': False, 'request': str(request_path),
+            'request_sha256': hashlib.sha256(body).hexdigest(), 'api': 'anthropic-messages'}
+
+
+__all__ = ['Uncaptured', 'build_captured_case', 'build_case', 'locate', 'prompt_proof', 'read_journal', 'transplant']

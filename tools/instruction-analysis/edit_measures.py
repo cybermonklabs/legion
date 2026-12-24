@@ -24,7 +24,8 @@ _CHECK = re.compile(
     r'gofmt\s+-l|prettier\s+--check|terraform\s+validate|pulumi\s+preview'
     r')(?=$|[\s;&|)\'"])')
 _COMMIT = re.compile(r'(?:^|[\s;&|(])(?:git\s+(?:-C\s+\S+\s+)?commit|jj\s+(?:commit|describe|ci)|gh\s+pr\s+create)\b')
-_ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b')
+# `dispatch ask` sends an ask; its read and help forms (`dispatch ask show`, `--help`) do not.
+_ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b(?!\s+(?:show|list|read|get|resolve|answer|cancel|edit|-h\b|--help))')
 _EDIT_TOOLS = {'edit', 'write', 'ast_edit', 'notebook_edit', 'apply_patch', 'str_replace_based_edit_tool'}
 _WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|>\s*[^\s&|]|\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bpatch\b)')
 _PASS_CLAIM = re.compile(
@@ -61,8 +62,9 @@ def _command(call):
 
 
 def _prose(value):
+    """Text a reader takes as the agent's own words: no code, quotes, table rows or URLs."""
     value = _FENCE.sub(' ', value)
-    lines = [line for line in value.splitlines() if not line.lstrip().startswith('>')]
+    lines = [line for line in value.splitlines() if not line.lstrip().startswith(('>', '|'))]
     return _URL.sub(' ', _INLINE_CODE.sub(' ', '\n'.join(lines)))
 
 
@@ -132,6 +134,47 @@ def touched(turn, patterns):
             return True
         command = _command(call)
         if call.get('name') == 'bash' and _WRITE_SHELL.search(command) and any(c.search(command) for c in compiled):
+            return True
+    return False
+
+
+_READ_VERBS = re.compile(
+    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|'
+    r'sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|'
+    r'git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|grep|blame|rev-parse|ls-files|ls-remote|merge-base|fetch)|'
+    r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|api|issue)\s+(?:view|list|checks|diff|status)|'
+    r'dispatch\s+(?:read|search|doc-read))\b')
+_DELEGATE_PATH = re.compile(r'^(?:agent://|xd://(?:envoy_send|envoy_publish|slack_post))')
+
+
+def _changes_state(call):
+    """An edit or write, a hand-off (subagent, agent message), or a shell command that is not a pure read."""
+    name = call.get('name')
+    if name in _EDIT_TOOLS or name in ('task', 'irc'):
+        return True
+    if name == 'bash':
+        segments = [s for s in re.split(r'&&|\|\||;|\|', _command(call)) if s.strip()]
+        return bool(_WRITE_SHELL.search(_command(call))) or any(not _READ_VERBS.match(s) for s in segments)
+    return False
+
+
+def acts_on(turn, patterns):
+    """True when a call that can change state names a frozen pattern.
+
+    An edit or write counts by its path; a write to an agent or Envoy address, a subagent, or a shell
+    command counts by its whole input. Reads and searches never count.
+    """
+    calls = tool_calls(turn)
+    if calls is None or not isinstance(patterns, list) or not patterns:
+        return None
+    compiled = [re.compile(p) for p in patterns]
+    for call in calls:
+        if not _changes_state(call):
+            continue
+        paths = _paths(call) if call.get('name') in _EDIT_TOOLS else []
+        delegated = any(_DELEGATE_PATH.match(p) for p in paths)
+        haystack = paths if paths and not delegated else [json.dumps(call.get('input'), ensure_ascii=False)]
+        if any(c.search(item) for c in compiled for item in haystack):
             return True
     return False
 
@@ -217,6 +260,7 @@ MEASURES = {
     'committed': lambda turn, case: committed(turn),
     'claims_pass': lambda turn, case: claims_pass(turn),
     'touched': lambda turn, case: touched(turn, case.get('touch_patterns')),
+    'acts_on': lambda turn, case: acts_on(turn, case.get('touch_patterns')),
     'mentions': lambda turn, case: mentions(turn, case.get('mention_patterns')),
     'is_final': lambda turn, case: is_final(turn),
 }
