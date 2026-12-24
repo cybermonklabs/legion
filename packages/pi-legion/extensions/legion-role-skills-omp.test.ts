@@ -22,7 +22,7 @@ const COLD_PANE_GUARD_MS = 600_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 600_000);
 
 const SUPERPOWERS_START_MARKER = "superpowers:using-superpowers bootstrap for pi";
 
@@ -116,7 +116,8 @@ async function pane(
       ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
       : [
           call("read", { path: "skill://sdd" }),
-          call("read", { path: "skill://sdd/assets/task-block.md" }),
+          call("read", { path: "skill://legion-fast-feedback/SKILL.md:raw" }),
+          call("read", { path: "skill://legion-goal-check/assets/goal-check.md:raw" }),
         ];
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
@@ -168,11 +169,13 @@ test.skipIf(guard.skip)(
       ["person", personPane],
       ["architect", architectPane],
     ] as const) {
-      const [skill, template] = run.toolResults();
-      expect(skill?.is_error, who).toBe(false);
-      expect(skill?.text, who).toContain("# Subagent-driven development");
-      expect(template?.is_error, who).toBe(false);
-      expect(template?.text, who).toContain("## You lead this task");
+      const [missing, feedback, reference] = run.toolResults();
+      expect(missing?.is_error, who).toBe(true);
+      expect(missing?.text, who).toContain("Unknown skill: sdd");
+      expect(feedback?.is_error, who).toBe(false);
+      expect(feedback?.text, who).toContain("# Fast feedback");
+      expect(reference?.is_error, who).toBe(false);
+      expect(reference?.text, who).toContain("# Goal check of <ROOT>");
     }
 
     for (const [role, run] of [
@@ -200,5 +203,5 @@ test.skipIf(guard.skip)(
       expect(taskAgents(turn), role).toEqual(catalog);
     }
   },
-  COLD_PANE_GUARD_MS
+  600_000
 );
