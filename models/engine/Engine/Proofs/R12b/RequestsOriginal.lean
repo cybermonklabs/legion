@@ -15,7 +15,7 @@ theorem requestsOfOriginalCertificates
     (retry : CertifiedOriginal Temporal (fun r _ => RetryCompletes r))
     (transport : CertifiedOriginal Temporal AllReplyTransport) : CertifiedOriginal Temporal Requests := by
   intro r input boot causal fair
-  exact ⟨Contracts.Proofs.R9A.r9AOfLiveDelivery live r input boot causal fair,
+  exact ⟨(Contracts.Proofs.R9A.r9AOfLiveDelivery live r input boot causal fair).1,
     Contracts.Proofs.R9.certifiedR9C r input boot causal ⟨fair.2.1, fair.2.2.1⟩,
     originalRetrySafe r, retry r input boot causal fair, transport r input boot causal fair,
     Contracts.Proofs.R12b2.originalOncePerAction r input boot causal fair⟩
