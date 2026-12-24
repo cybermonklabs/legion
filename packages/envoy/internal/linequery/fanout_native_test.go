@@ -72,7 +72,6 @@ func nativeTerminal(rows []linequery.NativeRead) []linequery.NativeRead {
 	return out
 }
 
-// nativeOrdinary is answer as one ordinary observation started at at.
 func nativeOrdinary(answer []linequery.NativeRead, at string) []linequery.NativeRead {
 	out := append([]linequery.NativeRead(nil), answer...)
 	for i := range out {
@@ -87,10 +86,6 @@ func nativeCleanTerminal() []linequery.NativeRead {
 	return nativeTerminal([]linequery.NativeRead{nativeRow("", "2026-12-05T00:00:00Z", nativeAnswer("fixture", false))})
 }
 
-// The feeds of one answer: as the day's terminal observation; as one ordinary observation between
-// accepted no-head reads less than 72 hours apart; and as the one ordinary observation in the
-// 84 hours between two accepted reads, which shortens that gap below 72 hours only where it is
-// accepted.
 func nativeAsTerminal(answer []linequery.NativeRead) linequery.Input {
 	return nativeOneDay(append(nativeCleanRows(), nativeTerminal(answer)...))
 }
@@ -109,9 +104,6 @@ func nativeAcrossGap(answer []linequery.NativeRead) linequery.Input {
 	return nativeOneDay(append(rows, nativeCleanTerminal()...))
 }
 
-// nativeCheck runs each feed of rows. A terminal observation or a lone ordinary one across a gap
-// flags its day unless it is accepted with no head, so both want unaccepted and the controls run
-// on both; between accepted reads only a head flags the day.
 func nativeCheck(t *testing.T, name string, rows []linequery.NativeRead, unaccepted, head bool, controls []control) {
 	t.Helper()
 	want := func(flagged bool) []string {
@@ -167,7 +159,6 @@ func fanOutNativeAnswers(t *testing.T) {
 	omitted := nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{}}`))
 	unread := static
 	unread.Result, unread.Response, unread.MatchedHeads = "no_responders", nil, nil
-	// malformed is a decoded response that holds none of schemas.md's forms.
 	malformed := func(row linequery.NativeRead, response string) []linequery.NativeRead {
 		row.Response, row.MatchedHeads = json.RawMessage(response), nil
 		return []linequery.NativeRead{row}

@@ -26,7 +26,6 @@ type nativeRequest struct {
 type nativeFixture struct {
 	readers map[string]*natsgo.Conn
 	stores  map[string]natsgo.JetStreamContext
-	// unimported is the store whose reader lacks the stream-information import, or none.
 	unimported string
 }
 
@@ -94,7 +93,6 @@ func nativePairFixture(t *testing.T, stores []string, noStoreImport bool, reques
 		}
 		config.WriteString("]}\n")
 		fmt.Fprintf(&config, "%s: {jetstream: disabled,users:[%s],imports:[", reader, nativeGrantUser("jsread-"+store))
-		// INFO suppresses the server's implicit whole-API import; the broken reader lacks STREAM.INFO.
 		for i, subject := range grant.Publish {
 			if i > 0 && store == "Store" && noStoreImport {
 				break
@@ -119,9 +117,6 @@ func nativePairFixture(t *testing.T, stores []string, noStoreImport bool, reques
 	return f
 }
 
-// nativeReadLive sends request on conn and records its outcome in row. A reader that lacks the
-// import is never answered, so its read is bounded by a second; every other read waits as long as
-// the test may.
 func nativeReadLive(t *testing.T, request nativeRequest, conn *natsgo.Conn, unimported bool, row linequery.NativeRead) linequery.NativeRead {
 	t.Helper()
 	ctx := testnats.Context(t)
@@ -191,9 +186,6 @@ func nativeReadPair(t *testing.T, request nativeRequest, f nativeFixture) []line
 	return rows
 }
 
-// nativeMustRejectReader runs the file unchanged over rows that a changed request or reader
-// recorded, in each feed, and fails unless they answer otherwise than want, the answer of the
-// unchanged read in every feed.
 func nativeMustRejectReader(t *testing.T, name string, rows []linequery.NativeRead, want []string) {
 	t.Helper()
 	for _, feed := range []struct {

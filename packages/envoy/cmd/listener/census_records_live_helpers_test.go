@@ -577,8 +577,6 @@ type causedRegistration struct {
 	empty   bool
 }
 
-// isAcceptedRecord reports whether keys are an accepted registration record's: committed, with
-// status 200.
 func isAcceptedRecord(keys map[string]any) bool {
 	return keys["msg"] == censusRecordMessage && keys["kind"] == censusRecordRegistration &&
 		keys["committed"] == true && keys["status"] == float64(http.StatusOK)
@@ -661,14 +659,6 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 	requireAbsentPopulation(t, in)
 }
 
-// requireAbsentPopulation runs absent_population.sql over in, with the repeated registry read that
-// in's accepted registration records wrote, each minute's holding each session's latest accepted
-// registration at or before it, and fails unless it answers each minute of the window with the
-// sessions the copy shows absent there: seen by an accepted registration or a relay-socket record
-// at or before the minute, with no accepted registration in the 300 seconds before it and no socket
-// open in a lifetime whose records reach it. Where some minute finds a session present by its
-// registration alone, the copy of the file that takes presence from relay sockets alone answers
-// otherwise.
 func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 	t.Helper()
 	type socket struct {
@@ -685,7 +675,6 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage {
 			continue
 		}
-		// DuckDB reads each time to the microsecond.
 		at := recordTime(t, keys, "time").Truncate(time.Microsecond)
 		lifetime, session := fmt.Sprint(keys["lifetime_id"]), fmt.Sprint(keys["session_id"])
 		pair := fmt.Sprintf("%s/%v", lifetime, keys["pairing"])
@@ -716,7 +705,6 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 		})
 	}
 
-	// DuckDB keeps microseconds, and the file's minutes start at the window's start.
 	start, end := in.WindowStart.Truncate(time.Microsecond), in.WindowEnd.Truncate(time.Microsecond)
 	var want []string
 	socketsAlone := false
@@ -756,7 +744,6 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 	}
 }
 
-// duckMinute is minute as DuckDB prints a TIMESTAMPTZ in UTC.
 func duckMinute(minute time.Time) string {
 	return minute.UTC().Format("2006-01-02 15:04:05.999999") + "+00"
 }

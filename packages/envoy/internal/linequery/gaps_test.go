@@ -123,8 +123,6 @@ func recordGapRow(l lifetime, first, last int, from, to string) string {
 		l.replica, l.id, first, last, day, from, day, to)
 }
 
-// Controls of the tail spans of record_gaps_tails.sql's reading. absent_population.sql holds a copy
-// of that reading, so its cases run them too.
 var (
 	tailAtStop      = control{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}}
 	tailAtWindowEnd = control{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}

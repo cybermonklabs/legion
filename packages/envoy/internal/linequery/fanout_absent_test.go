@@ -36,12 +36,8 @@ func recordAt(e linequery.Entry, when time.Time) linequery.Entry {
 	return entry(payload, nil)
 }
 
-// registryKeeps is how long the session bucket keeps an entry after its last registration,
-// session.BucketMaxAge, which this package does not import.
 const registryKeeps = 2 * time.Hour
 
-// registryReads is the registry read each minute from from to to: each session's entry with its
-// latest update at or before the read, while the bucket keeps it.
 func registryReads(from, to time.Time, updates map[string][]time.Time) []linequery.RegistryEntry {
 	var rows []linequery.RegistryEntry
 	for read := from; read.Before(to); read = read.Add(time.Minute) {
@@ -95,9 +91,6 @@ func fanOutAbsentPopulation(t *testing.T) {
 			record(gap, 5, 5*time.Minute, "process"),
 			record(gap, 6, 24*time.Hour+time.Minute, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
 		},
-		// The registry holds each session's registrations: the accepted ones above, and in the gap
-		// lifetime's unproven span the later ones of registry-fresh and registry-stale and the one
-		// of registry-only, which no kept record shows.
 		Registry: registryReads(start.Add(-72*time.Hour), start.Add(24*time.Hour), map[string][]time.Time{
 			"outside-72-hours":  {start.Add(-72*time.Hour - time.Second)},
 			"seen-48-hours-ago": {start.Add(-48 * time.Hour)},
@@ -122,7 +115,6 @@ func fanOutAbsentPopulation(t *testing.T) {
 	refreshed, registryOnly := minute, minute
 	refreshed.Registry = []linequery.RegistryEntry{registryAt("registry-fresh", 2*time.Minute), registryAt("registry-stale", 10*time.Minute)}
 	registryOnly.Registry = []linequery.RegistryEntry{registryAt("registry-only", 10*time.Minute)}
-	// probe is a window of 7 minutes over records and registry entries.
 	probe := func(records []linequery.Entry, registry ...linequery.RegistryEntry) linequery.Input {
 		return linequery.Input{WindowStart: start, WindowEnd: start.Add(7 * time.Minute), Entries: records, Registry: registry}
 	}
@@ -169,8 +161,6 @@ func fanOutAbsentPopulation(t *testing.T) {
 			controls: []control{readNoRegistry},
 		},
 		{
-			// The killed lifetime's tail ends where its replica's next lifetime starts, 5 minutes
-			// before the window, so the entry updated 3 minutes before it is not in the tail.
 			name: "a killed process's tail takes the registry's entries up to its replica's next lifetime",
 			in: probe([]linequery.Entry{
 				record(gap, 1, -20*time.Minute, "process"),

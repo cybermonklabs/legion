@@ -22,12 +22,8 @@ func fanOutNativeBoundaries(t *testing.T) {
 		clean = append(clean, row)
 	}
 	exactLookback := control{"exclude exact lookback boundary", []edit{{"started_at >= day_start - INTERVAL '72 hours'", "started_at > day_start - INTERVAL '72 hours'"}}}
-	// The look-back's reads still bound the gaps, so the copy changes only whether a head in them
-	// flags the day.
 	headLookback := control{"ignore native lookback", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND started_at >= day_start) AS has_head"}}}
 	exactEnd := control{"include candidate exact end", []edit{{"started_at < day_start + INTERVAL '24 hours'", "started_at <= day_start + INTERVAL '24 hours'"}}}
-	// A head sits at each instant that is a day's lower bound, 72 hours before its start, a day's
-	// upper bound, its end, or both, and one microsecond either side of it.
 	cases := []struct {
 		name, at string
 		flagged  []string
@@ -137,7 +133,6 @@ func fanOutNativeTiming(t *testing.T) {
 	}{
 		{"no ordinary rows", []linequery.NativeRead{terminal}, true, []control{{"accept an empty ordinary interval", []edit{{"coalesce(g.has_gap, false)", "coalesce(g.has_gap, false) AND EXISTS (SELECT 1 FROM selected r WHERE r.day_start = d.day_start AND kind = 'ordinary')"}}}}},
 		{"no terminal observation", clean, true, []control{{"allow no terminal observation", []edit{{"coalesce(s.terminal_reads, 0) <> 1", "false"}}}}},
-		// The reads before the last one leave no gap, so only the missing terminal read flags the day.
 		{"only final ordinary read before midnight", []linequery.NativeRead{row("lookback", "2026-12-01T00:00:00Z"), row("middle", "2026-12-03T00:00:00Z"), row("last only", "2026-12-04T23:59:59.999999Z")}, true,
 			[]control{{"take a last ordinary read before midnight for the terminal observation", []edit{{"count(*) FILTER (WHERE kind = 'terminal' AND accepted) AS terminal_reads", "count(*) FILTER (WHERE (kind = 'terminal' OR started_at >= day_start + INTERVAL '23 hours 59 minutes') AND accepted) AS terminal_reads"}}}}},
 		{"head created after final ordinary read", withClean(headTerminal), true, []control{{"use last ordinary instead of terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}}},
