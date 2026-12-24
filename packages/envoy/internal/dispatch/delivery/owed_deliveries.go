@@ -139,8 +139,6 @@ type owedFailure struct {
 	err      error
 }
 
-// Before the permission check, replay pull request heads without importing the timeline.
-// With settings configured, keep those envelopes for the second pass, even if the head write succeeded.
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, keepForTimeline bool, kept []owedFailure) ([]owedFailure, error) {
 	keptGUIDs := make([]string, 0, len(kept))
 	for _, failure := range kept {

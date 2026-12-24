@@ -391,8 +391,6 @@ func (r *sweepRun) canKey(guid string) bool {
 	return true
 }
 
-// discover records a listed failure before queueing it so the next sweep can retry it
-// even if this sweep stops before sending its redelivery request.
 func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bool, err error) {
 	if delivered {
 		left, _, err := r.act(delivery, true)
