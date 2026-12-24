@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -40,13 +42,11 @@ func phaseWorkerTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, token c
 }
 
 // A phase worker level with its entry, owing its phase, up between turns and holding no task is
-// answered its phase's resume task (PhaseWorkerTask), the text the daemon's silence repair sends
-// such a worker, and the read writes nothing: no start row, no notice. Another claim of the role
-// is answered nothing.
+// answered its phase's resume task (PhaseWorkerTask), and the read writes nothing: no start row,
+// no notice. Another claim of the role is answered nothing.
 //
-// Its control: the silence repair of the same record sends that same text as its start row's
-// task, and once that start is queued the worker is answered nothing, since a start of the
-// daemon's is on its way to it (queuedStartActs).
+// Its control: once a start of that text is queued for the worker, it is answered nothing, since
+// a start of the daemon's is on its way to it (queuedStartActs).
 func TestALevelPhaseWorkerBetweenTurnsIsAnsweredItsResumeTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -65,14 +65,12 @@ func TestALevelPhaseWorkerBetweenTurnsIsAnsweredItsResumeTask(t *testing.T) {
 		t.Fatalf("another claim of the role was answered %q, want nothing", other)
 	}
 
-	if err := applySilence(t, pool, engine, aSilenceOf(claim.RoleTester, 1)); err != nil {
-		t.Fatalf("apply the silence: %v", err)
-	}
-	if rows := silenceSuperviseRows(t, pool); len(rows) != 1 || rows[0].task != got {
-		t.Fatalf("the silence repair queued %+v, want one start with the text the read answered", rows)
-	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return StartOrOwe(t.Context(), tx, record.NewStore(), silenceIssue, record.SuperviseRequest{Op: "start",
+			Tree: silenceIssue, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: got, ResumeTask: true}, silenceClock())
+	})
 	if again := phaseWorkerTaskOf(t, pool, engine, tester); again != "" {
-		t.Fatalf("with the repair's start queued the worker was answered %q, want nothing", again)
+		t.Fatalf("with a start queued the worker was answered %q, want nothing", again)
 	}
 }
 
@@ -102,7 +100,7 @@ func TestALevelPhaseWorkerOfANextChangeIsAnsweredNoStartLine(t *testing.T) {
 	}
 }
 
-// A worker the silence repair's rule passes over is answered nothing: one in a turn, one that
+// A worker the rule passes over is answered nothing: one in a turn, one that
 // holds a task it still works, one a start is already queued for, one whose completion of the
 // entry was accepted, one behind the entry its run names (admission's owed-entry repair sends it
 // that entry's own work), one whose role does not work the issue's phase, one of a tree that
@@ -210,7 +208,7 @@ func ownersStepTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 // owner-step reached no turn, is answered that step's text (OwnersStepTask), the acceptance's
 // resume task, and the read queues nothing. Another claim is answered nothing.
 //
-// Its control: the periodic pass over a silent owner (ownerSilent) tells the same text as its
+// Its control: the owner step the workflow tells (tellOwedStep) carries the same text as its
 // owner-step's reason, and while that owner-step is queued the owner is answered nothing, since
 // it is on its way to the owner.
 func TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep(t *testing.T) {
@@ -232,16 +230,22 @@ func TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep(t *testing.T) {
 		t.Fatalf("a claim that is not the owner was answered %q, want nothing", other)
 	}
 
-	applyOwned(t, pool, engine, "owner-silent:1", ownerSilence(root.Key, 1))
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		owed, ok, err := engine.owedOwnersStep(ctx, tx, root)
+		if err != nil || !ok {
+			return errors.Join(err, errors.New("the acceptance owes no owner step"))
+		}
+		return engine.tellOwedStep(ctx, tx, root, owed, "test")
+	})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 || told[0].Reason != got {
-		t.Fatalf("the pass told %+v, want one owner-step whose reason is the text the read answered, %q", told, got)
+		t.Fatalf("the workflow told %+v, want one owner-step whose reason is the text the read answered, %q", told, got)
 	}
 	if again := ownersStepTaskOf(t, pool, engine, root.Key, owner); again != "" {
 		t.Fatalf("with the owner-step queued the owner was answered %q, want nothing", again)
 	}
 }
 
-// An owner in a turn is answered nothing, as the periodic pass tells such an owner nothing.
+// An owner in a turn is answered nothing.
 func TestAnOwnerInATurnIsAnsweredNoOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

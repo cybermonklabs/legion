@@ -164,7 +164,7 @@ func TestAHandOverOfAPullLostToAnInPlaceReconnectLeavesNoMessageToTheAckWait(t *
 	var heldFromOld atomic.Bool
 	standIn := startSessionStandIn(t, url, sessionID, func(frame relayedFrame) []string {
 		if heldFromOld.Load() && frame.listener() == old.relays.inbox {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})

@@ -319,6 +319,7 @@ bun_test(
         "//:.omp-pin",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+        "//scripts/e2e/lib:all_files",
     ]] + [
         ":repository_parser_docs_sources",
         ":repository_parsers",

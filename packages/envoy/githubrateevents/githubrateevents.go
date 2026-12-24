@@ -156,6 +156,8 @@ func MessageID(identity Identity, scope Scope, seq int64) string {
 
 // Publish sends one github_rate envelope on its topic under its message id (SourceEventID) to the
 // notification stream (Stream) and returns once the stream has stored it, or with why it has not.
+// A Pass sends an envelope it answered an error for again, unchanged, at its next pass, so the
+// stream's duplicate window keeps one copy of an envelope it stored before the error.
 type Publish func(ctx context.Context, envelope listenerwire.Envelope) error
 
 // JetStreamPublish is a Publish over js: each envelope published on its topic with its message id
@@ -236,42 +238,34 @@ type Config struct {
 	StopBy func() time.Time
 }
 
-// The waiting buffer is bounded by both message count and accounted bytes. An oversized message
-// is dropped, and overflow drops the oldest buffered messages; their sequence numbers remain gaps.
+// The buffer of messages the stream has not acknowledged is bounded by both message count and
+// accounted bytes. An oversized message is dropped, and overflow drops the oldest buffered
+// messages; their sequence numbers remain gaps.
 const pendingMessageLimit = 1024
 const pendingByteLimit = 16 << 20
 
 // Pass publishes a process's github_rate messages. Only Run's goroutine touches its state.
 type Pass struct {
-	cfg                Config
-	state              map[string]*scopeState
+	cfg   Config
+	state map[string]*scopeState
+	// pending is every message made and not yet acknowledged by the stream, oldest first.
 	pending            []pendingMessage
 	pendingBytes       int
 	pendingMaxMessages int
 	// failing is whether the last pass had a failed publish, waiting whether the reader was not
-	// ready, and overflow whether this wait has dropped a message. named and noAccount suppress
-	// repeated warnings for scopes outside the set and missing accounts.
-	failing, waiting, overflow bool
-	named, noAccount           map[string]bool
+	// ready, and dropped how many messages a full buffer dropped since the buffer was last empty.
+	// named and noAccount suppress repeated warnings for scopes outside the set and missing accounts.
+	failing, waiting bool
+	dropped          int
+	named, noAccount map[string]bool
 }
 
-// pendingMessage carries its scope's state and its seq, so an overflow can preserve visibility
-// even when it drops the last leaving message of a scope: a flushed message clears its scope's
-// lost mark only when it is the scope's newest (delivered), since a newer one may have been dropped.
+// pendingMessage carries its scope's state and its seq, so a full buffer that drops the scope's
+// newest message marks the scope lost (drop).
 type pendingMessage struct {
 	envelope listenerwire.Envelope
 	state    *scopeState
 	seq      int64
-}
-
-// delivered records the outcome of a held message's send on its scope: a failure marks the scope
-// lost, and a success clears the mark only when no newer message of the scope was made since.
-func (m pendingMessage) delivered(err error) {
-	if err != nil {
-		m.state.lost = true
-	} else if m.seq == m.state.seq {
-		m.state.lost = false
-	}
 }
 
 // scopeState is what a Pass keeps of one scope it has published: the scope, its last seq, the
@@ -282,7 +276,8 @@ type scopeState struct {
 	seq   int64
 	last  time.Time
 	left  bool
-	// lost is set on overflow until a later message of this scope is stored.
+	// lost is set when the scope's newest message is dropped or cannot be made, until the scope's
+	// next message, whose seq shows the gap, is made.
 	lost bool
 }
 
@@ -304,16 +299,19 @@ func NewPass(cfg Config) *Pass {
 // count.
 const ShutdownGrace = 5 * time.Second
 
-// shutdownReadyRetry is how often a stop reads its reader's readiness again while it is not ready:
-// once a second, so a process whose grant cannot read the durable's info, each refusal of which
-// its NATS connection logs once, logs about five refusals at a stop rather than fifty.
-const shutdownReadyRetry = time.Second
+// shutdownRetry is how often a stop tries again while its reader is not ready or the stream does
+// not take its messages: once a second, so a process whose grant cannot read the durable's info,
+// each refusal of which its NATS connection logs once, logs about five refusals at a stop rather
+// than fifty.
+const shutdownRetry = time.Second
 
-// stop flushes buffered messages and publishes a final leaving message for every live scope. It
+// stop publishes buffered messages and a final leaving message for every live scope. It
 // takes the scopes first, so calls since the last tick get a final leaving message, including a
 // scope first met during that partial minute; earlier leaving messages need no second one unless
 // one was lost. It waits for the reader only within ctx; after that it logs how many buffered and
-// leaving messages it did not send, and sends nothing to a stream that may discard them.
+// leaving messages it did not send, and sends nothing to a stream that may discard them. Once the
+// reader is ready, it sends the buffer again each shutdownRetry while the stream does not take a
+// message, and logs how many messages the stream had not taken when ctx ended.
 func (p *Pass) stop(ctx context.Context) {
 	for _, scope := range p.cfg.Scopes() {
 		if scope.Kind == githubrate.ScopeInstallation && scope.Account == "" {
@@ -332,7 +330,7 @@ func (p *Pass) stop(ctx context.Context) {
 		if err := p.cfg.Ready(ctx); err == nil && ctx.Err() == nil {
 			break
 		}
-		timer := time.NewTimer(shutdownReadyRetry)
+		timer := time.NewTimer(shutdownRetry)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -344,22 +342,14 @@ func (p *Pass) stop(ctx context.Context) {
 			}
 			p.cfg.Log.Warn("github rate shutdown ended before the reader was ready; buffered messages were not delivered",
 				"messages", len(p.pending), "leaving", leaving, "error", ctx.Err())
+			p.reportDropped()
 			return
 		case <-timer.C:
 		}
 	}
-	failed := 0
-	for _, message := range p.pending {
-		err := p.cfg.Publish(ctx, message.envelope)
-		message.delivered(err)
-		if err != nil {
-			failed++
-		}
-	}
-	clear(p.pending)
-	p.pending = nil
-	p.pendingBytes = 0
+	err := p.flushUntil(ctx)
 
+	failed := 0
 	at := p.cfg.Clock.Now()
 	for _, key := range slices.Sorted(maps.Keys(p.state)) {
 		state := p.state[key]
@@ -370,14 +360,18 @@ func (p *Pass) stop(ctx context.Context) {
 		if readAt.Before(state.last) {
 			readAt = state.last
 		}
-		if err := p.publish(ctx, state, readAt, true, true); err != nil {
+		if made := p.queue(state, readAt, true); made != nil {
 			failed++
 		}
 		state.left = true
+		if err == nil {
+			err = p.flushUntil(ctx)
+		}
 	}
-	if failed > 0 {
-		p.cfg.Log.Warn("github rate shutdown could not deliver all messages", "failed", failed, "error", ctx.Err())
+	if failed += len(p.pending); failed > 0 {
+		p.cfg.Log.Warn("github rate shutdown could not deliver all messages", "failed", failed, "error", err)
 	}
+	p.reportDropped()
 }
 
 // Run publishes at each whole minute of the Pass's clock (Once) until ctx ends, then stops
@@ -410,16 +404,19 @@ func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	}
 }
 
-// Once publishes, read at at, one message for each scope of the set, quiet or not, and one last
-// message, leaving true, for each scope published before that the set no longer holds. A scope
-// that left gets no message until it is in the set again, and then goes on from its seq. Then it
-// lets go of what the accumulator holds of every scope outside the set, which no message would
+// Once makes, read at at, one message for each scope of the set, quiet or not, and one last
+// message, leaving true, for each scope it made one for before that the set no longer holds. A
+// scope that left gets no message until it is in the set again, and then goes on from its seq. Then
+// it lets go of what the accumulator holds of every scope outside the set, which no message would
 // ever take, and names each such scope once at WARN with what it let go. An installation with no
-// account has no subject: it is skipped, and named once at WARN. A message the stream does not
-// take is not sent again: its seq stays a gap, which a reader of the lane reads as minutes not
-// collected. The pass writes one WARN when its messages start failing and one INFO when they are
-// taken again. When Ready answers an error, it buffers each message until the reader is ready.
-// Overflow drops the oldest messages and logs once, leaving their sequence numbers as gaps.
+// account has no subject: it is skipped, and named once at WARN. Each message stays buffered until
+// the stream acknowledges it: while Ready answers nil, or is not set, the pass sends the buffer
+// (flush) before it makes the minute's messages and again as it makes each, so the buffer's bound
+// drops a message only once the stream has refused one. A message the stream does not take stays
+// buffered with every message after it, to be sent again at the next pass. The pass
+// writes one WARN when its messages start failing and one INFO when they are taken again. While
+// Ready answers an error, it sends nothing. Overflow drops the oldest messages and logs once,
+// leaving their sequence numbers as gaps.
 func (p *Pass) Once(ctx context.Context, at time.Time) {
 	ready := true
 	if p.cfg.Ready != nil {
@@ -445,17 +442,16 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 			}
 		}
 	}
-	if ready {
-		for _, message := range p.pending {
-			err := p.cfg.Publish(ctx, message.envelope)
-			count(err)
-			message.delivered(err)
+	sending := ready
+	send := func() {
+		if sending {
+			if err := p.flush(ctx); err != nil {
+				count(err)
+				sending = false
+			}
 		}
-		clear(p.pending)
-		p.pending = nil
-		p.pendingBytes = 0
-		p.overflow = false
 	}
+	send()
 	for _, scope := range p.cfg.Scopes() {
 		key := string(scope.Kind) + "/" + scope.ID
 		if held[key] {
@@ -475,21 +471,24 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 			p.state[key] = state
 		}
 		state.scope, state.left = scope, false
-		count(p.publish(ctx, state, at, false, ready))
+		count(p.queue(state, at, false))
+		send()
 	}
 	for key, state := range p.state {
 		if !held[key] && !state.left {
-			count(p.publish(ctx, state, at, true, ready))
+			count(p.queue(state, at, true))
+			send()
 			state.left = true
 		}
 	}
-	// A dropped leaving message might otherwise be the scope's last message forever. Emit a new
+	// A dropped leaving message might otherwise be the scope's last message forever. Make a new
 	// leaving message on recovery so its missing sequence is visible, unless a later message for
-	// that scope was already stored.
+	// that scope was made since.
 	if ready {
 		for _, key := range slices.Sorted(maps.Keys(p.state)) {
 			if state := p.state[key]; state.lost && state.left && !held[key] {
-				count(p.publish(ctx, state, at, true, true))
+				count(p.queue(state, at, true))
+				send()
 			}
 		}
 	}
@@ -504,16 +503,17 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 	switch {
 	case failures > 0 && !p.failing:
 		p.failing = true
-		p.cfg.Log.Warn("github rate messages not published; each is a gap in its seq", "failed", failures, "error", firstErr)
-	case failures == 0 && p.failing:
+		p.cfg.Log.Warn("github rate messages not published; they stay buffered and are sent again",
+			"buffered", len(p.pending), "error", firstErr)
+	case ready && failures == 0 && p.failing:
 		p.failing = false
 		p.cfg.Log.Info("github rate messages published again")
 	}
 }
 
-// publish builds the next message for state. It sends it when ready, otherwise buffers it; a
-// failed send or a buffer eviction leaves the message's sequence number as a gap.
-func (p *Pass) publish(ctx context.Context, state *scopeState, at time.Time, leaving, ready bool) error {
+// queue makes the next message for state and buffers it until the stream acknowledges it (flush).
+// A message that cannot be made, or that a full buffer drops, leaves its seq as a gap.
+func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
 	state.seq++
 	callers, holds := p.cfg.Accumulator.Take(state.scope.key())
 	windows := []githubrate.Window{}
@@ -526,22 +526,55 @@ func (p *Pass) publish(ctx context.Context, state *scopeState, at time.Time, lea
 	}
 	state.last = at
 	envelope, err := Envelope(p.cfg.Identity, state.scope, state.seq, at, previous, leaving, windows, callers, holds)
-	if err == nil {
-		if ready {
-			err = p.cfg.Publish(ctx, envelope)
-			if err == nil {
-				state.lost = false
-			}
-		} else {
-			p.hold(state, envelope)
-		}
-	}
 	if err != nil {
 		state.lost = true
-		p.cfg.Log.Debug("github rate message not published; its seq is a gap", "subject", envelope.Topic,
+		p.cfg.Log.Debug("github rate message not made; its seq is a gap",
 			"scope_kind", state.scope.Kind, "scope_id", state.scope.ID, "seq", state.seq, "error", err)
+		return err
 	}
-	return err
+	state.lost = false
+	p.hold(state, envelope)
+	return nil
+}
+
+// flush sends the buffered messages, oldest first, and lets go of each once the stream has
+// acknowledged it. It stops at the first message the stream does not take, which stays buffered
+// with every message after it: the next flush sends it again under its own message id, which the
+// stream keeps once where it stored the first send, and a stream that takes nothing costs one send
+// a flush. Once the buffer is empty, it logs what a full buffer dropped (reportDropped).
+func (p *Pass) flush(ctx context.Context) error {
+	for len(p.pending) > 0 {
+		message := p.pending[0]
+		if err := p.cfg.Publish(ctx, message.envelope); err != nil {
+			p.cfg.Log.Debug("github rate message not published; it stays buffered", "subject", message.envelope.Topic,
+				"scope_kind", message.state.scope.Kind, "scope_id", message.state.scope.ID, "seq", message.seq, "error", err)
+			return err
+		}
+		p.pendingBytes -= pendingSize(message.envelope)
+		p.pending[0] = pendingMessage{}
+		p.pending = p.pending[1:]
+	}
+	p.pending, p.pendingBytes = nil, 0
+	p.reportDropped()
+	return nil
+}
+
+// flushUntil flushes the buffer, and again each shutdownRetry while the stream does not take a
+// message, until the buffer is empty or ctx ends.
+func (p *Pass) flushUntil(ctx context.Context) error {
+	for {
+		err := p.flush(ctx)
+		if err == nil {
+			return nil
+		}
+		timer := time.NewTimer(shutdownRetry)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+	}
 }
 
 // pendingSize accounts for the payload and the strings Envelope generates, plus the envelope
@@ -551,30 +584,46 @@ func pendingSize(e listenerwire.Envelope) int {
 		len(e.DedupeKey) + len(e.PayloadSummary) + len(e.Payload) + len(e.TraceID) + 512
 }
 
-// hold buffers envelope, state's message, while the reader is not ready. A message the buffer could
-// never hold (over pendingByteLimit on its own, or a buffer of no messages) is dropped alone, and
-// the messages already held stay; otherwise the oldest messages make room for it.
+// hold buffers envelope, state's newest message, until the stream acknowledges it. A message the
+// buffer could never hold (over pendingByteLimit on its own, or a buffer of no messages) is dropped
+// alone, and the messages already held stay; otherwise the oldest messages make room for it.
 func (p *Pass) hold(state *scopeState, envelope listenerwire.Envelope) {
+	message := pendingMessage{envelope: envelope, state: state, seq: state.seq}
 	size := pendingSize(envelope)
-	dropped := false
 	if size > pendingByteLimit || p.pendingMaxMessages <= 0 {
-		state.lost = true
-		dropped = true
-	} else {
-		for len(p.pending) > 0 && (len(p.pending) >= p.pendingMaxMessages || p.pendingBytes+size > pendingByteLimit) {
-			oldest := p.pending[0]
-			p.pendingBytes -= pendingSize(oldest.envelope)
-			oldest.state.lost = true
-			p.pending[0] = pendingMessage{}
-			p.pending = p.pending[1:]
-			dropped = true
-		}
-		p.pending = append(p.pending, pendingMessage{envelope: envelope, state: state, seq: state.seq})
-		p.pendingBytes += size
+		p.drop(message)
+		return
 	}
-	if dropped && !p.overflow {
-		p.overflow = true
+	for len(p.pending) > 0 && (len(p.pending) >= p.pendingMaxMessages || p.pendingBytes+size > pendingByteLimit) {
+		oldest := p.pending[0]
+		p.pendingBytes -= pendingSize(oldest.envelope)
+		p.pending[0] = pendingMessage{}
+		p.pending = p.pending[1:]
+		p.drop(oldest)
+	}
+	p.pending = append(p.pending, message)
+	p.pendingBytes += size
+}
+
+// drop lets go of message, which a full buffer cannot keep: its seq stays a gap. Where it is its
+// scope's newest message, the scope is lost, so a later message shows the gap. The first drop since
+// the buffer was last empty logs one WARN.
+func (p *Pass) drop(message pendingMessage) {
+	if message.seq == message.state.seq {
+		message.state.lost = true
+	}
+	if p.dropped == 0 {
 		p.cfg.Log.Warn("github rate message buffer full; dropped messages leave gaps in their seq")
+	}
+	p.dropped++
+}
+
+// reportDropped logs in one WARN how many messages a full buffer dropped since the buffer was last
+// empty, and starts that count again.
+func (p *Pass) reportDropped() {
+	if p.dropped > 0 {
+		p.cfg.Log.Warn("github rate messages dropped from a full buffer; each is a gap in its seq", "dropped", p.dropped)
+		p.dropped = 0
 	}
 }
 

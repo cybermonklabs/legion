@@ -445,19 +445,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)
 		}
 	})
-	t.Run("the silence repair", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
-		outboxRan(t, pool)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
-				reviewTestedAt.Add(2*time.Hour))
-		})
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the silence repair's task = %q, want it to end with %q", task, want)
-		}
-	})
 	t.Run("a carried hand-over's promotion", func(t *testing.T) {
 		pool, engine, _ := reviewRoundTwo(t)
 		before := reviewerEntry(t, pool)

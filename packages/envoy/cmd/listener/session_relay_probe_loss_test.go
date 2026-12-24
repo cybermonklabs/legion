@@ -81,7 +81,7 @@ func TestASilentSessionProbeLostWithItsConnectionPausesTheRelay(t *testing.T) {
 		probe := p.silent.receive(t, 1)
 		requireFrames(t, probe, p.e1)
 		held := p.hold.Hold(probeLossSubject)
-		p.silent.reply(probe[0], relayReplyDone)
+		p.silent.reply(probe[0], bus.RelayReplyDone)
 		testwait.Receive(t, "the hold to withhold the answer to the settle's read of the stored message", held.Withheld())
 		p.hold.Cut()
 		testwait.Until(t, "the relay to log the read it could not make (the last read is the lines it logged)", func() ([]map[string]any, bool) {

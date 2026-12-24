@@ -89,10 +89,10 @@ func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAga
 			}
 			lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", heldLine, session)
 			cause, _ := lines[0]["error"].(string)
-			if len(lines) != 1 || lines[0]["reason"] != withheldNoticeUnread || lines[0]["answer"] != relayReplyNak ||
+			if len(lines) != 1 || lines[0]["reason"] != withheldNoticeUnread || lines[0]["answer"] != bus.RelayReplyNak ||
 				!strings.Contains(cause, bus.ErrRequestLostWithConnection.Error()) || !strings.Contains(cause, row.cause) {
 				t.Fatalf("the socket logged %v for the notice, want one hold under %s answered %s whose error names the loss of %s (%v)",
-					lines, withheldNoticeUnread, relayReplyNak, row.name, bus.ErrRequestLostWithConnection)
+					lines, withheldNoticeUnread, bus.RelayReplyNak, row.name, bus.ErrRequestLostWithConnection)
 			}
 			testwait.Until(t, "the socket to log the nak it could not send while NATS reconnected", func() (int, bool) {
 				refused := len(edgeSessionLogLines(rig.socket.logs.String(), "WARN", refusedLine, session))
@@ -123,7 +123,7 @@ func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAga
 				t.Errorf("the socket logged %v once it verified the notice, want one line naming the one notice it held", lines)
 			}
 			release := holdRestartTurns(rig.owner.relays)
-			client.pub(frame.Reply, relayReplyDone)
+			client.pub(frame.Reply, bus.RelayReplyDone)
 			testwait.Until(t, fmt.Sprintf("the consumer to acknowledge the message at %d on the probe's done, while the row holds every restart turn", seq), func() (uint64, bool) {
 				floor := ackFloorOf(t, rig.owner.consumers, session)
 				return floor, floor >= seq

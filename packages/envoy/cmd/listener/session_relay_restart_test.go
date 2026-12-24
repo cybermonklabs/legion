@@ -111,7 +111,7 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	var holdNext atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
 		if holdNext.CompareAndSwap(true, false) {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -142,11 +142,39 @@ func leavePastTheEnd(t *testing.T, conn *natsgo.Conn, consumers *bus.SessionCons
 // and the row keeps the restart that follows from reading the consumer until the create has landed.
 func leavePastTheEndAfter(t *testing.T, conn *natsgo.Conn, consumers *bus.SessionConsumers, sessionID string, deleted func()) uint64 {
 	t.Helper()
-	ctx := testwait.Context(t)
-	info, err := consumers.Info(ctx, sessionID)
+	info, err := consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
+	return plantPastTheEnd(t, conn, info, deleted)
+}
+
+// leavePastTheEndOf is leavePastTheEnd for a test whose listeners run as processes of their own: it
+// reads sessionID's consumer by its fixed name (bus.SessionConsumerName) through conn.
+func leavePastTheEndOf(t *testing.T, conn *natsgo.Conn, sessionID string) uint64 {
+	t.Helper()
+	ctx := testwait.Context(t)
+	name, err := bus.SessionConsumerName(sessionID)
+	if err != nil {
+		t.Fatalf("name the consumer of %s: %v", sessionID, err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream on the test's connection: %v", err)
+	}
+	consumer, err := js.Consumer(ctx, bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", name, err)
+	}
+	return plantPastTheEnd(t, conn, consumer.CachedInfo(), func() {})
+}
+
+// plantPastTheEnd deletes the consumer info reads through conn and creates it again with its
+// configuration, starting five past the stream's last sequence, with deleted run between the two.
+// It returns the stream's first sequence, where a repair creates the consumer again.
+func plantPastTheEnd(t *testing.T, conn *natsgo.Conn, info *jetstream.ConsumerInfo, deleted func()) uint64 {
+	t.Helper()
+	ctx := testwait.Context(t)
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("open JetStream on the test's connection: %v", err)
@@ -296,7 +324,7 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 		if err != nil {
 			t.Errorf("a frame on %s carries stream sequence %q: %v", msg.Subject, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
-		for _, reply := range []string{relayReplyReceived, relayReplyDone} {
+		for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 			if err := conn.Publish(msg.Reply, []byte(reply)); err != nil && !(standIn.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)) {
 				t.Errorf("reply %s to a frame on %s: %v", reply, msg.Subject, err)
 			}
@@ -393,7 +421,7 @@ func retriedRefusal(body []byte) bool {
 	if json.Unmarshal(body, &refusal) != nil {
 		return false
 	}
-	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == deliveryReasonConsumerError
+	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
 }
 
 func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
@@ -403,8 +431,8 @@ func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
 		retry bool
 	}{
 		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + deliveryReasonConsumerError + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + deliveryReasonConsumerLimit + `"}`, false},
+		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
 		{`not json`, false},
 	} {
 		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {

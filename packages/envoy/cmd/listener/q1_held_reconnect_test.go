@@ -212,7 +212,7 @@ func (c *armedBudgets) count(sessions []string) int {
 func heldReconnectRun(t *testing.T, run int) (heldReconnectTimes, []heldReconnectWait) {
 	budgets := newArmedBudgets()
 	rig, hold, client := heldReconnectRig(t, budgets)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

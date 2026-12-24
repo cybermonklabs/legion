@@ -210,7 +210,10 @@ revision:
   replace stays open, naming it, until the server confirms its delete, so a failed delete is
   retried by the next call's Step 0.
 - **Delete:** reserve, read and save the floor (one that cannot be read stops the call), delete,
-  clear the current.
+  clear the current. It answers the floor it saved, whether the server deleted the current, and
+  the current's info the floor was read from (`Deletion`), so a family can count what the deleted
+  consumer still owed; a round a record conflict sends back after the delete answers the round
+  that deleted it.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now

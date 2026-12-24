@@ -614,7 +614,7 @@ func TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecove
 					t.Fatalf("the probe logged no failed clear of the gap mark naming its write's loss (%v)", bus.ErrRequestLostWithConnection)
 				}
 				restore()
-				standIn.reply(probe, relayReplyReceived)
+				standIn.reply(probe, bus.RelayReplyReceived)
 				requireRepositoryGap(t, "the frame the relay sent once the main connection was back", standIn.receive(t, 1)[0])
 				testwait.Until(t, "the session's stored entry to carry no gap mark once a frame on the connection that came back carried it", func() (string, bool) {
 					gap, err := storedRepositoryGap(bucket, sessionID)
@@ -655,7 +655,7 @@ func TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecove
 		// session off the reply's callback, and the probe waits out the nak's delay on the relay's
 		// clock, which only the row moves, before the relay's next run.
 		write := proxy.Withhold("$KV."+bus.SessionBucket+"."+sessionID, "")
-		standIn.reply(probe, relayReplyNak)
+		standIn.reply(probe, bus.RelayReplyNak)
 		testwait.Receive(t, "the proxy to hold the re-mark's write back from the server", write.Held())
 		proxy.Cut()
 		testwait.Until(t, "the listener's main connection to read down once the proxy was cut", func() (bool, bool) {
