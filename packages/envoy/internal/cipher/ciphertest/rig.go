@@ -153,6 +153,7 @@ type rigConfig struct {
 	rereadBudget         *ratelimit.Limit
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
+	admitted             func(*http.Request)
 }
 
 const (
@@ -217,6 +218,10 @@ func WithMinters(minters map[string]requests.TypeMinter) Option {
 
 func WithObserver(observe func(*http.Request)) Option {
 	return func(c *rigConfig) { c.observe = observe }
+}
+
+func WithAdmitted(admitted func(*http.Request)) Option {
+	return func(c *rigConfig) { c.admitted = admitted }
 }
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
@@ -506,6 +511,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
+		Admitted: config.admitted,
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	if config.rereadBudget != nil {

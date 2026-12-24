@@ -29,17 +29,20 @@ import (
 )
 
 // TestAHoldIsAppliedWithinTheBound probes each credential on its own one-second slots from R, the
-// moment the row's bound runs from, to the first slot after the bound plus its tolerance of a
-// quarter slot (250 ms). The pass rule:
+// moment the row's bound runs from, to the first slot after the bound. A request is admitted when
+// its credential check passes, and the server records that moment for each probe: Dispatch's
+// BrokerTokenAdmitted for the broker token, the broker's Admitted for introspection and the
+// session route. The pass rule:
 //  1. every scheduled probe starts;
-//  2. no probe that starts after the bound plus its tolerance is admitted;
-//  3. at least one probe that starts after the bound plus its tolerance completes and is refused;
+//  2. no probe's credential check passes after the bound, at the moment the server records for it;
+//  3. at least one probe that starts after the bound completes and is refused;
 //  4. if any gap between consecutive probe starts after R exceeds 2 s, or no probe satisfies (3), the run reports INCONCLUSIVE with the gap: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the gap, so CI shows it and nobody reads it as a pass).
 //
-// The first gap runs from the first slot to the first start. A probe answered with neither 200 nor
-// the credential's MEMBERSHIP_HELD refusal fails the row, and so does a probe that starts at or after
-// the first refusal completed and is admitted. A probe with no answer within its 8 seconds is neither
-// admitted nor refused. Every run logs each credential's jitter and largest gap.
+// The first gap runs from the first slot to the first start. A probe admitted with no check the
+// server recorded fails the row, and so do a probe answered with neither 200 nor the credential's
+// MEMBERSHIP_HELD refusal and a probe that starts at or after the first refusal completed and is
+// admitted. A probe with no answer within its 8 seconds is neither admitted nor refused. Every run
+// logs each credential's jitter, largest gap and last recorded admission.
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, email       string
@@ -84,21 +87,23 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 			if tc.alreadyLapsed {
 				start = time.Now()
 			}
-			reportBoundInconclusive(t, pollBoundReads(t, p.email, start, start, tc.bound, reads))
+			reportBoundInconclusive(t, pollBoundReads(t, r.admissions, p.email, start, start, tc.bound, reads))
 		})
 	}
 }
 
 // TestAHoldIsAppliedWithinTheBoundByThePass's worst schedule rests on a premise: the pass's
 // signed-out step starts its three broker asks before the step's 10-second ask cutoff, and the
-// broker answers each within the client's 5 seconds. The row traces that step and judges each
+// broker answers each within the client's 5 seconds. The step closes its window with the cause
+// identity.ErrPassPhaseCutoff, and the row reads that cause, not the time. The row judges each
 // signed-out row on its own. It fails on a row asked more than once, a row asked once whose token is
 // not then forgotten, an ask that fails without a broker call timeout, an unasked row with no cutoff
-// evidence of its own, and a forgotten-token count that differs from the step's forgets. An unasked
-// row is INCONCLUSIVE when its own claim or token read ended, or its own claim was released, at or
-// after the cutoff, or when it was never claimed and the step's last claim failed at or after the
-// cutoff or the work on the last row it claimed ran to the cutoff. A row whose broker call timed out
-// is INCONCLUSIVE. Ada's probes follow TestAHoldIsAppliedWithinTheBound's pass rule.
+// of its own, and a forgotten-token count that differs from the step's forgets. An unasked row is
+// INCONCLUSIVE only when the cutoff stopped its ask: its claim was released, or its token read found
+// the window closed, while the window's cause was the cutoff; or it was never claimed and either the
+// step's next claim failed with a context error under that cause, or the step ended with its window
+// closed by that cause after a successful claim. A row whose own broker call timed out is
+// INCONCLUSIVE. Ada's probes follow TestAHoldIsAppliedWithinTheBound's pass rule.
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 	t.Run("worst schedule", testHoldBoundWorstSchedule)
 	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
@@ -181,7 +186,8 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 		Outliving: func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error) {
 			began := time.Now()
 			outlives, err := outliving(ctx, beforeStart, email, mayStart)
-			people.signedOutStep.Load().add("ask", email, began, outlives, err)
+			step := people.signedOutStep.Load()
+			step.add("ask", email, began, outlives, context.Cause(beforeStart), err)
 			return outlives, err
 		},
 	}
@@ -245,7 +251,7 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 		asks[i] = r.personAccessAsks(email)
 	}
 
-	inconclusive := pollBoundReads(t, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
+	inconclusive := pollBoundReads(t, r.admissions, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
 	result := receiveBound(t, results, time.Now().Add(time.Second), "the membership pass result")
 	n := result.counts
 	if n.Confirmed != len(ahead) || n.Held != 1 || n.Kept != 0 || n.CouldNotAsk != 0 {
@@ -271,23 +277,55 @@ type boundPassResult struct {
 }
 
 type boundSignedOutStep struct {
-	mu     sync.Mutex
-	cutoff time.Time
-	events []boundStepEvent
+	mu       sync.Mutex
+	cutoff   time.Time
+	window   context.Context
+	done     bool
+	endCause error
+	events   []boundStepEvent
 }
 
 type boundStepEvent struct {
 	what, email  string
 	began, ended time.Time
 	ok           bool
-	err          error
+	cause, err   error
 }
 
-func (s *boundSignedOutStep) add(what, email string, began time.Time, ok bool, err error) {
+func (s *boundSignedOutStep) open(window context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.window == nil {
+		s.window = window
+		s.cutoff, _ = window.Deadline()
+	}
+}
+
+func (s *boundSignedOutStep) windowCause() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.window == nil {
+		return nil
+	}
+	return context.Cause(s.window)
+}
+
+func (s *boundSignedOutStep) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.done {
+		s.done = true
+		if s.window != nil {
+			s.endCause = context.Cause(s.window)
+		}
+	}
+}
+
+func (s *boundSignedOutStep) add(what, email string, began time.Time, ok bool, cause, err error) {
 	ended := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.events = append(s.events, boundStepEvent{what: what, email: email, began: began, ended: ended, ok: ok, err: err})
+	s.events = append(s.events, boundStepEvent{what: what, email: email, began: began, ended: ended, ok: ok, cause: cause, err: err})
 }
 
 func (s *boundSignedOutStep) log(t *testing.T) {
@@ -295,9 +333,10 @@ func (s *boundSignedOutStep) log(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.events {
-		t.Logf("signed-out step: %s %q ok=%t from %+.3fs to %+.3fs of its ask cutoff (error %v)",
-			e.what, e.email, e.ok, e.began.Sub(s.cutoff).Seconds(), e.ended.Sub(s.cutoff).Seconds(), e.err)
+		t.Logf("signed-out step: %s %q ok=%t from %+.3fs to %+.3fs of its ask cutoff (window cause %v; error %v)",
+			e.what, e.email, e.ok, e.began.Sub(s.cutoff).Seconds(), e.ended.Sub(s.cutoff).Seconds(), e.cause, e.err)
 	}
+	t.Logf("signed-out step: its window's cause when the step ended: %v", s.endCause)
 }
 
 func (s *boundSignedOutStep) judge(signedOut []string, asks []int, forgotCount int) (failures, excused []string) {
@@ -354,21 +393,14 @@ func (s *boundSignedOutStep) judge(signedOut []string, asks []int, forgotCount i
 }
 
 func (s *boundSignedOutStep) cutoffBeforeAsk(email string, claims, asked map[string]boundStepEvent, lastClaim *boundStepEvent) string {
-	if s.cutoff.IsZero() {
-		return ""
-	}
-	after := func(e boundStepEvent) float64 { return e.ended.Sub(s.cutoff).Seconds() }
-	late := func(e boundStepEvent) bool { return !e.ended.Before(s.cutoff) }
-	if claim, ok := claims[email]; ok {
-		if late(claim) {
-			return fmt.Sprintf("its claim ended %.3fs after the step's ask cutoff", after(claim))
-		}
-		if ask, ok := asked[email]; ok && errors.Is(ask.err, auth.ErrOutlivingStartWindow) && late(ask) {
-			return fmt.Sprintf("its token read ended %.3fs after the step's ask cutoff", after(ask))
+	cut := func(cause error) bool { return errors.Is(cause, identity.ErrPassPhaseCutoff) }
+	if _, ok := claims[email]; ok {
+		if ask, ok := asked[email]; ok && errors.Is(ask.err, auth.ErrOutlivingStartWindow) && cut(ask.cause) {
+			return "its token read found the step's window closed by its cutoff"
 		}
 		for _, e := range s.events {
-			if e.what == "release" && e.email == email && !e.began.Before(s.cutoff) {
-				return fmt.Sprintf("the step released its claim %.3fs after the ask cutoff", e.began.Sub(s.cutoff).Seconds())
+			if e.what == "release" && e.email == email && cut(e.cause) {
+				return "the step released its claim after its cutoff closed the window"
 			}
 		}
 		return ""
@@ -377,21 +409,12 @@ func (s *boundSignedOutStep) cutoffBeforeAsk(email string, claims, asked map[str
 	case lastClaim == nil || lastClaim.what == "claim of no row":
 		return ""
 	case lastClaim.err != nil:
-		if late(*lastClaim) {
-			return fmt.Sprintf("the step's last claim failed %.3fs after its ask cutoff, before it was claimed (%v)", after(*lastClaim), lastClaim.err)
+		if (errors.Is(lastClaim.err, context.Canceled) || errors.Is(lastClaim.err, context.DeadlineExceeded)) && cut(lastClaim.cause) {
+			return fmt.Sprintf("the step's next claim was cut by its cutoff (%v)", lastClaim.err)
 		}
 		return ""
-	case late(*lastClaim):
-		return fmt.Sprintf("the claim of %s ended %.3fs after the step's ask cutoff, before it was claimed", lastClaim.email, after(*lastClaim))
-	}
-	work := *lastClaim
-	for _, e := range s.events {
-		if e.email == lastClaim.email && (e.what == "ask" || e.what == "forget" || e.what == "release") && e.ended.After(work.ended) {
-			work = e
-		}
-	}
-	if late(work) {
-		return fmt.Sprintf("the step's %s of %s, the last row it claimed, ended %.3fs after its ask cutoff, before it was claimed", work.what, work.email, after(work))
+	case cut(s.endCause):
+		return fmt.Sprintf("the step's cutoff closed its window after the last row it claimed, %s", lastClaim.email)
 	}
 	return ""
 }
@@ -422,36 +445,35 @@ func (p *boundPassPeople) ClaimSignedOutHolder(ctx context.Context, age time.Dur
 	began := time.Now()
 	claim, ok, err := p.PassPeople.ClaimSignedOutHolder(ctx, age)
 	step := p.signedOutStep.Load()
-	if cutoff, set := ctx.Deadline(); set {
-		step.mu.Lock()
-		if step.cutoff.IsZero() {
-			step.cutoff = cutoff
-		}
-		step.mu.Unlock()
-	}
+	step.open(ctx)
 	what := "claim"
 	if !ok && err == nil {
 		what = "claim of no row"
 	}
-	step.add(what, claim.Email, began, ok, err)
+	step.add(what, claim.Email, began, ok, context.Cause(ctx), err)
 	return claim, ok, err
 }
 
 func (p *boundPassPeople) ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error {
 	began := time.Now()
+	step := p.signedOutStep.Load()
+	cause := step.windowCause()
 	err := p.PassPeople.ReleaseSignedOutHolder(ctx, claim)
-	p.signedOutStep.Load().add("release", claim.Email, began, false, err)
+	step.add("release", claim.Email, began, false, cause, err)
 	return err
 }
 
 func (p *boundPassPeople) ForgetSignedOut(ctx context.Context, email string, signedOutAt, signedInAt time.Time) (bool, error) {
 	began := time.Now()
 	forgot, err := p.PassPeople.ForgetSignedOut(ctx, email, signedOutAt, signedInAt)
-	p.signedOutStep.Load().add("forget", email, began, forgot, err)
+	p.signedOutStep.Load().add("forget", email, began, forgot, nil, err)
 	return forgot, err
 }
 
 func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
+	if step := p.signedOutStep.Load(); step != nil {
+		step.end()
+	}
 	claim, ok, err := p.PassPeople.ClaimOverdueConfirmation(ctx, age)
 	if err == nil {
 		if ok {
@@ -533,6 +555,7 @@ func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
 			}
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			req.Header.Set("Authorization", "Bearer "+r.broker.ListenerToken)
+			boundMarkProbe(req)
 			status, body, err := boundRequest(broker, req)
 			if err != nil {
 				return false, err
@@ -574,6 +597,7 @@ func boundSessionRead(r *credentialsRig, p *rigPerson) boundRead {
 			return false, err
 		}
 		req.Header.Set("Proof", signed)
+		boundMarkProbe(req)
 		status, body, err := boundRequest(broker, req)
 		if err != nil {
 			return false, err
@@ -606,16 +630,66 @@ type boundSample struct {
 	due, started, finished time.Time
 	held                   bool
 	err                    error
+	admitted               time.Time
+	recorded               bool
 }
 
-func pollBoundReads(t *testing.T, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) (inconclusive []string) {
+type boundProbeKey struct{}
+
+const boundProbeHeader = "X-Bound-Probe"
+
+type boundAdmissions struct {
+	mu   sync.Mutex
+	next int
+	at   map[string]time.Time
+}
+
+func (a *boundAdmissions) probe(ctx context.Context) (context.Context, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.next++
+	id := fmt.Sprint(a.next)
+	return context.WithValue(ctx, boundProbeKey{}, id), id
+}
+
+func (a *boundAdmissions) note(id string) {
+	if id == "" {
+		return
+	}
+	at := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.at[id] = at
+}
+
+func (a *boundAdmissions) dispatchAdmitted(ctx context.Context) {
+	id, _ := ctx.Value(boundProbeKey{}).(string)
+	a.note(id)
+}
+
+func (a *boundAdmissions) brokerAdmitted(r *http.Request) { a.note(r.Header.Get(boundProbeHeader)) }
+
+func (a *boundAdmissions) of(id string) (time.Time, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	at, ok := a.at[id]
+	return at, ok
+}
+
+func boundMarkProbe(req *http.Request) {
+	if id, _ := req.Context().Value(boundProbeKey{}).(string); id != "" {
+		req.Header.Set(boundProbeHeader, id)
+	}
+}
+
+func pollBoundReads(t *testing.T, admissions *boundAdmissions, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) (inconclusive []string) {
 	t.Helper()
 	deadline := start.Add(bound)
 	samples := make([][]boundSample, len(reads))
 	var schedulers sync.WaitGroup
 	for i, read := range reads {
 		schedulers.Go(func() {
-			samples[i] = sampleBoundRead(t.Context(), read, firstSlot, deadline)
+			samples[i] = sampleBoundRead(t.Context(), admissions, read, firstSlot, deadline)
 		})
 	}
 	schedulers.Wait()
@@ -642,16 +716,15 @@ func reportBoundInconclusive(t *testing.T, reasons []string) {
 const (
 	boundProbePeriod   = time.Second
 	boundProbeTimeout  = 8 * time.Second
-	boundTolerance     = 250 * time.Millisecond
 	boundProbeGapLimit = 2 * time.Second
 )
 
 var errBoundNoAnswer = errors.New("no answer within the probe's 8 seconds")
 
-func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline time.Time) []boundSample {
+func sampleBoundRead(ctx context.Context, admissions *boundAdmissions, read boundRead, firstSlot, deadline time.Time) []boundSample {
 	last := 0
-	if end := deadline.Add(boundTolerance); !end.Before(firstSlot) {
-		last = int(end.Sub(firstSlot)/boundProbePeriod) + 1
+	if !deadline.Before(firstSlot) {
+		last = int(deadline.Sub(firstSlot)/boundProbePeriod) + 1
 	}
 	samples := make([]boundSample, last+1)
 	var inFlight sync.WaitGroup
@@ -664,10 +737,12 @@ func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline ti
 		inFlight.Go(func() {
 			request, cancel := context.WithTimeout(ctx, boundProbeTimeout)
 			defer cancel()
+			request, id := admissions.probe(request)
 			sample := &samples[i]
 			sample.started = time.Now()
 			sample.held, sample.err = read.held(request)
 			sample.finished = time.Now()
+			sample.admitted, sample.recorded = admissions.of(id)
 			if sample.err != nil && request.Err() != nil {
 				sample.err = fmt.Errorf("%w: %w", errBoundNoAnswer, sample.err)
 			}
@@ -686,6 +761,7 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 	var maxJitterDue, firstRefusal time.Time
 	unanswered := 0
 	refusedAfterBound := false
+	var lastAdmission time.Time
 	for _, sample := range samples {
 		if sample.started.IsZero() {
 			t.Errorf("%s's %s did not start its probe due at second %.3f", email, name, second(sample.due))
@@ -708,7 +784,9 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 			if firstRefusal.IsZero() || sample.finished.Before(firstRefusal) {
 				firstRefusal = sample.finished
 			}
-			refusedAfterBound = refusedAfterBound || sample.started.After(deadline.Add(boundTolerance))
+			refusedAfterBound = refusedAfterBound || sample.started.After(deadline)
+		case sample.recorded && sample.admitted.After(lastAdmission):
+			lastAdmission = sample.admitted
 		}
 	}
 	slices.SortFunc(starts, time.Time.Compare)
@@ -730,13 +808,22 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 	if !firstRefusal.IsZero() {
 		t.Logf("%s's %s first refused at second %.3f", email, name, second(firstRefusal))
 	}
+	if !lastAdmission.IsZero() {
+		t.Logf("%s's %s: the last credential check the server recorded passing was at second %.3f", email, name, second(lastAdmission))
+	}
 	for _, sample := range samples {
 		if sample.started.IsZero() || sample.err != nil || sample.held {
 			continue
 		}
-		if sample.started.After(deadline.Add(boundTolerance)) {
-			t.Errorf("%s's %s is still served at second %.3f, after the %s bound plus its %s tolerance",
-				email, name, second(sample.started), deadline.Sub(start), boundTolerance)
+		if !sample.recorded {
+			t.Errorf("%s's %s was admitted at second %.3f, and the server recorded no credential check for it",
+				email, name, second(sample.started))
+			failed = true
+			break
+		}
+		if sample.admitted.After(deadline) {
+			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after the %s bound",
+				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start))
 			failed = true
 			break
 		}
@@ -754,8 +841,8 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 		return fmt.Sprintf("%s's %s: a gap of %.3fs between probe starts, ending at second %.3f, exceeds %s",
 			email, name, gap.Seconds(), second(gapEnd), boundProbeGapLimit)
 	case !refusedAfterBound:
-		return fmt.Sprintf("%s's %s: no probe that started after the %s bound plus its %s tolerance completed with a refusal; largest gap between probe starts %.3fs, ending at second %.3f",
-			email, name, deadline.Sub(start), boundTolerance, gap.Seconds(), second(gapEnd))
+		return fmt.Sprintf("%s's %s: no probe that started after the %s bound completed with a refusal; largest gap between probe starts %.3fs, ending at second %.3f",
+			email, name, deadline.Sub(start), gap.Seconds(), second(gapEnd))
 	}
 	return ""
 }

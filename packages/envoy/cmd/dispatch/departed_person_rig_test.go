@@ -98,20 +98,21 @@ func TestTheRigsBrokerAsksDispatchWhateverOptionsATestGives(t *testing.T) {
 }
 
 type credentialsRig struct {
-	t *testing.T
-	google    *oidctest.Issuer
-	googleKey *oidctest.Key
-	broker    *ciphertest.Rig
-	client    *ciphertest.Client
-	handler       http.Handler
-	dispatch      *laterHandler
-	people        testPeople
-	identityCache *identity.Cache
+	t                   *testing.T
+	google              *oidctest.Issuer
+	googleKey           *oidctest.Key
+	broker              *ciphertest.Rig
+	client              *ciphertest.Client
+	handler             http.Handler
+	dispatch            *laterHandler
+	people              testPeople
+	identityCache       *identity.Cache
 	brokerFront         *brokerFront
 	brokerAccessTimeout time.Duration
-	transport *http.Transport
-	secretsMu sync.Mutex
-	secrets   map[string]string
+	transport           *http.Transport
+	secretsMu           sync.Mutex
+	secrets             map[string]string
+	admissions          *boundAdmissions
 }
 
 type rigOptions struct {
@@ -144,7 +145,8 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	if options.machineSignIn {
 		brokerOptions = append(brokerOptions, ciphertest.WithPersonSignIn(google))
 	}
-	broker := ciphertest.NewRig(t, append(brokerOptions, ciphertest.WithDispatchAccess(listener.URL, account, nil))...)
+	admissions := &boundAdmissions{at: map[string]time.Time{}}
+	broker := ciphertest.NewRig(t, append(brokerOptions, ciphertest.WithDispatchAccess(listener.URL, account, nil), ciphertest.WithAdmitted(admissions.brokerAdmitted))...)
 	front := newBrokerFront(t, broker.URL, transport)
 
 	boot := resolveWith(t, googleSignInEnvironment(map[string]string{
@@ -185,6 +187,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
 		SignIn: signIn, People: signInPeople, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
 		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin, Lifetime: t.Context(),
+		BrokerTokenAdmitted: admissions.dispatchAdmitted,
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
@@ -200,6 +203,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		people: people, brokerFront: front, transport: transport, secrets: map[string]string{},
 		brokerAccessTimeout: brokerAccessTimeout,
 		identityCache:       appCtx.APIDeps().IdentityCache,
+		admissions:          admissions,
 	}
 }
 
@@ -322,7 +326,7 @@ func (r *credentialsRig) stopBroker(stopped bool) { r.brokerFront.stopped.Store(
 func (r *credentialsRig) slowBroker(delay time.Duration) { r.brokerFront.delay.Store(int64(delay)) }
 
 type rigPerson struct {
-	email string
+	email            string
 	subject          string
 	cookie           *http.Cookie
 	dsp              string

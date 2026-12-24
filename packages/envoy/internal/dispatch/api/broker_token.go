@@ -290,6 +290,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
+	if s.deps.BrokerTokenAdmitted != nil {
+		s.deps.BrokerTokenAdmitted(r.Context())
+	}
 	return actor, false, nil
 }
 

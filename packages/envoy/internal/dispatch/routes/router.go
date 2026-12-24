@@ -159,6 +159,7 @@ type AppContextOptions struct {
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
+	BrokerTokenAdmitted          func(ctx context.Context)
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
@@ -286,6 +287,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+		BrokerTokenAdmitted:          opts.BrokerTokenAdmitted,
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,
 		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,

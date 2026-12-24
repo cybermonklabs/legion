@@ -281,6 +281,10 @@ type Deps struct {
 	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
 	// package sets directly and with the transaction beside it.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// BrokerTokenAdmitted is what a test process runs, with the request's context, when a request
+	// presenting a broker token passes its last credential check (brokerTokenActor). nil, which
+	// every deployment leaves it, runs nothing.
+	BrokerTokenAdmitted func(ctx context.Context)
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
@@ -665,6 +669,8 @@ type DepsInput struct {
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// BrokerTokenAdmitted is for test processes only; see Deps.BrokerTokenAdmitted.
+	BrokerTokenAdmitted func(ctx context.Context)
 	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
 	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
@@ -861,6 +867,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+		BrokerTokenAdmitted:          input.BrokerTokenAdmitted,
 		Notices:                      input.Notices,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,

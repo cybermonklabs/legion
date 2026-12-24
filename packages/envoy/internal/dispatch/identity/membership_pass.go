@@ -11,14 +11,16 @@ import (
 )
 
 const (
-	passRows = 20
-	passAskWindow = 10 * time.Second
-	passRefreshWindow = 20 * time.Second
+	passRows           = 20
+	passAskWindow      = 10 * time.Second
+	passRefreshWindow  = 20 * time.Second
 	passSignedOutLimit = 15 * time.Second
 	passLimit          = passSignedOutLimit + passRefreshWindow + refreshTimeout
 	signedOutCheckAge  = time.Hour
 	claimReleaseBudget = time.Second
 )
+
+var ErrPassPhaseCutoff = errors.New("the membership pass's signed-out step reached its start cutoff")
 
 type PassPeople interface {
 	ClaimSignedOutHolder(ctx context.Context, age time.Duration) (claim auth.SignedOutClaim, ok bool, err error)
@@ -29,16 +31,16 @@ type PassPeople interface {
 }
 
 type MembershipPass struct {
-	People PassPeople
+	People     PassPeople
 	Membership *Membership
-	Outliving auth.PassOutlivingAsk
-	Clock clock.Clock
+	Outliving  auth.PassOutlivingAsk
+	Clock      clock.Clock
 }
 
 type PassCounts struct {
-	Confirmed int
+	Confirmed          int
 	Held, Kept, Forgot int
-	CouldNotAsk int
+	CouldNotAsk        int
 }
 
 func (p MembershipPass) Run(ctx context.Context) PassCounts {
@@ -62,9 +64,17 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 	ctx, finish := c.WithDeadline(ctx, began.Add(passSignedOutLimit))
 	defer finish()
 	cutoff := began.Add(passAskWindow)
-	beforeStart, stop := c.WithDeadline(ctx, cutoff)
+	window, closeWindow := context.WithCancelCause(ctx)
+	defer closeWindow(nil)
+	beforeStart, stop := c.WithDeadlineCause(window, cutoff, ErrPassPhaseCutoff)
 	defer stop()
-	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
+	mayStart := func() bool {
+		if beforeStart.Err() == nil && c.Now().Before(cutoff) {
+			return true
+		}
+		closeWindow(ErrPassPhaseCutoff)
+		return false
+	}
 	for claimed < passRows && mayStart() {
 		claim, ok, err := p.People.ClaimSignedOutHolder(beforeStart, signedOutCheckAge)
 		if err != nil {
