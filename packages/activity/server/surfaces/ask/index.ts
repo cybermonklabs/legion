@@ -54,6 +54,7 @@ type Job = {
   finished?: number;
   state: JobState;
   focus: string[];
+  sessions: string[];
   child?: SurfaceChild;
   timer?: Timer;
   watchdog?: Timer;
@@ -231,6 +232,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         return;
       case "complete":
         job.focus = update.answer.focus?.named ?? [];
+        job.sessions = update.sessions;
         finish(job, { status: "complete", answer: update.answer });
         return;
       case "failed":
@@ -291,7 +293,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
           prior = {
             question: previous.input.question,
             focus: previous.focus,
-            sessions: parseQuestion(previous.input.question, new Set(), Date.now()).sessions,
+            sessions: previous.sessions,
           };
         }
         checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
@@ -304,6 +306,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
           started: performance.now(),
           state: { status: "planning" },
           focus: [],
+          sessions: [],
         };
         jobs.set(job.id, job);
         start(job, { id: job.id, input, selection, prior, deadline: Date.now() + deadlineMs });

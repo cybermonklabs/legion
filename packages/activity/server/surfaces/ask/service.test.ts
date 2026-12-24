@@ -92,6 +92,11 @@ test("while an Ask store read is in flight the preview and Timeline answer withi
     expect(limit).toBeGreaterThanOrEqual(1);
     expect(limit).toBeLessThanOrEqual(90);
 
+    // The real service, not a handler built in the test, must serve the agent guide at GET /api.
+    const guide = await fetch(at("/api"), { headers });
+    expect(guide.headers.get("content-type")).toStartWith("text/markdown");
+    expect(await guide.text()).toContain("# Activity for agents");
+
     const preview = await timed(at("/api/preview"));
     const timeline = await timed(at(`/api/timeline/summary?${selection}`));
     expect(preview.status).toBe(200);

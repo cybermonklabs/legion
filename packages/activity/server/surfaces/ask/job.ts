@@ -38,7 +38,11 @@ export type RunMessage = z.infer<typeof runMessageSchema>;
 export const updateSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("ready") }),
   z.strictObject({ type: z.literal("reading") }),
-  z.strictObject({ type: z.literal("complete"), answer: askResultSchema }),
+  z.strictObject({
+    type: z.literal("complete"),
+    answer: askResultSchema,
+    sessions: z.array(z.string().min(1)),
+  }),
   z.strictObject({
     type: z.literal("failed"),
     error: z.strictObject({ code: z.enum(askFailureCodes), message: z.string().min(1) }),
@@ -126,7 +130,7 @@ export async function answer(
   { id, input, selection, prior, deadline }: RunMessage,
   onReading: () => void,
   query: typeof runQuery = runQuery
-): Promise<AskResult> {
+): Promise<{ answer: AskResult; sessions: string[] }> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
     input.question,
@@ -183,7 +187,7 @@ export async function answer(
     );
     throw new HttpError(500, "answer_unavailable", "Ask could not build a valid answer.");
   }
-  return checked.data;
+  return { answer: checked.data, sessions: parsed.sessions };
 }
 
 export async function runJob(
@@ -202,7 +206,7 @@ export async function runJob(
       return;
     }
     void answer(deps, run.data, () => send({ type: "reading" }), query).then(
-      (result) => send({ type: "complete", answer: result }),
+      (result) => send({ type: "complete", ...result }),
       (cause: unknown) => {
         if (cause instanceof DOMException && cause.name === "TimeoutError") {
           send({

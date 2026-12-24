@@ -105,6 +105,42 @@ function ask(question: string, button = "Ask") {
   fireEvent.click(page.getByRole("button", { name: button }));
 }
 
+// Fails if the coverage panel is placed against an element outside the conversation:
+// on a phone the panel then opens below the drawer, where nobody can see or scroll to it.
+test("on a phone, the receipt's coverage panel opens inside the conversation", async () => {
+  const { happyDOM } = globalThis as unknown as {
+    happyDOM: { setViewport(size: { width: number; height: number }): void };
+  };
+  const { innerWidth: width, innerHeight: height } = window;
+  const style = document.createElement("style");
+  // The Tailwind directives need the Vite build; the app's own rules do not.
+  style.textContent = (await Bun.file(new URL("../../styles.css", import.meta.url)).text()).replace(
+    /^@(import|source) .*$/gm,
+    ""
+  );
+  document.head.append(style);
+  happyDOM.setViewport({ width: 390, height: 844 });
+  try {
+    replaceFetch(() => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }));
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    const toggle = await page.findByText("Unknown coverage");
+    const panel = toggle.closest(".coverage")?.querySelector(".coverage-detail") ?? null;
+    expect(panel).not.toBeNull();
+    // happy-dom reports an unset position as "", where a browser reports "static".
+    const inFlow = (element: Element) =>
+      ["", "static"].includes(getComputedStyle(element).position);
+    let anchor = panel?.parentElement ?? null;
+    if (panel && !inFlow(panel)) {
+      while (anchor && inFlow(anchor)) anchor = anchor.parentElement;
+    }
+    expect(page.getByRole("list", { name: "Conversation" }).contains(anchor)).toBe(true);
+  } finally {
+    happyDOM.setViewport({ width, height });
+    style.remove();
+  }
+});
+
 // Fails if the drawer stops reading a running question's status, or does not show its phase.
 test("a running question shows each phase that its status reads return", async () => {
   const replies = [

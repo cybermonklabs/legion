@@ -351,6 +351,50 @@ test("a follow-up keeps the session its previous question named", async () => {
   expect(await seen.promise).toEqual([session]);
 });
 
+// Fails if the session that the first question named is lost after a follow-up that named none.
+test("a second follow-up still reads the session the first question named", async () => {
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const seen: string[][] = [];
+  const { handle, model } = await service(async (run) => {
+    seen.push(run.parsed.sessions);
+    return {
+      kind: "verified",
+      text: "Fixture",
+      receipt: {
+        scope: run.selection.scope,
+        window,
+        label: "Fixture",
+        generation: "fixture",
+        publishedAt: new Date(time).toISOString(),
+        coverage: [
+          { source: "read model", host: null, through: null, state: "unknown", detail: null },
+        ],
+        refreshError: null,
+      },
+      focus: null,
+      queries: [],
+      links: [],
+    };
+  });
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
+    [session, time - 3_600_000]
+  );
+  let previous: string | undefined;
+  for (const question of [
+    `What did session ${session} do?`,
+    "Show the evidence links.",
+    "Show me the transcript.",
+  ]) {
+    const job = askJobSchema.parse(
+      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+    );
+    expect((await settle(handle, job.id)).status).toBe("complete");
+    previous = job.id;
+  }
+  expect(seen).toEqual([[session], [session], [session]]);
+});
+
 // Fails if a question whose process cannot start stays counted as active until the deadline.
 test("a question whose process cannot start fails at once and frees its place", async () => {
   const handle = createHandler(

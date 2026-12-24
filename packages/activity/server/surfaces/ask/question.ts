@@ -79,7 +79,7 @@ const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const negation =
   /\b(?:not|never|rather than|instead of|without)\s+(?:(?:select|selecting|use|using|count|counting|include|including|read|reading)\s+)?$/i;
 const exclusion =
-  /\b(?:except(?: for)?|excluding|omitting|without(?: counting)?|other than|but not|not counting|leaving out|leave out|apart from|aside from|besides|minus|ignoring|not under|not below|not in|not)\s+(?:the\s+)?(?:issues?\s+)?$/i;
+  /\b(?:except(?: for)?|with the exception of|excluding|omitting|not including|skip|skipping|without(?: counting)?|other than|but not|not counting|leaving out|leave out|apart from|aside from|besides|minus|ignoring|not under|not below|not in|not)\s+(?:either\s+)?(?:the\s+)?(?:issues?\s+)?$/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
 const asideAfter = /^\s+(?:aside|excluded|left out)\b/i;
 const notOnly = /\bnot\s+(?:only|just)\s+(?:the\s+)?(?:issues?\s+)?$/i;
@@ -99,7 +99,9 @@ const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
   /\b(?:last|past|previous)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
-  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening)\b/i;
+  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
+const yearOnly = /\b(in|during|since|for|throughout)\s+((?:19|20)\d{2})\b/i;
+const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
 const insideWindow =
   /^\s+of\s+(?:the\s+)?(?:selected\s+)?(?:window|period|selection|range|time)\b/i;
@@ -119,9 +121,9 @@ function monthIndex(word: string): number {
   return monthNames.findIndex((names) => names.includes(lower === "sept" ? "sep" : lower));
 }
 
-/** A month written in lower case ("may 2 sessions") is a verb or prose more often than a date. */
+/** "may" is a verb more often than a date, so only "May" counts as the month. */
 function isMonth(word: string): boolean {
-  return word[0] !== undefined && word[0] === word[0].toUpperCase();
+  return word.toLowerCase() !== "may" || word[0] === "M";
 }
 
 function before(text: string, index: number) {
@@ -168,6 +170,12 @@ function periodOf(text: string, now: number): Period | null {
     const days = since[1] && back === 0 ? 7 : back;
     return { phrase: since[0], from: midnight - days * dayMs, to: now };
   }
+  const weekday = weekdayOnly.exec(lower);
+  if (weekday?.[2]) {
+    const back = (new Date(now).getUTCDay() - weekdays.indexOf(weekday[2]) + 7) % 7;
+    const start = midnight - (weekday[1] === "last" && back === 0 ? 7 : back) * dayMs;
+    return { phrase: weekday[0], from: start, to: Math.min(start + dayMs, now) };
+  }
   const date = isoDate.exec(text);
   const found = monthDate.exec(text);
   const named = found?.[2] && isMonth(found[2]) ? found : null;
@@ -198,6 +206,13 @@ function periodOf(text: string, now: number): Period | null {
     const end = Date.UTC(year, month + 1, 1);
     const open = /since/i.test(whole[1] ?? "");
     return { phrase: whole[0], from, to: open || end > now ? now : end };
+  }
+  const year = yearOnly.exec(text);
+  if (year?.[2]) {
+    const from = Date.UTC(Number(year[2]), 0, 1);
+    const end = Date.UTC(Number(year[2]) + 1, 0, 1);
+    const open = /since/i.test(year[1] ?? "");
+    return { phrase: year[0], from, to: open || end > now ? now : end };
   }
   return null;
 }

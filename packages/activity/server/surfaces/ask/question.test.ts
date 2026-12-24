@@ -90,6 +90,32 @@ test("does not refuse words that only look like dates or projects", () => {
   ).not.toThrow();
 });
 
+// Fails if one of the acceptance round 4 exclusions makes the left-out issue the only one read.
+test("refuses the exclusions acceptance round 4 found", () => {
+  for (const question of [
+    "Not including DEMO-16, how many issues had sessions?",
+    "With the exception of DEMO-16, how many issues are there?",
+    "Without counting either DEMO-16 or DEMO-11, how many issues are there?",
+    "How many issues are there if we skip DEMO-16?",
+    "Skipping DEMO-16, how many issues had sessions?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+});
+
+// Fails if a year, a weekday, a lower-case month after a preposition or a weekend reaches the
+// model as if it were the selected window.
+test("refuses the named periods acceptance round 4 found", () => {
+  for (const question of [
+    "What happened in 2025?",
+    "What happened on Monday?",
+    "How many issues were active in december?",
+    "What happened over the weekend?",
+    "What happened last Tuesday?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  expect(check("Which of these may 2 sessions share a host?")).not.toThrow();
+});
+
 test("refuses a question that leaves a named issue out, however it says so", () => {
   for (const question of [
     "How many issues are there, not counting DEMO-16?",

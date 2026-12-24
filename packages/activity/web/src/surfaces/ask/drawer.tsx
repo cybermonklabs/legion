@@ -305,7 +305,7 @@ export function AskDrawer({
       <DialogPopup
         placement="right"
         initialFocus={close}
-        className="grid grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden! p-0! sm:max-w-xl!"
+        className="activity-ask-drawer grid grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden! p-0! sm:max-w-xl!"
       >
         <header className="space-y-2 border-b border-border px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
