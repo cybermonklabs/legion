@@ -27,7 +27,7 @@ import {
   type StallEvidenceRecord,
   type StallWatchRecord,
 } from "../src/stall-evidence";
-import { stallExitsFile } from "../src/stall-exits";
+import { stallExitsFile } from "../src/stall-exits/stall-exits";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
 const ompNats = ompNatsGuard();

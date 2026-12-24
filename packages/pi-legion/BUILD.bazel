@@ -20,6 +20,7 @@ _PLUGIN_SOURCES = glob(
     "README.md",
     "package.json",
     "tsconfig.json",
+    "//packages/pi-legion/src/stall-exits:srcs",
 ]
 
 _PLUGIN_FIXTURES = glob(
@@ -379,6 +380,7 @@ bun_script_test(
         "test/**/*.ts",
     ]) + [
         "//packages/envoy-client:srcs",
+        "//packages/pi-legion/src/stall-exits:stall-exits.test.ts",
         "//packages/pi-shared:srcs",
     ],
     overlay = API_GENERATED,
@@ -408,6 +410,12 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_stall_exits",
+    srcs = ["src/stall-evidence.ts"],
+    visibility = ["//packages/pi-legion/src/stall-exits:__pkg__"],
 )
 
 filegroup(

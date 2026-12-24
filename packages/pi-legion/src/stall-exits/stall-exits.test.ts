@@ -14,8 +14,8 @@ import {
   type StallWatchdogLog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
-import type { LegionSessionKind } from "./classify";
-import { createStallTeller } from "./stall-evidence";
+import type { LegionSessionKind } from "../classify";
+import { createStallTeller } from "../stall-evidence";
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
 
 const SECOND = 1_000;

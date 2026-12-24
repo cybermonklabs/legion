@@ -115,7 +115,7 @@ import {
   type StallStepTranscript,
   type StallWatchRecord,
 } from "../src/stall-evidence";
-import { stallExitsFile } from "../src/stall-exits";
+import { stallExitsFile } from "../src/stall-exits/stall-exits";
 import type legionEntryDefault from "./legion";
 import type {
   setLegionBootstrapExitForTests as SetLegionBootstrapExitForTests,

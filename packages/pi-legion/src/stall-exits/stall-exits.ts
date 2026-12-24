@@ -3,7 +3,7 @@ import path from "node:path";
 import { sanitizeToken } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { StallWatchdogExits, StallWatchdogLog } from "@legion/pi-shared/stall-watchdog";
-import type { LegionSessionKind } from "./classify";
+import type { LegionSessionKind } from "../classify";
 
 export interface StallExitsRecord {
   readonly exits: number;

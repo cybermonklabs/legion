@@ -46,7 +46,6 @@
     "src/model-fallback.test.ts": 24,
     "src/stall-abort.test.ts": 9,
     "src/stall-evidence.test.ts": 168,
-    "src/stall-exits.test.ts": 133,
     "src/stall-recovery.test.ts": 1155,
     "src/tools-daemon-restart.test.ts": 215,
     "src/tools.test.ts": 480,
