@@ -21,13 +21,13 @@ go_test(
         "-test.skip",
         "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
     data = [":environment_read_sources"],  # keep
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
 )
 
 # keep
@@ -38,6 +38,7 @@ go_test_part(
         "-test.run",
         "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
     data = [
         ":cipher_go_srcs",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
@@ -45,7 +46,6 @@ go_test_part(
     deadline = 900,
     tags = [],
     tools = ["go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
 )
 
 # keep

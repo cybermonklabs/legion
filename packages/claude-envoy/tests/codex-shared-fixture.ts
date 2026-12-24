@@ -38,17 +38,15 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-const CLEANUP_GUARD_MS = 60_000
-
 export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
 
 export function sharedCodexFixture() {
   const stops: Stop[] = []
   afterEach(async () => {
-    useRowGuard(CLEANUP_GUARD_MS)
+    useRowGuard(60_000)
     await runStops(stops)
-  }, CLEANUP_GUARD_MS)
+  }, 60_000)
   const makeDirectory = temporaryDirectories("codex-shared")
   return {
     makeDirectory,
