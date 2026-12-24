@@ -57,4 +57,5 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_nats_io_nuid//:nuid",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/natsauth/natsauth_test.tsv",
 )
