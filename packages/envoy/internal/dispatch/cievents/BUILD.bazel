@@ -80,6 +80,7 @@ go_test(
         "window_listener_test.go",
         "window_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":cievents"],
     services = ["postgres"],  # keep
