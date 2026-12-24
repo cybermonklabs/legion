@@ -91,12 +91,13 @@ func TestTheExpiryPassReadsTheMaxAgeAgainAtThePeriodsWithExpiryPeriodsSets(t *te
 	const period = 50 * time.Millisecond
 	readAgain := func(t *testing.T, s *Store, want time.Duration) {
 		t.Helper()
-		bound := time.Now().Add(5 * time.Second)
-		for s.maxAge.Load() != want.Milliseconds() {
-			if time.Now().After(bound) {
-				t.Fatalf("the expiry pass holds a MaxAge of %dms 5s on, want %s: it read the bucket no sooner than its default period", s.maxAge.Load(), want)
-			}
-			time.Sleep(period / 5)
+		began := time.Now()
+		testwait.Until(t, fmt.Sprintf("the expiry pass to hold a MaxAge of %s", want), func() (int64, bool) {
+			held := s.maxAge.Load()
+			return held, held == want.Milliseconds()
+		})
+		if took := time.Since(began); took > 5*time.Second {
+			t.Fatalf("the expiry pass held a MaxAge of %s only %s on: it read the bucket no sooner than its default period", want, took)
 		}
 	}
 	jetStream := func(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
