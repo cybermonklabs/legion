@@ -196,6 +196,7 @@ def DispatchHandler : TimedFleet.Event → Prop
   | .base (.admission (.reply _)) | .base (.work (.answer _)) | .base (.terminal (.answer _))
   | .base (.engine (.commit _)) | .base (.engine (.refuseStaleDuty _))
   | .base (.engine (.commitParentChoice _)) | .base (.engine (.commitParentEffect _ _))
+  | .base (.engine (.fenceParentChoice _))
   | .base (.engine (.cancelParentChoice _)) | .base (.engine (.recordFailure _)) => True
   | _ => False
 
@@ -1367,23 +1368,49 @@ def ParentTimerSafe {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (fleet (r.state n)).engine.pending k = none → (fleet (r.state (n + 1))).engine.pending k ≠ none →
     ParentDue (r.state n) b k
 
-/-- R62: the effect of the parent's disposition, written by the commit `m`.
-`stopChild` stops the child's run as the managing parent architect's stop;
-`letRetry` leaves the child's run as it was, so its retries go on. -/
+/-- R69: the parent's disposition was authored in the parent's current mode,
+by the parent's architect. -/
+def ParentChoiceInMode (w : World) (key : ParentDutyKey) (choice : ParentChoice) : Prop :=
+  ∃ parent, w.dispatch.issues key.parent.issue = some parent ∧ choice.mode = parent.modeEpoch ∧
+    choice.actor = parent.custody.architect
+
+/-- R69, R70: the parent's mode switch overtook the disposition. -/
+def ParentChoiceFenced (w : World) (key : ParentDutyKey) (choice : ParentChoice) : Prop :=
+  ∃ parent, w.dispatch.issues key.parent.issue = some parent ∧ choice.mode ≠ parent.modeEpoch
+
+/-- R62, R69: the effect of the parent's disposition, written by the commit
+`m` while the disposition's mode epoch is the parent's. `stopChild` stops the
+child's run as the managing parent architect's stop; `letRetry` leaves the
+child's run as it was, so its retries go on. -/
 def ParentEffectAt {rules : Rules} (r : Runner rules) (m : Nat) (key : ParentDutyKey) :
     ParentDecision → Prop
   | .stopChild => (fleet (r.state m)).engine.parentEffects key = none ∧ ∃ choice child,
       (fleet (r.state m)).engine.parentChoices key = some choice ∧
+      ParentChoiceInMode (world (r.state m)) key choice ∧
       (world (r.state m)).dispatch.issues key.child.issue = some child ∧
       (world (r.state (m + 1))).dispatch.issues key.child.issue =
         some (child.withStop key.child (.managingArchitect choice.actor))
-  | .letRetry => (fleet (r.state m)).engine.parentEffects key = none ∧
+  | .letRetry => (fleet (r.state m)).engine.parentEffects key = none ∧ ∃ choice,
+      (fleet (r.state m)).engine.parentChoices key = some choice ∧
+      ParentChoiceInMode (world (r.state m)) key choice ∧
       (world (r.state (m + 1))).dispatch.issues key.child.issue =
         (world (r.state m)).dispatch.issues key.child.issue
 
-/-- R62: a stale obligation is cancelled with its reason and the current
-parent gets a new one while the condition holds; a current disposition takes
-effect, or is cancelled with its reason. -/
+/-- R69, R70: at commit `m` Dispatch records the disposition the parent's
+mode switch overtook as fenced; its decision no longer counts, and the
+obligation stays owed for the current decider. -/
+def ParentFencedAt {rules : Rules} (r : Runner rules) (m : Nat) (key : ParentDutyKey) : Prop :=
+  ∃ choice, (fleet (r.state m)).engine.parentChoices key = some choice ∧
+    ParentChoiceFenced (world (r.state m)) key choice ∧
+    (fleet (r.state (m + 1))).engine.fencedChoices key = some choice ∧
+    (fleet (r.state (m + 1))).engine.decisions key = none ∧
+    (fleet (r.state (m + 1))).engine.owed key = (fleet (r.state m)).engine.owed key
+
+/-- R62, R70: a stale obligation is cancelled with its reason and the current
+parent gets a new one while the condition holds; an unresolved current
+disposition takes effect, is cancelled with its reason, or is fenced by the
+parent's mode switch and transferred. A disposition that already took effect
+or was cancelled owes nothing more. -/
 def ParentReconcile {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ParentProgress r b ∧
   (∀ n key d, (fleet (r.state n)).engine.owed key = some d →
@@ -1394,10 +1421,13 @@ def ParentReconcile {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       (∀ current, current.child = key.child → current ≠ key →
         ParentDue (r.state (m + 1)) b current →
         ∃ k > m, (fleet (r.state (k + 1))).engine.owed current ≠ none ∨ ¬ current.current (world (r.state k)))) ∧
-  (∀ n key choice, (fleet (r.state n)).engine.decisions key = some choice → key.current (world (r.state n)) →
+  (∀ n key choice, (fleet (r.state n)).engine.decisions key = some choice →
+    (fleet (r.state n)).engine.parentEffects key = none →
+    (fleet (r.state n)).engine.cancelledChoices key = none → key.current (world (r.state n)) →
     ∃ m ≥ n, ((fleet (r.state (m + 1))).engine.parentEffects key = some choice ∧ ParentEffectAt r m key choice) ∨
       (∃ why, (fleet (r.state (m + 1))).engine.cancelledChoices key = some why ∧
-        why.matches key (world (r.state m))))
+        why.matches key (world (r.state m))) ∨
+      ParentFencedAt r m key)
 
 def NativeDutyGenerationAt (s : RuleRunner.State) (key : EscalationKey) (generation : Nat)
     (res : Admission.Reservation) : Prop :=
@@ -2143,7 +2173,12 @@ def ParentCurrency {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ((t.owed key ≠ s.owed key ∨ t.decisions key ≠ s.decisions key ∨
       t.parentEffects key ≠ s.parentEffects key) → key.current s.world ∧ ParentFailed (r.state n) b key) ∧
     (∀ why, t.cancelledChoices key = some why → s.cancelledChoices key = none →
-      ¬ key.current s.world ∧ why.matches key s.world)
+      ¬ key.current s.world ∧ why.matches key s.world) ∧
+    (t.parentEffects key ≠ s.parentEffects key →
+      ∃ choice, s.parentChoices key = some choice ∧ ParentChoiceInMode s.world key choice) ∧
+    (t.fencedChoices key ≠ s.fencedChoices key →
+      ∃ choice, s.parentChoices key = some choice ∧ t.fencedChoices key = some choice ∧
+        ParentChoiceFenced s.world key choice)
 
 def OncePerAction {rules : Rules} (_r : Runner rules) (b : Boundary) : Prop :=
   ∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m

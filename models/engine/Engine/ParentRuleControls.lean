@@ -66,7 +66,7 @@ private theorem setup (v : Audit.Variant) (d : ParentDecision) : Path v fixture 
   have b : Step queued .dispatch (.base (.engine (.commit duty))) owing :=
     engineStep (.commitDuty _ duty notice rfl current rfl rfl) trivial trivial trivial trivial
   have c : Step owing .agent (.base (.engine (.decide duty))) (authored d) :=
-    engineStep (.parentDecides _ duty notice parent (author d) rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl)
+    engineStep (.parentDecides _ duty notice parent (author d) rfl current rfl rfl rfl ⟨rfl, rfl⟩ (Or.inl rfl))
       trivial trivial trivial trivial
   exact .next (.next (.next .initial (.native enqueueDuty)) (.native b)) (.native c)
 
@@ -249,7 +249,7 @@ theorem parentStopsChildWitness :
   have effect : Step (decided .stopChild) .dispatch (.base (.engine (.commitParentEffect duty .stopChild)))
       stoppedByParent :=
     engineStep (.commitParentStop _ duty (author .stopChild) parent child rfl rfl rfl
-      current rfl rfl rfl (Or.inl rfl) rfl rfl) trivial trivial trivial trivial
+      current rfl rfl rfl rfl (Or.inl rfl) rfl rfl) trivial trivial trivial trivial
   have row : stoppedByParent.fleet.engine.world.dispatch.issues 1 =
       some (child.withStop childKey (.managingArchitect 0)) := by
     simp [stoppedByParent, withEngine, World.stopFamily, put, childKey]
@@ -270,16 +270,20 @@ private def retried := withEngine (decided .letRetry) { (decided .letRetry).flee
 
 /-- R62: the parent's architect lets the retries continue. The effect leaves
 the child's run current, and the child's architect then gets a fresh attempt
-under R49's capped backoff. -/
+under R49's capped backoff. After the effect the decision and the current
+relationship stay as they were, and the effect is recorded, so the
+disposition is resolved: `ParentReconcile` asks nothing more of it. -/
 theorem parentLetsRetryWitness :
     ∃ restarted, Path .original fixture retried ∧
       retried.fleet.engine.parentEffects duty = some .letRetry ∧
+      retried.fleet.engine.decisions duty = some .letRetry ∧
       retried.fleet.engine.world.dispatch.issues 1 = some child ∧ duty.current retried.fleet.engine.world ∧
       Step retried .daemon (.start childKey 6) restarted ∧
       restarted.fleet.engine.world.daemon.attempts 6 = some ⟨childKey, .architect, .pending⟩ := by
   have effect : Step (decided .letRetry) .dispatch (.base (.engine (.commitParentEffect duty .letRetry)))
       retried :=
-    engineStep (.commitParentRetry _ duty rfl current rfl rfl) trivial trivial trivial trivial
+    engineStep (.commitParentRetry _ duty (author .letRetry) parent rfl rfl rfl current rfl rfl rfl rfl rfl)
+      trivial trivial trivial trivial
   have noWait : ¬ retried.fleet.engine.world.openPersonWait childKey := by
     rintro ⟨_, _, h, _⟩
     cases h
@@ -299,9 +303,58 @@ theorem parentLetsRetryWitness :
     .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ childKey 6 child 1 rfl rfl (Or.inl rfl)
       (by decide) rfl noWait (Nat.le_refl 1)) trivial ⟨⟨0, rfl⟩, slot⟩) (by decide) noLive rfl rfl
   exact ⟨_, .next (.next (setup _ .letRetry) (.native (commitDecision _))) (.native effect),
-    by simp [retried, withEngine, put], rfl, current, start, by simp [put]⟩
+    by simp [retried, withEngine, put], rfl, rfl, current, start, by simp [put]⟩
+
+private def switchedParent : Issue := { parent with modeEpoch := parent.modeEpoch + 1, stepless := true }
+private def modeSwitched := withEngine (decided .stopChild) { (decided .stopChild).fleet.engine with
+  world := { fixture.fleet.engine.world with dispatch := { fixture.fleet.engine.world.dispatch with
+    issues := put fixture.fleet.engine.world.dispatch.issues 0 (some switchedParent) } } }
+private def fencedOver := withEngine modeSwitched { modeSwitched.fleet.engine with
+  decisions := put modeSwitched.fleet.engine.decisions duty none
+  fencedChoices := put modeSwitched.fleet.engine.fencedChoices duty (some (author .stopChild)) }
+
+/-- R69, R70: the parent's mode switches after its `stopChild` disposition
+committed and before the effect. Same child, same run, same repeated
+failure; only the parent's mode epoch moved. The old disposition can no
+longer stop the child. Dispatch records it as fenced, and the obligation
+stays owed and current for the current decider, which can author a new
+disposition. From the same state without the switch the effect commits
+(`parentStopsChildWitness`). -/
+theorem parentModeFenceControl :
+    Path .original fixture modeSwitched ∧ duty.current modeSwitched.fleet.engine.world ∧
+      modeSwitched.fleet.engine.decisions duty = some .stopChild ∧
+      modeSwitched.fleet.engine.retries childKey = some ⟨1, 1⟩ ∧
+      (∀ t, ¬ Step modeSwitched .dispatch (.base (.engine (.commitParentEffect duty .stopChild))) t) ∧
+      Step modeSwitched .dispatch (.base (.engine (.fenceParentChoice duty))) fencedOver ∧
+      fencedOver.fleet.engine.decisions duty = none ∧
+      fencedOver.fleet.engine.fencedChoices duty = some (author .stopChild) ∧
+      fencedOver.fleet.engine.owed duty = some notice ∧ duty.current fencedOver.fleet.engine.world ∧
+      fencedOver.fleet.engine.world = modeSwitched.fleet.engine.world ∧
+      fencedOver.fleet.engine.parentChoices duty = fencedOver.fleet.engine.fencedChoices duty := by
+  have switch : Step (decided .stopChild) .dispatch (.base (.engine (.engine (.modeFenced 0)))) modeSwitched :=
+    engineStep (.engine _ _ _ _ (.fenceMode _ 0 parent true rfl) rfl) trivial trivial trivial trivial
+  have stillCurrent : duty.current modeSwitched.fleet.engine.world :=
+    ⟨rfl, switchedParent, child, rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩
+  have noEffect : ∀ t, ¬ V7.Step modeSwitched.fleet.engine .dispatch (.commitParentEffect duty .stopChild) t := by
+    intro t step
+    obtain ⟨choice, row, _, authored, found, mode, _⟩ := V7.Step.parentStopStopsChild step
+    have sameChoice : some choice = some (author .stopChild) := authored.symm.trans rfl
+    have sameRow : some row = some switchedParent := found.symm.trans rfl
+    cases sameChoice
+    cases sameRow
+    exact absurd mode (by decide)
+  have fence : Step modeSwitched .dispatch (.base (.engine (.fenceParentChoice duty))) fencedOver :=
+    engineStep (.fenceParentChoice _ duty (author .stopChild) switchedParent rfl stillCurrent rfl (by decide)
+      (by intro h; cases h) rfl rfl) trivial trivial trivial trivial
+  refine ⟨.next (.next (setup _ .stopChild) (.native (commitDecision _))) (.native switch), stillCurrent,
+    rfl, rfl, ?_, fence, by simp [fencedOver, withEngine, put], by simp [fencedOver, withEngine, put], rfl,
+    stillCurrent, rfl, by simp [fencedOver, withEngine, put, modeSwitched, decided, authored]⟩
+  intro t step
+  cases step
+  all_goals (cases ‹Fleet.Step _ _ _ _›; exact noEffect _ ‹V7.Step _ _ _ _›)
 
 #print axioms parentStopsChildWitness
 #print axioms parentLetsRetryWitness
+#print axioms parentModeFenceControl
 
 end Engine.V7.TimedFleet.ParentControls

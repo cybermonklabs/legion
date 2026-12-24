@@ -78,6 +78,10 @@ structure State where
   refused : Table ParentDutyKey Unit := fun _ => none
   parentChoices : Table ParentDutyKey ParentChoice := fun _ => none
   cancelledChoices : Table ParentDutyKey ParentCancellation := fun _ => none
+  /-- R69, R70: a parent disposition that a mode switch fenced before it took
+  effect, recorded as transferred: the obligation stays owed for the current
+  decider. -/
+  fencedChoices : Table ParentDutyKey ParentChoice := fun _ => none
   parentEffects : Table ParentDutyKey ParentDecision := fun _ => none
   capacity : Nat := 1
 
@@ -95,6 +99,7 @@ inductive Action where
   | refuseStaleDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
   | cancelParentChoice (key : ParentDutyKey)
+  | fenceParentChoice (key : ParentDutyKey)
   | commitParentEffect (key : ParentDutyKey) (choice : ParentDecision)
   deriving DecidableEq, Repr
 
@@ -201,7 +206,8 @@ inductive Step : State → Part → Action → State → Prop where
       (recorded : s.owed key = some duty) (current : key.current s.world)
       (found : s.world.dispatch.issues key.parent.issue = some parent)
       (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
-      (session : s.world.currentArchitect key.parent choice.authority) (fresh : s.parentChoices key = none) :
+      (session : s.world.currentArchitect key.parent choice.authority)
+      (fresh : s.parentChoices key = none ∨ s.parentChoices key = s.fencedChoices key) :
       Step s .agent (.decide key) { s with parentChoices := put s.parentChoices key (some choice) }
   | commitParentChoice (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
       (sent : s.parentChoices key = some choice) (current : key.current s.world)
@@ -216,15 +222,28 @@ inductive Step : State → Part → Action → State → Prop where
       (notApplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.cancelParentChoice key) { s with
         cancelledChoices := put s.cancelledChoices key (some reason) }
+  -- R69, R70: a parent disposition carries the mode epoch that created it.
+  -- After the parent's mode switch it can no longer take effect; Dispatch
+  -- records it as fenced, and the obligation, still owed and current, goes
+  -- to the current decider, which can author a new disposition.
+  | fenceParentChoice (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (authored : s.parentChoices key = some choice) (current : key.current s.world)
+      (foundParent : s.world.dispatch.issues key.parent.issue = some parent)
+      (moved : choice.mode ≠ parent.modeEpoch) (unfenced : s.fencedChoices key ≠ some choice)
+      (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
+      Step s .dispatch (.fenceParentChoice key) { s with
+        decisions := put s.decisions key none
+        fencedChoices := put s.fencedChoices key (some choice) }
   -- R62: the disposition takes effect at its own commit, which rechecks the
-  -- premise. `stopChild` is the managing parent architect's stop of the
-  -- child's current run (R35, R36): the ordinary stop write, which raises the
-  -- child's run epoch and stops its open descendants in the same commit.
+  -- premise and, as for every queued workflow action (R69), the mode epoch
+  -- that created it. `stopChild` is the managing parent architect's stop of
+  -- the child's current run (R35, R36): the ordinary stop write, which raises
+  -- the child's run epoch and stops its open descendants in the same commit.
   | commitParentStop (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent child : Issue)
       (authored : s.parentChoices key = some choice) (chosen : choice.choice = .stopChild)
       (decided : s.decisions key = some .stopChild) (current : key.current s.world)
       (foundParent : s.world.dispatch.issues key.parent.issue = some parent)
-      (custody : choice.actor = parent.custody.architect)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
       (foundChild : s.world.dispatch.issues key.child.issue = some child) (active : child.active)
       (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.commitParentEffect key .stopChild) { s with
@@ -232,8 +251,11 @@ inductive Step : State → Part → Action → State → Prop where
         parentEffects := put s.parentEffects key (some .stopChild) }
   -- `letRetry` commits the continuation: the child's run and its retry record
   -- stay as they are, and its architect's retries go on with R49's capped backoff.
-  | commitParentRetry (s : State) (key : ParentDutyKey)
+  | commitParentRetry (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (authored : s.parentChoices key = some choice) (chosen : choice.choice = .letRetry)
       (decided : s.decisions key = some .letRetry) (current : key.current s.world)
+      (foundParent : s.world.dispatch.issues key.parent.issue = some parent)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
       (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.commitParentEffect key .letRetry) { s with
         parentEffects := put s.parentEffects key (some .letRetry) }
@@ -368,7 +390,7 @@ private theorem worldIntentAtKey (s : World) (key : EscalationKey) (id : Session
 theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     Move s.world (e.worldOwner p) e.worldEvent t.world := by
   cases step
-  case commitParentStop key choice parent child _ _ _ current foundParent custody foundChild active _ _ =>
+  case commitParentStop key choice parent child _ _ _ current foundParent custody _ foundChild active _ _ =>
     obtain ⟨linked, _, child', _, found', _, run, _, _⟩ := current
     have same : child' = child := Option.some.inj (found'.symm.trans foundChild)
     subst same
@@ -390,7 +412,8 @@ theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Ste
     (p ≠ .daemon → t.pending = s.pending ∧ t.retries = s.retries ∧
       t.failures = s.failures) ∧
     (p ≠ .dispatch → t.owed = s.owed ∧ t.refused = s.refused ∧
-      t.decisions = s.decisions ∧ t.cancelledChoices = s.cancelledChoices ∧ t.parentEffects = s.parentEffects) ∧
+      t.decisions = s.decisions ∧ t.cancelledChoices = s.cancelledChoices ∧ t.parentEffects = s.parentEffects ∧
+      t.fencedChoices = s.fencedChoices) ∧
     (p ≠ .agent → t.parentChoices = s.parentChoices) := by
   cases step <;> refine ⟨?_, ?_, ?_, ?_⟩
   all_goals first
@@ -398,14 +421,15 @@ theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Ste
   | intro f other; cases f <;> first | rfl | exact (other rfl).elim
   | intro other; exact (other rfl).elim
   | intro; exact ⟨rfl, rfl, rfl⟩
-  | intro; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  | intro; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | intro; exact ⟨rfl, rfl⟩
   | intro; rfl
 
 /-- Currency is checked on the source of each committing transition. -/
 def ParentCommitCurrent (s : State) (action : Action) (t : State) : Prop :=
   match action with
-  | .commit key | .commitParentChoice key | .commitParentEffect key _ => key.current s.world
+  | .commit key | .commitParentChoice key | .commitParentEffect key _ | .fenceParentChoice key =>
+      key.current s.world
   | .cancelParentChoice key => ¬ key.current s.world ∧
       ∃ reason, t.cancelledChoices key = some reason ∧ reason.matches key s.world
   | _ => True
@@ -416,28 +440,50 @@ theorem parentCommitsUseCurrentPremise {s t : State} {owner : Part} {action : Ac
   case cancelParentChoice key reason _ stale evidence _ _ =>
     exact ⟨stale, reason, by simp [put], evidence⟩
 
-/-- R62: a committed `stopChild` stops the child's current run in the same
-commit, as the managing parent architect's stop. -/
+/-- R62, R69: a committed `stopChild` stops the child's current run in the
+same commit, as the managing parent architect's stop, and only while the
+choice's mode epoch is the parent's. -/
 theorem Step.parentStopStopsChild {s t : State} {key : ParentDutyKey}
     (step : Step s .dispatch (.commitParentEffect key .stopChild) t) :
-    ∃ choice child, s.parentChoices key = some choice ∧
+    ∃ choice parent child, s.parentChoices key = some choice ∧
+      s.world.dispatch.issues key.parent.issue = some parent ∧ choice.mode = parent.modeEpoch ∧
+      choice.actor = parent.custody.architect ∧
       s.world.dispatch.issues key.child.issue = some child ∧ child.active ∧
       t.world.dispatch.issues key.child.issue =
         some (child.withStop key.child (.managingArchitect choice.actor)) ∧
       t.parentEffects key = some .stopChild := by
   cases step
-  exact ⟨_, _, by assumption, by assumption, by assumption, by simp [World.stopFamily, put], by simp [put]⟩
+  exact ⟨_, _, _, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
+    by simp [World.stopFamily, put], by simp [put]⟩
 
-/-- R62: a committed `letRetry` leaves the child's run and its retry record
-as they were, so the child's architect keeps its capped-backoff retries. -/
+/-- R62, R69: a committed `letRetry` leaves the child's run and its retry
+record as they were, so the child's architect keeps its capped-backoff
+retries; it commits only while the choice's mode epoch is the parent's. -/
 theorem Step.parentRetryContinues {s t : State} {key : ParentDutyKey}
     (step : Step s .dispatch (.commitParentEffect key .letRetry) t) :
+    (∃ choice parent, s.parentChoices key = some choice ∧
+      s.world.dispatch.issues key.parent.issue = some parent ∧ choice.mode = parent.modeEpoch) ∧
     t.world = s.world ∧ t.retries = s.retries ∧ t.parentEffects key = some .letRetry := by
   cases step
-  exact ⟨rfl, rfl, by simp [put]⟩
+  exact ⟨⟨_, _, by assumption, by assumption, by assumption⟩, rfl, rfl, by simp [put]⟩
+
+/-- R69, R70: a parent disposition fenced by the parent's mode switch is
+recorded as fenced, its decision no longer counts, and the obligation stays
+owed and current with no effect, so the current decider can author a new
+disposition. -/
+theorem Step.parentFenceTransfers {s t : State} {key : ParentDutyKey}
+    (step : Step s .dispatch (.fenceParentChoice key) t) :
+    ∃ choice parent, s.parentChoices key = some choice ∧
+      s.world.dispatch.issues key.parent.issue = some parent ∧ choice.mode ≠ parent.modeEpoch ∧
+      key.current s.world ∧ t.world = s.world ∧ t.owed = s.owed ∧ t.decisions key = none ∧
+      t.parentEffects key = none ∧ t.fencedChoices key = t.parentChoices key := by
+  cases step
+  exact ⟨_, _, by assumption, by assumption, by assumption, by assumption, rfl, rfl, by simp [put],
+    by assumption, by simp [put, *]⟩
 
 #print axioms Step.parentStopStopsChild
 #print axioms Step.parentRetryContinues
+#print axioms Step.parentFenceTransfers
 
 structure Run where
   state : Nat → State

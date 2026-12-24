@@ -368,7 +368,8 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .base (.engine (.cancelParentChoice key)) =>
       rules.permitsMovedParentReconciliation s limits (.base (.engine (.cancelParentChoice key)))
     | .base (.engine (.commit key)) | .base (.engine (.commitParentChoice key))
-    | .base (.engine (.commitParentEffect key _)) => NativeTiming.childFailed limits s.fleet key
+    | .base (.engine (.commitParentEffect key _)) | .base (.engine (.fenceParentChoice key)) =>
+      NativeTiming.childFailed limits s.fleet key
     | .base (.admission (.release id)) =>
       if rules.admission = .dropsStoppedSlotRelease then
         ¬ ∃ res row stop,
@@ -1235,12 +1236,14 @@ theorem Step.droppedTrackedChildFailureStutters {rules : Rules} {s t : State} {p
   case gap => exact (removed (by assumption)).elim
   case gapDropChildFailureDuty => rfl
 
-/-- The three Dispatch commits of a parent obligation: the obligation, its
-disposition and the disposition's effect. -/
+/-- The Dispatch commits of a parent obligation: the obligation, its
+disposition, the disposition's effect, and the fence that transfers a
+disposition the parent's mode switch overtook. -/
 inductive ParentCommit (key : ParentDutyKey) : TimedFleet.Event → Prop
   | obligation : ParentCommit key (.base (.engine (.commit key)))
   | disposition : ParentCommit key (.base (.engine (.commitParentChoice key)))
   | effect (choice : ParentDecision) : ParentCommit key (.base (.engine (.commitParentEffect key choice)))
+  | fence : ParentCommit key (.base (.engine (.fenceParentChoice key)))
 
 private theorem parentCommitGate {rules : Rules} {s : State} {e : TimedFleet.Event}
     {t : TimedFleet.State} {key : ParentDutyKey} {limits : NativeTiming.Limits}
@@ -1250,7 +1253,7 @@ private theorem parentCommitGate {rules : Rules} {s : State} {e : TimedFleet.Eve
 
 /-- R62: "The failed child attempt must still meet the repeated-failure
 condition. Each later action must recheck the premise at its own commit."
-With configured limits, each of the three commits requires that condition
+With configured limits, each of these commits requires that condition
 under the configured limit at its own source state; the child's run and
 parent are rechecked there by `parentCommitsUseCurrentPremise`. -/
 theorem Step.parentCommitRechecksFailure {rules : Rules} {s t : State} {p : Part}

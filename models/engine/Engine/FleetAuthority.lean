@@ -9,7 +9,7 @@ inductive FleetFact where
   | eligibility | occupied | grantRequests | grantReplies
   | workRequests | workReplies | finalRequests | finalReplies | refusalActs
   | release | parentPending | parentOwed | parentRefused | parentDecisions | parentChoices | cancelledParentChoices
-  | parentEffects
+  | parentEffects | fencedParentChoices
   | retry | workerRetries | failures | failureRecords | capacity
   | time | limits | starts | startOutbox | startResults | releaseActor | deliveries | releasePolicy
   | refusalDuties | refusalDecisions
@@ -17,8 +17,8 @@ inductive FleetFact where
 def FleetFact.owner : FleetFact → Part
   | .core f => f.owner
   | .eligibility | .grantReplies | .workReplies | .finalReplies | .refusalActs
-  | .parentOwed | .parentRefused | .parentDecisions | .cancelledParentChoices | .parentEffects | .refusalDuties
-  | .failureRecords => .dispatch
+  | .parentOwed | .parentRefused | .parentDecisions | .cancelledParentChoices | .parentEffects | .fencedParentChoices
+  | .refusalDuties | .failureRecords => .dispatch
   | .finalRequests | .parentChoices | .refusalDecisions => .agent
   | _ => .daemon
 
@@ -51,7 +51,7 @@ def FleetFact.Value : FleetFact → Type
   | .refusalDuties => Table RefusalAddress RefusalDuty
   | .refusalDecisions => Table RefusalAddress RecordedRefusal
   | .releasePolicy => Bool
-  | .parentChoices => Table ParentDutyKey ParentChoice
+  | .parentChoices | .fencedParentChoices => Table ParentDutyKey ParentChoice
   | .cancelledParentChoices => Table ParentDutyKey ParentCancellation
   | .parentEffects => Table ParentDutyKey ParentDecision
 
@@ -89,6 +89,7 @@ def State.read (s : State) : (f : FleetFact) → f.Value
   | .parentChoices => s.fleet.engine.parentChoices
   | .cancelledParentChoices => s.fleet.engine.cancelledChoices
   | .parentEffects => s.fleet.engine.parentEffects
+  | .fencedParentChoices => s.fleet.engine.fencedChoices
 
 private theorem baseRefusalDutyFrame {s : State} {p : Part} {e : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step s.fleet p e next) (other : p ≠ .dispatch) :
