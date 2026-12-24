@@ -104,9 +104,6 @@ type fakeProcess struct {
 	threads         int
 }
 
-// fakeSelf is the PID a fake pod gives the guard, the guest watch and the census as their own, in place of
-// os.Getpid(). The kernel gives out PIDs below pid_max, which is at most 1<<22 (PID_MAX_LIMIT), so no
-// fake process can take it, whatever PID the test binary has.
 const fakeSelf = 1 << 22
 
 func (p *fakePod) add(fps ...fakeProcess) {

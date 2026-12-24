@@ -53,10 +53,7 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
-	// selfPID is the PID the memory guard, its classifiers and the session peer check take for the
-	// launcher's own; zero is os.Getpid(). A test sets it to a PID no kernel assigns, so the processes
-	// of its fake /proc can carry any PID without one of them being taken for the launcher.
-	selfPID int
+	selfPID                                           int
 }
 
 func (c Config) cover() RoleCover {

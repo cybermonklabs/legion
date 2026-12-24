@@ -101,10 +101,6 @@ type guardProcess struct {
 	unreadableSmaps bool
 }
 
-// guardSelf is the PID a guardPod gives the launcher in place of the test process's own, and the
-// Config.selfPID of a test that runs the guard on the pod. The kernel gives out PIDs below pid_max,
-// which is at most 1<<22 (PID_MAX_LIMIT), so no fake process can take it, whatever PID the test
-// binary has.
 const guardSelf = 1 << 22
 
 func (p *guardPod) add(processes ...guardProcess) {
