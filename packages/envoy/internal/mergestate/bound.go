@@ -35,6 +35,9 @@ func (b *Bound) bucket() (KV, error) {
 	if b.conn != conn {
 		kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.MergeStateBucket)
 		if err != nil {
+			if errors.Is(err, nats.ErrBucketNotFound) {
+				return KV{}, nats.ErrBucketNotFound
+			}
 			return KV{}, err
 		}
 		b.conn, b.kv = conn, KV{KV: kv, JS: js, Log: b.log()}
