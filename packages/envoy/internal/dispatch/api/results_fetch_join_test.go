@@ -238,13 +238,16 @@ func (a *joinAsks) letGo() {
 	}
 }
 
-// next waits for the next ask of key.
-func (a *joinAsks) next(t *testing.T, what, key string) {
+// next waits for the next ask of each of keys, in whatever order the asks come: a read's fetches
+// run side by side, so its asks of two pairs reach GitHub in either order.
+func (a *joinAsks) next(t *testing.T, what string, keys ...string) {
 	t.Helper()
-	for {
-		if testwait.Receive(t, what, a.asked) == key {
-			return
-		}
+	owed := map[string]bool{}
+	for _, key := range keys {
+		owed[key] = true
+	}
+	for len(owed) > 0 {
+		delete(owed, testwait.Receive(t, what, a.asked))
 	}
 }
 
@@ -395,8 +398,7 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		aStored := rig.gates.holdAt(raceStored, raceA, both...)
 		before := rig.github.snapshot()
 		aAnswer, leaveA := rig.startA(t)
-		rig.asks.next(t, "A's ask of the first commit to be held", pulls)
-		rig.asks.next(t, "A's ask of the second commit to be held", second)
+		rig.asks.next(t, "A's asks of both commits to be held", pulls, second)
 		bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 2)
 		leaveA()
 		rig.asks.letGo()
