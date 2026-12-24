@@ -1,0 +1,11 @@
+["TestABootCountsStoredLateFinals"]	120
+["TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh"]	120
+["TestAFailedMintStopsTheRead"]	120
+["TestAFirstMessageStartWaitsUntilItsMessageStartsATurn"]	120
+["TestAGateSeedTellsNoArchitectOfAnotherProject"]	120
+["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120
+["TestARoleFileIsReadOfGitHubOnlyAfterAPushMovesItsBranch"]	120
+["TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim"]	120
+["TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds"]	120
+["TestPodUpdateBoundCutsTheTurnOfAnAnsweredClaim"]	120
+["TestProjectReleaseLeavesAPodWhoseAskItCouldNotWrite"]	120

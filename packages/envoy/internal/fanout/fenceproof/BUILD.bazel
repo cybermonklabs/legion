@@ -19,9 +19,9 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/router",

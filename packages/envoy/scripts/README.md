@@ -1045,7 +1045,8 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
-hooks, which read that version's own fields). It then runs
+hooks, which read that version's own fields, and the last-sequence reads and block helpers that
+`internal/lastseqfault` calls). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
@@ -1075,6 +1076,12 @@ hook releases every hold on that server at the first and parks none of its gorou
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
 or fails. 2.15.4's lame duck closes its clients first and leaves JetStream to `Shutdown`, and the
 report comes as the lame duck begins, before it moves its Raft leaders.
+On 2.15.4, `lastseq.check` and `lastseq.read` are a read of a subject's last sequence that has
+loaded one block's per-subject state: the read of a publish's expected-last-subject-sequence
+check (`LoadLastSeq`) and the read of a message get by subject (`LoadLastMsg`).
+`testnats.Hooks.Fail` makes one such load fail, which is how `internal/lastseqfault` puts its
+transient fault on the check alone; `-drop` takes neither, since neither has a hook call that names
+it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
@@ -1089,14 +1096,35 @@ that version reports is refused before anything is built, so a mistyped point ca
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
+`-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
+with the same checks; the prefix is `Test` and letters, digits or underscores, and any other value
+is refused.
+`-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
+Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+`-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
+Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
+Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
 The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The linked target's listener row holds `dedupe.reset`.
+The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
+own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
+`TestForcedOrder` run selects them.
+Each case states what each of its controls must show (`lastseqfault.Case.Expect`), and a trial fails where its outcome differs, either way.
+Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a package with no build tag, so a service's check reads it at release time without the fault build: `asks.Declared` lists each trial whose harm a case declares, by row, owner, shape, fault and placement, with the link of the record it rests on; a trial that varies inside nats-server names, in `SeenIn`, a file under `internal/lastseqfault/asks/testdata/seen` holding the report lines of two recorded runs at one head, one with the harm and one without, which `asks`'s unit test, run by every pull request that reaches it, holds it to.
+`asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
+`lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
+Two targets run them, `lastseqfault_test` (`./internal/lastseqfault/`) and `lastseqfault_listener_test` (`./cmd/listener/`), each through `forced-order.sh -binaries` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches; they are tagged `merge-group-placement`, which no route's selection reads: their `long` timeout and the `external` tag that `no-sandbox` adds keep them off a pull request's run, and, as Bazel caches no external test, every merge group runs them side by side.
+They run in the checkout, where the report reads `HEAD`.
+The merge group requires them from the merge that adds them on.
+The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel the report goes to the test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
+Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
