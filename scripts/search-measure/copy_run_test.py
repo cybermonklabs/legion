@@ -460,15 +460,15 @@ class ManifestTest(CommandTest):
     def test_the_fixture_and_load_profile_hold_the_schemas_key_set(self):
         schema = json.loads((copy_run.HERE / "copy_run_profile.schema.json").read_text())
 
-        def check(profile, rule):
+        def check(profile, rule, *, optional=frozenset()):
             if "properties" in rule:
                 self.assertFalse(rule["additionalProperties"])
-                self.assertEqual(profile.keys(), rule["properties"].keys())
+                self.assertEqual(profile.keys() | optional, rule["properties"].keys())
                 self.assertEqual(profile.keys(), set(rule["required"]))
                 for key, item in profile.items():
                     check(item, rule["properties"][key])
 
-        check(self.profile, schema)
+        check(self.profile, schema, optional={"snapshot_class"})
         self.profile["azure"]["extra"] = "value"
         self.refused(spec(), "profile.azure.extra")
 

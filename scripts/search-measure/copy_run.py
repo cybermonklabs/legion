@@ -744,7 +744,7 @@ def _last_stderr_line(stderr):
 
 
 def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None,
-            placed=lambda placement: None, sleep=_sleep):
+            placed=lambda placement: None, sleep=_sleep, snapshot=None):
     namespace = profile["namespace"]
     manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
@@ -818,7 +818,6 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                 placed(placement)
         return placement is not None
 
-    snapshot = manifest["spec"]["template"]["spec"]["volumes"][0]["ephemeral"]["volumeClaimTemplate"]["spec"].get("dataSource")
     seconds = None
 
     def read_provision_time(pod):
@@ -1310,7 +1309,8 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
         placement = observed
 
     records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
-                      out=out, started=jobs.append, placed=remember_placement)
+                      out=out, started=jobs.append, placed=remember_placement,
+                      snapshot=plan["source"].get("snapshot"))
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
                        query_set, runner, publish, out, placement=placement)
 
