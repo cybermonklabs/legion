@@ -6057,6 +6057,15 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
   and each value no row holds, before it reads or removes anything.
 
+A Legion daemon's durables are in the declared set only through the census's
+`--daemon-consumer <name>=<filter>[,<filter>...]` inputs, each a pull consumer with explicit
+acknowledgement over exactly those filters. Unless its store is gone (above), the census removes a
+daemon durable that no input names, and one that an input names with other filters. A project's
+wake durable takes one input for each of its two names, `legion-go-<P>-wake-project` and
+`legion-go-<P>-wake-project%2`, each with the project's wake lane
+(`listenerwire.ProjectWakeSubject`): `notifications.legion.<token>.wake`, or
+`private.<P>.notifications.legion.<token>.wake` for a private project.
+
 The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
 While its declaration exists, the normal declared-stream checks and repairs above take precedence.
 If a later build removes that declaration, `census` never sends `STREAM.DELETE` for this stream merely because it is undeclared.
