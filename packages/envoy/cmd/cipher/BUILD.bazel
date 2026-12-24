@@ -36,6 +36,14 @@ GITHUB_SESSION = [
     "TestGitHubSessionTmuxLaunchSocket",
 ]
 
+# keep
+LOGIN = [
+    "TestLoginTradesUnderThePersonsOwnSessionName",
+    "TestLoginWithApproveFollowsTheStateTable",
+]
+
+_POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
+
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -106,6 +114,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/helper",
@@ -119,7 +128,6 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fold",
@@ -316,7 +324,7 @@ _CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
 
 go_test(
     name = "cipher_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
@@ -467,15 +475,18 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [_POD_KEY_RETRY]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
     env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -483,8 +494,6 @@ go_test(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/helper",
-        "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -510,8 +519,6 @@ go_test(
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
         "//packages/envoy/internal/logtest",
@@ -560,6 +567,8 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
+            "//packages/envoy/internal/cipher/identity",
+            "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
@@ -584,6 +593,8 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
+            "//packages/envoy/internal/cipher/identity",
+            "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
@@ -664,6 +675,33 @@ go_test_part(
     check = "//packages/envoy/scripts:backend_count_check",  # keep
     deadline = 60,
     services = [],
+)
+
+# keep
+go_test_part(
+    name = "cipher_login_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(LOGIN),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipher_pod_key_retry_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_POD_KEY_RETRY]),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 _MODULE_PLATFORMS = [

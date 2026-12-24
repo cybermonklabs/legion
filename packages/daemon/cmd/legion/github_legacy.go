@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -28,11 +29,11 @@ func configurePrePushGitHub(options *leakguard.Options, url string, stderr io.Wr
 		return nil, nil
 	}
 	options.Env = ghRoutedEnviron(options.Env)
-	env := environmentOf(options.Env)
+	env := clicmd.EnvironmentOf(options.Env)
 	call := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
-	if readEnv := environmentOf(ghGuardReadEnviron(options.Env)); ghroute.CallerToken(readEnv) == "" {
+	if readEnv := clicmd.EnvironmentOf(ghGuardReadEnviron(options.Env)); ghroute.CallerToken(readEnv) == "" {
 		dir := env["GH_CONFIG_DIR"]
 		owner, name, _ := strings.Cut(call.repository, "/")
 		if call.repository != "" {
@@ -60,7 +61,7 @@ func prepareGitForkRead(ctx context.Context, repo ghrepo.Repository, stderr io.W
 	call := ghForkReadRecord(ctx)
 	var finish func(int)
 	if call == nil {
-		call = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+		call = newGhCall(clicmd.EnvironmentOf(ghRoutedEnviron(os.Environ())), stderr)
 		call.kind, call.command = ghKindCredential, "git-credential"
 		finish = call.end
 	}

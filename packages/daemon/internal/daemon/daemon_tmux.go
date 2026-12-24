@@ -136,7 +136,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			p.secretsEnroller = brokerEnroller{client: broker}
 		}
-		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, githubSession, keepLogin, log)
+		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, githubSession, keepLogin, log, o.paneLegion)
 	}
 	if reads.pane != nil && p.gate != nil {
 		gate := p.gate
@@ -214,12 +214,12 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	return nil
 }
 
-func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, githubSession *tmux.GitHubSession, keepLogin func(context.Context), log *slog.Logger) runtimeFactory {
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, githubSession *tmux.GitHubSession, keepLogin func(context.Context), log *slog.Logger, paneLegion string) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		opts.GitHubSession = githubSession
 		if githubSession != nil {
@@ -375,7 +375,7 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	}
 }
 
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) tmux.Options {
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger, paneLegion string) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -395,6 +395,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		TmuxPath:                reads.tmuxPath,
 		Environ:                 reads.environ,
 		Log:                     log,
+		Executable:              func() (string, error) { return paneLegion, nil },
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
 		opts.PaneEnv, opts.PiConfigFiles, opts.TakeOver = block.PaneEnv, block.PiConfigFiles, block.TakeOver

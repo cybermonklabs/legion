@@ -110,6 +110,11 @@ var listenerBasePublish = []string{
 	"$KV.envoy_listener.lease.listener-example-host-a",
 	"$KV.envoy_listener.handback.listener-example-host-a.*",
 	"$KV.envoy_listener.delivery.listener-example-host-a.*.*",
+	"$JS.API.STREAM.INFO.KV_envoy_refusals",
+	"$JS.API.STREAM.CREATE.KV_envoy_refusals",
+	"$JS.API.STREAM.UPDATE.KV_envoy_refusals",
+	"$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.listener-example-host-a.*.*",
+	"$KV.envoy_refusals.refusal.listener-example-host-a.*.*",
 	"$JS.API.STREAM.INFO.KV_envoy_last_seen",
 	"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
 	"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
@@ -147,7 +152,7 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
@@ -160,14 +165,16 @@ var listenerSubscribeDeny = []string{"notifications.ci.>"}
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>"),
 			Deny: []string{"notifications.dispatch.>"}},
-		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>"), Deny: listenerSubscribeDeny},
+		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>",
+			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"), Deny: listenerSubscribeDeny},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
 
