@@ -151,22 +151,3 @@ go_test_part(
     tags = ["requires-docker"],
     case_caps = "//bazel/casecap/fragments:tools/quality/internal/tools/tools_docker_test.tsv",
 )
-
-# keep
-exports_files(
-    [
-        "golangci.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "shellcheck.go",
-        "sqruff.go",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)

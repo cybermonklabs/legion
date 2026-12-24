@@ -28,8 +28,7 @@
 # put the checkout back on the run's commit, name the tarball and print the
 # steps' outputs; for `release-push.sh plugin-pair`, through release.yaml's
 # plugin pair step; for `release-push.sh legion-targets`, with release.yaml's
-# legion archive check (`release-push.sh legion-assets`) and
-# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
+# legion archive check (`release-push.sh legion-assets`); for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
 # `fold-check` and `fold-orphans`, the changelog fragments; for
 # release.yaml's worker_image_release step, which needs the checkout this
@@ -169,7 +168,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
+# CI runs it as //:release_push_test.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -186,8 +185,8 @@ release_push="$script_dir/release-push.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 # The leak guard's engine seam. .github/scripts/release-push.sh runs this
 # repository's private-name rules over what each write to GitHub publishes,
@@ -289,9 +288,9 @@ change() {
   git -C "$clone" commit -q -m "$subject"
 }
 
-# The deploy key push-tag pushes with. The script under test writes it under
-# TMPDIR; each case gives it a fresh one and checks it is left empty.
-ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
+# The synthetic push uses a local Git URL. The remote hook checks the key file's mode and
+# bytes, not SSH authentication, so the supplied bytes need not be an SSH key.
+deploy_key='release-push test data; not an SSH key'
 
 # The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
 # PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
@@ -302,6 +301,10 @@ record_hook() {
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
 [ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
+if [ -n "${PUSH_NEED_KEY:-}" ]; then
+  key=$(find "$TMPDIR" -type f -name key)
+  [ -n "$key" ] && [ "$(<"$key")" = "$PUSH_NEED_KEY" ] || exit 1
+fi
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -319,8 +322,8 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
-    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY="$deploy_key" \
+    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$deploy_key" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
   rc=$?
@@ -2471,13 +2474,16 @@ push_pin() {
   shift
   deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
 }
-# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
-# and takes one with the key there.
+# The origin's hook refuses a missing or wrong key and accepts owner-only test bytes.
 hook_push() {
   rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
-  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  case "$1" in
+    keyless) ;;
+    wrong) (umask 077 && printf '%s\n' different > "$pp/hook-tmp/key") ;;
+    key) (umask 077 && printf '%s\n' "$deploy_key" > "$pp/hook-tmp/key") ;;
+  esac
   set +e
-  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY="$deploy_key" \
     git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
   rc=$?
   set -e
@@ -2486,6 +2492,9 @@ hook_push() {
 }
 hook_push keyless
 check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push wrong
+check "the origin's hook: a push with different key bytes is refused" \
   "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
 hook_push key
 check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
@@ -4580,4 +4589,4 @@ check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds
   "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
     "1|1 2 4 8 16 |true")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"
+summary "release commands, archive handovers, credential and leak controls, changelog rendering and image read-backs"
