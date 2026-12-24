@@ -474,6 +474,22 @@ ci_tools_archive(
     row = "yq-aarch64",
 )
 
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "docker_cli_linux_amd64",
+    build_file_content = 'exports_files(["bin/docker"])',
+    sha256 = "dad5400a24569ff4c5e2c37365016d1e77923fbcd28889af17016c5789c529f4",
+    urls = ["https://download.docker.com/linux/static/stable/x86_64/docker-cli_29.10.2.tgz"],
+)
+
+http_archive(
+    name = "docker_cli_linux_arm64",
+    build_file_content = 'exports_files(["bin/docker"])',
+    sha256 = "c3d7cb4ea087a2259ff8f472a19d23ba09446a2f680ae0be8fa1ff6a5959e02b",
+    urls = ["https://download.docker.com/linux/static/stable/aarch64/docker-cli_29.10.2.tgz"],
+)
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 http_file(

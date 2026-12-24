@@ -134,6 +134,7 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
             cpu,
             "@platforms//os:linux",
         ],
+        tools = ["docker"],
         deps = [
             "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/listenerwire",

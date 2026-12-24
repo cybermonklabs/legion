@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude process_linux_test.go
+# gazelle:exclude reaporphans_test.go
+# gazelle:exclude roleinit_mounts_test.go
+# gazelle:exclude volumepaths_test.go
+# gazelle:exclude watchman_env_test.go
+
 go_library(
     name = "launcher",
     srcs = [
@@ -105,8 +111,6 @@ go_test(
         "metadata_tls_timeout_test.go",
         "namespace_test.go",
         "packrefs_test.go",
-        "process_linux_test.go",
-        "reaporphans_test.go",
         "redial_test.go",
         "roleinit_admin_test.go",
         "roleinit_fork_test.go",
@@ -114,7 +118,6 @@ go_test(
         "roleinit_microvm_helpers_test.go",
         "roleinit_microvm_stop_test.go",
         "roleinit_microvm_test.go",
-        "roleinit_mounts_test.go",
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_temporaries_linux_test.go",
@@ -134,7 +137,6 @@ go_test(
         "volumedelete_test.go",
         "volumedeletecover_test.go",
         "volumeguard_test.go",
-        "volumepaths_test.go",
         "volumetrim_test.go",
         "volumetrimbounds_test.go",
         "volumetrimlifecycle_test.go",
@@ -142,21 +144,21 @@ go_test(
         "volumetrimrows_test.go",
         "volumeusage_test.go",
         "volumewalk_test.go",
-        "watchman_env_test.go",
         "watchman_test.go",
         "workspace_all_heads_test.go",
         "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
+        "testdata/gke-metadata.json",
         ":postgres_locale",
-        "//packages/daemon:docker/legion-testpg",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "//packages/daemon/internal/leakguard:all_files",  # keep
-    ],
+        "//packages/daemon:docker/legion-testpg",
+        "//packages/daemon:docker/worker.Dockerfile",
+    ],  # keep
     embed = [":launcher"],
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
+    package_test_files = False,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep
@@ -214,4 +216,23 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# These tests use no role namespaces, short socket paths or service runfiles.
+# keep
+go_test(
+    name = "launcher_unit_test",
+    size = "small",
+    srcs = [
+        "process_linux_test.go",
+        "reaporphans_test.go",
+        "roleinit_mounts_test.go",
+        "volumepaths_test.go",
+        "watchman_env_test.go",
+    ],
+    embed = [":launcher"],
+    package_test_files = False,
+    race = "on",
+    tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/shimwire"],
 )

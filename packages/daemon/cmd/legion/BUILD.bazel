@@ -149,7 +149,19 @@ go_test(
     args = [
         "-test.parallel=4",
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = glob(
+        [
+            "gh*.go",
+            "testdata/gh-help-walk/*/*",
+            "testdata/gh-help/*",
+            "testdata/jj-config-list/*/*.txt",
+            "testdata/jj-push-dry-run/*/*.txt",
+            "testdata/jj-stderr/*/*.txt",
+        ],
+        exclude = ["gh*_test.go"],
+    ) + [
+        "testdata/gh-relay/gh-2.98.0-eof.txt",  # keep
+        "testdata/gh-relay/gh-2.98.0-request.txt",  # keep
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
@@ -160,7 +172,7 @@ go_test(
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
-        "//packages/daemon/internal/leakguard:all_files",  # keep
+        "//packages/daemon/internal/leakguard:git_credential_fork_read_fixtures",  # keep
     ],
     deadline = 300,  # keep
     embed = [":legion_lib"],
@@ -172,6 +184,7 @@ go_test(
         "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
+    package_test_files = False,  # keep
     services = ["postgres"],
     shards = 12,  # keep
     tags = [

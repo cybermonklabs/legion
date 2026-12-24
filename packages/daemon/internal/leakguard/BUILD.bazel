@@ -83,6 +83,22 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "git_credential_fork_read_fixtures",
+    srcs = [
+        "testdata/fork-read/bad-credentials.http",
+        "testdata/fork-read/core-limit-spent.http",
+        "testdata/fork-read/fork-of-a-fork.http",
+        "testdata/fork-read/fork-of-a-served-repository.http",
+        "testdata/fork-read/moved.http",
+        "testdata/fork-read/not-a-fork.http",
+        "testdata/fork-read/not-found.http",
+        "testdata/fork-read/secondary-limit.http",
+    ],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+)
+
 go_test(
     name = "leakguard_test",
     size = "medium",  # keep

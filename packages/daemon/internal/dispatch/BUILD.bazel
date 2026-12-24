@@ -59,7 +59,13 @@ go_test(
         "status_kept_test.go",
         "unreachable_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "testdata/issue-row/*.json",
+        "testdata/resolved/*.json",
+        "testdata/reviews/*-artifact.json",
+        "testdata/reviews/*-reviews.json",
+    ]) + [
+        "testdata/links/detail-acme-5768.json",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -69,6 +75,7 @@ go_test(
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
     embed = [":dispatch"],
+    package_test_files = False,  # keep
     services = ["postgres"],
     tags = [
         "x86_64",

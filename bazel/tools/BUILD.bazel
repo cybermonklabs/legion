@@ -235,6 +235,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "docker",
+    repository = "docker_cli",
+    row = False,
+    target = "bin/docker",
+)
+
+linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",

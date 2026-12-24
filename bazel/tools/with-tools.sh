@@ -73,6 +73,14 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
 fi
 
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
+  if [ -n "${LEGION_TEST_DOCKER_CLI:-}" ]; then
+    if [ ! -x "$LEGION_TEST_DOCKER_CLI" ]; then
+      echo "with-tools.sh: the declared Docker CLI is not executable: $LEGION_TEST_DOCKER_CLI" >&2
+      exit 2
+    fi
+    # Docker contexts can override DOCKER_HOST. Use only the test daemon's socket.
+    unset DOCKER_CONTEXT
+  fi
   if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
     export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST
     procs="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP:?the setup of the test Docker names the closed cgroup in LEGION_TEST_NET_CGROUP}/cgroup.procs"
@@ -80,6 +88,9 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
       echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
       exit 2
     fi
+  elif [ -n "${LEGION_TEST_DOCKER_CLI:-}" ]; then
+    echo "with-tools.sh: the declared Docker CLI needs the isolated test Docker (LEGION_TEST_DOCKER_HOST)" >&2
+    exit 2
   elif [ "${CI:-}" = true ]; then
     echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
     exit 2
