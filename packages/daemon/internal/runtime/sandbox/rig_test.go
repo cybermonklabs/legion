@@ -45,10 +45,10 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -608,12 +608,13 @@ type rig struct {
 	now       atomic.Pointer[time.Time]
 	store     *fakeStore
 
-	mu      sync.Mutex
-	actions []action
-	feeds   *breakableFeeds
-	uids    atomic.Int64
-	watchMu sync.Mutex
-	watches map[string]int
+	mu          sync.Mutex
+	actions     []action
+	feeds       *breakableFeeds
+	uids        atomic.Int64
+	watchMu     sync.Mutex
+	watches     map[string]int
+	watchOpened chan struct{}
 
 	hold            atomic.Bool
 	autoStart       atomic.Bool
@@ -635,6 +636,7 @@ type rig struct {
 	commands              map[claim.Token][]shimwire.Frame
 	wanted                map[claim.Token]bool
 	holdStart             <-chan struct{}
+	adoptions             map[string][]shimwire.LauncherAdopt
 	legacyCredentialHello bool
 	leakCheckTag          string
 	leakCheckInstalled    bool
@@ -996,6 +998,8 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 var informerResources = []string{"sandboxes", "pods", "services"}
 
 func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
+	g.watches = make(map[string]int)
+	g.watchOpened = make(chan struct{})
 	for _, fake := range fakes {
 		rest := slices.Clone(fake.WatchReactionChain)
 		fake.PrependWatchReactor("*", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -1009,9 +1013,8 @@ func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
 				}
 				if err == nil {
 					g.watchMu.Lock()
-					if g.watches == nil {
-						g.watches = map[string]int{}
-					}
+					close(g.watchOpened)
+					g.watchOpened = make(chan struct{})
 					g.watches[a.GetResource().Resource]++
 					g.watchMu.Unlock()
 				}
@@ -1030,10 +1033,18 @@ func (g *rig) openedWatches() map[string]int {
 
 func (g *rig) awaitWatches(before map[string]int) {
 	g.t.Helper()
-	testwait.Eventually(g.t, "the runtime's informers to open their watches", func() bool {
-		now := g.openedWatches()
-		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
-	})
+	for {
+		g.watchMu.Lock()
+		ready := !slices.ContainsFunc(informerResources, func(resource string) bool {
+			return g.watches[resource] <= before[resource]
+		})
+		opened := g.watchOpened
+		g.watchMu.Unlock()
+		if ready {
+			return
+		}
+		testwait.Receive(g.t, "the runtime's informers to open their watches", opened)
+	}
 }
 
 func (g *rig) startWatched(start func() error) {
@@ -1217,6 +1228,8 @@ func (g *rig) control(changed <-chan struct{}) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-changed:
+			settled = false
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
@@ -1419,6 +1432,9 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
+	if pod.Labels[labelPool] == poolGuest {
+		g.connectPool(s.Name, pod.UID)
+	}
 	for _, token := range reconnect {
 		g.connect(token)
 	}
@@ -1426,14 +1442,82 @@ func (g *rig) createPod(s *sandbox) {
 
 func (g *rig) wantedRolesOf(name string) []claim.Token {
 	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
+	wanted := slices.Collect(maps.Keys(g.wanted))
+	g.commandsMu.Unlock()
 	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == name {
+	for _, token := range wanted {
+		if g.r.sandboxOf(token) == name {
 			reconnect = append(reconnect, token)
 		}
 	}
 	return reconnect
+}
+
+// connectPool is a fake pool launcher's connection from the warm pod name's pod uid, as the
+// launcher's --pool mode makes it: it records each launcher_adopt it reads as an action of the
+// rig's one sequence (verb "launcher_adopt", resource "pool", the issue as its patch), keeps the
+// frames under adoptions, answers each as the launcher does (the first issue it was adopted for
+// alone), and once it has first answered OK connects every role launcher the rig wants in that
+// pod, as the launcher builds its managers from the tokens it wrote.
+func (g *rig) connectPool(name string, uid types.UID) {
+	server, client := net.Pipe()
+	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true})
+	g.t.Cleanup(func() { _ = client.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	go func() {
+		writer := shimwire.NewWriter(client)
+		reader := bufio.NewReader(client)
+		adoptedFor := ""
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				return
+			}
+			adopt, ok := frame.(shimwire.LauncherAdopt)
+			if !ok {
+				return
+			}
+			g.mu.Lock()
+			g.actions = append(g.actions, action{verb: "launcher_adopt", resource: "pool", name: name, patch: adopt.Issue})
+			g.mu.Unlock()
+			g.commandsMu.Lock()
+			if g.adoptions == nil {
+				g.adoptions = map[string][]shimwire.LauncherAdopt{}
+			}
+			g.adoptions[name] = append(g.adoptions[name], adopt)
+			g.commandsMu.Unlock()
+			answer := shimwire.LauncherAdoptResult{ID: adopt.ID, Issue: adoptedFor}
+			first := false
+			switch err := adopt.Validate(); {
+			case err != nil:
+				answer.Error = err.Error()
+			case adoptedFor != "" && adoptedFor != adopt.Issue:
+				answer.Error = "adopted for " + adoptedFor
+			default:
+				first = adoptedFor == ""
+				adoptedFor, answer.Issue, answer.OK = adopt.Issue, adopt.Issue, true
+			}
+			if first {
+				for _, token := range g.wantedRolesOf(name) {
+					g.connect(token)
+				}
+			}
+			if err := writer.WriteFrame(answer); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// adoptionsOf are the launcher_adopt frames the fake pool launcher of the warm pod name read.
+func (g *rig) adoptionsOf(name string) []shimwire.LauncherAdopt {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	return slices.Clone(g.adoptions[name])
 }
 
 func runningStatus() corev1.PodStatus {
@@ -1618,7 +1702,7 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
 		return
 	}
 	g.connect(token)
@@ -1667,7 +1751,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
-	pod := g.pod(SandboxName(token))
+	pod := g.pod(g.r.sandboxOf(token))
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
@@ -1675,7 +1759,11 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	}()
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
@@ -1743,22 +1831,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		select {
-		case <-session.ready:
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			return
-		}
-		if time.Now().After(deadline) {
-			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
-			return
-		}
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-session.ready:
+	case <-served:
+	case <-timer.C:
+		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 	}
 }
 

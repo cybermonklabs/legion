@@ -34,9 +34,11 @@ func servesServiceToken(ctx context.Context) bool {
 	return route == projectRepositoriesRoute || slices.Contains(accessAnswerRoutes, route)
 }
 
-func (s *server) listsSessionMoveToken(ctx context.Context, issuer, subject string) bool {
-	return slices.Contains(sessionMoveWatchRoutes, routeName(ctx)) &&
-		slices.Contains(s.deps.SessionMoveConsumers, ServiceSubject{Issuer: issuer, Subject: subject})
+func (s *server) listsServiceToken(ctx context.Context, issuer, subject string) bool {
+	pair := ServiceSubject{Issuer: issuer, Subject: subject}
+	route := routeName(ctx)
+	return slices.Contains(sessionMoveWatchRoutes, route) && slices.Contains(s.deps.SessionMoveConsumers, pair) ||
+		slices.Contains(privacyStoreRoutes, route) && s.deps.PrivacyStores[pair] != ""
 }
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {

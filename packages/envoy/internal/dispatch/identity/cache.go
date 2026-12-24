@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -24,11 +24,6 @@ const (
 	// requests on one credential run no identity statement, and a revocation another process
 	// writes reaches this one when the entry ends.
 	IdentityCacheTTL = 5 * time.Second
-	// identityCacheEntries bounds a Cache: one entry for each login's cookie, each login's record,
-	// each login's recorded hold and each personal token, the least recently used dropped first. A
-	// dropped entry costs its credential one read again and refuses nothing. The entry struct is
-	// about 370 bytes, so a full cache, with each entry's list element, map slots and strings, holds
-	// a few tens of MB.
 	identityCacheEntries = 65536
 	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
 	// end cancels: each reads or writes one row by its key, so the bound is reached only where the
@@ -528,8 +523,6 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 		return
 	}
 	if element := c.entries[kept.key]; element != nil {
-		// The same key is the same credential, so a token's id is the one its index holds; an answer
-		// that names another id or owner than the entry's is indexed again.
 		previous := element.Value.(*cacheEntry)
 		if kept.key.kind == tokenEntry && (kept.token.ID != previous.token.ID || kept.tokenOwner != previous.tokenOwner) {
 			c.unindexToken(previous)

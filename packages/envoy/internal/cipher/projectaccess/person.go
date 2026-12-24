@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const failureTTL = 2 * time.Second

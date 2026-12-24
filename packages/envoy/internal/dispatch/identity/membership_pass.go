@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -145,7 +145,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 		}
 		claimed++
 		if mayStart() {
-			_, err = p.Membership.confirm(ctx, beforeStart, claim.Email, mayStart)
+			_, err = p.Membership.confirm(ctx, beforeStart, claim.Email, mayStart, true)
 		} else {
 			err = errConfirmationStartWindow
 		}

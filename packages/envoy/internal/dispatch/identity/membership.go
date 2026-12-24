@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -42,12 +42,17 @@ type Membership struct {
 }
 
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, ctx, email, nil)
+	return m.confirm(ctx, ctx, email, nil, false)
+}
+
+func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) error {
+	_, err := m.confirm(ctx, ctx, email, nil, true)
+	return err
 }
 
 var errConfirmationStartWindow = errors.New("the membership pass's refresh start window ended")
 
-func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool) (time.Duration, error) {
+func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool, cancelWait bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(beforeStart, email)
 	if err == nil && found && m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
@@ -60,7 +65,7 @@ func (m *Membership) confirm(ctx, beforeStart context.Context, email string, may
 	}
 	flight := m.flight(ctx, email)
 	var result singleflight.Result
-	if mayStart == nil {
+	if !cancelWait {
 		result = <-flight
 	} else {
 		select {

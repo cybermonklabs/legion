@@ -18,18 +18,13 @@ export interface HarnessListener {
   readonly heldAhead?: { readonly keeperEnv: string; readonly portEnv: string };
   readonly report: RegExp;
   readonly health?: string;
-  readonly bootMs: number;
   readonly deployed: boolean;
 }
 
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 
-const serverBootMs = 600_000;
-const listenerBootMs = 30_000;
-
 const dispatchServer = {
   argv: ["bash", script("run-server.sh")],
-  bootMs: serverBootMs,
   deployed: false,
   health: "/healthz",
   report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
@@ -87,7 +82,6 @@ function dispatchListeners(): HarnessListener[] {
   return [
     {
       argv: ["bun", script("round-robin-proxy.ts")],
-      bootMs: listenerBootMs,
       deployed: false,
       env: rumInputs,
       id: "round-robin-proxy",
@@ -104,7 +98,6 @@ function signInIssuerListeners(): HarnessListener[] {
   return [
     {
       argv: ["bash", script("run-signin-issuer.sh")],
-      bootMs: serverBootMs,
       deployed: false,
       env: {
         DISPATCH_E2E_SIGNIN_AS: oidcSignIn.person,
@@ -125,7 +118,6 @@ function githubListenerListeners(): HarnessListener[] {
   return [
     {
       argv: ["bun", script("pg-notify-relay.ts")],
-      bootMs: listenerBootMs,
       deployed: false,
       id: "pg-notify-relay",
       key: "pgRelay",
@@ -134,7 +126,6 @@ function githubListenerListeners(): HarnessListener[] {
     },
     {
       argv: ["bash", script("run-github-listener.sh")],
-      bootMs: listenerBootMs,
       deployed: false,
       health: "/healthz",
       id: "github-listener",
@@ -150,7 +141,6 @@ function realBrokerListeners(): HarnessListener[] {
   return [
     {
       argv: ["bash", script("run-broker.sh"), "issuer"],
-      bootMs: serverBootMs,
       deployed: false,
       id: "dev-oidc-issuer",
       key: "devIssuer",
@@ -159,7 +149,6 @@ function realBrokerListeners(): HarnessListener[] {
     },
     {
       argv: ["bash", script("run-broker.sh"), "broker"],
-      bootMs: serverBootMs,
       deployed: false,
       id: "real-broker",
       key: "realBroker",
@@ -172,7 +161,6 @@ function realBrokerListeners(): HarnessListener[] {
 export const harnessListeners: readonly HarnessListener[] = [
   {
     argv: ["bun", script("fake-envoy.ts")],
-    bootMs: listenerBootMs,
     deployed: true,
     id: "fake-envoy",
     key: "fakeEnvoy",
@@ -181,7 +169,6 @@ export const harnessListeners: readonly HarnessListener[] = [
   },
   {
     argv: ["bun", script("fake-github.ts")],
-    bootMs: listenerBootMs,
     deployed: false,
     id: "fake-github",
     key: "fakeGithub",
@@ -190,7 +177,6 @@ export const harnessListeners: readonly HarnessListener[] = [
   },
   {
     argv: ["bun", script("fake-model.ts")],
-    bootMs: listenerBootMs,
     deployed: false,
     id: "fake-model",
     key: "fakeModel",
@@ -201,7 +187,6 @@ export const harnessListeners: readonly HarnessListener[] = [
     ? [
         {
           argv: ["bun", script("fake-broker.ts")],
-          bootMs: listenerBootMs,
           deployed: false,
           id: "fake-broker",
           key: "fakeBroker" as const,
@@ -214,7 +199,6 @@ export const harnessListeners: readonly HarnessListener[] = [
     ? [
         {
           argv: ["bun", script("fake-embedder.ts")],
-          bootMs: listenerBootMs,
           deployed: false,
           id: "fake-embedder",
           key: "fakeEmbedder" as const,
@@ -229,7 +213,6 @@ export const harnessListeners: readonly HarnessListener[] = [
   ...realBrokerListeners(),
   {
     argv: ["bun", script("plain-http-proxy.ts")],
-    bootMs: listenerBootMs,
     deployed: true,
     id: "plain-http-proxy",
     key: "plainHttp",

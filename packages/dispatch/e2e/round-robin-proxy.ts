@@ -1,3 +1,6 @@
+/**
+ *
+ */
 import type { RumEvent } from "@datadog/browser-rum-slim";
 
 import { harnessPorts } from "./harness-ports";
@@ -14,13 +17,14 @@ import {
 import {
   forwardedHeaders,
   isWebSocketUpgrade,
+  openUpstream,
   type RelaySocket,
   relayHttp,
   relayWebSocket,
   requestBody,
   upstreamUrl,
 } from "./http-relay";
-import { serveAtLocalhost } from "./localhost-serve";
+import { serveOnLoopbacks } from "./loopback-listener";
 
 export interface ProxiedRequest {
   readonly id: string;
@@ -35,6 +39,15 @@ export interface ProxiedSocket {
   readonly upstream: DispatchProcess;
   open: boolean;
   readonly openedAt: number;
+  closed?: { readonly code: number; readonly reason: string };
+}
+
+export interface RefusedUpgradeRecord {
+  readonly at: number;
+  readonly path: string;
+  readonly upstream: DispatchProcess;
+  readonly status: number;
+  readonly body: string;
 }
 
 export type CapturedAnswer = ProxiedRequest & { readonly status: number | null } & (
@@ -76,6 +89,8 @@ let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
+let handshake: "eager" | "passthrough" = "eager";
+let refusedUpgrades: RefusedUpgradeRecord[] = [];
 const stopped = new Set<DispatchProcess>();
 let capture: AnswerCapture | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
@@ -257,11 +272,28 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     },
     method: "POST",
   },
+  "/_proxy/handshake/eager": {
+    answer: () => {
+      handshake = "eager";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/handshake/passthrough": {
+    answer: () => {
+      handshake = "passthrough";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/refused-upgrades": { answer: () => Response.json(refusedUpgrades), method: "GET" },
   "/_proxy/requests": { answer: () => Response.json(requests), method: "GET" },
   "/_proxy/reset": {
     answer: () => {
       requests = [];
       sockets = [];
+      refusedUpgrades = [];
+      handshake = "eager";
       capture = undefined;
       turns.http = 0;
       turns.websocket = 0;
@@ -340,8 +372,8 @@ async function receiveRum(request: Request): Promise<Response> {
   }
 }
 
-const [listener] = serveAtLocalhost(ports.dispatch.port, (hostname, port) =>
-  Bun.serve<RoundRobinSocket>({
+function serveOn(hostname: string, port: number) {
+  return Bun.serve<RoundRobinSocket>({
     hostname,
     idleTimeout: 0,
     port,
@@ -367,9 +399,30 @@ const [listener] = serveAtLocalhost(ports.dispatch.port, (hostname, port) =>
           target,
           url: url.href,
         };
-        return server.upgrade(request, { data })
-          ? undefined
-          : new Response("WebSocket upgrade failed", { status: 400 });
+        if (handshake === "passthrough") {
+          const answer = await openUpstream(data.url, data.headers).catch((error: unknown) =>
+            unreachable(target, "E2E_UPGRADE_UNANSWERED", `answered no upgrade: ${String(error)}`)
+          );
+          if (answer instanceof Response) return answer;
+          if ("refused" in answer) {
+            const { body, contentType, status } = answer.refused;
+            refusedUpgrades.push({
+              at: Date.now(),
+              body,
+              path: data.path,
+              status,
+              upstream: target,
+            });
+            return new Response(body, {
+              headers: contentType === undefined ? {} : { "Content-Type": contentType },
+              status,
+            });
+          }
+          data.opened = answer.opened;
+        }
+        if (server.upgrade(request, { data })) return undefined;
+        data.opened?.socket.close();
+        return new Response("WebSocket upgrade failed", { status: 400 });
       }
       const body = await requestBody(request);
       if (!pathname.includes("/_test/")) {
@@ -395,6 +448,11 @@ const [listener] = serveAtLocalhost(ports.dispatch.port, (hostname, port) =>
       closed(ws) {
         if (ws.data.record) ws.data.record.open = false;
       },
+      upstreamClosed(ws, code, reason) {
+        if (ws.data.record?.open === true && ws.data.record.closed === undefined) {
+          ws.data.record.closed = { code, reason };
+        }
+      },
       opened(ws) {
         const { path, target } = ws.data;
         ws.data.record = {
@@ -407,8 +465,10 @@ const [listener] = serveAtLocalhost(ports.dispatch.port, (hostname, port) =>
         sockets.push(ws.data.record);
       },
     }),
-  })
-);
+  });
+}
+
+const listener = serveOnLoopbacks("round-robin proxy", ports.dispatch, serveOn).v4;
 
 console.log(
   `round-robin proxy on ${listener.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +
