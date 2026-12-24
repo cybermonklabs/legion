@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
 	"slices"
 	"strings"
 
@@ -176,28 +177,8 @@ func (r *reader) siteName(fn *types.Func) string {
 }
 
 func (r *reader) readReads() {
-	callers := map[*node][]*node{}
-	var queue []*node
-	for _, n := range r.all {
-		for _, c := range n.calls {
-			for _, callee := range c.callees {
-				callers[callee] = append(callers[callee], n)
-			}
-		}
-		if r.readsItself(n) {
-			n.reads = true
-			queue = append(queue, n)
-		}
-	}
-	for len(queue) > 0 {
-		reached := queue[0]
-		queue = queue[1:]
-		for _, caller := range callers[reached] {
-			if !caller.reads {
-				caller.reads = true
-				queue = append(queue, caller)
-			}
-		}
+	for n := range r.readsBeneath(calledBy, func(*node) bool { return true }) {
+		n.reads = true
 	}
 	for _, n := range r.all {
 		if !n.api {
@@ -245,6 +226,47 @@ func (r *reader) readReads() {
 			}
 			return true
 		})
+	}
+}
+
+func (r *reader) readsBeneath(edges func(*node) iter.Seq[*node], passes func(*node) bool) map[*node]bool {
+	callers := map[*node][]*node{}
+	reads := map[*node]bool{}
+	var queue []*node
+	for _, n := range r.all {
+		for callee := range edges(n) {
+			callers[callee] = append(callers[callee], n)
+		}
+		if r.readsItself(n) {
+			reads[n] = true
+			queue = append(queue, n)
+		}
+	}
+	for len(queue) > 0 {
+		reached := queue[0]
+		queue = queue[1:]
+		if !passes(reached) {
+			continue
+		}
+		for _, caller := range callers[reached] {
+			if !reads[caller] {
+				reads[caller] = true
+				queue = append(queue, caller)
+			}
+		}
+	}
+	return reads
+}
+
+func calledBy(n *node) iter.Seq[*node] {
+	return func(yield func(*node) bool) {
+		for _, c := range n.calls {
+			for _, callee := range c.callees {
+				if !yield(callee) {
+					return
+				}
+			}
+		}
 	}
 }
 
