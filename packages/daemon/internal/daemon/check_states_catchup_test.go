@@ -287,6 +287,16 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	if got := statesCursor(t, pool, "ACME-1"); got != 10 {
 		t.Fatalf("the cursor after the first boot = %d, want 10, just below the failing event at 11", got)
 	}
+	live := passedAt(t, "ACME-1", 13, 4, statesHeadOne, "k1", "k1", "k2", "k3")
+	client.logs["ACME-1"] = append(client.logs["ACME-1"], live)
+	fact, unread, err := intake.DecodeDispatchEvent("ACME", "ACME-1", live)
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("decode the live state event at 13: %v, unread %q", err, unread)
+	}
+	applyFact(t, pool, "dispatch", "dispatch-5013", fact, healthy...)
+	if got := statesCursor(t, pool, "ACME-1"); got != 10 {
+		t.Fatalf("the cursor after the live state event of serial 4 at 13 = %d, want 10: the boot recorded no serial past the event that failed at 11", got)
+	}
 
 	w.handlers, w.checkStatesRead, w.bootID = healthy, nil, "boot-2"
 	if err := w.catchUpCheckStates(ctx); err != nil {
@@ -295,8 +305,8 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states after the second boot = %v, want %v", got, want)
 	}
-	if got := statesCursor(t, pool, "ACME-1"); got != 12 {
-		t.Fatalf("the cursor after the second boot = %d, want 12", got)
+	if got := statesCursor(t, pool, "ACME-1"); got != 13 {
+		t.Fatalf("the cursor after the second boot = %d, want 13", got)
 	}
 	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>10"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-1's log = %v, want %v", got, want)
