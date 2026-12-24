@@ -201,13 +201,10 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 
 export const LOAD_QUIET_MS = 1_500;
 
-/** Waits for the full quiet window when the caller measures only browser requests. */
 export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
   await quietWindow(traffic);
 }
 
-/** What a load still has to do, as `expectQueriesSettled` reads it: the page's own activity
- *  (`web/src/api/query-activity.ts`) and the requests `traffic` holds in flight. */
 interface LoadActivity extends QueryActivity {
   inFlight: number;
 }
@@ -237,8 +234,6 @@ export async function expectQueriesSettled(
   await untilSettled(page, traffic);
 }
 
-/** The wait on a build made without `DISPATCH_TEST_HOOKS=1`, which reads out no page activity:
- *  nothing in flight for `LOAD_QUIET_MS`, under a step that says so. */
 async function quietWindow(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
   await test.step(`wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
     await expect

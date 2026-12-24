@@ -99,7 +99,11 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   const human = isHuman(viewer.data);
   const listDrawn = useInboxListDrawn();
-  const counts = useQuery({ ...myInboxCountQuery(client), enabled: human && !listDrawn, ...reader });
+  const counts = useQuery({
+    ...myInboxCountQuery(client),
+    enabled: human && !listDrawn,
+    ...reader,
+  });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
   return { counts, credentials, viewer };
 }
