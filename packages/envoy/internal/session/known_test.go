@@ -552,12 +552,12 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	const openLine = "the known-session bucket is open"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
-	if err != nil {
-		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
-	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		// The store re-arms a refused open at this backoff; the listener's client sets it too.
+		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
+	)...)
+	conn := bustest.Fixture(client.Conn)
 
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
@@ -580,11 +580,11 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	grant.Grant(t, "nothing.this.store.uses")
 	logs := &lockedWriter{}
 	logged := logs.String
-	known, err := OpenKnownSessions(t.Context(), conn,
+	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
-		withKnownSessionWatch(kvwatch.WithAfterFunc(after)))
+		withKnownSessionWatch(kvwatch.WithAfterFunc(after)))...)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
