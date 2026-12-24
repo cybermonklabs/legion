@@ -745,7 +745,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 					t.Errorf("prompt %d ended %s (%v), want done", i+1, got.Code, err)
 				}
 			}
-			follow(t, sid, 3)
+			follow(t, sid, 4)
 			for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
 				if cp := decode[event.Checkpoint](t, ev); cp.Method == event.MethodSoft {
 					return
