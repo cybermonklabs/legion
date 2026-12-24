@@ -28,7 +28,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.refuseDocumentSocketCredential(caller))))
 	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger)
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 type documentSocketReaderKey struct{}
@@ -122,11 +122,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			noted := r
-			if caller.Owner == nil || *caller.Owner == "" {
-				noted = r.WithContext(accesslog.Detached(r.Context()))
-			}
-			recorded, err := bearerSessionActor(noted, caller, nil)
+			recorded, err := bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
