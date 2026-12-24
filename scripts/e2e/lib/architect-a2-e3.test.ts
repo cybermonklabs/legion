@@ -417,14 +417,14 @@ function transcript() {
           attempt: "attempt-left-merger",
           number: 41,
           head: fixed,
-          binding: { ...binds[2], obsolete: false },
+          binding_revision: binds[2].record_revision,
         },
         {
           request: "right-merger",
           attempt: "attempt-right-merger",
           number: 42,
           head: baseMerge,
-          binding: { ...binds[3], obsolete: false },
+          binding_revision: binds[3].record_revision,
         },
       ],
     ],
@@ -471,7 +471,26 @@ function transcript() {
       },
     ],
     recovered: [
-      [{ request: "left-review-again", attempt: "attempt-left-review-again", report: reports[2] }],
+      [
+        {
+          request: "left-review-again",
+          attempt: "attempt-left-review-again",
+          report_id: "report-left-review",
+          previous: first,
+          head: fixed,
+          decision: `legion review-read diff: incremental diff from the previous head ${first}`,
+        },
+      ],
+    ],
+    review_inputs: [
+      [
+        { request: "left-review", attempt: "attempt-left-review", inputs: [] as string[] },
+        {
+          request: "left-review-again",
+          attempt: "attempt-left-review-again",
+          inputs: [`- Report \`report-left-review\` (fail): ${repo}#41 at ${first}`],
+        },
+      ],
     ],
     content: [
       [
@@ -584,6 +603,22 @@ test("rejects an empty observer rather than passing it", () => {
   });
   expect(result.exitCode).not.toBe(0);
   expect(result.rows).toContain("UNKNOWN row 5:");
+});
+
+test("row 5 rejects a prior head obtained outside the reviewer’s launch inputs", () => {
+  const result = judge((t) => {
+    t.review_inputs[0][1].inputs = ["- Report `report-unrelated`"];
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.rows).toContain("FAIL row 5:");
+});
+
+test("row 5 rejects a full diff that did not use the prior report’s head", () => {
+  const result = judge((t) => {
+    t.recovered[0][0].decision = `legion review-read diff: full pull request diff from the merge base ${sharedHead}: previous head missing`;
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.rows).toContain("FAIL row 5:");
 });
 
 test("passes two protected deliveries when the notified tester independently passes", () => {

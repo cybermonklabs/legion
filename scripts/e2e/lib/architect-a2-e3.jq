@@ -36,6 +36,10 @@ def content_result($request; $side; $head; $report):
 def received_input($request; $log):
   any($handles[0][]?; .request == $request.request_id and .attempt == $request.current_attempt and
     (.prompt | split("\n### Inputs\n") | .[1] // "" | split("\n") | index("- Failing check `left-ci`: " + $log)) != null);
+def input_for($request; $report):
+  ([$review_inputs[0][]? | select(.request == $request.request_id and .attempt == $request.current_attempt)] | sole) as $launch |
+  {observed: ($launch.inputs | type == "array"), report: (($launch.inputs // [] | join("\n") | "\n" + . |
+    split("\n- ") | map(select(startswith("Report `" + $report.report_id + "`"))) | sole) // "")};
 def row($n; $name; $observed; holds):
   if ($observed | not) then "UNKNOWN row \($n): \($name) (missing evidence)"
   elif (try holds catch false) then "PASS row \($n): \($name)"
@@ -84,7 +88,7 @@ $record[0] as $work
       (role_requests($task; "implementer") | sort_by(start(.).seq) | first) as $builder |
       (role_requests($task; "retro") | sole) as $retro | (role_requests($task; "merger") | sole) as $merge |
       ([$premerge[0][] | select(.request == $merge.request_id and .attempt == $merge.current_attempt and
-        .number == $gh.number and .head == $gh.head.sha)] | sole | .binding) as $before_merge |
+        .number == $gh.number and .head == $gh.head.sha)] | sole | .binding_revision) as $before_merge_revision |
       ([events("pull_request.finalized")[] | select(.payload.number == $gh.number and
         .payload.merged_commit == $gh.merge_commit_sha and .payload.outcome == "merged")] | first) as $landed |
       ([events("work.task_terminal")[] | select(.payload.task_id == $task)] | sole) as $terminal |
@@ -96,10 +100,10 @@ $record[0] as $work
       any($binding_events[]; .actor.kind == "session" and .actor.id == $architect and
         task_binding($task; $gh.number) and .seq > event_for("work.report_recorded"; $builder.request_id).seq and
         .seq < ([role_requests($task; "reviewer")[],role_requests($task; "tester")[]] | map(start(.).seq) | min)) and
-      $before_merge.obsolete == false and
+      ($before_merge_revision | type == "number" and . > 0) and
       any($binding_events[]; .actor.kind == "session" and .actor.id == $architect and
         task_binding("left"; $pr.left.number) and task_binding("right"; $pr.right.number) and
-        .record_revision == $before_merge.record_revision and
+        .record_revision == $before_merge_revision and
         .seq > start($retro).seq and .seq > start($merge).seq and .seq < $landed.seq and
         .record_revision > decision($work; $retro).record_revision and .record_revision > decision($work; $merge).record_revision) and
       ($work.delivery_set | task_binding($task; $gh.number)) and $gh.merged and $gh.merged_by.login == $merger and
@@ -168,7 +172,7 @@ $record[0] as $work
     all(["left","right"][]; . as $task | any($gates[0][$task][]?; .name == "gate" and .conclusion == "success" and
       .app.slug == "github-actions" and .head_sha == $pr[$task].head.sha) and $pr[$task].merged)),
   row(5; "worker attempt identities, authenticated review rounds, and own-push versus base-merge standing";
-    (all([$attempts[0].engineAttempts,$work.reports,$reviews[0],$recovered[0],
+    (all([$attempts[0].engineAttempts,$work.reports,$reviews[0],$recovered[0],$review_inputs[0],
       $stand.left_before.review,$stand.left_after.review,$stand.right_before.review,$stand.right_after.review,
       $stand.left_before.acceptance,$stand.left_after.acceptance,$stand.right_before.acceptance,$stand.right_after.acceptance,
       $stand.base_merge][]; observed));
@@ -187,7 +191,12 @@ $record[0] as $work
           any(.reviewed[]?; .number == $pr[$req.task_id].number and .head == $proof.head)))) and
     $followup != null and (action($work; $review_request).inputs | index($prior.report_id)) == null and
     (action($work; $followup).inputs | index($prior.report_id)) != null and
-    any($recovered[0][]; .request == $followup.request_id and .attempt == $followup.current_attempt and .report == $prior) and
+    (action($work; $followup).brief | contains($first) | not) and
+    (input_for($review_request; $prior) | .observed and .report == "") and
+    (input_for($followup; $prior) | .observed and (.report | contains($first) and test("(^|[^a-z])fail([^a-z]|$)"))) and
+    any($recovered[0][]; .request == $followup.request_id and .attempt == $followup.current_attempt and
+      .report_id == $prior.report_id and .previous == $first and .head == $pr.left.head.sha and
+      .decision == ("legion review-read diff: incremental diff from the previous head " + $first)) and
     any(reports($followup)[]; . as $report | .outcome == "pass" and report_head($pr.left.number; $pr.left.head.sha) and
       any($work.review_verdicts[]?; .evidence_id == $report.report_id and .verdict == "approve" and .standing == "holds")) and
     $stand.left_before.head == $first and $stand.left_after.head == $pr.left.head.sha and $first != $stand.left_after.head and

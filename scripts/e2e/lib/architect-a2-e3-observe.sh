@@ -17,13 +17,32 @@ hold() {
 record() {
   local name=$1
   shift
-  jq -n --arg request "$request" --arg attempt "$attempt" --arg role "$role" "$@" >"$out/$name-$attempt.new"
+  jq -n --arg request "$request" --arg attempt "$attempt" --arg role "$role" "$@" >"$out/$name-$attempt.new" || return
   mv "$out/$name-$attempt.new" "$out/$name-$attempt.json"
+}
+
+review_inputs() {
+  while (($# > 1)); do
+    if [[ $1 == --append-system-prompt ]]; then
+      [[ $2 == "$LEGION_E2E_RUN/"* && -r $2 ]] || return 1
+      record review-inputs --rawfile prompt "$2" '
+        ($prompt | split("\n## Your work\n") | .[1] // error("no runtime work prompt") |
+          split("\n## ")[0] | split("\n### Inputs\n") | .[1] // "" | split("\n")) as $inputs |
+        {request:$request,attempt:$attempt,inputs:$inputs}
+      '
+      return
+    fi
+    shift
+  done
+  return 1
 }
 
 case ${1:-} in
   launch)
     shift
+    if [[ $role == reviewer && -n $request && -n $attempt ]]; then
+      review_inputs "$@" || printf 'UNKNOWN: could not record the reviewer launch inputs\n' >&2
+    fi
     if [[ $role == merger && -n $request && ! -f $out/release-merger-launch ]]; then
       record "merger-launch" '{request:$request,attempt:$attempt,role:$role}'
       hold merger-launch 110
@@ -81,10 +100,15 @@ case ${1:-} in
     hold left-after
     ;;
   prior)
-    [[ $role == reviewer && $2 =~ ^[a-f0-9-]{36}$ ]] || exit 2
-    report=$(timeout 120 dispatch work read --issue "$LEGION_ISSUE" | jq -ce --arg id "$2" '[.reports[] | select(.report_id == $id)] | select(length == 1) | .[0]')
-    record prior --argjson report "$report" '{request:$request,attempt:$attempt,report:$report}'
-    printf '%s\n' "$report"
+    [[ $role == reviewer && $2 =~ ^[a-f0-9-]{36}$ && $3 =~ ^[a-f0-9]{40}$ ]] || exit 2
+    : "${request:?}" "${attempt:?}" "${LEGION_REVIEW_HEAD:?}"
+    timeout 120 legion review-read diff "$3" >"$out/prior-$attempt.diff" 2>"$out/prior-$attempt.stderr"
+    decision=$(<"$out/prior-$attempt.stderr")
+    record prior --arg report_id "$2" --arg previous "$3" --arg head "$LEGION_REVIEW_HEAD" --arg decision "$decision" \
+      '{request:$request,attempt:$attempt,report_id:$report_id,previous:$previous,head:$head,decision:$decision}'
+    printf '%s\n' "$decision" >&2
+    cat "$out/prior-$attempt.diff"
+    [[ $decision == "legion review-read diff: incremental diff from the previous head $3" ]]
     ;;
   review)
     [[ $role == reviewer && $2 =~ ^[1-9][0-9]*$ && $3 =~ ^[0-9a-f]{40}$ ]] || exit 2
@@ -97,17 +121,14 @@ case ${1:-} in
     printf '%s\n' "$review" | jq -er .html_url
     ;;
   merge)
-    [[ $role == merger && $2 =~ ^[1-9][0-9]*$ && $3 =~ ^[0-9a-f]{40}$ ]] || exit 2
+    [[ $role == merger && $2 =~ ^[1-9][0-9]*$ && $3 =~ ^[a-f0-9]{40}$ && $4 =~ ^[1-9][0-9]*$ ]] || exit 2
     : "${request:?}" "${attempt:?}"
     repo=$(<"$out/repo")
     if [[ -f "$out/right-pr-number" && $(<"$out/right-pr-number") == "$2" ]]; then
       hold right-carry
     fi
-    binding=$(timeout 120 dispatch work read --issue "$LEGION_ISSUE" | jq -ce --arg repo "${repo,,}" --argjson number "$2" '
-      .delivery_set | select(.obsolete == false and any(.pull_requests[]; (.repo | ascii_downcase) == $repo and .number == $number))
-    ')
-    record merge --arg head "$3" --argjson number "$2" --argjson binding "$binding" \
-      '{request:$request,attempt:$attempt,head:$head,number:$number,binding:$binding}'
+    record merge --arg head "$3" --argjson number "$2" --argjson binding_revision "$4" \
+      '{request:$request,attempt:$attempt,head:$head,number:$number,binding_revision:$binding_revision}'
     exec timeout 120 legion gh pr merge "$2" --repo "$repo" --match-head-commit "$3" --squash
     ;;
   retry)

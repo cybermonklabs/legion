@@ -125,7 +125,7 @@ architect_a2_e3_after_transient() {
   architect_a2_e3_until 4 900 'the right tester attached before failure delivery' architect_a2_e3_after_probe right-test
   architect_a2_e3_until 4 600 'the marker-triggered right job failing at its original head' architect_a2_e3_after_failure
   id=$(jq -er .id "$run_dir/failed-transient.json")
-  timeout 120 gh api "repos/$repo/actions/jobs/$id/logs" >"$run_dir/failed-transient.log"
+  timeout 120 gh api --allow-escape-sequences "repos/$repo/actions/jobs/$id/logs" >"$run_dir/failed-transient.log"
   architect_a2_e3_after_job outside-first "$run_dir/failed-transient.json"
   run=$(jq -er '.run_id | numbers' "$run_dir/outside-first-job.json")
   timeout 120 gh api "repos/$repo/actions/runs/$run/attempts/1" >"$run_dir/outside-first-run.json"
@@ -145,7 +145,7 @@ architect_a2_e3_after_transient() {
   jq -e '[.jobs[] | select(.name == "fixture-flaky-once")] | select(length == 1) | .[0]' \
     "$run_dir/outside-retry-jobs.json" >"$run_dir/outside-retry-job.json"
   job=$(jq -er .id "$run_dir/outside-retry-job.json")
-  timeout 120 gh api "repos/$repo/actions/jobs/$job/logs" >"$run_dir/outside-retry.log"
+  timeout 120 gh api --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs" >"$run_dir/outside-retry.log"
 }
 
 architect_a2_e3_after_check() {

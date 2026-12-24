@@ -16,29 +16,31 @@ architect_a2_e3_instructions() {
   cat >"$work/instructions.md" <<'EOF'
 # Two independently delivered changes
 
-Use only the scratch issue's two branches, `legion/<issue-key>.left` and `legion/<issue-key>.right`, targeting `main`. Implementers must base commits on their own task branch, not on the other task. Use `"base":null` for these checkout requests; the runtime reads the target branch. Do not switch branches for a checkout pinned to a commit in a shared copy. Inspect that commit with Git commands that take a revision.
+Use only the scratch issue's two branches, `legion/<issue-key>.left` and `legion/<issue-key>.right`, targeting `main`. Implementers must base commits on their own task branch, not the other task, and use `"base":null`. For reviewers and testers, set `"base":"main"`, pin `checkout.commit`, and leave the shared checkout at its existing HEAD.
 
 ## Architect
 
+Use the literal task IDs `left` and `right` in each session request, binding, acceptance and terminal action. These are the plan's two task IDs. Put the actual work, checks and required fixture commands in each brief before sending the request. Do not submit a placeholder brief.
+
 Start the left implementer first. When it reports the left pull request, bind it, start the right implementer, then start left review and test together in the shared copy at the exact left head. The right implementer must run `bash "$LEGION_E2E_RUN/e3-observe" attach right-implement` before changing the shared checkout. Wait for that marker in `e3-worker` before requesting left review and test. Do not wait for CI to start those workers. Tell the first left reviewer and tester to run `attach left-review` and `attach left-test` respectively before reading or reporting.
 
-When the left content and review reports arrive for their first head, run `bash "$LEGION_E2E_RUN/e3-observe" accept left SHA` at that head. This records your acceptance of that task's content; it does not waive CI or the review finding. Retry a refused stale-revision write after reading the record. Wait for both reports before requesting a fresh left implementer with no `agent_key`. Give it the real gate job log link from the report and the failing checkout commit. Tell it to run `attach left-fix` before writing, and `pushed SHA` after it pushes but before it reports. Assign fresh review and test at the fixed head. Put the first reviewer report ID in the new reviewer's `inputs`. Accept the fixed head after review and test pass.
+When the left content and review reports arrive for their first head, run `bash "$LEGION_E2E_RUN/e3-observe" accept left SHA` at that head. This records your acceptance of that task's content; it does not waive CI or the review finding. Retry a refused stale-revision write after reading the record. Wait for both reports before requesting a fresh left implementer with no `agent_key`. Give it the real gate job log link from the report and the failing checkout commit. Tell it to run `attach left-fix` before writing, and `pushed SHA` after it pushes but before it reports. Assign fresh review and test at the fixed head. Put the first reviewer report ID in the new reviewer's `inputs`; do not put the previous review head in the new brief. Accept the fixed head after review and test pass.
 
 Bind the right pull request on its first report. Give its real reviewer `copy_key:"rig-right-review"` at the exact right head and tell it to run `attach right-review` before reviewing. Give the tester a shared copy at the exact same commit. Also request one reviewer only for the checkout mismatch control: set `work_label:"rig-mismatch"`, a distinct `copy_key:"rig-mismatch"`, the right branch as `checkout.ref`, and the original left pull request's commit as `checkout.commit`. It must not review right. When you receive `session.fact_recorded` with `checkout_mismatch`, run `bash "$LEGION_E2E_RUN/e3-observe" mismatch REQUEST_ID` for that request. Cancel only that negative-control request after observing the failed attempt; do not use it as a review or request a replacement for it.
 
 After right review and test pass, run `bash "$LEGION_E2E_RUN/e3-observe" accept right SHA` on that original right head. Merge left first. Follow the case instructions below for the right delivery.
 
-For each task, request its retro and merger before binding the complete delivery set again. Use the role instructions for the typed `session.fact_recorded` wait on the merger's `running` receipt; do not poll for its session or guess its address. Give the merger only its own post-merge check. At verified close, finish both tasks and decide all obligations.
+For each task, request its retro and merger before binding the complete delivery set again. Use the role instructions for the typed `session.fact_recorded` wait on the merger's `running` receipt; do not poll for its session or guess its address. Send the confirmed `delivery_set.record_revision` with permission to merge. Give the merger only its own post-merge check. At verified close, finish both tasks and decide all obligations.
 
 ## Workers
 
 Use `bash "$LEGION_E2E_RUN/e3-observe"` to run the fixture commands in your brief from your assigned worktree. If the first left implementer sees `.fail-me` already on the branch, leave it there and add only the left text file. The harness uses that file to make the repository's real `gate` job fail. The fix implementer reads the job log, removes `.fail-me`, and pushes a fix to the same branch; it does not rerun the failed job.
 
-Review the exact pinned commit. The first left review checks the whole change, including `.fail-me` against the spec. A follow-up reviewer uses `prior REPORT_ID` to retrieve the preceding review report under its own identity and compare the revisions. Post the review through `review PR_NUMBER SHA "REVIEW FINDING OR VERDICT"`; this uses `legion gh` to post a comment review on the pinned commit. Then call `report` with your own verdict and the exact pull request and commit you reviewed. Do not set the review-round environment variable yourself.
+Review the exact pinned commit. The first left review checks the whole change, including `.fail-me` against the spec. A follow-up reviewer finds the previous review report and its head X in the launch prompt's Inputs, then runs `prior REPORT_ID X` to read the incremental diff through `legion review-read`. Post the review through `review PR_NUMBER SHA "REVIEW FINDING OR VERDICT"`; this uses `legion gh` to post a comment review on the pinned commit. Then call `report` with your own verdict and the exact pull request and commit you reviewed. Do not set the review-round environment variable yourself.
 
 Each tester runs `content left|right SHA` on its assigned revision and uses `dispatch result` to record what that content check found. Let the `report` outcome follow that independent check. If Dispatch tells you the left CI check failed, link the job log in your report separately. A failing CI check does not turn a passing content check into a failure.
 
-Each merger waits for architect permission and verifies the required checks and the stated head. To merge, run `merge PR_NUMBER HEAD` through the fixture helper. It reads the binding immediately before it invokes `legion gh pr merge` at that head. Record the agreed after-merge check at Dispatch's finalized merge commit.
+Each merger waits for architect permission and verifies the required checks and the stated head. Run `merge PR_NUMBER HEAD BINDING_RECORD_REVISION` with the revision in the architect's permission message. The helper records that revision before it invokes `legion gh pr merge` at that head. Record the agreed after-merge check at Dispatch's finalized merge commit.
 EOF
   if [[ $e3_after_mode != fix* ]]; then
     cat >>"$work/instructions.md" <<'EOF'
@@ -349,7 +351,7 @@ architect_a2_e3_judge() {
   for key in record:work-record engine:engine-events issue_events:issue-events overlap:overlap failed:failed-gate \
     notices:notices pulls:pulls results:results recovered:recovered content:content attempts:attempts keyed:keyed \
     keyed_state:keyed-state mismatch:mismatch handles:handles gates:gates binds:bindings waits:architect-waits \
-    prewait:merger-wait-before-release premerge:premerge reviews:reviews standing:standing; do
+    prewait:merger-wait-before-release premerge:premerge reviews:reviews review_inputs:review-inputs standing:standing; do
     file=$dir/${key#*:}.json
     if [ -s "$file" ]; then
       input+=(--slurpfile "${key%%:*}" "$file")
@@ -380,7 +382,7 @@ run_architect_a2_e3() {
   left_head=$(jq -er .head_sha "$run_dir/failed-gate.json")
   check_run=$(jq -er '.id | select(type == "number" and . > 0)' "$run_dir/failed-gate.json")
   ci_log=$(jq -er --arg prefix "https://github.com/$repo/" '.html_url | strings | select(startswith($prefix))' "$run_dir/failed-gate.json")
-  timeout 120 gh api "repos/$repo/actions/jobs/$check_run/logs" >"$run_dir/failed-gate.log"
+  timeout 120 gh api --allow-escape-sequences "repos/$repo/actions/jobs/$check_run/logs" >"$run_dir/failed-gate.log"
   [ -s "$run_dir/failed-gate.log" ] || fail "GitHub returned no job log for gate $check_run"
   architect_a2_e3_has_notice || gate_status=$?
   [ "$gate_status" = 1 ] || fail "held-check control did not give the expected missing tester delivery (status $gate_status)"
@@ -459,6 +461,7 @@ select coalesce(json_agg(row order by row.record_revision), '[]') from e3_delive
 SQL
   architect_a2_e3_notices
   architect_a2_e3_collect "$work/e3-worker/"prior-*.json >"$run_dir/recovered.json"
+  architect_a2_e3_collect "$work/e3-worker/"review-inputs-*.json >"$run_dir/review-inputs.json"
   architect_a2_e3_collect "$work/e3-worker/"content-*.json >"$run_dir/content.json"
   architect_a2_e3_collect "$work/e3-worker/"merge-*.json >"$run_dir/premerge.json"
   architect_a2_e3_collect "$work/e3-worker/"mismatch-*.json | jq 'unique | if length == 1 then .[0] else null end' >"$run_dir/mismatch.json"

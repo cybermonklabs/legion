@@ -14,11 +14,11 @@ The evidence lives in `runs/architect-a2-e3/` under the rig's evidence directory
 
 | Row | Evidence |
 | --- | --- |
-| 1 | Dispatch's committed delivery bindings, architect waits, per-task terminal and protected-merge events, and verified issue close. The launch prefix holds the merger's first turn until the architect declares a typed wait for its running receipt. |
+| 1 | Dispatch's committed delivery bindings, architect waits, per-task terminal and protected-merge events, and verified issue close. The launch prefix holds the merger's first turn until the architect declares a typed wait for its running receipt. The merger records the binding revision from its permission message. |
 | 2 | A single `legion state` snapshot of the three shared workers and their live process directories and inodes; a separate live snapshot for the keyed reviewer. |
 | 3 | The implementer's unmodified shared checkout, the requested reviewer and tester target refs, the keyed reviewer's `HEAD`, and the failed request's `checkout_mismatch` fact as read by the architect. |
 | 4 | The held and released check, the delivered tester notice, the failing job link in both runtime handles, the tester's content result, and the successful gate on the fixed pull request that merges. |
-| 5 | Worker reports joined to Legion's attempt IDs, GitHub reviews posted by the reviewer, the corresponding Dispatch review rounds, and the approval and acceptance evidence before and after each head change. |
+| 5 | Worker reports joined to Legion's attempt IDs, GitHub reviews and Dispatch review rounds, and approval and acceptance evidence before and after each head change. The launch prefix captures the prior report in the follow-up reviewer's inputs; the reviewer reads the incremental diff from the head that input names. |
 
 Run `bun test scripts/e2e/lib/architect-a2-e3.test.ts` without the rig. The tests run the same judge on a synthetic passing transcript and on a separate fault in each row. They do not verify live delivery, launch or GitHub behavior.
 
