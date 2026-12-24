@@ -270,7 +270,7 @@ func refuseAboveInt32(refuse func(string, ...any) error, field string, value int
 func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 	total := 0
 	for _, row := range &dispatchPoolTable {
-		if mask&row.roles == 0 {
+		if mask&row.roles == 0 || row.name == "health retirement" {
 			continue
 		}
 		switch size := row.override(sizes); {
