@@ -1171,5 +1171,117 @@ theorem bootedParentA1ContinuationMeetsLastOpeningOwner (merge : OpaqueMerge.Sta
 
 #print axioms bootedParentA1ContinuationMeetsLastOpeningOwner
 
+private theorem parentA1StateAt (merge : OpaqueMerge.State) (k : Nat) (early : k ≤ 36) :
+    (parentA1Run merge).state k = parentReopeningState merge k :=
+  (((parentReopeningPrefix merge).joinBefore (parentReopeningTail merge) rfl (parentReopeningTailAgrees merge) rfl).1 k early).1
+
+private theorem parentA1StateAfter (merge : OpaqueMerge.State) (k : Nat) :
+    (parentA1Run merge).state (36 + k) = (parentReopeningTail merge).state k :=
+  (parentReopeningPrefix merge).joinStateAtTail (parentReopeningTail merge) rfl (parentReopeningTailAgrees merge) rfl k
+
+private theorem parentA1EventAt (merge : OpaqueMerge.State) (k : Nat) (early : k < 36) :
+    (parentA1Run merge).event k = parentReopeningEvent k :=
+  (((parentReopeningPrefix merge).joinBefore (parentReopeningTail merge) rfl (parentReopeningTailAgrees merge) rfl).2 k early).2.1
+
+private theorem parentA1EventAfter (merge : OpaqueMerge.State) (k : Nat) :
+    (parentA1Run merge).event (36 + k) = .fleet .tick :=
+  (parentReopeningPrefix merge).joinEventAtTail (parentReopeningTail merge) rfl (parentReopeningTailAgrees merge) rfl k
+
+private theorem parentA1NoRead (merge : OpaqueMerge.State) (b : Boundary) (k id : Nat) :
+    ¬ ReadDuty (parentA1Run merge) b k (.parent overdue) parentKey id := by
+  intro read
+  have seen := read.2.2.2
+  have empty (j : Nat) : (timed ((parentA1Run merge).state j)).deliveries (overdue, id) = none := by
+    by_cases early : j ≤ 36
+    · rw [parentA1StateAt merge j early]
+      rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j <;>
+        first | omega | rfl
+    · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ j by omega)
+      rw [parentA1StateAfter]
+      rfl
+  exact Option.noConfusion ((empty (k + 1)).symm.trans seen)
+
+private theorem parentA1RetainsDebtAndReader (merge : OpaqueMerge.State) (k : Nat) (later : 28 ≤ k) :
+    (world ((parentA1Run merge).state k)).currentArchitect parentKey 3 ∧
+    DutyOpen ((parentA1Run merge).state k) parentKey (.parent overdue) ∧
+    (timed ((parentA1Run merge).state k)).current parentKey := by
+  by_cases early : k ≤ 36
+  · have opened := ((parentA1OpensLastInDrain merge).2.2.2.2 k (by omega) early).1
+    refine ⟨?_, opened, ?_⟩
+    all_goals
+      rw [parentA1StateAt merge k early]
+      obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+      rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+    all_goals first | omega | exact ⟨rfl, rfl⟩ | exact ⟨_, rfl, rfl, Or.inl rfl⟩
+  · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ k by omega)
+    rw [parentA1StateAfter]
+    exact ⟨⟨rfl, rfl⟩, ((parentA1OpensLastInDrain merge).2.2.2.2 36 (by decide) (by decide)).1,
+      ⟨_, rfl, rfl, Or.inl rfl⟩⟩
+
+private theorem parentA1OnlyFence (merge : OpaqueMerge.State) {k : Nat} {target : OpaqueModeDrain.Mode}
+    (actual : IssueFenceEvent (parentA1Run merge) 0 k target) : k = 25 := by
+  rcases actual with label | ⟨_, label⟩
+  all_goals
+    by_cases early : k < 36
+    · rw [parentA1EventAt merge k early] at label
+      rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k <;>
+        first | omega | cases label
+    · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ k by omega)
+      rw [parentA1EventAfter] at label
+      cases label
+
+/-- On the booted control, work cannot use a fictitious parent birth or
+old snapshot to satisfy the earlier clause. Fairness is not asserted for
+the idle clock continuation in this control. -/
+theorem bootedParentA1ContinuationFailsOldObservation (merge : OpaqueMerge.State) (b : Boundary) :
+    let r := parentA1Run merge
+    ¬ LegacyDutySource r 28 parentKey (.parent overdue) ∧
+    ¬ (DeliveryOutcome r b 28 parentKey (.parent overdue) ∨ DepartedDuty r b 28 parentKey (.parent overdue) 3 ∨
+      DutyModeDisposition r 28 parentKey (.parent overdue) ∨ LateDutyCutover r b 28 parentKey (.parent overdue) ∨
+      LegacyCarriedDuty r b 28 parentKey (.parent overdue)) := by
+  let r := parentA1Run merge
+  have boot := (bootedParentA1ContinuationMeetsLastOpeningOwner merge b).1
+  refine ⟨?_, ?_⟩
+  · rintro ⟨source, _, _, _, _, _, _, _, _, direct | late⟩
+    · obtain ⟨_, _, _, _, _, _, _, active, _⟩ := direct
+      cases active
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, legacy⟩ := late
+      obtain ⟨_, _, _, _, _, _, _, active, _⟩ := legacy
+      cases active
+  · rintro (outcome | departed | recorded | late | carried)
+    · rcases outcome with ⟨cut, _, id, read, _⟩ | ⟨cut, later, result⟩
+      · exact parentA1NoRead merge b cut id read.1
+      · obtain ⟨_, opened, current⟩ := parentA1RetainsDebtAndReader merge cut later
+        rcases result with ⟨id, _, read⟩ | replaced | closed
+        · exact parentA1NoRead merge b cut id read.1
+        · exact R9.currentRunIsNotReplaced r boot cut parentKey current replaced
+        · exact closed opened
+    · obtain ⟨cut, later, ⟨_, gone⟩, _⟩ := departed
+      exact gone (parentA1RetainsDebtAndReader merge (cut + 1) (by omega)).1
+    · obtain ⟨old, _, _, cut, _, _, disposition, label, _⟩ := recorded
+      by_cases early : cut < 36
+      · rw [parentA1EventAt merge cut early] at label
+        rcases cut with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+          _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | cut <;>
+          first | omega | cases label
+      · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ cut by omega)
+        rw [parentA1EventAfter] at label
+        cases label
+    · obtain ⟨_, fence, opening, _, _, _, _, _, _, afterFence, beforeQuery, _, actual, _, _, _, _, absent, _⟩ := late
+      have exact := parentA1OnlyFence merge actual.2.2
+      subst fence
+      have cuts : opening = 26 ∨ opening = 27 := by omega
+      rcases cuts with rfl | rfl <;> cases absent
+    · obtain ⟨fence, _, old, _, _, _, _, _, actual, _, captured, _⟩ := carried
+      have exact := parentA1OnlyFence merge actual.2.2
+      subst fence
+      have exactOld : old = 0 := actual.2.1.symm
+      subst old
+      exact Option.noConfusion ((noBootedParentSnapshot merge).symm.trans captured)
+
+#print axioms bootedParentA1ContinuationFailsOldObservation
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
