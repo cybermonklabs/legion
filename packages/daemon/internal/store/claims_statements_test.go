@@ -34,8 +34,6 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
-insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
-	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
 with paused as (insert into project_pauses (project, began_at, by_kind, reason)
 	values ('LEGION', now(), 'operator', 'the plan rows') returning id, project, began_at)
 insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
