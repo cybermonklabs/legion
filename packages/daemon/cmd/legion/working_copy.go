@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -23,16 +24,16 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	command := &cobra.Command{
 		Use:   "working-copy --branch <branch> [--from <revision> | --base <branch> --merged-head <commit>]",
 		Short: "Prepare a branch on origin and print the directory of its working copy",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if start.Branch == "" {
-				return usageError{fmt.Errorf("--branch names the branch of the working copy to make or start")}
+				return clicmd.UsageError{Err: fmt.Errorf("--branch names the branch of the working copy to make or start")}
 			}
 			if (start.Base == "") != (start.MergedHead == "") {
-				return usageError{fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
+				return clicmd.UsageError{Err: fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
 			}
 			if cmd.Flags().Changed("from") && start.Base != "" {
-				return usageError{fmt.Errorf("--from names the start of a new branch and cannot be used with --base and --merged-head")}
+				return clicmd.UsageError{Err: fmt.Errorf("--from names the start of a new branch and cannot be used with --base and --merged-head")}
 			}
 			dir := ws.getenv(workingCopyEnv)
 			if dir == "" {

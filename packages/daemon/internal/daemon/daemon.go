@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
-	"os"
 	"strconv"
 	"time"
 
@@ -87,8 +86,9 @@ func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duratio
 	return longest
 }
 
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
+// paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
 }
 
 func handed(listener net.Listener) func(network, address string) (net.Listener, error) {
@@ -361,21 +361,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
-		executable := o.paneLegion
-		if executable == "" {
-			executable, err = os.Executable()
-			if err != nil {
-				workflow.stop()
-				st.Close()
-				return fmt.Errorf("resolve this daemon's executable for the pane legion launcher: %w", err)
-			}
-		}
 		var paneEnvPath string
 		if block := cfg.Runtime.Tmux; block != nil {
 			paneEnvPath = block.PaneEnv["PATH"]
 		}
 		bootPath, _ := envValue(environ, "PATH")
-		if err := workerbin.Install(cfg.StateDir, executable, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
+		if err := workerbin.Install(cfg.StateDir, o.paneLegion, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
