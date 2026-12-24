@@ -27,17 +27,19 @@ func (h *harness) holding(holder string) *redeliver.Sweeper {
 
 // Two sweepers of one hook over one bucket, as two replicas of the listener or two listener
 // Deployments run, send GitHub what one sweeper sends: the first to sweep takes the hook's lease,
-// and the other finds it held at each of its sweeps and asks GitHub nothing. Here a control harness
-// has one sweeper sweep three times two minutes apart, and a second harness, with the same two
-// failed deliveries on the same clock, has two sweepers sweep at each of those times. The two send
-// as many listing requests and redelivery requests as the one, which sent some of each (checkpoint
-// one-sweeper's-requests), and the waiting sweeper counts each of its sweeps standby and logs no
-// pass line (checkpoint standby). Each logs one INFO line for the lease, not one a sweep: the first
-// that it took it, the other that another holds it (checkpoint lines-once). Then the first dies
-// without stopping, so nothing releases its lease (a stopping holder's release is
-// TestAHolderThatStopsHandsTheLeaseOnAtTheNextSweep): a sweep of the other a second before the
-// first's lease lapses, LeaseFor after its last sweep, sends nothing (checkpoint lease-held), and
-// its sweep at the lapse takes the lease, logs so and lists (checkpoint takes-over).
+// and the other finds it held at each of its sweeps and asks GitHub nothing. Here a control run, in
+// a subtest of its own so that it has its own NATS account and bucket, has one sweeper (holder
+// lone-sweeper, a name the pair never uses) sweep three times two minutes apart; then this test's
+// own harness, with the same two failed deliveries on the same clock, has two sweepers sweep at
+// each of those times. The two send as many listing requests and redelivery requests as the one,
+// which sent some of each (checkpoint one-sweeper's-requests), and the waiting sweeper counts each
+// of its sweeps standby and logs no pass line (checkpoint standby). Each logs one INFO line for the
+// lease, not one a sweep: the first that it took it, the other that another holds it (checkpoint
+// lines-once). Then the first dies without stopping, so nothing releases its lease (a stopping
+// holder's release is TestAHolderThatStopsHandsTheLeaseOnAtTheNextSweep): a sweep of the other a
+// second before the first's lease lapses, LeaseFor after its last sweep, sends nothing (checkpoint
+// lease-held), and its sweep at the lapse takes the lease, logs so and lists (checkpoint
+// takes-over).
 //
 // Without the lease each sweeper lists GitHub's failed attempts at each sweep, so the pair sends
 // twice the control's listing requests and checkpoint one-sweeper's-requests fails.
@@ -45,7 +47,7 @@ func TestTwoSweepersOfOneHookSendWhatOneSends(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 15, 10, 0, 30, 0, time.UTC)
 	passes := []time.Duration{0, redeliver.Interval, 2 * redeliver.Interval}
-	failing := func() *harness {
+	failing := func(t *testing.T) *harness {
 		h := newHarness(t)
 		h.clock.Set(start)
 		h.fail("guid-lease-first", http.StatusServiceUnavailable, time.Minute)
@@ -53,19 +55,25 @@ func TestTwoSweepersOfOneHookSendWhatOneSends(t *testing.T) {
 		return h
 	}
 
-	control := failing()
-	alone := control.holding("replica-a")
-	for _, at := range passes {
-		control.clock.Set(start.Add(at))
-		alone.SweepAndReport(context.Background())
-	}
-	listings, requests := control.webhook.Listings(), len(control.requests())
-	if listings == 0 || requests == 0 {
-		t.Fatalf("UNKNOWN: the control's one sweeper sent %d listing requests and %d redelivery requests; it must send some of each for the pair to be compared with it:\n%s",
-			listings, requests, control.logs)
+	var listings, requests int
+	t.Run("control", func(t *testing.T) {
+		control := failing(t)
+		alone := control.holding("lone-sweeper")
+		for _, at := range passes {
+			control.clock.Set(start.Add(at))
+			alone.SweepAndReport(context.Background())
+		}
+		listings, requests = control.webhook.Listings(), len(control.requests())
+		if listings == 0 || requests == 0 {
+			t.Fatalf("UNKNOWN: the control's one sweeper sent %d listing requests and %d redelivery requests; it must send some of each for the pair to be compared with it:\n%s",
+				listings, requests, control.logs)
+		}
+	})
+	if t.Failed() {
+		return
 	}
 
-	pair := failing()
+	pair := failing(t)
 	first, second := pair.holding("replica-a"), pair.holding("replica-b")
 	for _, at := range passes {
 		pair.clock.Set(start.Add(at))

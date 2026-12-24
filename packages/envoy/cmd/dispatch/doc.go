@@ -121,9 +121,8 @@
 // One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
 // one import of every enabled source or one delivery reconcile.
 //
-// The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
-// command, the architecture source Refresh action and dispatch architecture-sync do not record
-// attempts.
+// The attempt starts in the background pass, not in the reusable read. The architecture source
+// Refresh action and dispatch architecture-sync do not record attempts.
 //
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
