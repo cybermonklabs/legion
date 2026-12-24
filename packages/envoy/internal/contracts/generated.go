@@ -564,7 +564,6 @@ var DispatchEventTypes = []string{
 	"work.plan_selected",
 	"work.report_recorded",
 	"work.round_outcome",
-	"work.session_cancel_delivered",
 	"work.session_cancelled",
 	"work.session_requested",
 	"work.task_terminal",

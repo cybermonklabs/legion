@@ -2074,36 +2074,6 @@
       "payload": { "work_round": 2, "outcome": "unknown", "obligation_id": null }
     }
   ],
-  "work.session_cancel_delivered.architect": [
-    {
-      "event_id": "dispatch-202",
-      "event_seq": 202,
-      "type": "work.session_cancel_delivered",
-      "issue_key": "DEMO-1",
-      "project": "DEMO",
-      "revision": 60,
-      "run_epoch": 2,
-      "mode": "a2",
-      "mode_epoch": 3,
-      "committed_at": "2026-01-01T00:00:00Z",
-      "payload": { "request_id": "00000000-0000-4000-8000-000000000202", "record_revision": 4 }
-    }
-  ],
-  "work.session_cancel_delivered.engine": [
-    {
-      "event_id": "dispatch-202",
-      "event_seq": 202,
-      "type": "work.session_cancel_delivered",
-      "issue_key": "DEMO-1",
-      "project": "DEMO",
-      "revision": 60,
-      "run_epoch": 2,
-      "mode": "a2",
-      "mode_epoch": 3,
-      "committed_at": "2026-01-01T00:00:00Z",
-      "payload": { "request_id": "00000000-0000-4000-8000-000000000202", "record_revision": 4 }
-    }
-  ],
   "work.session_cancelled.architect": [
     {
       "event_id": "dispatch-28",

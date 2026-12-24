@@ -153,7 +153,6 @@ After a write loses its reply, resend the same JSON body and request ID.
 Use the same `agent_key` in two session requests to ask for the same agent.
 To end a request, record a `session_cancel` action with its request ID and reason.
 Dispatch sends the reason to that session, not to the daemon.
-The daemon gets a delivery receipt only after Envoy takes the reason for that session.
 When a person answers an agent's question, Dispatch records the answer as work for the architect without changing the issue's status.
 
 Use `sub_owner.child_issue` on a selected plan task to assign it to a child workflow.

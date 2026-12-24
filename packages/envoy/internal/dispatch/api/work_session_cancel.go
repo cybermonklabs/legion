@@ -29,10 +29,6 @@ func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineI
 		return err
 	}
 	if session != nil && *session != "" {
-		if _, err := tx.Exec(ctx, `insert into work_cancel_messages(request_id,session_id,mode,record_revision)
-			values ($1,$2,$3,$4)`, action.RequestID, *session, issue.Mode, decision.RecordRevision); err != nil {
-			return err
-		}
 		input := createMessageInput{Body: action.Reason, Target: new("session:" + *session), Delivery: new("steer")}
 		delivery, err := validateCreateMessage(&input)
 		if err != nil {

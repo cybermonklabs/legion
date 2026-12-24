@@ -1146,39 +1146,6 @@ type WorkSessionCancelledArchitect struct {
 	} `json:"payload"`
 }
 
-type EngineWorkCancelDeliveredPayload struct {
-	RequestID      UUID  `json:"request_id"`
-	RecordRevision int64 `json:"record_revision"`
-}
-
-type WorkSessionCancelDeliveredEngine struct {
-	EventID     DispatchEventID                  `json:"event_id"`
-	EventSeq    int64                            `json:"event_seq"`
-	Type        string                           `json:"type"`
-	IssueKey    IssueKey                         `json:"issue_key"`
-	Project     ProjectKey                       `json:"project"`
-	Revision    int64                            `json:"revision"`
-	RunEpoch    int64                            `json:"run_epoch"`
-	Mode        EngineMode                       `json:"mode"`
-	ModeEpoch   int64                            `json:"mode_epoch"`
-	CommittedAt string                           `json:"committed_at"`
-	Payload     EngineWorkCancelDeliveredPayload `json:"payload"`
-}
-
-type WorkSessionCancelDeliveredArchitect struct {
-	EventID     DispatchEventID                  `json:"event_id"`
-	EventSeq    int64                            `json:"event_seq"`
-	Type        string                           `json:"type"`
-	IssueKey    IssueKey                         `json:"issue_key"`
-	Project     ProjectKey                       `json:"project"`
-	Revision    int64                            `json:"revision"`
-	RunEpoch    int64                            `json:"run_epoch"`
-	Mode        EngineMode                       `json:"mode"`
-	ModeEpoch   int64                            `json:"mode_epoch"`
-	CommittedAt string                           `json:"committed_at"`
-	Payload     EngineWorkCancelDeliveredPayload `json:"payload"`
-}
-
 type EnginePlanStep struct {
 	StepID        StepKey          `json:"step_id"`
 	Role          RoleKey          `json:"role"`
@@ -1581,7 +1548,6 @@ const (
 	EngineEventSessionFactRecorded               = "session.fact_recorded"
 	EngineEventWorkSessionRequested              = "work.session_requested"
 	EngineEventWorkSessionCancelled              = "work.session_cancelled"
-	EngineEventWorkSessionCancelDelivered        = "work.session_cancel_delivered"
 	EngineEventWorkPlanSelected                  = "work.plan_selected"
 	EngineEventWorkReportRecorded                = "work.report_recorded"
 	EngineEventWorkObligationOpened              = "work.obligation_opened"
@@ -1692,10 +1658,6 @@ func NewEngineEvent(definition string) any {
 		return new(WorkSessionCancelledEngine)
 	case "work.session_cancelled.architect":
 		return new(WorkSessionCancelledArchitect)
-	case "work.session_cancel_delivered.engine":
-		return new(WorkSessionCancelDeliveredEngine)
-	case "work.session_cancel_delivered.architect":
-		return new(WorkSessionCancelDeliveredArchitect)
 	case "work.plan_selected.engine":
 		return new(WorkPlanSelectedEngine)
 	case "work.plan_selected.architect":

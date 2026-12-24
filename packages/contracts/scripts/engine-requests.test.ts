@@ -374,23 +374,6 @@ test("work claim refusals carry the same detail in HTTP and both events", () => 
   }
 });
 
-test("both cancel take receipts carry the request and revision, not its reason", async () => {
-  const fixtures = await Bun.file(
-    new URL("../fixtures/engine-events/events.json", import.meta.url)
-  ).json();
-  for (const audience of ["engine", "architect"]) {
-    const key = `work.session_cancel_delivered.${audience}`;
-    const check = ajv.getSchema(`engine-events.schema.json#/$defs/${key}`);
-    if (!check) throw new Error(`missing ${key}`);
-    const [record] = fixtures[key];
-    expect(Object.keys(record.payload).sort()).toEqual(["record_revision", "request_id"]);
-    expect(check(record), ajv.errorsText(check.errors)).toBe(true);
-    expect(check({ ...record, payload: { ...record.payload, reason: "private reason" } })).toBe(
-      false
-    );
-  }
-});
-
 test("the event contract preserves model fallback and retires the separate verdict answer", async () => {
   const requests = await Bun.file(
     new URL("../fixtures/engine-requests/requests.json", import.meta.url)

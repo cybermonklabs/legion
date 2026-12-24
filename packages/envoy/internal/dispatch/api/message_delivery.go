@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -825,8 +824,7 @@ func (s *server) completeMessageDelivery(
 		SessionID: pending.resolved.attemptSessionID, EnvelopeID: outcome.envelopeID, State: state,
 		Duplicate: outcome.duplicate, Error: failure,
 	}
-	var cancelReceipt model.Event
-	attempt, err := s.settleMessageDelivery(ctx, message, actor, pending, reported,
+	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
 			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
@@ -834,25 +832,13 @@ func (s *server) completeMessageDelivery(
 			if err != nil {
 				return model.MessageDelivery{}, err
 			}
-			var issue engineIssue
-			var key *string
-			payload := engineevent.EngineWorkCancelDeliveredPayload{RequestID: message.ID}
-			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				with settled as (
-					update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
-					where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-					returning *, $9::boolean as direct
-				), `+takeWorkCancelReceipt+`
-				select `+messageDeliveryColumns+`, taken.issue_key, coalesce(taken.run_epoch, 0),
-					coalesce(taken.mode_epoch, 0), coalesce(taken.mode, ''), coalesce(taken.record_revision, 0)
-				from settled left join taken on true`, message.ID, pending.attempt, pending.claimedAt, envelopeID,
-				written, writtenFailure, reported.Duplicate, reported.SessionID, message.IssueKey == nil),
-				&key, &issue.RunEpoch, &issue.ModeEpoch, &issue.Mode, &payload.RecordRevision)
-			if err == nil && key != nil {
-				issue.Key = *key
-				cancelReceipt, err = s.appendCancelDeliveryReceipt(ctx, tx, issue, payload)
-			}
-			return settled, err
+			return scanMessageDelivery(tx.QueryRow(ctx, `
+				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
+				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
+				returning `+messageDeliveryColumns,
+				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
+				reported.SessionID,
+			))
 		},
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
@@ -862,10 +848,6 @@ func (s *server) completeMessageDelivery(
 			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
 		},
 	)
-	if err == nil && cancelReceipt.ID != 0 {
-		s.publish(ctx, cancelReceipt)
-	}
-	return attempt, err
 }
 
 // settleMessageDelivery reads the actual attempt if settle is nil or did not write the row.
@@ -1562,16 +1544,6 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
-		}
-		if message.IssueKey == nil {
-			receipt, err := s.takeRepliedCancelReceipt(r.Context(), tx, attempt)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if receipt.ID != 0 {
-				events = append(events, receipt)
-			}
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}

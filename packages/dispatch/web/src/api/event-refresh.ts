@@ -1423,7 +1423,6 @@ export const QUESTION_MAP_RULES: Record<
   "work.report_recorded": "none",
   "work.round_outcome": "none",
   "work.session_cancelled": "none",
-  "work.session_cancel_delivered": "none",
   "work.session_requested": "none",
   "work.task_terminal": "none",
 };

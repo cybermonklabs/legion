@@ -49,11 +49,6 @@ type StepKey = string;
 
 type RuntimeHandleKey = string;
 
-type EngineWorkCancelDeliveredPayload = {
-  readonly "request_id": UUID;
-  readonly "record_revision": number;
-};
-
 type EnginePlanTask = {
   readonly "task_id": TaskKey;
   readonly "needs": ReadonlyArray<{
@@ -890,7 +885,6 @@ export type ArchitectEngineEvent =
   readonly "reason": string;
   readonly "decision_id": UUID;
 } }
-  | { readonly type: "work.session_cancel_delivered"; readonly payload: EngineWorkCancelDeliveredPayload }
   | { readonly type: "work.plan_selected"; readonly payload: {
   readonly "plan_revision": number;
   readonly "tasks": ReadonlyArray<EnginePlanTask>;
