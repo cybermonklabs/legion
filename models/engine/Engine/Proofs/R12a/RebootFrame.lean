@@ -117,7 +117,7 @@ theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
     have transported := retainParent actual label snapshot
     rw [← parent] at transported
     exact .parent _ transported (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption)
   case ingress => exact .ingress _ _ (by assumption)
   case acceptReady =>
     exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption)
