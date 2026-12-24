@@ -329,7 +329,7 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 			if entry.autoscaler != nil {
 				maximum = entry.autoscaler.MaxReplicas
 			}
-			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
+			pods := dispatchRolePods(entry.strategyReplicas, maximum, dispatchDefaultMaxSurge, s.replaceUnderHold)
 			demand := dispatchRoleDemand(entry.roles, entry.poolSizes)
 			var migrateJob int
 			if s.migrateStep && entry.hasAPI() {

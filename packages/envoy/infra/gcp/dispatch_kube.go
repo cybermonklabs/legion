@@ -978,9 +978,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	var others []pulumi.Resource
 	for i, entry := range ordered {
 		opts := slices.Clip(appOpts)
-		if entry.hasAPI() {
-			opts = append(opts, pulumi.DependsOn(others))
-		}
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable,
 			dispatchPodAnnotations(entry.pdbMinAvailable, appSecrets), servingPod(containers[i]), true, opts...)
 		if err != nil {
