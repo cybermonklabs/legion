@@ -33,10 +33,6 @@ func listedBlocks(t *testing.T, handler http.Handler, artifactID string) []model
 	return decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
 }
 
-// A replace with an empty `with` deletes the text it matched and leaves the block standing with
-// nothing in it. The read-back names that block, the visibility a caller whose replace emptied a
-// block lacked: the answer read the same as one that wrote a paragraph. (A replace with no `with`
-// at all is refused, TestAReplaceWithoutItsWithIsRefused.)
 func TestDocumentEditReadBackNamesAnEmptiedBlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -53,8 +49,6 @@ func TestDocumentEditReadBackNamesAnEmptiedBlock(t *testing.T) {
 	}
 }
 
-// A batch that only moves a block says which block moved and where it now stands, so it does not
-// read as a batch that changed nothing.
 func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -83,15 +77,6 @@ func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 	}
 }
 
-// A move into a typed block, and one out of it, names the block the operation moved: where the
-// read-back listed only the document's own blocks, a paragraph moved into a requirement read as
-// removed, and one moved out of it as a new paragraph (INFRA-4345 R13). An insert the requirement
-// cannot hold where its anchor lands is refused 400 INSERT_DOES_NOT_FIT, and the document keeps
-// its version. In a plan, the paragraph after a plan task, moved before the block: anchor of the
-// task's second paragraph, lands in the task under its id, and the read-back names it moved into
-// the task, never removed or emptied, and shows the task holding it (INFRA-4345
-// c-anchor-in-typed-block, from INFRA-6318's repro on production, where it landed before the whole
-// task).
 func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -174,8 +159,6 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 	}
 }
 
-// A batch that leaves the document exactly as it found it wrote no markdown, and says so by
-// carrying none.
 func TestDocumentEditReadBackOfABatchThatChangedNothingIsEmpty(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -229,8 +212,6 @@ func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	}
 }
 
-// An edit whose blocks hold more than the bound stops there: it prints the blocks it has room for,
-// cuts the one the bound falls in, and names the characters and the blocks it did not print.
 func TestDocumentEditReadBackStopsAtItsBound(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -243,11 +224,6 @@ func TestDocumentEditReadBackStopsAtItsBound(t *testing.T) {
 	checkBoundedReadBack(t, edited.Written, blocks)
 }
 
-// A replace that grows one block past the read-back's bound writes the block whole; only the
-// answer's echo of it stops at the bound. The line closing that echo says what the read-back
-// leaves unshown and that the document holds it, and nothing in the answer says the document,
-// the edit or the block was cut: an agent read `cut N characters in 1 blocks` as text its edit
-// lost, and reverted a correct edit over it.
 func TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -288,11 +264,6 @@ func TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow(t *testing.T) {
 	}
 }
 
-// Past the bound, the line closing the read-back counts the markdown it leaves unshown, which the
-// document holds, apart from the lines naming blocks the edit removed, which it does not: a
-// replace that grew a block past the bound and two deletes after it ended `626 characters of 3
-// blocks are not shown here, and the document holds them`, counting the two deleted paragraphs'
-// lines as blocks the document held, so an agent could read its deletes as not done.
 func TestDocumentEditReadBackPastItsBoundCountsTheRemovedBlocksApart(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -320,10 +291,6 @@ func TestDocumentEditReadBackPastItsBoundCountsTheRemovedBlocksApart(t *testing.
 	}
 }
 
-// Past the bound, a line naming a block the edit removed is printed whole or not at all, since a
-// part of it names no block. The grown block here leaves 5 characters of the read-back's room
-// after it, fewer than the line naming the deleted paragraph after it holds: the read-back leaves
-// that line out and counts it in its closing line, as it counts the block after it.
 func TestDocumentEditReadBackLeavesOutTheNamedLineItsBoundFallsIn(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -349,8 +316,6 @@ func TestDocumentEditReadBackLeavesOutTheNamedLineItsBoundFallsIn(t *testing.T) 
 	}
 }
 
-// The same edit under a block precondition, which resolves and writes the batch in the other
-// caller of the mutate closure, reads back the same field.
 func TestDocumentEditReadBackUnderABlockPreconditionIsTheSame(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -374,26 +339,6 @@ func TestDocumentEditReadBackUnderABlockPreconditionIsTheSame(t *testing.T) {
 	checkBoundedReadBack(t, edited.Written, blocks)
 }
 
-// The approved requirement holds the read-back's whole field to 2,000 characters, and a character
-// of any script counts as one: one Unicode code point, the unit the line closing the read-back
-// counts in. A Chinese character is three bytes of UTF-8, and one outside the Basic Multilingual
-// Plane is four bytes and two UTF-16 units. So a paragraph of 2,000 such characters reads back
-// whole, as one of 2,000 Latin letters does, and a paragraph of 2,001 is cut where its
-// 2,000-character bound falls, never inside a character.
-//
-// Each count the read-back makes has a row that fails when that count is taken in bytes: the
-// whole field's, the one that decides whether a block before the cut still fits whole (700
-// Chinese characters are 2,100 bytes, so a byte count cuts that block and prints nothing of the
-// Latin one after it), and the place of the cut. Two paragraphs of 1,000 Chinese characters hold
-// 2,002 characters with the blank line between them, so that blank line alone takes the field
-// past its bound.
-//
-// A cut row names how many characters of its last block the read-back prints, as a run of the
-// head prints them: the bound less the blank line and the closing line at its largest counts, less
-// the blocks printed whole before it and their blank lines. For one block of 2,001 characters
-// that line (`the read-back shows at most 2000 characters; 2001 characters of 1 block are not
-// shown here, and the document holds them`) is 119 characters, which leaves 1,879; for two blocks
-// it says `blocks` and is 120, which leaves 1,878. A cut that stops short of that place fails.
 func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -103,11 +103,6 @@ func wantNoKeys(t *testing.T, what string, view map[string]any, keys ...string) 
 	}
 }
 
-// A claim's process found gone at T and its agent ready again at T+1h: the claim view of the
-// state and the operator's claim view both carry the death's cause beside `lastDeathAt` T, so a
-// reader tells the death the running agent survived from one that is why it is not running, and
-// `lastReady` T+1h after it. The claim was never refused a start, so neither view carries a start
-// failure or its time.
 func TestALastDeathCarriesItsTime(t *testing.T) {
 	t.Parallel()
 	h, clock := newSteppedHarness(t)
@@ -144,10 +139,6 @@ func TestALastDeathCarriesItsTime(t *testing.T) {
 	}
 }
 
-// A start the runtime refused at T, and the next try of the same launch started: the claim waits
-// on an agent that has not said it is ready, so both claim views carry the start failure beside
-// `lastStartFailureAt` T. Once the agent says it is ready, at T+1h, the claim drops the start
-// failure with its time, and neither view carries either key.
 func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	t.Parallel()
 	h, clock := newSteppedHarness(t)
@@ -194,5 +185,46 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	} {
 		wantTimeKey(t, what+" after the ready", view, "lastReady", causeReadyAt)
 		wantNoKeys(t, what+" after the ready", view, "lastStartFailure", "lastStartFailureAt")
+	}
+}
+
+// A launch whose GitHub token GitHub refused is held, not failed (runtime.CredentialRefused,
+// supervise's credentialHeld): past the launch budget's three tries the claim is still launching,
+// charged no launch failure, and both claim views serve GitHub's refusal as its
+// `lastStartFailure`, with its time, and carry no `failure`.
+func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
+	h, _ := newSteppedHarness(t)
+	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, "LEGION-209", treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of LEGION-209: %v", err)
+	}
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
+	}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	const refusal = "the implement App's github_apps.implement.token_command released no installation on acme"
+	refused := fake.SpawnResult{Err: &runtime.CredentialRefused{Err: errors.New(refusal)}}
+	h.runtime.ScriptSpawn(refused, refused, refused, refused)
+	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+
+	held := h.stored(token)
+	if held.State != supervise.StateLaunching || held.Budgets.LaunchFailures != 0 || held.LastStartFailure != refusal {
+		t.Fatalf("%s is %s with %d launch failures and start failure %q, want it launching, charged nothing, GitHub's refusal kept",
+			token, held.State, held.Budgets.LaunchFailures, held.LastStartFailure)
+	}
+	for what, view := range map[string]map[string]any{
+		"the state's claim view":    servedClaimView(t, held),
+		"the operator's claim view": listedClaimKeys(t, h, token),
+	} {
+		if view["state"] != string(supervise.StateLaunching) || view["lastStartFailure"] != refusal {
+			t.Errorf("%s carries state %v and lastStartFailure %v, want launching with %q", what, view["state"], view["lastStartFailure"], refusal)
+		}
+		wantTimeKey(t, what, view, "lastStartFailureAt", causeRecordedAt)
+		wantNoKeys(t, what, view, "failure")
 	}
 }

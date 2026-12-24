@@ -38,8 +38,6 @@ func stepGates(step record.DesignStep, gate *record.DesignGate) map[record.Desig
 	return map[record.DesignStep]record.DesignGate{step: held}
 }
 
-// decideAwait is the whole rule for whether a root waits on a person, checked in one order and
-// from the record alone. Each row below is one reason it does not, and the last is the wait.
 func TestDecideAwaitsTable(t *testing.T) {
 	t.Parallel()
 	confirmed := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -116,12 +114,6 @@ func TestDecideAwaitsTable(t *testing.T) {
 	}
 }
 
-// A root waits on its design gate when the gate is registered, armed and closed and the approval
-// request it names is with the person: the wait is on the gate at its latest version, on its
-// document, ahead of any question, and begins at the newest hand-back. A person's act on the
-// request is told in place like any act; a review the gate holds is not an act told here (the
-// daemon's own notice told it, a handout), and an open gate, a gate off, or a request on the
-// agent's turn asks the person for nothing.
 func TestDecideAwaitsOnTheGate(t *testing.T) {
 	t.Parallel()
 	approved := 4
@@ -173,9 +165,6 @@ func TestDecideAwaitsOnTheGate(t *testing.T) {
 	}
 }
 
-// A person's act the record already holds, recorded after the hand-back, is told to the architect
-// where it stands rather than starting a wait nothing would answer: the act on the subject
-// question is named as that question's, one on any other ask as a reply in its thread.
 func TestAnActAlreadyRecordedTellsTheArchitectInPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -206,9 +195,6 @@ func TestAnActAlreadyRecordedTellsTheArchitectInPlace(t *testing.T) {
 	}
 }
 
-// The task an answered root's architect resumes with names what answered the wait, how the
-// document of the step in question stands now, what waits on the architect and what is still with
-// the person.
 func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -352,10 +338,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3111: the person requested changes to version 13, which answered the wait, and
-// approved version 19 before the resume was sent. The resume names the approval and asks for no
-// revision and no registration of version 13; with no approval after it, the changes request is
-// still named, which is the control.
 func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 11, 11, 20, 0, 0, 0, time.UTC)
@@ -384,8 +366,6 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	}
 }
 
-// The design-approved resume always tells the architect it now owns the work. A newer version
-// that closes the gate makes the resume no design-approved wake and adds no ownership message.
 func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
@@ -420,10 +400,6 @@ func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T
 	}
 }
 
-// dispatch://INFRA-2964: two approval requests were made for version 13 and the person approved
-// the second; the mirror still holds the first open. The approval answers it, whichever request it
-// landed on (requestStands), so neither the resume nor the wait's start names it, while a request
-// made after the approval still stands.
 func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
@@ -460,8 +436,6 @@ func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testin
 	}
 }
 
-// With the design gate off, no approval is asked for, so the resume task never advises registering
-// one.
 func TestTheResumeTaskUnderNoDesignGateAdvisesNoApproval(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -473,10 +447,6 @@ func TestTheResumeTaskUnderNoDesignGateAdvisesNoApproval(t *testing.T) {
 	}
 }
 
-// The task resuming a root that waited on its gate names a newer version that answered it, lists
-// the closed gate's approval request with the person or on the architect's turn, and advises a
-// hand-back — the request's own thread only while the request is open, re-requesting approval and
-// registering it otherwise.
 func TestTheResumeTaskOfAGateWait(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -527,17 +497,6 @@ func TestTheResumeTaskOfAGateWait(t *testing.T) {
 	}
 }
 
-// The resume of a root whose step stands on, or waits on, an ancestor's approval never says a
-// person approved the root's own document (dispatch://INFRA-3320, R1 and R2). An opening on an
-// ancestor's approval names that approval: the ancestor, its document and the version the
-// approval stands for, and says no person approved the root's version, also once the step has
-// closed again. The detail of such an opening that a release before dispatch://INFRA-6065
-// stored, in its words, still names the approval the step stands open on (namesBasisApproval).
-// A step that stands open on such an approval is the design-approved wake, whatever answered the
-// wait. A step that still waits on the ancestor's request names that request and asks for no
-// approval request of the root's own. A wait the end of such a wait answered names the act, the
-// ancestor's document and its version, not a person's changes request on the root's document; and
-// an end that came after the act that answered the wait is named after that act.
 func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)

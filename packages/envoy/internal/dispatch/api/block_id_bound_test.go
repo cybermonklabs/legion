@@ -53,10 +53,6 @@ func requireStoredWithoutLongIDNode(t *testing.T, handler http.Handler, database
 	}
 }
 
-// A write through the API whose markdown names a block id past text.MaxBlockIDBytes - a spec
-// seeded at issue creation, an uploaded version, an inserted block - is written as main writes it:
-// the document stores the id, the block carrying it is no graph node, and its other blocks are.
-// An id at the bound is written, and its block is a node the graph reads.
 func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 	t.Parallel()
 	long := randomBlockID(t, 3200)
@@ -124,12 +120,6 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 	})
 }
 
-// A document already holding a block id past the bound - a browser's edit wrote it, as any write
-// can - takes the writes that leave that id where it is: an inserted block and an
-// uploaded version that keeps it are written, each storing its version, and the id stays in the
-// document. The block is no graph node, so a read naming it, pinned or not, is 404 NOT_FOUND
-// `no block … in <document>`, as for any block the index does not hold, never a refusal of the
-// reference for its length.
 func TestADocumentHoldingABlockIDPastTheBoundTakesUnrelatedWrites(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
@@ -176,10 +166,6 @@ func TestADocumentHoldingABlockIDPastTheBoundTakesUnrelatedWrites(t *testing.T) 
 	}
 }
 
-// A rebuild from supplied markdown - the repair of a history that cannot load - whose markdown
-// holds a block id of 3200 random hex characters, as a document a browser wrote does, succeeds
-// as main's does: it stores its version, the document holds the id, the block carrying it is no
-// graph node, and its other blocks are.
 func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)
@@ -213,11 +199,6 @@ func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) 
 	requireStoredWithoutLongIDNode(t, handler, database, artifact.ID, long, "A note.", "After the note.")
 }
 
-// A suggestion whose replace_with holds a block id of 3200 random hex characters is created and
-// accepted as main's is: the document then holds the id, the block carrying it is no graph node
-// and the others are, and no write fails, with a 500 or on an index key past its limit
-// (SQLSTATE 54000).
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
 	logs := &storetest.LockedLog{}
@@ -247,8 +228,6 @@ func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
 	}
 }
 
-// A comment citing a block by an id past the bound is posted: the citation names no block, so it
-// writes no edge whose key the index could not hold.
 func TestACommentCitingABlockIDPastTheBoundPosts(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -273,11 +252,6 @@ func TestACommentCitingABlockIDPastTheBoundPosts(t *testing.T) {
 	}
 }
 
-// A document whose own reference key is long - a name of 2680 incompressible characters, which
-// main stores, since its ref_key still fits artifacts_ref_key_key - takes its upload and later
-// edits as main does: each stores its version. A block node's id is `<ref_key>#<block id>`, so
-// such a key leaves no room in document_blocks' node_id key even for a minted 36-byte paragraph
-// id; the block index must not turn that into a refusal of the document's writes.
 func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -308,11 +282,6 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 	}
 }
 
-// Text that cites a block of a document whose reference key is long - the 2680-character name
-// above - is written as main writes it: a comment posts and a document citing it uploads. Main
-// reads no `#b-` reference, so neither write indexes an edge there; a block reference's target
-// id is `<ref_key>#<block id>`, which the refs and block_refs keys cannot hold at this length, so
-// the block index must not turn the citation into a refusal of the write.
 func TestTextCitingABlockOfALongNamedDocumentIsStillWritten(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -341,10 +310,6 @@ func TestTextCitingABlockOfALongNamedDocumentIsStillWritten(t *testing.T) {
 	}
 }
 
-// A comment citing a document by a 3200-character slug, or a comment by a 3200-character id - each
-// a target id past text.MaxTargetBytes, which main fails to write with a 500 because refs_pkey
-// cannot hold it - is posted: the citation names nothing, so it writes no edge, and the comment's
-// other, ordinary reference is recorded as ever.
 func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -374,12 +339,6 @@ func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 	}
 }
 
-// The target bound decides only what text indexes; a route reads the node its parameter names
-// whatever the length of its name. A document whose reference key is 2600 bytes - which the
-// head's uploads still create and main stored - is read by its own reference: ?to= lists the
-// comment anchored in it and, asked for by kind, its block's part_of edge, ?from= its attached_to
-// edge to its issue, its block is read by its block reference, and block-links reads it either
-// side. A comment no one wrote, its id past the bound, is 404 NOT_FOUND as any missing node is.
 func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -442,11 +401,6 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	}
 }
 
-// A comment and an ask anchored by a quote inside a block whose id is 3200 random hex characters -
-// which a browser's edit writes, and which no Postgres B-tree key holds - are written as any
-// anchor is, each anchored to that block, and the document's blocks count both against it. No
-// write fails on an index key past its limit (SQLSTATE 54000).
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 	logs := &storetest.LockedLog{}

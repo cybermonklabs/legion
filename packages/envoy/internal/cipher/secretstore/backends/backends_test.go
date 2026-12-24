@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
-// each by its name, and a name it does not hold is refused naming every name it does.
 // If this test fails because it is brittle, delete it.
 func TestTheRegistryHoldsAStore(t *testing.T) {
 	all := backends.All()

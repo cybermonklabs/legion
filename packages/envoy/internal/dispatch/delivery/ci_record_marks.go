@@ -1,3 +1,8 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7401
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7401
+//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7401
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7401
 package delivery
 
 import (

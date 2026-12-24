@@ -87,13 +87,6 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	return id
 }
 
-// The conversion's one new version of an approved spec holds only what R9 gives it: the two
-// `shaped` pointers on the answered ask's block, from the links of the section that restated it,
-// the section's body as a reading inside the ask, and the decision another section became, in
-// place of the pointer line. GET /api/v1/artifacts/{id} answers that version approved, carried from
-// the person's approval by the reading case and the conversion's (conversionCase). The same
-// pointers written by an agent's upload, which is no conversion, carry nothing by the conversion's
-// case, and that upload supersedes the approval.
 func TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, service := settlingCarryDocuments(t, 20*time.Millisecond)

@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A call whose earlier attempt's call has just ended takes that attempt, and a third identical call
-// at the same moment does not: it finds the attempt held, and gets an id of its own. Here call B
-// opens the lock file of A's attempt, A then ends (done) with no answer, and only then does B take
-// the lock. A done that removed the lock file left B holding the lock of a file no longer in the
-// directory, so C created a new one, locked it too, and took B's attempt: two sends under one
-// marker.
 func TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld(t *testing.T) {
 	t.Parallel()
 	w := &ghKeyedWrites{dir: filepath.Join(t.TempDir(), "writes"), session: "s2keys-session", uid: os.Getuid(),
@@ -70,12 +64,6 @@ func TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld(t *testing.T) {
 	}
 }
 
-// A call's done gives its attempt back while another descriptor of its lock file is still open. A
-// child the process forks as the call ends holds a copy of the descriptor, which is close-on-exec,
-// until its exec, and a flock belongs to the open file those copies share. A done that only closed
-// its own descriptor left the attempt held until that exec, so the next call passed it over as one
-// being sent and, with no other attempt to take, sent the write again under an id of its own. Here
-// a dup of the descriptor is the child's copy.
 func TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile(t *testing.T) {
 	t.Parallel()
 	w := &ghKeyedWrites{dir: filepath.Join(t.TempDir(), "writes"), session: "s2keys-session",
@@ -103,10 +91,6 @@ func TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile(t *testing.T) 
 	}
 }
 
-// A begin that fails once it has taken an attempt gives the attempt back as done does, while
-// another descriptor of its lock file is still open. Here B takes A's attempt, a child's copy of
-// B's descriptor is made, and B's journal write then fails, the journal's path being a directory
-// by then. The next call takes A's attempt again.
 func TestABeginThatFailsGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/proc/self/fd"); err != nil {

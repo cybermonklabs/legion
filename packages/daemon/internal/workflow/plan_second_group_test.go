@@ -30,18 +30,6 @@ func drawnAndPlanning(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	return pool, engine, root
 }
 
-// An issue whose group runs the project's default steps takes one kind of plan from its owner: a
-// later version that changes nothing but the text of its running task default. The task goes on
-// at its step on the default steps, the plan names that step as the act that runs, and the version
-// keeps the source default, since the issue still runs the project's default steps: its plan node
-// and Dispatch's read of the project's plans say default, as before the version. The same give
-// again is answered taken and writes nothing, as a give of the version in force is on any issue
-// (sameVersion): the fault is PLAN_NOT_TAKEN for it, or PLAN_VERSION_OLD read as that. Every other
-// version is answered PLAN_NOT_TAKEN, left unspent, and changes nothing. So is a version that also
-// adds a task, one that changes nothing, one whose block default names steps (another issue gets
-// PLAN_REFUSED), one that replaces default, one below the version in force (another issue gets
-// PLAN_VERSION_OLD), and one of another document than the version in force (another issue gets
-// PLAN_DOCUMENT_CHANGED).
 func TestTheGroupDefaultTakesAChangeOfTheTextOfItsRunningTaskAlone(t *testing.T) {
 	t.Parallel()
 	const was, now = "The project's default steps.", "Start with the changelog entry."

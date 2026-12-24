@@ -38,13 +38,6 @@ func (r *waitRig) reassertions(issue, status string) int {
 	return count
 }
 
-// A todo on a child whose next change runs, in each phase of the change's work and whoever writes
-// it, asks for the work that change is doing already, and only reasserts its status. The child
-// stays on that change: at its generation, in its phase and at its status, with its change markers,
-// its gates and the controller's one request carried by it, as they were. The record takes the
-// observation, Dispatch at todo at its sequence, and one write sets the change's status back over
-// the todo. Re-entered, the child ran a new generation that was no change, and its request moved
-// there.
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,10 +84,6 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	}
 }
 
-// The controls of the test above: a todo on a child with no next change that runs still takes the
-// door it took. A held child whose change was open comes back through its re-entry as a new run,
-// which carries the open request; a child in implementing with no change of its own reruns as
-// today; and a child whose work merged and waits in verifying starts its next change.
 func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	t.Parallel()
 	t.Run("a held child of an open change re-enters as a new run", func(t *testing.T) {
@@ -137,12 +126,6 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	})
 }
 
-// A todo on a child whose next change runs while the child's tree is not live leaves the record to
-// admission, as before: under a root a close or a park lingers, and under a root the record does
-// not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The
-// workflow writes nothing for it: no observation, whose sequence would stop admission at its fence,
-// no re-assertion and no re-entry, so its generation, its change and its request stand as they
-// were. The live tree's keep is TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange.
 func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

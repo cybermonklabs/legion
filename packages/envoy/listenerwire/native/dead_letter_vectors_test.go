@@ -74,12 +74,6 @@ func TestDeadLetterVectors(t *testing.T) {
 
 var holderKeys = []string{"holder", "holder_generation", "holder_epoch"}
 
-// The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
-// identity, the mailbox subject and the sequence alone: a replica's record after a holder change
-// names the first writer's copy, and a subject and sequence reused under another stream identity
-// name another copy. Its recipient is held to RoleDeadLetterSubject by the encoder and the decoder,
-// and each recipient vector's identity names a mailbox subject within SubjectMaxBytes, so the
-// recipient check alone refuses it, with its own reason.
 func TestRoleDeadLetterVectors(t *testing.T) {
 	type refusal struct{ Name, JSON, Reason string }
 	var vectors struct {
@@ -165,13 +159,6 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 }
 
-// The two dead-letter forms' grant patterns, on a NATS server in the test process: a user allowed
-// to publish on notifications.envoy.deadletter.*.* is refused a role-form subject, and one allowed
-// on notifications.envoy.deadletter.r.*.* is refused each session-form subject, the session id r's
-// included, while each publishes its own form. Each verdict is the server's. After each publish
-// and a flush, a watcher with full rights publishes a marker: the next message the watcher reads is
-// the publish where the server took it and the marker where it refused it, and a refused publish
-// also comes back to its publisher as the server's permissions violation naming the subject.
 func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 	const (
 		sessionPattern = "notifications.envoy.deadletter.*.*"

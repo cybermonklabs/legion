@@ -14,12 +14,6 @@ type bearer string
 
 func (b bearer) Read() (string, error) { return string(b), nil }
 
-// TestABrokerOutageKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
-// wait, when the key set of the issuer of the caller's own token could not be read. The client
-// answers it as the broker's refusal, a *RefusedError with that status, code and Retry-After as the
-// broker wrote it, a wait past a minute whole, and never as GitHub's answer, so its caller waits
-// it out. The stand-in replays the broker's own answer, captured from its server
-// (unreadablekeysettest). Named revert: drop the Retry-After from the refusal, and both rows fail.
 func TestABrokerOutageKeepsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

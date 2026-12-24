@@ -78,10 +78,6 @@ func rolePushCountRewrites(stderr string) (rewrites int, printed string) {
 	return rewrites, strings.Join(rest, "\n")
 }
 
-// A push of a history longer than one revset can name rewrites every commit
-// with the implementer's author, prints one rewrite per commit, and leaves no
-// divergent change. Lower the word bound so a short history still takes more
-// than one read. Jujutsu alone sends a twin history with the reviewer's author.
 func TestAPushOfALongHistorySetsEveryAuthor(t *testing.T) {
 	t.Parallel()
 	const commits, wordBound = 9, 200

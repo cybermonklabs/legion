@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-// A free text a caller writes with a lone carriage return, or that a write copies out of a tree
-// holding a CR its markdown spelled as &#13;, is stored with a line feed there, as a body is
-// (TestBodyWritesStoreLineFeeds): the error a session reports in place of its reply, to a
-// comment's mention and to a message's delivery; the words a reply quotes of a block whose text
-// holds a CR, on a comment, a mention's reply, a message and a delivery's reply; and an anchor's
-// quote of such text, a comment's and an ask's, and the quotes an edit's refresh writes back over
-// ones an earlier write stored with their carriage returns, in each row and its event. Each is
-// written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
-// is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
-// (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
 // If this test fails because it is brittle, delete it.
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()

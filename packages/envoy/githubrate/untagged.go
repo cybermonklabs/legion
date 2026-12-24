@@ -10,16 +10,10 @@ import (
 	"sync"
 )
 
-// UntaggedMsg is the message of the line a Counter logs for the first call of each code path that
-// called GitHub with no caller kind (Counter.SetUntaggedLog). Such a call counts under Other, which
-// no caller is meant to make, so the line names the path that needs a kind of its own.
 const UntaggedMsg = "github_call_untagged"
 
-// UntaggedLimitMsg is the message of the line a Counter logs once, when it holds UntaggedPathLimit
-// untagged paths and meets another: it logs no path from then on.
 const UntaggedLimitMsg = "github_call_untagged_limit"
 
-// UntaggedPathLimit is how many untagged paths a Counter logs, which bounds what it holds of them.
 const UntaggedPathLimit = 64
 
 const (
@@ -34,7 +28,6 @@ type untaggedPaths struct {
 	limited bool
 }
 
-// SetUntaggedLog makes log the logger of the Counter's untagged-path lines; nil is slog.Default().
 func (c *Counter) SetUntaggedLog(log *slog.Logger) {
 	c.untagged.mu.Lock()
 	defer c.untagged.mu.Unlock()

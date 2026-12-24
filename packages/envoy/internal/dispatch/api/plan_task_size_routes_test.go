@@ -20,16 +20,6 @@ func sizeRoutesPlan(a, b string) string {
 	return ":::plan_task" + opener("a", a) + "\nFirst task.\n:::\n\n:::plan_task" + opener("b", b) + "\nSecond task.\n:::\n\nNotes.\n"
 }
 
-// Until the raise that creates plan_task's size, every API write route sets and changes a size as
-// legion-envoy-v37.0.0, the version-16 build production serves, does, and stores it as that build
-// does, its count followed by one `m`: an upload of a new document spelling it 90m, 1h30m or 2h, an
-// upload replacing a document that holds a size with others, an `/edits` insert of a sized task and
-// a retype giving a task a size, 0 and 10001 among them, and an accepted suggestion adding a sized
-// task. That build also takes the plain count (90), which v37 refuses, and refuses what no build
-// takes (1d), 400 INVALID_MARKDOWN. A retype giving a size v37 refuses (-1, 1.5, the string "90m",
-// 2^53) is refused, 400 INVALID_OP, and changes nothing. The test
-// installs that build's manifest, this one's as of the version before the one that creates size.
-//
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 	size, _ := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}.Versions()

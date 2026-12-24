@@ -58,10 +58,6 @@ func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	}
 }
 
-// The route answers this process's entry chunk and the entry chunks of the builds the live
-// processes serve, each once and sorted, for a person and an agent alike. A process whose
-// heartbeat has left the live window, whose build no process published, whose page names no entry
-// or that serves no dashboard adds nothing; once a process ages out, its build leaves the list.
 func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-a.js"})
@@ -94,8 +90,6 @@ func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 	}
 }
 
-// With no live process and no dashboard of its own, the route answers an empty serving and an
-// empty live array, never null, and refuses a caller with no credential.
 func TestDashboardBuildsWithNothingLive(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

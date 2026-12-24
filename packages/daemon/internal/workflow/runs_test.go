@@ -16,9 +16,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// A human moving an in-flight child back to todo starts the child's next run. The worker of the
-// prior run stays live, but a handoff it reports is fenced to that previous generation. Re-entry
-// queues no suspension: roles stay live while the child remains in the workflow.
 func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,9 +71,6 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 	}
 }
 
-// A child taken back to todo re-enters at a new generation while its interrupted worker remains
-// live. The claim token is stable across runs, so the daemon names the completion's run from the
-// task the worker took; a completion of a generation the issue has left changes nothing.
 func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -101,7 +101,6 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	}, claims, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
@@ -110,8 +109,6 @@ func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State
 	return p.State(ctx, tx)
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
 }

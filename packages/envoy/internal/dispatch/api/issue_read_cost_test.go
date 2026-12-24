@@ -12,7 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,7 +241,8 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	all := sent.Statements()
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
-		if strings.TrimSpace(stmt.SQL) == storetest.PoolPing {
+		sql := strings.TrimSpace(stmt.SQL)
+		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
 		out = append(out, stmt)
@@ -249,11 +250,6 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	return out
 }
 
-// TestIssueReadCostDoesNotGrowWithTheIssue (check c-db-calls, R2): over five seeded issue sizes
-// (small, medium, large, deep, wide), every issue read, document read, version read and coverage
-// read sends the same number of database statements across every size, and artifact_versions
-// index entries and table rows stay bounded per P6 and P9 (at the present and at a cut, plus the
-// out-of-order race case and count(*) control).
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 

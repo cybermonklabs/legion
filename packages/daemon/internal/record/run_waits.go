@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// RunWait is the declaration on one stored run. Its row supplies the run, task, role and claim.
-// TakenEntry and TakenDelivery identify the work the session had taken at declaration time.
-// An end stays on that row until the next declaration replaces it.
 type RunWait struct {
 	ID            string     `json:"id"`
 	WaitingOn     string     `json:"waitingOn"`
@@ -29,8 +26,6 @@ type RunWait struct {
 	EndedBy       string     `json:"endedBy,omitempty"`
 }
 
-// PutRunWait replaces the declaration on the exact stored open run owned by token. Admission reads
-// the declaration (LineFacts.DeclaredWaits), so the write owes a pass (RecordsWritten).
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {
 	if ref.zero() {
 		return fmt.Errorf("declare a wait: %w", errNoRun)
@@ -54,8 +49,6 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 	return nil
 }
 
-// EndRunWait ends only id on ref. A late end cannot cancel its replacement. The end owes a pass, as
-// the declaration does (PutRunWait), which gives the issue its row back (LineFacts.DeclaredWaitReturns).
 func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error) {
 	if ref.zero() {
 		return false, fmt.Errorf("end a wait: %w", errNoRun)
@@ -74,8 +67,6 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	return written.RowsAffected() == 1, nil
 }
 
-// RunOfWait resolves a wait's timer, and a send guard's check of a wait id, to the stored run that
-// owns that id. A news report reads its wait by its claim as well (RunOfClaimWait).
 func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error) {
 	if issue == "" || id == "" {
 		return Run{}, false, errors.New("read a wait: its issue and id are required")
@@ -88,10 +79,6 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 	return run, found, nil
 }
 
-// RunOfClaimWait resolves a news report to the stored run of issue whose claim is token and whose
-// wait id is id, the whole id: the run of another claim is never the one it reads, whatever either
-// id holds; a report that names no claim reads no run. A timer names its wait by the id alone
-// (RunOfWait).
 func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error) {
 	if issue == "" || id == "" {
 		return Run{}, false, errors.New("read a reported wait: its issue and id are required")
@@ -104,8 +91,6 @@ func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, 
 	return run, found, nil
 }
 
-// WaitingRuns reads declarations with no recorded end, including runs that have since ended.
-// The reconciler decides their current standing and records each end in the fact transaction.
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -120,11 +105,6 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 	return runs, nil
 }
 
-// WaitEndCause reads whether run still owns its open phase and declaring session.
-// A same-session relaunch, release or update round changes none of these terms. The retro of no
-// phase is judged on its own run (RetroOfNoPhase): it moves the issue nowhere and holds neither
-// the merge nor the close, so neither the issue's standing nor its task's place at the merge
-// ends its wait.
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if run.Mark != RunOpen {
 		return "run ended", nil
@@ -159,9 +139,6 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	return "", nil
 }
 
-// phaseWaitEndCause is the part of WaitEndCause that reads where the issue and the run's task
-// stand: the issue in the workflow, its tree neither closed nor lingering, and the run's step
-// open at its phase with its task neither held nor stopped (StepStands).
 func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if !InWorkflow(issue) {
 		return "left the workflow", nil
@@ -181,7 +158,7 @@ func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issu
 	if !known {
 		return "run has no working phase", nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at)
+	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at, "")
 	if err != nil {
 		return "", err
 	}
@@ -191,10 +168,6 @@ func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issu
 	return "", nil
 }
 
-// RetroOfNoPhase is whether run is the step run of the open retro of no phase of its run, beside
-// the merge or after the close (RunRetro.Open), worked by that retro's agent: a retro run whose
-// claim is the agent the retro opened for. It reads the retro of the run's own issue and
-// generation; the run's task is the task that merges, whose retro it is.
 func RetroOfNoPhase(ctx context.Context, records Store, tx pgx.Tx, run Run) (bool, error) {
 	if run.Ref.Kind() != PlaceRetro {
 		return false, nil

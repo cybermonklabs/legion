@@ -115,8 +115,8 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 }
 
 type routeSelection struct {
-	routes   iter.Seq[*string]
-	claimant string
+	routes    iter.Seq[*string]
+	claimants iter.Seq[string]
 }
 
 // A nil selection is for filters applied before pagination. Other readers know their routes.
@@ -139,13 +139,17 @@ func (r routeRoster) candidates(selection *routeSelection) []rosterCandidate {
 			add(r.routeHolder(route))
 		}
 	}
-	add(selection.claimant)
+	if selection.claimants != nil {
+		for claimant := range selection.claimants {
+			add(claimant)
+		}
+	}
 	return rows
 }
 
 func (s *server) issueRouteRoster(ctx context.Context, route *string, claim *model.IssueClaim) routeRoster {
 	return s.routeRosterOrUnknown(ctx, &routeSelection{
-		routes: slices.Values([]*string{route}), claimant: issueClaimSession(claim),
+		routes: slices.Values([]*string{route}), claimants: slices.Values([]string{issueClaimSession(claim)}),
 	})
 }
 

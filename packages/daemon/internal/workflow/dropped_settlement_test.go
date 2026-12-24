@@ -46,34 +46,6 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 	return intake.Result{}, errors.New("a later handler fails")
 }
 
-// Each checks settlement the daemon drops before it applies it is named by one INFO line, which
-// begins with the settlement's repository, number, head, generation and snapshot, by which it is
-// matched to the listener's line that published it (dispatch://INFRA-4135 R6), on the wake rig
-// (LEGION-208 implementing, its pull request #42 recorded at head1, its implementer released):
-//
-//   - a settlement of pull request #99, which no record holds, says no pull request is recorded
-//     for it;
-//   - a settlement of a head a push replaced before its last check run finished, as a deployment
-//     repository's 7b52b7c1 was by fe771e3a's push, says it stands for no head the record holds and
-//     names the recorded head, the checked head, that no head run is open and the issue, and it
-//     wakes nobody and tells no role;
-//   - the same with the record at fe771e3a reached by a synchronize whose push has not arrived,
-//     so a head run is open, names the run open;
-//   - so does a settlement of a head whose synchronize has not arrived yet, with a run open;
-//   - a settlement of the head older than the one applied says the head's settlement was not
-//     applied, classified stale, with the generation and snapshot the record holds;
-//   - one of the head with the fence's check runs and generation and another snapshot says the
-//     same, classified conflict;
-//   - a redelivery of a settlement already applied is no drop and writes no line;
-//   - the replaced head's settlement delivered ten times writes one line.
-//
-// A drop whose transaction rolls back writes nothing, and its retry that commits writes the line.
-// No drop wakes the released implementer or tells a role: none queues a start row or records a
-// resume past what the facts before it left (wakeOnSettlement, dispatch://INFRA-4135 R4).
-//
-// Negative control: at ac57d598 checks returns with no line on a missing record and on every
-// settlement it does not apply, so no row finds its line, and the wake reads no head, so the
-// replaced head's settlement wakes the implementer.
 func TestADroppedSettlementLogsWhy(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"

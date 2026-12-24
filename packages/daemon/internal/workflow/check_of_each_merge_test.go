@@ -464,11 +464,6 @@ func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T
 	}
 }
 
-// A checking claim that fails while it holds a pending task of no look, a phase's or an
-// operator's, ends the look of the check it served on a verifying or done issue, as a failure
-// with no pending task does. The check it served is the older of two, so the failure is charged
-// to that check and not to whichever is newest. An unread pending look still overrides the
-// served look and charges its own check.
 func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
@@ -512,11 +507,6 @@ func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *te
 	}
 }
 
-// A checking claim's failure whose pending task names a look of a verifying or done issue that is
-// not the current look of an open check charges no check and moves no issue: a stale look number,
-// a closed check, and an opening at which no check stands. A done issue's failure tells nobody,
-// as every failure on a done issue that ends no look; a verifying issue's tells its architect
-// through the phase path, which holds nothing there.
 func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
@@ -589,10 +579,6 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 	}
 }
 
-// The read in verifying opens the check the close's production term counts beside a check of the
-// issue's merge that the term does not count: one of generation 0, which an older binary opened,
-// and one that names no merge commit (record.ProductionCheck.CountsFor). The opening and the term
-// read one rule (checkStands), so the close never waits on an opening that nothing makes.
 func TestTheReadInVerifyingOpensTheCheckTheTermCounts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -617,9 +603,6 @@ func TestTheReadInVerifyingOpensTheCheckTheTermCounts(t *testing.T) {
 	}
 }
 
-// An open check with no generation, one an older binary opened that no boot gave one, reads as of
-// no earlier run (ofRunBefore), as a leave reads it (ranAgain): the opening of a later merge's
-// check, which closes an earlier run's checks, leaves it open.
 func TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -639,9 +622,6 @@ func TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun(t *testing.T) {
 	}
 }
 
-// A report that names no opening, as an older fact would, reads the issue's newest check, as a
-// bound and a claim failure that name none do (checkNamedOrNewest): one rule for the check a fact
-// names.
 func TestAReportThatNamesNoOpeningReadsTheNewestCheck(t *testing.T) {
 	t.Parallel()
 	rig, first, second := twoMergeChecks(t, phase.Done, "done")
@@ -662,9 +642,6 @@ func TestAReportThatNamesNoOpeningReadsTheNewestCheck(t *testing.T) {
 	}
 }
 
-// A report that names an opening at which the issue has no check is refused CHECK_NOT_OPEN, and
-// the refusal names the current look of the issue's newest open check in the one sentence the
-// route's refusal gives too (intake.AnotherCheckOpen).
 func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
 	t.Parallel()
 	rig, _, second := twoMergeChecks(t, phase.Done, "done")
@@ -680,18 +657,6 @@ func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
 	}
 }
 
-// A merge of a linked pull request of a second repository, made after the task's own merge in the
-// same run, opens its check beside the own merge's check, which stands as it was: each merge of a
-// run keeps its own check, a linked one included. LEGION-208's own sjawhar/legion#42 merges at
-// 09:00, the issue waits in verifying, and the read of its checks opens the check of #42 at
-// merge-42. A person then links acme/deploy#6990, whose read finds it open, so it holds the close;
-// a later read finds it merged at 10:00, the newest merge of the set, and the issue enters
-// verifying again at that merge. The next read of its checks opens the check of #6990 at
-// merge-6990, and the check of #42 stays open and unchanged.
-//
-// The fault it catches: an entry into verifying at a newer merge of the run that closes the check
-// of the earlier merge as not run, or an opening that replaces it, under which the close no longer
-// waits on the own merge's check and that check's look ends unreported.
 func TestALinkedMergeOfASecondRepositoryOpensItsCheckBesideTheOwnMergesCheck(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)

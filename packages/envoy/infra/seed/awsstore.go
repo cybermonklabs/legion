@@ -26,10 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// AWSSecretsManager is the --store value of AWS Secrets Manager.
 const AWSSecretsManager = "aws-secrets-manager"
 
-// AWS is the store type --store aws-secrets-manager names.
 var AWS = StoreType{
 	Open: OpenAWS,
 	Help: "AWS Secrets Manager. --name is the secret's name or ARN; --region overrides the region the AWS " +
@@ -42,15 +40,6 @@ const firstVersionToken = "037f74cb-0e19-4a2d-b95f-6fba44b44b4d"
 
 var awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
 
-// OpenAWS opens Secrets Manager under the caller's own AWS configuration (the environment, then the
-// shared files), in region when it is not "". Before any client is built or any credential
-// retrieved, it refuses a seed anywhere that configuration carries one (checkedAWSConfig); then a
-// seed in the endpoints the command sends to, as the two clients resolve them (endpointSeed), and
-// a configured Secrets Manager endpoint a seed would cross a network to in plain text
-// (endpointCheck); then credentials it cannot retrieve, naming the fix. Building a client sends
-// nothing: the first request is the credentials' own. With account, it then refuses unless
-// sts:GetCallerIdentity answers that account; Describe holds the secret itself to that account
-// too, so a seed never lands in, or is read from, another account's secret of the same name.
 func OpenAWS(ctx context.Context, region, account string) (Store, error) {
 	if account != "" && !awsAccountID.MatchString(account) {
 		return nil, refuse("--expect-account is a 12-digit AWS account id")
@@ -373,14 +362,8 @@ type awsStore struct {
 	account string
 }
 
-// Label is AWSCURRENT.
 func (s *awsStore) Label() string { return awsCurrent }
 
-// Describe reads DescribeSecret alone, and refuses a secret whose ARN puts it in another region than
-// the client's, or, with --expect-account, in another account: STS and Secrets Manager each resolve
-// their own endpoint, so the account STS answered need not be the account of this secret. Like each
-// of the store's methods, it first refuses a name that holds an nkey seed (seededName), which every
-// one of its errors would quote.
 func (s *awsStore) Describe(ctx context.Context, name string) (Description, error) {
 	if err := seededName(name); err != nil {
 		return Description{}, err
@@ -422,8 +405,6 @@ func (s *awsStore) expected(name, secretARN string) error {
 	return nil
 }
 
-// Versions counts every version ListSecretVersionIds lists with IncludeDeprecated, across every
-// page: an unlabelled version is still a seed a client may have read.
 func (s *awsStore) Versions(ctx context.Context, name string) (int, error) {
 	if err := seededName(name); err != nil {
 		return 0, err
@@ -447,9 +428,6 @@ func (s *awsStore) Versions(ctx context.Context, name string) (int, error) {
 	})
 }
 
-// Put writes value as a SecretString under firstVersionToken, which the SDK's retries resend. A
-// first version already written with another value is ResourceExistsException, a refusal: nothing
-// was written. The written version must be AWSCURRENT.
 func (s *awsStore) Put(ctx context.Context, name string, value []byte) (string, error) {
 	if err := seededName(name); err != nil {
 		return "", err
@@ -476,8 +454,6 @@ func (s *awsStore) Put(ctx context.Context, name string, value []byte) (string, 
 	return version, nil
 }
 
-// Current reads the AWSCURRENT version's SecretString. Secrets Manager answers
-// ResourceNotFoundException when no version is AWSCURRENT, as just after a first write it may.
 func (s *awsStore) Current(ctx context.Context, name string) (string, []byte, error) {
 	if err := seededName(name); err != nil {
 		return "", nil, err

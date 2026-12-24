@@ -98,11 +98,6 @@ func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 	return view
 }
 
-// Each path from Dispatch stores each resolved value it carries, with its source: an issue event, a
-// boot-listing row, a detail read and the issue an accepted status write answers. The record held
-// another resolved value from another issue before, so a path that kept it reads that one; a detail
-// read applies as a view only to an issue the workflow records nothing of (intake's
-// settleObserved), so its case records the issue from it.
 func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 	t.Parallel()
 	for _, priority := range p0Priorities {
@@ -156,9 +151,6 @@ func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 	}
 }
 
-// With a Dispatch release that resolves no priority, only an issue's own P0 makes it P0: a member
-// with none of its own under a P0 tree root waits at a full cap, its event carrying no
-// `resolved_priority`, while a root whose own priority is P0 starts outside the cap.
 func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -178,9 +170,6 @@ func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	}
 }
 
-// A present null is no priority and replaces the inherited P0 before it, on an event and on the
-// boot listing: the holder that inherited P0 counts against the cap from then on, and the waiting
-// issue that inherited it no longer starts outside it.
 func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 	t.Parallel()
 	t.Run("a holder's event", func(t *testing.T) {
@@ -217,13 +206,6 @@ func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 	})
 }
 
-// An ancestor's change of priority or of parent reaches a member as an update of the member itself,
-// whose `changed` names the resolved priority alone (J3 of dispatch://INFRA-5793), from an ancestor
-// in another project. The pass that applies it reads the new value — a member moved into a P0 chain
-// starts at that pass at a full cap, one moved out keeps its slot and counts against the cap — and
-// the update is no work of the member's own, so the holder's movement mark stays where it was, read
-// with an engine whose clock stands an hour past that mark: the store moves a mark forward only
-// (record's MarkIssueMoved), so a clock behind it could not show a mark the update wrote.
 func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("into", func(t *testing.T) {
@@ -260,9 +242,6 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 	})
 }
 
-// `legion state --json` gives the issue's own priority and the resolved one apart: own null,
-// resolved 0 from the issue it comes from; an issue Dispatch resolved nothing for carries no
-// resolved key at all; and an inherited P0 holder is a P0 holder.
 func TestTheStateGivesTheOwnAndTheResolvedPriorityApart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

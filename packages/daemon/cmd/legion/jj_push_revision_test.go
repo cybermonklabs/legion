@@ -239,41 +239,11 @@ func rolePushNamedRows() []rolePushNamedRow {
 	}
 }
 
-// A revision argument that a rewrite of the step can make name other commits than it named before
-// the step reaches the real push naming exactly the commits it named before, each one the step
-// rewrote as rewritten (rolePushNamedRows), whether the rewrite is of the argument's own commits or
-// of another argument's: a change offset `<change>/<n>`, which counts a change's commits newest
-// first, the step's own among them, and an author revset whose author the step's rewrite gives
-// another commit. The push exits 0, origin holds the refs the row names and no other beside main,
-// each commit with its trailer's author, the step prints each rewrite and the one line of each
-// argument it gives as ids, and no change is divergent; jj alone, on a twin state made the same
-// way, sends what the row says it does. So `--named f=<X>/0 --named g=<X>/1` puts f on the commit
-// offset 0 named before the step, `-b a -r <X>/0` still sends b, on that commit, `-b top -r
-// mine()` sends no bookmark of a commit that mine() names only after the step, and `-b top
-// --named nm=mine()` exits 0. `-b top -r 'author(<the implementer's email>) &
-// description(substring:"P")'`, which names no commit before the step and P after it, reaches the
-// real push as `-r none()`, and the step prints the one line that says so, while `-b legion/K-1
-// -r none()`, of an argument that names no commit before the step or after it, reaches the real
-// push as the role wrote it, with no line. `-r ::<change>/1` on a history of more than 3,000
-// commits sends the rewritten commit alone, and the real push's revision, which a recording jj
-// ahead of the real one sees, is under the bound of 100,000 bytes, which the ids of the commits it
-// names are over. `-r sendme`, which the repository's configuration sets to C's id and a --config
-// in front of `git push` to D's, beside a --config after `git push`, sends C, rewritten, as jj
-// alone sends C, and leaves D as it was. A -c of a change offset run twice has a test of its own,
-// TestAChangeOffsetPushRunAgainLeavesOriginAsItWas.
 func TestARevisionArgumentSendsTheCommitsItNamedBeforeTheStep(t *testing.T) {
 	t.Parallel()
 	rolePushRunNamed(t, rolePushNamedRows())
 }
 
-// `jj git push -c <change>/0` of a divergent change, two describes of one commit that the reviewer
-// made (rolePushFixture.offsets), D1 with the reviewer's trailer and D2, offset 0, with the
-// implementer's, run twice through the form's jj, with a recording jj ahead of the real one. The
-// first push exits 0, origin holds push-<change> with D2 rewritten, with the implementer's author,
-// and no other ref beside main, D1 keeps the reviewer's author, the step prints the rewrite, and
-// no change is more divergent. The same push run again exits 0, without `Bookmark already exists`,
-// and leaves origin as the first push left it; the recording jj's log is read from after the first
-// push, so that each push's check reads its own real push.
 func TestAChangeOffsetPushRunAgainLeavesOriginAsItWas(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer

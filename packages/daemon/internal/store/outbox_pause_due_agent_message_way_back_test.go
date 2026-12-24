@@ -8,11 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The migration rebuilds outbox_pause_due under its name with agent_message in its predicate, on
-// a database that 20261213032308 last gave the index. Its way back restores the predicate
-// 20261213032308 wrote and deletes only its own version row, so a roll-forward runs it again.
-// Neither direction changes a queued row. The upgrade and the roll forward each migrate through
-// this version alone (migrateThrough), so neither counts a migration stamped above it.
 func TestThePauseDueAgentMessageMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

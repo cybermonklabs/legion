@@ -3,8 +3,10 @@ import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import {
   type KeptSurfaceWrite,
@@ -60,8 +62,13 @@ interface HandOnPress extends AskPress {
 const HAND_ON_METHOD: WriteMethod = "PUT";
 
 function handOnWrite(
-  queryClient: QueryClient
-): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
+  queryClient: QueryClient,
+  holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>
+): KeyedWriteOptions<
+  unknown,
+  HandOnPress,
+  { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
+> {
   const inboxKey = inboxQuery().queryKey;
   return {
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
@@ -69,6 +76,7 @@ function handOnWrite(
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
+      const focusPress = pressOfWrite();
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
@@ -86,17 +94,18 @@ function handOnWrite(
             : row
         )
       );
-      return previous;
+      return { focusPress, previous };
     },
-    onError: (_error, _press, previous) => {
-      for (const [key, data] of previous ?? []) {
+    onError: (_error, _press, context) => {
+      for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
     },
-    onSettled: (_data, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
+    onSettled: (_data, error, press, context) => {
+      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),
@@ -105,8 +114,9 @@ function handOnWrite(
 }
 
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
+  const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   const mutation = useKeyedWrite({
-    ...handOnWrite(useQueryClient()),
+    ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
   return {
@@ -126,13 +136,15 @@ export type AskHandOnShown = Omit<AskHandOnWrite, "kept">;
 export interface AskHandOnWrites {
   readonly live: ReadonlySet<string>;
   readonly out: ReadonlySet<string>;
+  readonly pressOf: (askId: string) => WritePress;
   readonly of: (ask: Ask) => AskHandOnShown;
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
 }
 
 export function useAskHandOnWrites(): AskHandOnWrites {
-  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient()));
+  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
   return useMemo(
     () => ({
       live: writes.live,
@@ -155,6 +167,7 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
       retries: writes.retries,
     }),
     [writes]

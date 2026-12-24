@@ -110,13 +110,6 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, artifactAsks)), documentAsk.ID, 1)
 }
 
-// TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's
-// referenced_by_count as its caller counts it (writtenAskV2's read-back), as the no-op that
-// answers in the write's place and GET /api/v2/asks/{id} count it, so the route never answers
-// two counts of one ask depending on whether it wrote. The ask's one backlink is a mention
-// from a comment reserved for alice, its author, seeded as the rows a route that asked for
-// `author` would store: alice counts it and everyReader, which proves no author, does not, so a
-// read-back made as everyReader answers alice 0 where her read answers 1.
 func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -227,10 +220,6 @@ func requireIssueBacklinkCount(t *testing.T, handler http.Handler, key string, w
 	}
 }
 
-// A reader carrying a batched backlink count refreshes the rows of the nodes a write cited, so
-// the event has to name them. The write itself is the only place that knows: it plans the
-// reconciliation of the edges and resolves what moved (planFoundReferences) in the same
-// transaction that appends the event.
 func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -299,8 +288,6 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 }
 
-// An ask's own clarification replies are inbound `replies_to` edges, and its card already shows
-// that thread: an ask nothing cites must read as zero and its panel must stay empty.
 func TestAskBacklinksExcludeItsOwnReplies(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -344,10 +331,6 @@ func TestAskBacklinksExcludeItsOwnReplies(t *testing.T) {
 	}
 }
 
-// The reference grammar accepts any segment as an id, so a body can cite an ask that is not a
-// uuid, a document that does not exist, or an issue nobody created. Indexing such a body must
-// succeed and name nothing: a write never fails because of what its text cites, and a row
-// stored that way stays editable.
 func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -401,8 +384,6 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	}
 }
 
-// A project document's body cites the same nodes a message can, and its readers hold the same
-// batched counts, so the version event has to name what the write moved.
 func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -461,9 +442,6 @@ func requireArtifactEventNames(t *testing.T, handler http.Handler, path, artifac
 	}
 }
 
-// Every path that writes a document version appends its own artifact.version event, and each has
-// to name what the new markdown moved: the edits endpoint (both its unnamed snapshot and its
-// named version, the route `dispatch doc-edit` calls) and accepting a suggestion.
 func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -526,8 +504,6 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	})
 }
 
-// An ask's question is a body like any other: opening one that cites an issue, and editing the
-// citation away again, each move that issue's own backlink count, so both events name it.
 func TestAskWritesNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -556,10 +532,6 @@ func TestAskWritesNameChangedTargets(t *testing.T) {
 	requireIssueBacklinkCount(t, handler, target.Key, 1)
 }
 
-// An edge a write keeps still shows its source's text as its excerpt in the target's
-// referenced-by panel - a comment's or an ask's head, a document's block - so an edit that moves
-// that excerpt names the target although its count stays; an edit that leaves it alone names
-// nothing.
 func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -622,9 +594,6 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	requireArtifactEventNames(t, handler, events, document.ID, want)
 }
 
-// An open page refreshes from the live stream, which carries each event as its handler published
-// it, not as the log stored it: an ask citing an issue must name that issue there too, or the
-// cited issue's header keeps its old count until something unrelated refetches it.
 func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -673,9 +642,6 @@ func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 	}
 }
 
-// POST /api/v1/issues seeds the new issue's spec document from the request and indexes it in the
-// same transaction, so that body's citations move counted nodes: issue.created is the event that
-// has to name them, or the ask card and the ask lists the reader already holds stay one short.
 func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -730,11 +696,6 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, asks)), askID, 1)
 }
 
-// A document's Referenced by panel lists what cites it, so every write that moves one of its
-// edges - a comment, a message, an ask, a document version - names the document, and so does an
-// edit that keeps the edge but moves the excerpt the panel shows. A project document and an
-// issue's documents (its spec among them) are each named by their uuid, the node id the panel's
-// own read reports, and by the reference the panel is opened on.
 func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -825,11 +786,6 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	requireArtifactEventNames(t, handler, events, document.ID, []model.ChangedReference{runbookNamed})
 }
 
-// A block's own read - its Referenced by panel and every link to it, which show its text - and its
-// document's panel, which lists the edges at its blocks, move when a citation of the block is added
-// or removed and when a version of its document changes or deletes the block. Each of those writes
-// names the block by its node id, its reference and its document's uuid; a version that changes
-// only a block nothing cites names nothing.
 func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)

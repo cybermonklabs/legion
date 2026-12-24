@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding holds open, in a transaction,
-// the index pass of a version of a check's document that no longer holds the check - the owner lock
-// of the document first, as a version write takes it, then refs.IndexBlocks, which marks the check
-// gone and retracts every prevented_by it reads at it - appends a prevented_by from a risk of
-// another issue to that check through the pointer route meanwhile, and then commits the pass. A
-// pass that marks a check gone takes its prevented_by tuples with it (spec requirement
-// r-constraint-risk), and an append takes the owner lock of the check's document before it reads
-// whether the check is gone, so the append is held until the pass commits and is then refused,
-// naming the check, and the risk holds no prevented_by to it. An append that read the check with
-// no lock would read it live before the pass committed, and the pass would read the risk's tuples
-// before the append committed, so both would commit and the tuple would stand at a gone check.
 func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

@@ -9,13 +9,6 @@ import (
 	"testing"
 )
 
-// TestEveryVersionCountReaderAnswersTheLiveCount holds P7 over every /api/v2 reader of an
-// artifact's version_count: the v2 issue read, the v2 artifact row, the issue's, project's and
-// agent's v2 lists, the v2 versions list's total, the rename's answer, the upload's answer, the
-// outgoing reference, and the issue's reference rows. Each must answer live count(*) for a
-// filled 1,000-version document, for a sparse import's document (versions 1 and 3 -> count 2,
-// never 3), and for an artifact whose row of artifact_version_counts is deleted, a count not
-// stored yet.
 // If this test fails because it is brittle, delete it.
 func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	t.Parallel()

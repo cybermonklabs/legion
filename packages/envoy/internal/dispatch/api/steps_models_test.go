@@ -51,14 +51,6 @@ func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string
 	return records
 }
 
-// Five records of one issue, each written under its own id at its start and at its end, read
-// back. Record 1 holds only the fields a write before set_model and answers holds, and names the
-// model X. Record 2 still runs. Records 3 to 5 ended on the set model A. Record 3 has no counts.
-// A answered record 4 41 times and B answered it 3 times, in that order. Record 5 made no call.
-// The read gives records 1 and 2 no set model and null counts, and keeps X as record 1's model. It
-// gives record 5 the empty list, not null. Records 3 and 5 name the role profile of their agent's
-// launch, rebuilt and legacy, and the read gives each its own; records 1, 2 and 4 name none, and
-// the read gives each null, never a guess.
 func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -118,10 +110,6 @@ func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	}
 }
 
-// Each write whose answers break a rule of a step record's answers is refused 400 STEP_INPUT,
-// naming the rule, and writes nothing. The rows break each rule: 17 entries, a model with 0 calls,
-// a model listed twice and a model that is no agent's text. A set model that is no agent's text is
-// refused as the agent, the session and the model are.
 func TestAStepWriteRefusesAnswersOutsideTheirRules(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

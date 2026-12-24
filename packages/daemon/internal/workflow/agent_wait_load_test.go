@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -60,14 +59,6 @@ func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return s
 }
 
-// The loader orders running agents by task ID bytes: tasks ab and a-c, each an implementer
-// of an agent of its own,
-// and z, which needs both, start at the first step, and the state loaded then lists a-c's occupant
-// before ab's. The test server's collation puts ab before a-c (the control: a read in the
-// collation's order lists ab first there).
-//
-// The fault it catches is the running steps read in the database's collation (its control:
-// RunningColumn ordered by t.task alone).
 func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -82,9 +73,9 @@ func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	mustTake(t, "version 1", applyFacts(t, pool, engine)("plan-1", laterVersion(t, root.Key, root.Generation, 1,
-		plan.Task{ID: "ab", Text: "Do ab.", Steps: []plan.Step{{Role: "implementer", Key: "k1"}}},
-		plan.Task{ID: "a-c", Text: "Do a-c.", Steps: []plan.Step{{Role: "implementer", Key: "k2"}}},
-		plan.Task{ID: "z", Text: "Do z.", Needs: []string{"ab", "a-c"}, Steps: []plan.Step{{Role: "tester"}}})))
+		keyed(t, "ab", "", []string{"implementer:k1", "tester"}),
+		keyed(t, "a-c", "", []string{"implementer:k2", "tester"}),
+		keyed(t, "z", "", []string{"implementer:z", "tester"}, "ab", "a-c"))))
 	firstStep(t, pool, engine, root.Key)
 
 	var occupants []string
@@ -96,15 +87,6 @@ func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	}
 }
 
-// A held start whose step stopped waiting names the claim and the phase it was held under: m runs
-// its review of agent k, and w, `implementer reviewer:k`, passes its implementation, so its review
-// waits for k on the core's wait. The owner's move of w back to its first step writes w there
-// (record.Store.MoveTask), which ends the wait on w's row while its start obligation stays open
-// until the core's next agent_available. The state loaded then, which the move's settle reads,
-// holds w's held start at its review with the claim and the phase the core held it under.
-//
-// The fault it catches is a held start rebuilt from its obligation alone (its control: the loader's
-// waiter of an open obligation whose step no longer waits, with no claim and no phase).
 func TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -155,12 +137,6 @@ func TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder(t *testing.T) {
 	}
 }
 
-// The loader gives no wait for an agent that the core does not own: x runs its step of agent k, and
-// y's step waits for k on a row an earlier release wrote, with no mark of a start obligation of the
-// core's (plan_tasks.agent_wait_effect 0). The state loaded holds no held start of episode 0.
-//
-// The fault it catches is a loader that gives such a row as a held start of no episode (its
-// control: the waiter of a row whose mark names no open obligation, given with episode 0).
 func TestTheLoaderGivesNoHeldStartOfEpisodeZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -83,25 +83,6 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	})
 }
 
-// This test seeds no review bindings. Its issues in accepting, retro and merging hold no row
-// of the cap's (record.SlotRule.InSlotlessPhase). Each start in those phases waits for no row
-// (workflow.StartOrOwe reads record.SlotRule.KeepsSlotAt) and is claimable the moment it is
-// written.
-//
-// The cap is full throughout, which is what tells the two kinds of start apart: in the same
-// reading, the start of an issue at work that holds no row stays unclaimable, and so does the
-// start of the issue whose architect sends its work back from accepting to implementing. That
-// one is delivered when a row frees and the pass grants it one, which is the mark reading the
-// phase the start is for.
-//
-// The subtests that close it read what such a start is written as. An issue holds one pending
-// start however many starts a worker in accepting, retro or merging is written — an operator's
-// retry of a held retro goes over the queued row rather than beside it — because two rows would
-// start that worker twice for one assignment and no fence of the outbox's would end the second.
-// The control beside it is the row a lane already holds, which is left alone with the task it is
-// delivering. The last reads where the rule stops: a start that waits for a row is written over
-// no queued start that waits for none, since the place in the line belongs to the row that
-// waits, and the two never name one phase, so the outbox's phase fence ends the stale one.
 func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -235,11 +216,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	})
 }
 
-// A return from accepting to reviewing is work in a phase that keeps a row (record.PhaseKeepsSlot):
-// the review's outcome can send the change back to be written again. So the architect's move back
-// of an issue that holds no row in accepting writes the reviewer's start marked for a row, and
-// with the cap full that start stays unclaimable and the issue waits in the line. The row the cap
-// frees next goes to it, and the reviewer's start is claimable on that row.
 func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -271,16 +247,6 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	}
 }
 
-// The repair of a worker that has lost its task reaches an issue standing in accepting, retro or
-// merging with no live binding (record.SlotRule.InSlotlessPhase), even though the issue holds
-// no row for the repair to find (admit's resumeSlottedWorkers).
-// The retro's implementer and the merger are started again, exactly as a row holder's worker is,
-// and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their runs stand on is one their claim was never given
-// (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
-//
-// What the repair does not reach is an issue at work that holds no row, because it waits in the
-// line for one and starting it would put a worker to work on an issue the cap has not admitted.
 func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

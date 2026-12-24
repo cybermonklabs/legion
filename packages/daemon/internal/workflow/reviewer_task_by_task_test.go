@@ -121,25 +121,6 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	return issue, stored
 }
 
-// A start of the reviewer that names no round of its own (a wake, a start for news) is told the
-// round of its own task (RoundTask): where claims go by task, the reviewed commit and the entry
-// of the reviewer's row where that task stands, at the phase that task stands in; never the
-// reviewer's row now, which is the row of whichever task's reviewer entered last, nor the phase
-// the issue stands in, which is the phase of whichever running task comes first in today's order.
-// The start's task is the plan task it names, else the task whose step the agent of its claim runs,
-// else the task whose reviewer's step the plan names that agent for. On roundKey's plan, a's
-// reviewer reviewed head-a at entry 1 and b's reviewer-2 head-b at entry 2. With both tasks at
-// their reviewer's step, a wake of a's reviewer and a's start for news name head-a and entry 1, and
-// a wake of b's reviewer-2 names head-b and entry 2. With b back at its tester's step, the issue
-// stands in testing, and a wake of a's reviewer still names head-a and entry 1, while a wake of b's
-// reviewer-2 names none for both, since b stands in testing. A plan of one task and a run with no
-// plan rows name the round of the reviewer's row now at the issue's phase, as before: here a's
-// one task, whose reviewer's row now is the row of a step a later version took off a's line.
-//
-// The fault it catches is a round selected for the role across tasks at the issue's phase.
-// The control is roundTaskOnPlan selecting record.RoleEntryRun from EntryRuns instead of its
-// RunOfEntry/RunOfClaim/task selector, then using standing.Phase instead of the selected scope's
-// phase: a's starts name b's head-b and entry 2, and a's wake while b tests names no round.
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer2 := agentClaim(t, roundKey, "reviewer-2")
@@ -217,9 +198,6 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A review step of a role the plan defines reads the commit from the stored run selected by claim,
-// task and entry, and from that run's recorded type, through its agent's review history. Another
-// task's report row, a later plan type, or an already named task must not add a sentence.
 func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 	t.Parallel()
 	const work = "Review the task."

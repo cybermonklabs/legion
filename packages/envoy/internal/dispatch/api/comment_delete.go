@@ -1,21 +1,3 @@
-// comment_delete.go is DELETE /api/v1/comments/{id} and DELETE /api/v2/comments/{id}, one work
-// (deleteCommentAs): the author withdraws its own comment. The
-// row and its place in the thread stay; the body goes, and with it every copy a read serves as
-// the comment's own text that does not follow the cleared column — the block index, each
-// block's stored excerpt, the text each revision recorded of a block, the document margin mark,
-// the quote of an insert suggestion's anchor that no accept made document text, and the name of
-// the document version an accepted suggestion made — each rewritten in the one transaction that
-// clears it. The event log's payloads stay as written and are masked at each read
-// (attachPostMarks); a reply's events that quote the comment - its creation, and each later event
-// of the reply but its own delete, written before this one - keep the preview they froze. The
-// delete's own comment.deleted, of a comment that is itself a reply, carries no text of the post
-// it answers (commentCorrectionPayload). A pending suggestion's proof is in the document itself,
-// so the same transaction rejects it before the clear, except in a retired document, which keeps
-// it in its frozen text (docs.ErrRetiredDocumentKeepsText), and where that reject takes an insert's
-// words out of the document, writes the document's next version as its settlement would
-// (docs.SettleVersion), so every store built from the latest version is written without the words
-// before it commits. The document's history keeps them, as it keeps the words of every reject:
-// its stored versions and what is read from them, and the quotes other anchors took of them.
 package api
 
 import (

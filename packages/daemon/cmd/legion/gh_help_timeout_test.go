@@ -16,37 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// A signal the terminal sends `legion gh`'s process group stops everything `legion gh` started
-// before gh too, though each of those runs in a process group of its own, which no such signal
-// reaches: the git reads of the repository's configuration and remotes, the resolver's help read,
-// the shared check the leak guard runs, and the guard's read of the destination's visibility,
-// which the guard runs with the real gh itself (ghGuardRead), the pane's wrapper being first on
-// PATH. `legion gh pr create` is started here as the leader of a group of its own, with -R
-// acme/widgets but in the row of the remotes read, which is what reads the repository from the
-// remotes, and in each row one stand-in holds that work (signalWhileHeld): gh, the shared check,
-// or a git ahead of the real one on PATH that holds the one read and runs the real git for every
-// other.
-//
-// A SIGINT to the group, a Ctrl-C, cancels the command's context (main's signal.NotifyContext),
-// which stops the held work's group, and `legion gh` ends with 130. A SIGHUP
-// to the group, a pane that closes, is caught until gh would start (hangupCancels) and stops the
-// held work's group the same way, and `legion gh` ends with 129.
-//
-// Every row runs with a role volume of its own (testRoleStateEnv), so `legion gh` keeps the helps
-// gh prints there (ghHelpKeep), and with the fixture's rule file named, since the guard reads the
-// destination's visibility only where the deployment names one. The help read's stand-in prints
-// gh's whole help before it holds the read, and the read the signal stopped leaves no copy: a
-// stopped read is an error, whatever gh printed before the stop, so it is never kept and no later
-// call is answered with it.
-//
-// On main the help read shared `legion gh`'s own process group, so the group's signal reached the
-// stand-in itself: a SIGINT ended it and `legion gh` refused the command with a help error, exit 2,
-// and a SIGHUP ended both. The guard's children already ran in groups of their own: a SIGINT
-// stopped one and `legion gh` answered with the guard's setup error, exit 2, and a SIGHUP killed
-// `legion gh` where it stood and left the child running, reparented and waited for by nobody. The
-// group of its own this branch gives the help read, so that a timed-out read stops whole
-// (ghroute's TestAHelpReadThatTimesOutStopsWhatGhStarted), would put the help read in that last
-// case too without the handling these rows read.
 func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 	t.Parallel()
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {

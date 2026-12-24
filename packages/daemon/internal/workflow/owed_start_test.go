@@ -187,30 +187,6 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 	}
 }
 
-// A3. Every return the daemon makes for a worker applies its transition at once and owes that
-// worker one start, which waits for the issue's admission slot and for nothing else.
-//
-// StartOrOwe marks a start that requires a slot (record.SlotRule.KeepsSlotAt). The transition
-// writes the phase, the role's entry and its work, the Dispatch status, the notices and the
-// start in the fact's transaction. The outbox holds a marked start unclaimable until the
-// issue has a slot (store.go's outboxInOrder), so the worker comes back with its work rather
-// than ahead of it.
-//
-// The rows are the returns the spec names that start a worker on the change again, each of
-// which starts a worker on an issue that held a slot before: a red head, the merge queue's
-// failed_checks removal, a push past READY, a backward move and a held worker's retry. A head that
-// conflicts with its base is no return: the issue keeps its phase and owes no start
-// (TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward). The last, a re-admitted tree's
-// mid-phase children, is admission's own start and is proven where it lives (internal/admit's
-// TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot). An issue in retro needs a slot
-// only with a live binding (record.SlotRule.KeepsSlotAt). TestAcceptingRetroAndMergingRunWithNoSlot
-// in internal/admit proves that a sign-off's retro start for an unbound issue does not wait.
-// A later step whose start requires a slot waits if the issue holds none, as these returns do.
-//
-// Two transitions before the slot start the worker once: the second takes out the pending row
-// and writes its own in its place (record.Store.EnqueueStart), carrying that row's creation time
-// — the waiting line's ordering key — and the later task, so one task is delivered when the slot
-// comes.
 func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 	t.Parallel()
 	readyRoot := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
@@ -261,18 +237,22 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
 		},
 		{
-			name: "a held worker's retry",
+			name: "an operator's retry of the current entry",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing},
-					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Testing,
+					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 				seedTreeLifecycle(t, pool, returnIssue)
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim"})
-				seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				token := wakeTokenOf(t, returnIssue, claim.RoleTester)
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: token})
+				run := seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				if run.Mark != record.RunOpen || run.Claim != token {
+					t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
+				}
 			},
-			fact:   intake.RetryOrEscalate{Issue: returnIssue, Decision: intake.RetryDecision},
+			fact:   intake.RestartPhase{Issue: returnIssue, Role: claim.RoleTester, Claim: wakeTokenOf(t, returnIssue, claim.RoleTester)},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: retry held phase.",
+			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: the operator retried this phase's worker.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

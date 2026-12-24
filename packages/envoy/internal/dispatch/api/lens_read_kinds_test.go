@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers holds the lens read to
-// P9 of the plan: a lens stands only on a node of the kinds under an
-// issue, so `on` naming a node of any other kind answers the 404 an address nobody holds answers,
-// whatever the store holds. The store holds alice's person node, a session, a role and its page,
-// each project-visible, which the read once answered 200 with no lens and so told any caller, the
-// shared bearer among them, whether that person, session or role exists (D12b). Each of them, a
-// login nobody holds, a session and a role nobody holds, and a lens nobody holds answer bob and
-// the shared bearer one 404 NOT_FOUND, byte for byte once the address is substituted, and the
-// issue itself still answers its lenses.
 func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

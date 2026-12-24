@@ -107,14 +107,6 @@ func designGateEditRequest(t *testing.T, artifactID, markdown string) *http.Requ
 	return request
 }
 
-// What a Legion deployment's gate records on an issue is what decides the design-gate clause of
-// Dispatch's `superseded_approval` advice. The daemon publishes the document each gated step
-// records and whether that row holds the issue's tree (PUT /api/v1/issues/{key}/design-gates), the
-// issue read answers that record, and a write that supersedes a person's approval names the live
-// issues whose gates record the document it rewrote, on a row that holds its tree - as its daemon
-// says, or as the deployment's list says of a row whose daemon said nothing - and stays quiet
-// about every other document. The rows below are that whole path, driven over the routes a
-// daemon, a person and an agent each reach, and never over the table itself.
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -555,10 +547,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 }
 
-// The publish replaces the issue's whole set, so two publishes of one issue at the same time leave
-// one of the two sets, whole, and never a mix, and each answers the set it stored: the same rule as
-// the role-holder publish (issue_role_holders.go), whose acceptance found the mix. Twenty rounds,
-// because one round can pass by the order the two happen to run in.
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -605,13 +593,6 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	}
 }
 
-// The design_gates rows of the retired `decisions` step stay, and this build ignores them. A row
-// of that step, written beside a `spec` row as a
-// daemon of the release before stored it, is in neither the issue's gates nor the
-// superseded-approval advice, which name the `spec` step alone, and no read deletes it. The
-// project's stored list of that step alone reads as [spec], so the spec gate still names its
-// clause. A publish of a set holding the step, which a daemon of the release before still sends,
-// is taken: the step is dropped, and that publish's own rule takes the issue's row of it away.
 func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

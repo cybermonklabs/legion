@@ -88,19 +88,6 @@ func lensKindWords(t *testing.T, rig reasoningRig, id string) string {
 	return words
 }
 
-// TestTheLensReadAnswersEveryLensInInvocationOrder is c-lens-page
-// of the verification document: two people, alice's trade-off analysis on the
-// spec and bob's pre-mortem on it triggered by hers, and then alice's trade-off analysis written
-// proposed and back to live through POST /api/v1/issues/{key}/nodes/{id}/state, so the lens
-// invoked first is the lens whose row was written last. One read of the spec holds both, in the
-// order of their part_of tuples, each with its part_of to the spec, its one has_kind with the
-// kind's words, its author through authored_by, and the chain from both ends: placement and
-// trigger kept apart.
-//
-// No lens of that read answers on null (spec requirement r-proposed). A lens on what a version or
-// a retirement takes out of an issue is TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent's
-// (gone_subtree_test.go), and a lens on a block of a comment or a part of an ask that a revision
-// removes TestALensOnARemovedPartOrCommentBlockNamesItsLastRevision's.
 func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -204,9 +191,6 @@ func requireEveryLensOn(t *testing.T, what string, read nodeLenses) {
 	}
 }
 
-// TestTheLensReadAnswersEachLensWithItsFindingsAndRisks: a lens's findings come in rank order and
-// a pre-mortem's risks in the order of their part_of tuples, each whole, a risk no check prevents
-// with an empty list; a finding or a risk reserved for its author is in its author's read alone.
 func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -293,12 +277,6 @@ func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 	}
 }
 
-// TestALensReadSkipsALensTheReaderMayNotSee: the walk of a chain passes through no lens the
-// reader may not see. alice's trade-off analysis A triggers her inversion H, reserved for her,
-// which triggers C on the spec and D on the requirement; C triggers E. For bob, H is in no list,
-// no chain and no count: A triggered nothing he may see, C was triggered by nothing, D - reached
-// only through H - is nowhere, and his one chain is C and E. alice reads the whole chain, D on the
-// requirement among it. A read on a lens's address answers its own trigger ends, each reader's.
 func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -371,13 +349,6 @@ func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 	}
 }
 
-// TestALensOnAFindingGoesGoneWithTheFinding: a lens invoked on a finding hangs under that finding
-// through its part_of, so a person's gone on the finding's lens, which takes the finding to gone,
-// takes the lens on the finding to gone with it in the same write (writeNodeState, spec requirement
-// r-proposed): no read answers it live with an on that names nothing. Its row reads gone; GET
-// /api/v1/lenses and GET /api/v1/references by its address answer what they answer for a lens
-// nobody wrote, 404 NOT_FOUND; and gone is final, so the state route's overtaken on it is 409
-// NODE_GONE naming it.
 func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -399,16 +370,6 @@ func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 		writeStateAs(t, rig.handler, rig.issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
 }
 
-// TestATriggerPointsOnlyAtALensInvokedBefore: a lens is triggered only by a lens invoked before it
-// (R8, spec requirement r-lens-trigger), in the order the lens read answers, the seq
-// of each lens's first part_of. A, then B triggered by A, then C, on the spec. Through the pointer
-// route, a triggered_by from A to B, a retarget of B's trigger from A to C and a trigger of B by
-// itself are each 400 INVALID_POINTER naming the tuple and both lenses by address, the lens the
-// tuple goes out of before the lens it points at (the one lens twice for B by itself), and store
-// nothing. A then moves to the requirement and back to the spec through the store, so its newest
-// part_of is later than B's and C's: the read still answers A first and the same three writes are
-// refused the same way, so a move changes neither the order nor the rule. C triggered by B is
-// taken, and the spec answers the one chain A, B and C, starting at A.
 func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -487,14 +448,6 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	}
 }
 
-// TestALensChainOfSixtyIsCutAtFifty: a chain of sixty triggered lenses, ten past the bound,
-// lists fifty and names the lens where the walk stopped, the fifty-first. Stacked, each lens on
-// the one before it, the requirement's read holds one lens on it and one chain of fifty, each
-// lens standing on the one before it. Flat, every lens on the paragraph, the paragraph's read
-// holds all sixty on it, and fifty of them in all across every chain it answers: one chain, the
-// first fifty, stopped at the fifty-first. A chain starts only at a lens triggered by no other
-// lens on the paragraph, so no lens past the cut begins one, and no chain holds the fifty-first or
-// any lens after it.
 func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -549,17 +502,6 @@ func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	}
 }
 
-// TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll: a hundred and twenty lenses on the
-// paragraph, invoked in order, each but the last then triggered by the one invoked after it. The
-// store refuses such a tuple (graphstore's pointerRules), so the test writes them into
-// graph_tuples by SQL, to test on its own the walk's rule that a root alone begins a chain. The
-// chain's triggers run back against the order invoked, and its one root, the lens triggered by no
-// other on the paragraph, is the last. Its walk lists the last fifty and stops at the seventieth.
-// No lens but a root begins a walk, so the first lens, whose walk would list fifty lenses and meet
-// none the root's walk visited, begins no chain: the read answers one chain, fifty lenses in all,
-// and names where it stopped. TestALensChainOfSixtyIsCutAtFifty holds the same bound where the
-// root is the first lens invoked; here the lenses past the cut come first in the order the read
-// walks the lenses on the node, so only the rule that a root alone begins a chain keeps them out.
 func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -608,8 +550,6 @@ func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	}
 }
 
-// TestALensChainOfExactlyFiftyIsListedWhole: a chain of exactly fifty, flat on the spec or
-// stacked on the requirement, is listed whole with no stop reported.
 func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -630,10 +570,6 @@ func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 	}
 }
 
-// TestALensReadOfANodeNobodyMaySeeAnswersNotFound: on must name a node the caller may see. A
-// lens or a constraint reserved for alice, a lens and a constraint nobody holds, an issue nobody
-// holds and words that are no address each answer bob one 404, in the same words but the
-// address; alice reads her own lens. An empty on is 400.
 func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

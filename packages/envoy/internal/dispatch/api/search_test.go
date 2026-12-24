@@ -139,9 +139,6 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	}
 }
 
-// A comment's, a message's and an ask's hit names who wrote it, so a reader of the hit alone can
-// say who said it, where before the hit named nobody and the reader had to read the item too. An
-// issue's hit and a document's carry no author.
 func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -328,10 +325,6 @@ func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	}
 }
 
-// An issue's keyword vector carries the text of its primary document, so an issue whose title
-// shares no word with its spec is found by the spec's words; and a title match still heads the
-// issue list ahead of a hit only a spec makes, because the spec rides at weight C and the key and
-// the title at A (store/migrations/20261105145242_issues_search_spec.up.sql).
 func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -381,11 +374,6 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 	return decodeBody[model.Issue](t, response).Key
 }
 
-// One list, scored across every kind: a hit's place on the page is its own score and never its
-// kind. Three issues hold the term in their titles, the strongest hit there is, and one comment
-// holds it once in a body of filler, the weakest - and that comment has its kind to itself. All
-// three issues list before it. Merging five per-kind lists by position put the comment second,
-// ahead of two of them, because it led a list of its own and a tie went to the kind named first.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -429,8 +417,6 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	}
 }
 
-// An issue's key searched alone lists that issue first, though ts_rank_cd scores the key no
-// higher than the title of an issue created after it that cites it.
 func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -479,19 +465,6 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 	}
 }
 
-// Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
-// reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
-// an offset past them answers no rows with the same counts.
-//
-// The messages are written in one transaction on the test's database rather than posted one by
-// one: the subject is how search pages and counts them, not the route that creates them, whose
-// rows TestSearchFindsEveryKindWithSnippetsAndHrefs searches through that route. Each is written
-// with its graph node, as the route writes it (seedSearchMessages), so search reads it through
-// that node's visibility (refs.VisibleEnd) as it reads a posted message, and not as a row no node
-// names, which it shows every reader. The messages_search trigger (migrations 0061 and 0087)
-// fills its vector from its body on insert, and the message arm reads that vector and the issue
-// the row is on. Every message ranks the same and carries its issue's updated_at as its recency,
-// so the order the offsets walk is the messages' ids, whatever created_at they share.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -700,9 +673,6 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	}
 }
 
-// Agent clients built before the owner-only search shape (#1119) render an issue-owned hit from
-// result.issue.{key,status,title}. The server keeps emitting that object beside owner until no
-// installed client predates the change; a project-document hit never had one and must not gain one.
 func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -798,9 +768,6 @@ func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	}
 }
 
-// A repeated limit or offset is refused rather than silently taking the first value, the same
-// rule GET /api/v1/issues already applies (shared via parseQueryInt in server.go): a caller that
-// sent two values almost certainly meant one of them, and guessing which is worse than saying so.
 func TestSearchRejectsInvalidQueries(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -831,9 +798,6 @@ func TestSearchRejectsInvalidQueries(t *testing.T) {
 	}
 }
 
-// `dispatch search` refuses a query over contracts.SearchQueryMax UTF-16 units before sending it;
-// the server holds the same line in the same unit, so a query the command accepts is never refused
-// here, and a longer one from any other client is refused by name.
 func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -852,9 +816,6 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 	}
 }
 
-// A project is a key or nothing. A value no project can have, a lowercased key among them, is
-// refused by name instead of answering an empty result; an empty project still searches every
-// project, and a key is read after trimming, as q is.
 func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: change-base.sh [--name <pattern>]... <checkout> <commit> <out> <path>..."
+usage="usage: change-base.sh [--local-commit] [--list-blobs] [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
 }
 
 patterns=()
+local_commit=false
+list_blobs=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --local-commit) local_commit=true; shift ;;
+    --list-blobs) list_blobs=true; shift ;;
     --name)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]]; then
         echo "change-base.sh: --name takes a pattern of a file's own name, which holds no /; $usage" >&2
@@ -47,7 +51,10 @@ store=(git -C "$checkout")
 scratch=
 listing=
 trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
-if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
+if "$local_commit"; then
+  [[ $(GIT_NO_LAZY_FETCH=1 "${store[@]}" cat-file -t "$commit" 2> /dev/null) == commit ]] ||
+    fail "the checkout does not hold change base $commit as a commit; fetch it before staging the snapshot"
+elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
   origin=$(git -C "$checkout" remote get-url origin) ||
     fail "the checkout lacks $commit and names no origin to fetch it from"
   mkdir -p "$out"
@@ -66,6 +73,10 @@ write_file() {
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
+  if "$list_blobs"; then
+    printf '%s\t%s\0' "$4" "$1"
+    return
+  fi
   mkdir -p "$(dirname "$out/files/$1")"
   "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||
     fail "could not read $1 ($4) at $commit"
@@ -82,11 +93,6 @@ for path in "$@"; do
     continue
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
-  # In a partial clone, which CI's checkout and the scratch are, git fetches a blob it lacks as a
-  # read reaches it, one request to origin per blob, so a base whose files a change edits by the
-  # hundred would cost as many requests, each of which can fail. A diff from the empty tree reads
-  # every file below the path, and git fetches the blobs a diff needs together before it reads any
-  # (internal/pgmigrate/gitfs does the same), so each read below finds its blob present.
   empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
   "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
     fail "could not fetch the files below $name at $commit"
@@ -99,9 +105,6 @@ for path in "$@"; do
   done < "$listing"
 done
 
-# named: every file of the whole commit whose own name matches a --name pattern, in the order git
-# lists a tree's files, which is the byte order of their paths (a tree sorts each entry by its
-# name, a directory's with / after it, as the paths below it read).
 if [ "${#patterns[@]}" -gt 0 ]; then
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" ls-tree -r -z --full-tree "$commit" > "$listing" ||

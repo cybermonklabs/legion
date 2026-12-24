@@ -155,14 +155,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	}
 }
 
-// TestListMyAnswersListsAnAnswerStoredInAnotherCase holds both halves of
-// GET /api/v1/me/answers to the one canonicalisation of who a person is (R14) on a row an
-// earlier build stored: such a row keeps the case its login was written in, and no backfill
-// rewrites it, so the read compares the stored login through user_threads_login, as
-// model.CanonicalLogin reads the caller. Alice answers one ask and replies on another, and both
-// rows are then restated under "Alice", in case only, as a build before sign-in lower-cased
-// every login stored them: the answer's ask.answered event in its actor and its answer, and the
-// reply's author. Alice's page lists both.
 func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -338,15 +330,6 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	}
 }
 
-// TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes holds the one canonicalisation of who a
-// person is (R14) on the SQL side: user_threads_login, which both halves of
-// GET /api/v1/me/answers compare a stored author by (api/answers.go), lowercases a login and
-// trims the ASCII white space around it, as model.CanonicalLogin reads the caller in Go. Every
-// sign-in path stores a login in that form already (identity.HeaderIdentity, the dev sign-in and
-// the sign-in rules), so no writer stores "Alice " and the answers tests above write the logins
-// people sign in with, TestListMyAnswersListsAnAnswerStoredInAnotherCase restating its rows in
-// the case alone, as an earlier build stored them; the trim is the function's own, and it is held
-// here, on the function alone.
 func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

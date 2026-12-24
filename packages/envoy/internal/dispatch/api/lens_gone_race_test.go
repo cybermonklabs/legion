@@ -77,15 +77,7 @@ func lensTarget(lens lensInvoked) stateTarget {
 	return stateTarget{kind: graphstore.KindLens, address: lens.Address, end: storedEnd{kind: graphstore.KindLens, id: lens.ID}}
 }
 
-// TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused holds open, in a transaction, the
-// gone of a lens (holdGone), posts a finding to that lens through POST .../nodes/{id}/findings
-// meanwhile, and then commits the gone; and the same for a risk under a pre-mortem lens through
-// POST .../risks. Each post finds its lens live before the gone commits and then waits at the
 // issue's owner lock, so it reads the lens again once the gone has committed (refuseGoneParents)
-// and is refused 409 NODE_GONE naming the lens, and no finding and no risk stands under the gone
-// lens. A write that did not read its lens again under that lock would wait there and then write
-// under the gone lens, and its finding or its risk would stand live under it, since the gone read
-// what stood under the lens before the post wrote anything.
 func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

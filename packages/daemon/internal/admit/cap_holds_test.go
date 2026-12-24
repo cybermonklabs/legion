@@ -58,9 +58,6 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 		Type: "issue.closed", Status: "done", Title: key, Rank: rank, HandedOver: true}, admission.engine)
 }
 
-// A root holds the row it took at its admission while its architect writes the design, so the
-// opening of its design gate starts its own first phase on that row. The cap is full and holds
-// nothing back: the promotion writes no row at all.
 func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -78,9 +75,6 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	assertSlots(t, pool, before)
 }
 
-// A worker of a row-holding issue finishes its phase while the cap is full, and the next
-// phase's start is delivered with no row free: the row the issue already holds is what releases
-// that start (record.SuperviseRequest.NeedsSlot), so the line is never asked for one.
 func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -105,12 +99,6 @@ func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-200"})
 }
 
-// A child the architect released holds no row, so it takes one when the daemon starts it and
-// waits in the line while the project is at its cap. The pass that finds a row free starts it.
-//
-// The cap is one row and the second tree holds it: the root above the child stands in
-// accepting, where an issue holds none (record.KeepsSlot), so the row that frees is that
-// second tree's and no other.
 func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -138,12 +126,6 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// An issue standing in a phase that keeps a row while holding none, which is what every issue
-// this release finds in accepting, retro or merging becomes the moment its work comes back: no
-// row is written back for it, so it waits in the line once, at its next start, and from then on
-// it keeps the row it was given while it stands in a phase that keeps one. A later move into
-// accepting gives the row back, and a step after accepting whose phase keeps a slot waits for one
-// again.
 func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -183,12 +165,6 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 	assertRowHolders(t, pool, "LEGION-100", "LEGION-101")
 }
 
-// An issue in merging has a worker with work of its own: its merger merges the head it read,
-// which is what ends the phase, so nothing of that phase ever waits on a person. The pass that
-// sends a role the work its phase entry names therefore sends its merger that work, where before
-// this release it passed over a merger whose own READY a closed design gate held (admit's
-// resumeSlottedWorkers, record.AtWork). This merging issue has no live binding, so the repair
-// reaches it without a slot (record.KeepsSlot).
 func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	t.Parallel()
 	const root, key = "LEGION-820", "LEGION-821"
@@ -207,11 +183,6 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	}
 }
 
-// An issue sent back from its merge holds no row — merging, where its work stood, holds none —
-// so it waits in the line. It waits among the issues whose work came back, oldest
-// first, which is the line's first part, ahead of an issue whose first phase has yet to start,
-// and it takes the next row that frees. The cap is one row, the second tree holds it, and the
-// root above both members stands in accepting holding none.
 func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -241,11 +212,6 @@ func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-102"})
 }
 
-// Why the line's first part needs no term for an issue in held or in awaiting_person, though
-// both keep a row now: admit's finishFencedStarts runs before the line is judged, and it ends
-// an owed start whose phase is not the issue's own. An issue whose worker died in a phase the
-// hold took it out of owes nothing by the time the line is judged, so the line offers it no row
-// and no worker of it starts — even with a row free.
 func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

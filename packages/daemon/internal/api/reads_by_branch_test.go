@@ -44,41 +44,6 @@ func branchGitHub(t *testing.T, branch string, listed ...branchOpenPull) *handof
 	return &handoffGitHub{url: url}
 }
 
-// Every read that has only a branch takes each open pull request on it
-// (dispatch://INFRA-5910/spec#b-d1: "A push, which carries a branch and no number, applies to each
-// open pull request on that branch, and so does each read that has only a branch"). This is the
-// API's part of the inventory of those reads, row b10 of the plan's decision 20; the workflow's
-// and the daemon's hold a test of this name in their own packages. The implementer's completion
-// reads the open pull requests on its branch (implementationPullRequest) and takes the task's own
-// pull request among them by the rule of decision 5 (taskPullRequest): of those open, the first
-// opened whose base is the task's base, the issue's default branch, main. Each row lists one pull
-// request onto main, the task's own: the opened applied for it is the completion's own read,
-// marked for the completion (intake.PullRequestOpened.ForCompletion), and the opened applied for
-// any other is not. The issue's one task, a, works on legion/LEGION-276, and GitHub lists the open
-// pull requests on it newest first.
-//
-//   - b10: the branch holds #3654 onto main and the draft #3955, opened after it, onto
-//     legion/LEGION-276-ci-base, as INFRA-1276's branch in the deployment repository held them on
-//     2026-11-16, and the record holds the draft alone, as an earlier daemon wrote it in place of
-//     #3654. The completion is taken on #3654: the opened its webhook would have carried is
-//     applied, an opened and no reopen, then the completion, and nothing names the draft, which
-//     keeps its own record.
-//   - The issue links the task's own #3654, and a pull request of another repository on a branch of
-//     the same name (decision 5: a task's own pull request stays its own when the issue links it,
-//     and a pull request of another repository is no task's). The record holds both open and not
-//     the draft #3955 beside #3654 on the branch, so the completion is taken on #3654 as the record
-//     holds it, and the one opened it applies is the draft's, which the record lacks.
-//   - OSSV-1034's branch on 2026-12-03, while both its pull requests were open: #4582 onto main and
-//     #4585, opened after it from the same branch, onto scratch/LEGION-1034-c-mergebase. The record
-//     holds both open, so the completion is taken on #4582 as the record holds it and applies
-//     nothing else.
-//
-// The fault it catches is the read that takes the first open pull request GitHub lists on the
-// branch whatever its base: it takes the newest, the one onto the other base, as the task's own.
-// In b10 it then applies the opened of #3654 only as another pull request's, not marked for the
-// completion, since the record holds the draft open and the read takes the draft as the record's
-// own; in each other row it applies the opened of the pull request onto the other base marked for
-// the completion, as the task's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -171,16 +136,6 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	}
 }
 
-// The implementer's completion records each open pull request its branch read returns that the
-// record holds no row of, and not only the task's own: one whose opened webhook was lost is in the
-// issue's set once the completion has read it. The record holds the task's own #3654 onto main
-// open at the completion's commit, and GitHub lists beside it #3955, opened after it from the same
-// branch onto legion/LEGION-276-ci-base, which the record does not hold. The completion is taken
-// on #3654 and moves the issue to testing, and the issue's set holds #3955 open on the branch.
-//
-// The fault it catches is the read that applies the task's own opened alone, and nothing while the
-// record holds the task's own open: #3955 stays out of the set, the per-issue read stops at the
-// task's own recorded open and never lists the branch, and no later event of #3955 finds a row.
 func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-276"

@@ -29,13 +29,6 @@ const answerSurvivesSpec = "Context\n\n" +
 
 const answerSurvivesComposedOpener = `:::ask{urgency="med" multiple="false"}`
 
-// An agent that composes a document's body again writes each ask it holds from the question
-// alone: no id, since a body written rather than rendered names none, and none of the attributes
-// the server keeps, since the agent cannot know the answer a person gave. Driven over the routes
-// the agent and the person use, that upload leaves the answered ask where it stands: the issue
-// holds the ask rows it held, the person's row still answered and still carrying her answer, on
-// the block of the document it was answered on, and her answer still on the ask's node and in the
-// asks member of the text read; no second row opens, and no second item appears in her Inbox.
 func TestAnAgentsComposedUploadLeavesTheAnsweredAskAndOpensNoSecondInboxItem(t *testing.T) {
 	t.Parallel()
 	fixture := seedAnswerSurvives(t)
@@ -79,11 +72,6 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskAndOpensNoSecondInboxItem(t *
 	requireTheAnswerOnTheNode(t, fixture.database, "after the agent's composed upload", fixture.answeredAsk, "ask.answered")
 }
 
-// A question the body an agent uploads removes on purpose is still retracted. That body drops one
-// ask block and writes the other from its question alone, so the carry that keeps the answered
-// block's id is at work in the same upload: the ask whose block left the document is resolved as
-// the settlement's own retraction, naming the version it left in, and it leaves the person's
-// Inbox.
 func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 	t.Parallel()
 	fixture := seedAnswerSurvives(t)

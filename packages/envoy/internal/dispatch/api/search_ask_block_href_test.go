@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A search hit for an ask a document's typed block holds links the block only while the block is
-// a node of the reference graph, since an agent opens the hit with `dispatch read`, which reads
-// the href's `#b-` fragment as the block's node. An ask whose block id is past
-// text.MaxBlockIDBytes (stored, never a node) or whose block a later edit removed links the ask
-// itself (`?ask=`), as a document ask with no block does. Each href names the reference the
-// agent client's reader of a dashboard URL names - text.ParseRef, held to the same shared href
-// table as the client's dispatchRefFromUrl - and the graph reads that reference. Every list a
-// hit can come from carries it: the keyword list, the meaning list, and the keyword-only
-// fallback when the query's embedding cannot be had.
 func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.example"

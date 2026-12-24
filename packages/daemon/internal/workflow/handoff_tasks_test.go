@@ -45,20 +45,6 @@ func mustRefuse(t *testing.T, what string, result intake.Result, code, message s
 	}
 }
 
-// A completion moves the task of its claim's agent's step and no other, whichever task comes first
-// in the issue's order. Two tasks of one role: a and b each stand at their implementer's step, of
-// the agents implementer and implementer-2, each with its own pull request. With GitHub unread,
-// implementer-2's completion waits for b's pull request to reach its commit. That synchronize
-// moves b to its review and leaves a implementing, and implementer's completion then moves a.
-// Two tasks of two roles: a implements and b tests, of the agents implementer and tester. The
-// tester's pass makes b done (it does not merge), and the implementer's completion moves a to its
-// review. A completion of an agent that runs no step of the issue, implementer-3, is refused
-// HANDOFF_NOT_CURRENT_PHASE in words that say so (intake.NoStepOfPlan) and moves nothing.
-//
-// Each completion is at no phase entry, so this tests task selection rather than the entry fence.
-//
-// The fault it catches is a completion that moves the other task (its control: the completion
-// moves the plan's first running task in task id order, so implementer-2's completion moves a).
 func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks of one role", func(t *testing.T) {

@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// FirstMessageWorker is the role and the agent of the step of a live task of issue that token runs
-// on (record.StepRunClaim), and whether there is one. It finds one only for a token of this daemon's project
-// that is a claim of issue (claim.Token.Project, claim.Token.Issue), an issue of that project that
-// stands in the workflow under a root that does not linger, and a token that every step running on
-// it names with the same role and agent; a task stopped, left or done runs no step. The workflow
-// asks it before it queues a first message's start (firstMessageWake), and the outbox asks it again
-// before it runs that start, so a task stopped, a role removed or an issue moved out meanwhile
-// starts nothing.
 func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (claim.Role, plan.AgentID, bool, error) {
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {

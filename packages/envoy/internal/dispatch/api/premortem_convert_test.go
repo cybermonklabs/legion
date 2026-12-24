@@ -44,10 +44,6 @@ func readPremortemCapture(t *testing.T) premortemCapture {
 	return capture
 }
 
-// TestTheParserReadsTheCapturedPremortem reads the captured pre-mortem's markdown and finds what
-// the capture recorded of it: the verdict word for word, eleven risks numbered 0 to 10, each with
-// the heading the capture names and the early warning and prevention its section holds, and the
-// two closing sections word for word, which the lens's verdict carries after the document's own.
 // If this test fails because it is brittle, delete it.
 func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	t.Parallel()
@@ -119,11 +115,6 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	})
 }
 
-// A pre-mortem whose markdown starts with a byte order mark is read as the markdown without it, as
-// the browser's reader drops the mark: the verdict's heading on the line behind the mark opens the
-// verdict, and a fence there opens a code block whose heading is the code's own text, so both
-// documents read as they do without the mark. A second mark is that line's first character, so
-// the heading behind two marks is none and the document holds no verdict.
 // If this test fails because it is brittle, delete it.
 func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 	t.Parallel()
@@ -256,18 +247,6 @@ func (r premortemRig) retirements(artifactID string) []string {
 	return reasons
 }
 
-// TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce converts the captured pre-mortem.
-// Every refusal of the map writes nothing; a dry run answers the lens, the eleven risks and their
-// checks and writes nothing, the retirement among it; the conversion writes one lens of kind
-// pre-mortem under the issue carrying the verdict and both closing sections, eleven risks flat
-// under it in the order of their numbers with their headings, early warnings and preventions, the
-// prevented_by tuples the map names - a check of another issue among them, and none for risk 3 -
-// and one moved_to tuple from the document's address to the lens, and retires the document: it
-// leaves the issue's document list, refuses new text 409 DOCUMENT_RETIRED naming its slug and its
-// id, and holds one document.retired event whose reason names the lens. Its old address then
-// answers the lens through GET /api/v1/references?to=, the closure of the issue whose comment
-// cites that address holds the lens as its member, and the store census reads no difference and
-// no unresolved far end. A second call finds that lens and writes nothing.
 // If this test fails because it is brittle, delete it.
 func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	t.Parallel()
@@ -478,12 +457,6 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	}
 }
 
-// TestThePremortemRouteRefusesAnEntryNamingItsPosition calls the route with the eleven entries and
-// one more for risk 11, which the document does not hold: 400 ARTIFACT_INPUT naming prevented_by,
-// that entry by its position and its risk, and nothing written. An entry of the wrong type is
-// refused naming its position and the member of the wrong type, an entry that leaves out a member
-// naming its position, its risk and that member, and a body that is not JSON keeps 400
-// INVALID_JSON. With the eleven entries and dry_run it answers the report and writes nothing.
 func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -526,12 +499,6 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	}
 }
 
-// TestAConversionMapNamingACheckOfAnotherProjectWritesNothing maps risk 5 to a check of another
-// project than the issue's (spec requirement r-premortem-nodes): the conversion is
-// refused, in a dry run as in a real one, through the function and through its route, with 400
-// INVALID_POINTER naming the entry, risk 5, the check by its address and both projects, and the
-// store holds no node or tuple of it - no lens, no risk, no prevented_by, no moved_to - and the
-// document stays listed and unretired.
 func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

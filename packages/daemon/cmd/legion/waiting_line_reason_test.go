@@ -18,20 +18,7 @@ func waitingMember(key string, place, length int, part, reason string) api.Issue
 		Place: place, Length: length, Part: part, Reason: reason}}
 }
 
-// An operator reading plain `legion state` is given every waiting issue's place in words, under
-// the counts the `admission:` line gives: the header with how many wait, then one line per issue
-// with its key, its place, its part and the daemon's own sentence, in the order `waiting`
-// publishes them.
-//
-// The four cases the block prints and no other: nothing waiting; a daemon that served this
-// caller no reason at all, which is told from an empty line by `waiting` naming issues while not
-// one of them carries a reason — the answer both for a daemon below the contract that added the
-// sentence and for one below the contract that added `waitingLine` itself, which sends no such
-// key; ten or fewer waiting, named in full with no count after them; and more than ten, where
-// ten are named and the last line says how many more there are
-// (waitingLineNamedCap, and `legion state --json` for all of them).
 func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	returned := "Its work came back at 2026-11-10T15:11:32Z. It is 1st of 1 issue whose work came back, " +
 		"and it takes the free slots before the issues that have not started."
 	queued := "It has not started. It is %s of 2 issues that have not started, in Dispatch's delivery rank, " +

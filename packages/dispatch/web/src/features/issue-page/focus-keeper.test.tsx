@@ -6,7 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
+import { holdHandOff } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -461,6 +464,64 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
     view.unmount();
   }
 });
+
+function HeldRetryRegion({
+  fallbackDisabled,
+  gone,
+  onPress,
+}: {
+  fallbackDisabled: boolean;
+  gone: boolean;
+  onPress: () => void;
+}) {
+  const region = useRef<HTMLDivElement>(null);
+  useFocusKeeper(region, [
+    ({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']"),
+  ]);
+  return (
+    <main>
+      <div ref={region}>
+        <button data-fallback="first" disabled={fallbackDisabled} type="button">
+          First fallback
+        </button>
+        {gone ? null : (
+          <button {...heldPress(false, onPress)} type="button">
+            Retry
+          </button>
+        )}
+      </div>
+      <button type="button">Next</button>
+    </main>
+  );
+}
+
+test.each([
+  { fallbackDisabled: false, landing: "First fallback" },
+  { fallbackDisabled: true, landing: "Next" },
+])(
+  "a control that goes while its press is live hands the focus to $landing",
+  async ({ fallbackDisabled, landing }) => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const onPress = () => {
+      release = holdHandOff();
+    };
+    const view = render(
+      <HeldRetryRegion fallbackDisabled={fallbackDisabled} gone={false} onPress={onPress} />
+    );
+    try {
+      act(() => button("Retry").focus());
+      await user.keyboard("{Enter}");
+      view.rerender(<HeldRetryRegion fallbackDisabled={fallbackDisabled} gone onPress={onPress} />);
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(button(landing));
+    } finally {
+      release();
+      await afterFrameAndTasks();
+      view.unmount();
+    }
+  }
+);
 
 const firstInBox: FocusFallback = ({ place }) =>
   place?.closest("[data-box]")?.querySelector("button");

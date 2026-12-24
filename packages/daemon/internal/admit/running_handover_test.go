@@ -8,19 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A4's last clause, for a root that arrived from another tree: "a person's todo on a running root
-// that holds no slot does not put it in the line as a root that never ran."
-//
-// A handed-over root can run with no slot row of its own — the row it holds is the row of the
-// tree it left, and this fixture seeds none — so a person who moves it to todo on the dashboard
-// leaves a record that reads, by status alone, exactly like one
-// that has still to be promoted. The hand-over mark used to say the tree had never been opened for
-// the whole life of that tree, so the line took it as a root that never ran and promoted it again:
-// a second in_progress write, a second architect start, a new issue branch, and a resume of every
-// mid-phase member, whose ResumePhase leaves merging where it stands — where the merger's claim is
-// live, no task is queued, and the pull request's own merge no longer closes the issue.
-//
-// The promotion clears the mark, so the record says the tree is open and this is a running root.
 func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

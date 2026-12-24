@@ -47,18 +47,6 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 	})
 }
 
-// A plan a release before this one stored has no document read of it here (no plan given through
-// this test's apply wrote it), so the plan in force reads as blocks that name no parent, part or
-// owner (heldAsRead, intake.PlanGiven.Held), and it compares as its owner gave it.
-//
-// Task a of an owner's plan runs at its first step: a version that changes only a's text is taken,
-// and a keeps its place and its counts. A version that gives a a parent is refused, naming a, as
-// any change of a running task beyond its text is.
-//
-// The task default, stored as the default steps the issue runs where its owner gave no plan, runs
-// its planner: an owner's version whose one task block is default, with three blocks of the
-// planner under it, holds the one task default and three elements of it, and it is taken as a
-// change of the text of default, which goes on at its step.
 func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 	t.Parallel()
 	t.Run("an owner's task takes a text alone and refuses a parent", func(t *testing.T) {

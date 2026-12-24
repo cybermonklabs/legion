@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Each kind of event a post's own writes append carries the post's body. Every row writes one
-// such kind, reads it in the issue's feed with the post's words (the control), deletes the post,
-// and reads the feed again: every event of the post gives none of its words and carries the mark.
-// The one copy of the words that stays is the document event of an accepted suggestion, which is
-// no event of the post and keeps its payload as written (R3).
-//
-// Each row relies on attachPostMarks taking the body, body_truncated and suggestion out of
-// every event of the deleted post (refs.EventPostKinds) and adding its mark.
 func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -107,7 +99,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 	for index, row := range rows {
 		t.Run(row.kind, func(t *testing.T) {
-			issue := createProjectIssue(t, handler, "TEST", "The events of "+row.kind, "The quick brown fox")
+			issue := createProjectIssue(t, handler, "TEST", row.kind, "The quick brown fox")
 			phrase := "zarquonkind" + string(rune('a'+index))
 			id, by, withdraw := row.write(t, issue, phrase)
 			written := 0
@@ -157,11 +149,6 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 }
 
-// Every read of the event log other than an issue's feed, made while a comment on a project
-// document and a message on an issue stand and again after their author deletes them: the
-// document's feed, the whole log, a live socket's replay, and the issue's feed under the
-// validator it gave before the message's delete. Before the delete each read gives the posts'
-// words; after it each gives none of them, and every event of either post carries the mark.
 func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)

@@ -1,13 +1,5 @@
 package daemon
 
-// The gateway-class mark as the whole daemon keeps it: booted through this package's whole-daemon
-// harness (run, as `legion start` calls it) under `runtime: kubernetes`, on a real Postgres and
-// JetStream, over liveProof's Dispatch stand-in (liveDispatch) and the package's fake runtime,
-// which stands in for the Sandbox runtime's write of the mark (runtime.GatewayClassWriter) and
-// records each call. Every step is judged by what the fake was asked, the daemon's own log and GET
-// /legion/v1/state, and the outbox sweep is set to an hour (overrides.outboxSweep), so only the
-// commit's own wake can run a row in the test's time.
-
 import (
 	"context"
 	"encoding/json"
@@ -33,24 +25,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// markBound is the bound on a running pod's mark after a change of its record: the write of a
-// change's row is asked within it of the row's commit.
 const markBound = 30 * time.Second
 
-// markRestartBound is the bound on the mark after a start of the daemon: the restart's writes are
-// asked within it of the restart's first /readyz 200.
 const markRestartBound = 2 * time.Minute
 
-// timedWrite is one write of the mark the fake was asked, with the moment it was asked.
 type timedWrite struct {
 	target runtime.GatewayClassTarget
 	at     time.Time
 }
 
-// timedMarks is the fake runtime with the moment of each write of the mark it was asked: the
-// daemon's write of a row, which the fake answers as it is scripted to (fake.Runtime), or as
-// answerWrite set for the target with the uid the write names, which the fake's own script, by the
-// target alone, cannot tell apart.
 type timedMarks struct {
 	*fake.Runtime
 	mu      sync.Mutex
@@ -72,7 +55,6 @@ func (m *timedMarks) WriteGatewayClass(ctx context.Context, target runtime.Gatew
 	return write, err
 }
 
-// answerWrite makes every later write of target, by the uid it names, answer write.
 func (m *timedMarks) answerWrite(target runtime.GatewayClassTarget, write runtime.GatewayClassWrite) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -82,8 +64,6 @@ func (m *timedMarks) answerWrite(target runtime.GatewayClassTarget, write runtim
 	m.answers[target] = write
 }
 
-// writesOf is every write the fake was asked whose target names issue ("" for the controller's),
-// in order.
 func (m *timedMarks) writesOf(issue string, controller bool) []timedWrite {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -96,8 +76,6 @@ func (m *timedMarks) writesOf(issue string, controller bool) []timedWrite {
 	return of
 }
 
-// markBoot is one run of the booted proof: the configuration, the stand-ins and the store
-// (liveProof), the fake runtime, the daemon's log, and the overrides each boot runs with.
 type markBoot struct {
 	liveProof
 	rt   *timedMarks
@@ -105,14 +83,11 @@ type markBoot struct {
 	o    overrides
 }
 
-// newMarkBoot readies the daemon under `runtime: kubernetes` over the fake runtime, with the outbox
-// sweep at an hour, and the store's record of each gateway_class row's insert (watchGatewayRows).
 func newMarkBoot(t *testing.T) *markBoot {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	r := &markBoot{liveProof: proof, rt: &timedMarks{Runtime: fake.NewRuntime()}, logs: &syncBuffer{}}
-	// The runtime provisions each claim's workspace itself (InPod), as the Sandbox runtime does.
 	r.rt.InPod = true
 	r.o = fakeRuntime(r.rt, &built{})
 	r.o.workflowTokens = &workflowTokenRecorder{}
@@ -122,9 +97,6 @@ func newMarkBoot(t *testing.T) *markBoot {
 	return r
 }
 
-// watchGatewayRows has the store keep the moment each gateway_class row was inserted, in the
-// transaction that commits it, so a write's bound is read from the commit that queued its row
-// (rowQueued). The database is this test's own clone (testDSN), so nothing else sees the trigger.
 func (r *markBoot) watchGatewayRows() {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `
@@ -141,9 +113,6 @@ func (r *markBoot) watchGatewayRows() {
 	}
 }
 
-// rowQueued is when the latest gateway_class row of target with no uid (a change's row, which
-// PutStanding queues) was inserted before before, the moment its commit began; a row's commit is
-// later, so a write within markBound of this is within it of the commit.
 func (r *markBoot) rowQueued(issue string, before time.Time) time.Time {
 	r.t.Helper()
 	var at time.Time
@@ -154,14 +123,12 @@ func (r *markBoot) rowQueued(issue string, before time.Time) time.Time {
 	return at
 }
 
-// boot runs the daemon until the test stops it, with its log kept for the steps' reads.
 func (r *markBoot) boot() {
 	r.t.Helper()
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, log)
 }
 
-// bootIDs is the boot id of every boot the daemon's log says started, in order.
 func (r *markBoot) bootIDs() []int64 {
 	r.t.Helper()
 	var ids []int64
@@ -173,10 +140,6 @@ func (r *markBoot) bootIDs() []int64 {
 	return ids
 }
 
-// seedRoot records key as a root of its own tree in the workflow, standing at implementing on the
-// plan and run that put it there (seedIssueAt), at its own priority, in the next free admission
-// slot, as a root the daemon recorded at an earlier start, and puts it on the board in progress at
-// board's priorities.
 func (r *markBoot) seedRoot(key string, own record.Priority, board liveDispatchPriority) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -197,24 +160,17 @@ func (r *markBoot) seedRoot(key string, own record.Priority, board liveDispatchP
 	r.board.prioritize(key, board)
 }
 
-// event publishes Dispatch's issue.updated of key at seq, of the issue as the board holds it now,
-// with its priority keys priority (priorityPayload), and changed naming what moved.
 func (r *markBoot) event(key string, seq int, priority *liveDispatchPriority, changed ...string) {
 	r.t.Helper()
 	payload, at := priorityPayload(r.board, key, seq, priority, changed...)
 	r.publishIssueEvent(key, seq, payload, at)
 }
 
-// publishIssueEvent publishes the issue.updated of key at seq whose issue is payload, once the
-// board stores it under its next global id, as Dispatch's feed numbers it (publishDispatch).
 func (r *markBoot) publishIssueEvent(key string, seq int, payload map[string]any, at string) {
 	r.t.Helper()
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 }
 
-// issueUpdatedEvent is Dispatch's issue.updated event of key in project at seq, whose issue is
-// payload, made by a person at at, as Dispatch stores it before its feed numbers it
-// (liveDispatch.storeNext gives it its id).
 func issueUpdatedEvent(project, key string, seq int, payload map[string]any, at string) map[string]any {
 	return map[string]any{
 		"issue_key": key, "artifact_id": nil, "project": project, "seq": seq, "type": "issue.updated",
@@ -222,9 +178,6 @@ func issueUpdatedEvent(project, key string, seq int, payload map[string]any, at 
 	}
 }
 
-// priorityPayload is the issue of an event of key as board holds it, at priority (none of the three
-// priority keys where it is nil), its `changed` naming changed and its last sequence seq, and the
-// moment it was made. The board answers its reads of key with the same priorities from then on.
 func priorityPayload(board *liveDispatch, key string, seq int, priority *liveDispatchPriority, changed ...string) (map[string]any, string) {
 	board.mu.Lock()
 	issue := board.issues[key]
@@ -236,8 +189,6 @@ func priorityPayload(board *liveDispatch, key string, seq int, priority *liveDis
 	return priorityBody(payload, seq, at, changed...), at
 }
 
-// priorityBody completes body, an issue as the board answers it (issueBody), into the issue of an
-// event at seq made at at, its `changed` naming changed, and answers it.
 func priorityBody(body map[string]any, seq int, at string, changed ...string) map[string]any {
 	ancestors := []string{}
 	if parent, ok := body["parent"].(string); ok {
@@ -248,9 +199,6 @@ func priorityBody(body map[string]any, seq int, at string, changed ...string) ma
 	return body
 }
 
-// handOver is a person handing key to Legion as a root of its own at priority: the board shows it
-// todo with Legion's label, and Dispatch's issue.updated of that move at seq 2 is published. The
-// step waits until the state records it.
 func (r *markBoot) handOver(key string, priority *liveDispatchPriority) {
 	r.t.Helper()
 	r.board.place(key, "todo", "", true)
@@ -258,7 +206,6 @@ func (r *markBoot) handOver(key string, priority *liveDispatchPriority) {
 	r.waitRecorded(key)
 }
 
-// waitRecorded waits until GET /legion/v1/state records key.
 func (r *markBoot) waitRecorded(key string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the state records "+key, func() bool {
@@ -267,11 +214,6 @@ func (r *markBoot) waitRecorded(key string) {
 	})
 }
 
-// pinnedWrites waits for the write of the change of key's record that committed last before
-// at: the row's write with no uid, which the fake answers unpinned, and the write of the row it
-// queued naming the uid read, which the fake answers written. It requires both after since, the
-// second within markBound of the commit that queued the change's row, and answers how many writes
-// of key the fake was asked by then.
 func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
 	r.t.Helper()
 	pinned := runtime.GatewayClassTarget{Issue: key, SandboxUID: fake.UnscriptedSandboxUID(runtime.GatewayClassTarget{Issue: key})}
@@ -301,8 +243,6 @@ func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
 	return len(r.rt.writesOf(key, false))
 }
 
-// requireResolved fails the step unless the state gives key the own and resolved priorities given,
-// each as Dispatch names it or "none".
 func (r *markBoot) requireResolved(key, own, resolved string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), func() bool {
@@ -311,14 +251,6 @@ func (r *markBoot) requireResolved(key, own, resolved string) {
 	})
 }
 
-// With the roots' catch-up held at the boot (overrides.holdCatchUp), the gateway-class lane runs:
-// the boot's listing commits a demotion of an issue whose Sandbox carries the mark and a promotion
-// of another, and the fake runtime is asked each write within 30 seconds (markBound) of the commit
-// that queued its row while the catch-up is still held; the rows of the boot's own step of the mark
-// (queueGatewayClassBoot) run in that hold too; and no row of another kind runs before attach,
-// which the hold keeps off: the boot's state event stays queued, nothing is launched and the
-// listener is told nothing. Once the hold lets the catch-up go, the boot ends as every boot does
-// and the state event goes out.
 func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -389,8 +321,6 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	if calls := r.rt.CallsOf("GatewayClassDifferences"); len(calls) != 1 {
 		t.Fatalf("the boot asked the differences %d times, want once", len(calls))
 	}
-	// No row of another kind runs before attach: the boot's state event is still queued, no claim
-	// was launched, and the Envoy listener was told nothing.
 	var stateRows int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindStateBoot)).Scan(&stateRows); err != nil {
 		t.Fatal(err)
@@ -424,12 +354,6 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	})
 }
 
-// The gateway-class lane runs before the boot's listing: the runtime is told the boot's id first
-// (SetGatewayClassBoot), and a gateway_class row an earlier boot left queued is written while the
-// boot's listing is held, so a change the listing commits, an event its catch-up of an own write
-// applies among them, reaches its pod within 30 seconds of its commit however long the rest of the
-// listing takes. The boot's scan of the marks (GatewayClassDifferences) waits for the listing, so
-// it reads the records the listing left, and runs once the listing goes on.
 func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -476,26 +400,6 @@ func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 	}
 }
 
-// The gateway-class mark follows each change of an issue's record within 30 seconds (markBound),
-// on the whole daemon, with only the commit's wake to run a row (the sweep at an hour):
-//
-//   - the boot writes the controller's mark at its boot's id (queueGatewayClassBoot, the fake's
-//     differences);
-//   - an own P1 to P0 event writes the mark, and the event back to P1 writes it again;
-//   - the two events of internal/intake/testdata/dispatch-resolved/resolved-only.json, with their
-//     keys changed to a child of a root of the project, set an inherited P0 and take it away, each
-//     writing the mark;
-//   - an event whose `changed` names `priority_from` alone, under a P0 parent, moves no class and
-//     asks no write;
-//   - an event with no `resolved_priority`, as an older Dispatch sends it, is decided by its own
-//     priority, and writes the mark;
-//   - a restart over the same store after a listing changed a priority while the daemon was
-//     stopped: the issue's write comes by two minutes after the restart's first /readyz 200,
-//     whether it ran before that 200, as the early lane allows, or after it, and the controller's
-//     mark is written at the new, larger boot id by the same bound.
-//
-// Each change's row names no uid: its write is the fake's unpinned answer, and the row it pins is
-// the write that lands (fake.UnscriptedSandboxUID).
 func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -557,10 +461,6 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.ReplaceAll(string(raw), `"ACME`, `"`+project)), &events); err != nil {
 			t.Fatalf("decode resolved-only.json: %v", err)
 		}
-		// Each event goes out as Dispatch wrote it, its envelope included (notify false, as a J3
-		// update's), under the board's next global id, as Dispatch's feed numbers it
-		// (publishDispatch), with the board answering a read of the child with what the event
-		// carries.
 		for i, tc := range []struct {
 			want  string
 			board liveDispatchPriority
@@ -613,9 +513,6 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	r.step("f-a-restart-after-a-listing-that-changed-a-priority", func() {
 		first := r.bootIDs()[0]
 		r.d.stop()
-		// While the daemon is stopped, a person sets own's priority to P0: the listing the restart
-		// reads holds it, at the sequence of the event that change appended after the last one the
-		// daemon heard (4), and no event of it reaches the daemon.
 		r.board.lists = true
 		r.board.prioritize(own, liveDispatchPriority{own: new(0), resolved: new(0)})
 		r.board.sequence(own, "U", 5)

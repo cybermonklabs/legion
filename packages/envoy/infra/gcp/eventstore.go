@@ -29,9 +29,6 @@ const (
 	maxEventStoreReplicas      = 3
 )
 
-// EventStoreArgs are the inputs of an envoy-infra:gcp:EventStore. Every field of a plain Go type
-// is a value the consumer's program knows when it runs; kubeconfig and natsUrls may come from
-// another resource or stack.
 type EventStoreArgs struct {
 	Kubeconfig         pulumi.StringInput      `pulumi:"kubeconfig" provider:"secret"`
 	Namespace          string                  `pulumi:"namespace"`
@@ -50,8 +47,6 @@ type EventStoreArgs struct {
 	Backup             *EventStoreBackupArgs   `pulumi:"backup,optional"`
 }
 
-// EventStoreBackupArgs is gcp:EventStore's backup: when it runs, how many backups it keeps, and
-// the bucket it writes them to.
 type EventStoreBackupArgs struct {
 	Schedule  string             `pulumi:"schedule"`
 	Keep      *int               `pulumi:"keep,optional"`
@@ -65,9 +60,6 @@ func (b *EventStoreBackupArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "EventStoreBackup")
 }
 
-// EventStore is Legion's event store on a Kubernetes cluster: ClickHouse, one server with
-// ClickHouse Keeper inside it or several beside a Keeper ensemble, the bus reader beside it, and
-// with backup, the scheduled backup.
 type EventStore struct {
 	pulumi.ResourceState
 	Namespace              pulumi.StringOutput `pulumi:"namespace"`
@@ -223,12 +215,6 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	return s, nil
 }
 
-// NewEventStore registers an event store. It refuses a seed in its name, then every invalid plain
-// input, then requires the random provider, which its passwords take, and with backup the gcp
-// provider, which its bucket and Google account take, all before it registers anything; then it
-// registers its passwords, with backup its Google objects (newEventStoreBackupCloud), and its
-// Kubernetes children on the provider it builds from kubeconfig (newEventStoreKubernetes), and
-// sets the outputs after the component registers.
 func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts ...pulumi.ResourceOption) (*EventStore, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", eventStoreType, core.SeedRefusal("the component's name"))

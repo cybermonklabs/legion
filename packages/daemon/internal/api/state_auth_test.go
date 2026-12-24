@@ -73,10 +73,6 @@ func operatorRead(target string) *http.Request {
 	return request
 }
 
-// Contract entry 20261130025255: the state, its observed view and an issue's record answer
-// no caller that presents no credential of this daemon, and the state is not read for one. The
-// daemon's own operator bearer and its read-only bearer are the controls: with the authorization
-// taken out every row reads 200, and with a check that refused everyone the controls would fail.
 func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 	t.Parallel()
 	for _, path := range stateReadPaths {
@@ -119,8 +115,6 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 	}
 }
 
-// A daemon that names no read-only bearer admits no service reader, an empty one included, and the
-// read-only bearer opens no operator route.
 func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
 	t.Parallel()
 	unset, reads := stateReadServer("", Options{})
@@ -140,9 +134,6 @@ func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
 	}
 }
 
-// R2: an agent reads the state and records with the secret its registration was issued, named by
-// its claim, and the controller with its own. A secret a later registration replaced, and a secret
-// presented under a claim it was not issued for, are refused.
 func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -189,12 +180,6 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 	}
 }
 
-// The records of an issue's pods that no path could read are read under the state's read policy
-// (GET /legion/v1/issues/pod-release-records, contract entry 20261207043452), and the state's issue
-// carries the same records (Issue.PodReleaseRecords): the route answers the credentials the state
-// answers and refuses every other caller 403. The state's own readers are the controls: the
-// operator's bearer, the read-only bearer, a registered role's secret with its claim, and the
-// controller's.
 func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -246,13 +231,6 @@ func (m heldMint) MintControllerThen(ctx context.Context, project string, capabi
 	return m.ControllerStore.MintControllerThen(ctx, project, capabilityHash, onCommit)
 }
 
-// The controller's token can be derived (claim.ControllerToken), so any caller that reaches the
-// port can name it in Legion-Claim with a bearer of its own choosing. Such a read must not wait on
-// controllerMu, the lock the controller's mint, registration and grant take: the read compares
-// the presented secret against the controller's record without it, so a stream of such reads
-// holds back no mint, and a mint in flight holds back no read. Here a mint waits under the lock,
-// and a guessed bearer under the controller's token is refused at once, and the controller's own
-// secret admitted at once, both while the mint still waits.
 func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot: the deployment's shared token, which
-// holds no scope, is refused the list of a conversation's files, 403 OAUTH_SCOPE_REQUIRED naming
-// no file, also where slug= is given empty, and is answered the one file it names by slug, as
-// /api/v1 refuses it the list and answers it the file; a person's browser is answered both.
 func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -71,11 +67,6 @@ func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *h
 	return response
 }
 
-// TestV2KnownSessionsAnswersWhatTheV1RouteAnswers: GET /api/v2/known-sessions answers, as one page
-// of the list envelope, the rows GET /api/v1/agents/known answers for the same ids (a session that
-// holds a file of its conversation, and one nothing names), and refuses the same id that is no
-// session id 400 INVALID_QUERY. What each credential reads of both is
-// TestKnownSessionsAnswersEveryCredential's.
 // If this test fails because it is brittle, delete it.
 func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	t.Parallel()

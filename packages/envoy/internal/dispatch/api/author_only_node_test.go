@@ -255,41 +255,6 @@ func requireOnlyTheFiveKindsTakeAuthor(t *testing.T) {
 	}
 }
 
-// TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse is c-visibility-page
-// of the verification document: one node of each of the five registry
-// kinds that take author - a lens, a block of a lens's finding, a risk, a constraint and an
-// interaction - is answered to its author and to nobody else, and no other kind takes author.
-//
-// Two people each read and write with a cookie of their own, and each holds a personal token with
-// the person scope; every backlink count is read as the actor the server resolves the credential
-// to (server.optionalActor). Alice's cookie writes the project nodes: a pre-mortem on the spec
-// holding one finding, a risk under it, a second lens on the spec triggered by the pre-mortem, so
-// the two make a chain, a constraint, and the requirement's constrained_by to that constraint.
-// What each of the four credentials reads of them is kept, and is the same: the constraint list,
-// the lens read of the spec and of the project lens, the references of the spec, the requirement
-// and the project lens in both directions, and the backlink count of each of those nodes and of
-// the project finding, risk and constraint. Alice's cookie then writes, each reserved for her and
-// each carrying one word no other node carries, a pre-mortem on the spec triggered by the project
-// lens, a risk under it, a constraint, and a finding under the project lens; points the
-// requirement at her constraint; records a run of the command bar; and writes a comment on the
-// issue under the run's header.
-//
-// Alice reads each of her nodes in its list beside the project node, her lens in the chain of the
-// two project lenses, and each at its own address with visibility author. Her backlink count of
-// the spec is one higher, her lens's part_of; her ?to= of the project lens holds her finding's
-// part_of and her lens's triggered_by, and its count is two higher; her personal token reads all
-// of it as her cookie does. Each of bob's credentials repeats every kept read and is answered what
-// it was, the project lens and its chain of the two project lenses among it, so the same reads
-// that move for alice stand still for him. Each of her five nodes at its address answers him what
-// an address of its kind nobody holds answers, byte for byte, and no answer he read holds the text
-// of any of them, beside the same text found in hers. Asked for trees, the batched reference read
-// gives alice's two credentials her finding's text tree, the tree of every word of it, and answers
-// bob's two the finding as the address nobody holds beside it, gone and with no tree. A second
-// project finding written after her hidden one reads, to him, at the rank alice reads of it, the
-// store's key of its part_of, so no gap is left where hers stands. Search answers no hit for any of
-// the five words, to both, beside the comment's word found. Alice's personal token reads her four
-// nodes of the kinds that compare the person, bob's reads none. Last, a comment asked for author is
-// refused naming its kind, and the comment list holds no new comment.
 func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	t.Parallel()
 	requireOnlyTheFiveKindsTakeAuthor(t)

@@ -1,20 +1,3 @@
-// advances_inheritance_test.go reads the `advances` relation as an issue below the one that
-// states it answers it: the inheritance walk every issue read climbs (issueAdvancesTerms) and
-// the descent the listing's filter makes of the same rule (issueAdvancesFilterTerms), on the
-// database store/storetest's Open clones from the server's migrated template, through the
-// handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
-//
-// A relation is stated on one issue and read on every issue below it, in any project, so the
-// trees here stand in three of them and each read is held to say, row by row, whether the issue
-// states the relation itself or inherits it. The filter is read the same way: by the keys it
-// answers for one priority, for two named together, for none, for the two together, paged, and
-// after the priority is deleted — a priority whose state is `gone` is no priority, so the work
-// under it advances none.
-//
-// The listing also draws the two fault lists of GET /api/v1/priorities, which the page's one
-// Issues table renders: `advances=any` beside `none`, `own`, a repeated `status`, and the move
-// into `backlog` or `icebox` under `?moved=true`. Each is read here on its own, and then the two
-// listings that ask for the faults are held to the issues that route's own two lists answer.
 package api
 
 import (
@@ -252,14 +235,6 @@ func TestAdvancesInheritance(t *testing.T) {
 	}
 }
 
-// TestAdvancesToAGonePriorityReadAsNone reads an issue's relations once one of its priorities is
-// deleted. A priority whose state is `gone` is no priority, so the issue read and the listing row
-// answer neither the issue's own relation to it nor the one an issue below inherits, as the
-// `advances` filter already does. The revision still counts every tuple of the issue's own set,
-// the relation to the gone priority among them, so it does not move when the priority is deleted
-// and does move when a write retracts a live one. A whole-set write neither states nor retracts
-// the relation to the gone priority: the read never offers it, a write naming it is refused, and
-// the log keeps the tuple that stated it.
 func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -378,9 +353,6 @@ func listedIssuePage(t *testing.T, handler http.Handler, target string) displaym
 	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
-// TestListIssuesFiltersByRepeatedStatus reads `status` as a list: the issues standing in any
-// status named, one value meaning what it meant when the key took one, a repeat of one status the
-// same as naming it once, and no value or a blank one every status.
 func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -416,11 +388,6 @@ func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
 	}
 }
 
-// TestAStatusTheLifecycleDoesNotHoldIsNoRefusal holds the listing to what it answered before
-// `status` repeated, when a value was matched as written: a status the lifecycle does not hold,
-// or one spelled in another case, is a status no issue stands in, so alone it answers the empty
-// list (an empty page, counting none, when paged) and beside a status of the lifecycle it adds
-// nothing. Neither is refused, so no caller the listing answered then meets a refusal now.
 func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -444,12 +411,6 @@ func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 	}
 }
 
-// TestAdvancesAnyIsTheComplementOfNone reads `advances=any` as the issues `advances=none` leaves
-// out, over the same listing: an issue that states a live priority, one that inherits it from an
-// issue above it, and none else. An issue above the one that states it inherits nothing, and an
-// issue under a priority that is gone advances none, as `none` already reads both. The two
-// keywords together are the whole listing, a priority id beside `any` adds nothing to it, and
-// the complement holds inside a narrower listing too.
 func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -512,11 +473,6 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	}
 }
 
-// TestListIssuesAnswersTheMoveOnlyWhenAsked reads moved_at and moved_by on the listing. Without
-// `?moved=true` no row carries either field, paged or not. With it, an issue standing in
-// `backlog` or `icebox` carries the time and the actor of its newest move into either, a later
-// write that moves no status leaving them where they are; an issue whose status was written with
-// no event, one moved there and out again, and one never moved carry neither field.
 func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -606,15 +562,6 @@ func faultListingStatuses(statuses []string) string {
 
 const backlogTabListing = "/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true"
 
-// TestTheListingAnswersTheFaultLists holds the two listings the priorities page draws its fault
-// lists with to the two lists GET /api/v1/priorities answers for the same deployment, which is
-// seeded under the fifty rows each list there is cut at: work in flight under no priority is
-// `advances=none` over the four statuses work runs in, and priority work in backlog or icebox is
-// that tab's own listing (backlogTabListing), whose rows carry the same time and actor of the move
-// as the read's list. The seed holds each case either list turns on: own and inherited relations,
-// a relation on a child that places nothing above it, a priority that is gone, work in backlog or
-// icebox under no priority, work there under a priority it only inherits or restates from the
-// issue above it, work there with no recorded move, and finished work.
 func TestTheListingAnswersTheFaultLists(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices int) {
+func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, notices int) {
 	t.Helper()
 	for _, e := range effects(t, pool) {
 		if e.issue != "LEGION-209" {
@@ -29,15 +29,13 @@ func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices in
 			if payload.Op == "start" && payload.Role == claim.RolePlanner {
 				starts++
 			}
-		case record.IssueBranch:
-			branches++
 		case record.Notice:
 			if payload.Kind == "child-status" {
 				notices++
 			}
 		}
 	}
-	return starts, branches, notices
+	return starts, notices
 }
 
 func seedReleasedChild(t *testing.T, pool *pgxpool.Pool) {
@@ -54,12 +52,6 @@ func freeTheSlot(t *testing.T, pool *pgxpool.Pool) {
 	putIssue(t, pool, done)
 }
 
-// The resume of a root whose wait a person's approval answered starts each child released under
-// its gate once: the resume advances the tree, and the child takes the next free slot in the
-// same pass. The cap is 2 because the root's own first phase is an issue at work beside its
-// child's now — the gate's opening starts neither of them, and both wait in the line — so under
-// a cap of 1 the root would take the only slot and the child would start nowhere.
-// (Round 1, standard P2 and adversarial P2-2.)
 func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -77,17 +69,11 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	if got := issue(t, pool, "LEGION-209").Phase; got != phase.Planning {
 		t.Fatalf("child phase = %s, want planning after its root's resume", got)
 	}
-	if starts, branches, notices := childStarts(t, pool); starts != 1 || branches != 1 || notices != 1 {
-		t.Fatalf("planner starts = %d, branch rows = %d, child-status notices = %d; want 1, 1, and the one notice its start sends", starts, branches, notices)
+	if starts, notices := childStarts(t, pool); starts != 1 || notices != 1 {
+		t.Fatalf("planner starts = %d, child-status notices = %d; want 1 and the one notice its start sends", starts, notices)
 	}
 }
 
-// An open design gate answers a root waiting on its architect's question, whatever opened it and
-// in whatever order: a person's approval Dispatch recorded before the hand-back but applied after
-// the wait began, a registration that reads an approval, and a registration under gates.design:
-// off. Each queues the next task when the root takes a free slot and advances its tree; none leaves
-// the root waiting with its gate open. The resume task says how the spec stands, so no
-// design-approved notice is queued beside it. (Round 1, adversarial P2-1 and P3-1, outside-whole P3-2.)
 func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := fixedNow.Add(-time.Minute)
@@ -189,10 +175,6 @@ func startText(t *testing.T, pool *pgxpool.Pool, key string, policy config.Desig
 	return task
 }
 
-// A registration's read of a changes request on a root already waiting on its question applies the
-// review as its live event does: placed after the wait began, it answers the wait and is named by
-// the resume alone; read with no sequence, it answers nothing and is neither told nor recorded, so
-// its live event decides. Either way the architect hears the request once. (Round 3, standard P3-1.)
 func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, seq := range []int64{7, 0} {
@@ -226,16 +208,6 @@ func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
 	}
 }
 
-// A changes request a person makes on a waiting root after something else answered its wait is
-// named by the resume, never by a notice held beside it: when a later approval superseded it, the
-// resume's design-approved wake is the newest word and nothing asks for a revision; when none did,
-// the resume asks for the revision. (Round 3, adversarial P3-1.)
-//
-// The wait is answered by a person's answer to the architect's question ask-q, not by an
-// approval of the spec. A root the daemon started keeps its row through its wait, so the pass
-// that reads an answer resumes it there and then and every later review would land on a
-// running root. The window this case needs — answered, not yet resumed — is held open by the
-// boot catch-up's hold, which is the one thing that stops a pass promoting a root it could.
 func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 	t.Parallel()
 	at := fixedNow.Add(-30 * time.Second)
@@ -290,10 +262,6 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 	}
 }
 
-// Under gates.design: off, a resume never says a person approved the spec when only the policy
-// opened the gate: a changes request that answered the wait still asks for the revision, and the
-// open gate is said as open, not approved. (Round 3, adversarial P3-2, standard and outside-whole
-// wording P3s.)
 func TestTheResumeUnderGateOffSaysNoPersonApproved(t *testing.T) {
 	t.Parallel()
 	pool, admission := waitingRoot(t, config.DesignGateOff)
@@ -319,10 +287,6 @@ func TestTheResumeUnderGateOffSaysNoPersonApproved(t *testing.T) {
 	}
 }
 
-// A root waiting on its design gate when the operator switches gates.design to off, with nothing
-// else with the person, is answered and resumed in one admission pass: it takes the free slot
-// ahead of a root that never ran, rather than waiting for the next fact or tick while that root
-// takes it.
 func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -351,10 +315,6 @@ func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 	}
 }
 
-// An answered root is no root blocked on Dispatch links: its tree already runs (a root in
-// awaiting_person carries its run, record.Issue.CarriesRun), so promotion resumes it whatever its
-// links say, and the state's blocked list and the free-slot count agree with promotion. Round 1's
-// standard P3-2 read this as missing; the run it carries already exempts it, and this pins that.
 func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

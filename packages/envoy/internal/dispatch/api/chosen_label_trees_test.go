@@ -50,13 +50,6 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	return handler, issue.Key, askID
 }
 
-// Every read that answers a chosen option's label to the dashboard answers, beside the answer's
-// `selected`, a `selected_trees` list holding the tree of the label at the same index: the
-// tree pmdoc.ReadForDisplay makes of exactly that label, present under `Dispatch-Trees: 1` and
-// absent without it. The reads are the caller's answer history (the Answers page), one ask with
-// its thread of answers (an ask card's earlier answers, one of which chose an option the ask no
-// longer holds), an issue's ask list, and a search hit's ask (the palette's `Chose …` line). The
-// route table's own 200 schema declares each list where the answer carries it.
 func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, askID := chosenLabelAsk(t)
@@ -118,11 +111,6 @@ func requireChosenLabelTrees(t *testing.T, handler http.Handler, target, answerP
 	}
 }
 
-// An ask.answered event that replaced an answer carries the tree of each label the replaced
-// answer chose in its trees map, under `payload.previous_answer.selected.<n>`: the Activity tab's
-// `was:` line draws them, and one of them names an option the ask no longer holds, so no option
-// in the payload stands for it. The REST log carries them under the header alone, and a live
-// frame's own reading of the same payload answers the same keys.
 func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

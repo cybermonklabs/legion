@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_call_line_test.go
-//
-// The rows about what one carried GitHub call's line names beside its grant: the caller the proxy
-// credential's user carries (cipheraddr.AirlockProxyUserFor: the session, the machine and the one
-// gh invocation it ran for), the route the call took, and the rate-limit headers GitHub answered
-// it with. The grant cannot name the session: a grant is its enrollment's, and every session of a
-// box spends its enrollment's grant, so only the user the command's own client sends can say
-// whose call it was. The user is self-asserted, which is enough for a count, and never refuses a
-// call.
 package proxy
 
 import (

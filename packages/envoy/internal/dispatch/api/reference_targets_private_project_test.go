@@ -1,10 +1,3 @@
-// reference_targets_private_project_test.go holds both reference-targets reads to the one rule of
-// who reads a project (access.Resolve): every target a reference names - an issue, its spec, an
-// ask, a comment and a message of it, a block of a comment of it that its author deleted, a
-// document of the project, a block of that document and a comment on it - answers a caller that
-// does not read the target's project exactly as the same reference to a target no row holds
-// answers: gone, with no name, status, author, document name or delete mark. The rig is
-// private_project_documents_test.go's.
 package api
 
 import (
@@ -25,15 +18,6 @@ type privateReference struct {
 	deleted                bool
 }
 
-// TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne: GET /api/v1/reference-targets and
-// GET /api/v2/reference-targets answer the private project's targets (privateReference), named
-// together in one read, to every credential that does not read the project - the unlisted person
-// at a browser and by a personal token, a request with no credential, the owner's broker token
-// that names another project, and the unlisted person's broker token that names the private
-// project - exactly as the same references to targets no row holds (answerDifferences), and no
-// member carries more than its reference, its kind and gone. The owner and the person the
-// project's access list names are the control: each target is answered for them, the issue with
-// its title and its status, and the block of the deleted comment gone with the delete's mark.
 func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

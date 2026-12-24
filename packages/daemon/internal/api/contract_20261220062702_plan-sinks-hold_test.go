@@ -10,12 +10,6 @@ import (
 
 const planSinksIssue = "LEGION-238"
 
-// A caller below the plan-sinks-hold entry reads `holdReason` with a `z.enum` of the three reasons
-// before it and refuses the whole body for another, so it is served the issue held for its plan's
-// tasks that no task needs with no `holdReason`, the stand-in of a hold of no reason, and its
-// `heldFrom` kept; an escalated hold beside it is served as it stands. A caller at the entry is
-// served `plan-sinks`. The record route serves the issue as the state does, and the state the source
-// answered keeps the reason for the next caller.
 func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T) {
 	t.Parallel()
 	const remote = "192.0.2.1:41000"

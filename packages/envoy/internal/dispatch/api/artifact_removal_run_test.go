@@ -93,17 +93,6 @@ func (r runDocumentRig) madeForRun(t *testing.T) model.Artifact {
 	return document
 }
 
-// A document a write made for a run created, and that a person then removed, is no longer the
-// run's (spec requirement r-interaction, R4). Alice's run makes a blank document on
-// her issue, which marks the document's node changed by the run: the run's ?to= lists the
-// document, its count is that list, and the document's ?from= lists the run. Alice removes the
-// document; its node is stated gone and the changed_by_run out of it retracted, so the run counts
-// nothing of it and lists nothing, and the census reads zero differences. A document made again
-// under the same title takes the same ref_key, which is the id of the same node: it brings the
-// node back live with no changed_by_run to the old run, so the run neither lists nor counts it,
-// its ?from= lists no run, and the census still reads zero differences. A removal that left the
-// node live counted the removed document while listing it no more, and one that left its
-// changed_by_run asserted listed the new document under the run that made the old one, both ways.
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newRunDocumentRig(t, "GONE")
@@ -138,16 +127,6 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 	requireTheCensusAgreesOver(t, rig.database, "after the title was made again", graphstore.KindInteraction)
 }
 
-// A document a write made for a run created, and that was then retired (docs.RetireDocument,
-// R11 of cybermonklabs/legion#4173), is counted and listed alike by the run, in both directions. Alice's
-// run makes a blank document on her issue, which the run's ?to= lists and its count counts, and
-// whose ?from= lists the run. The document is retired: its node is stated gone, and its row, its
-// slug and its ref_key stay, so no later document takes its node. The retirement retracts no
-// changed_by_run, and none is owed: every read of the run's edges goes through graph_edges, whose
-// tuple arm answers no relation out of a node that is gone (migration 20261126050002,
-// `node.state <> 'gone'`), and the run's count holds each tuple only while the node it goes out of
-// is not gone (refs' liveVisibleNodeOf), so the run's ?to= and its count both leave the document
-// out, and its ?from= lists no run.
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newRunDocumentRig(t, "RETIRED")

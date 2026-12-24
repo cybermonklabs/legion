@@ -1,7 +1,3 @@
-// post_corrections_graph_test.go is what the reference graph says about a post its author
-// withdrew. A node of a deleted comment, read on its own or as the other end of an edge, carries
-// the delete mark that every other read of that post carries: the graph read gives its text to
-// nobody, and an edge row with no text and no mark is a row a reader cannot account for.
 package api
 
 import (
@@ -24,10 +20,6 @@ func deletedMarkOf(node map[string]any) (at any, ok bool) {
 	return at, present && at != nil
 }
 
-// The graph read of a deleted comment says that it is deleted, both when the comment is the node
-// the query names and when it is the other end of an edge of a post that still stands. The reply
-// keeps its own text and its own edge; what the delete takes is the root's words, and a reader
-// of that edge is told why the row carries none.
 func TestTheGraphNodeOfADeletedPostSaysItIsDeleted(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

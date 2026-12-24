@@ -21,25 +21,12 @@ func stringValue(value any) string {
 	return text
 }
 
-// SlackAnswerBudget bounds a Slack event's publishes by default, from the handler's start.
-// Slack retries an event it has no answer to within 3 s. This budget leaves half a second to
-// return a 503 when the bus does not answer, rather than waiting for the bus's own 5 s bound.
 const SlackAnswerBudget = 2500 * time.Millisecond
 
 const slackMaxBody = 1 << 20
 
-// SlackRoomWait is the default wait for room in the listener's body budget (bodybudget.BodyBudget).
-// After it, the handler answers 503, which Slack retries. It leaves 1.5 s of SlackAnswerBudget
-// for the publish.
 const SlackRoomWait = time.Second
 
-// SlackHandler returns the HTTP handler for Slack webhook events, which reads its bodies against
-// bodies, the listener's one body budget. It checks every event's signature with secret before it
-// parses a byte of the body, the url_verification handshake included: Slack signs that request as
-// it signs every other, and its documentation says to verify it before answering the challenge
-// (https://docs.slack.dev/reference/events/url_verification). So an event that does not check is
-// a 401, whatever its body holds, and a handler built with an empty secret refuses every event
-// (verify.Slack).
 func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	waits := webhookWaits(opts)
 	return func(w http.ResponseWriter, r *http.Request) {

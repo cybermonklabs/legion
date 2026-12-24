@@ -91,11 +91,6 @@ func (r *sessionsImportRig) held(path string) (string, bool) {
 }
 
 // If this test fails because it is brittle, delete it.
-// `legion sessions import` copies each claim's recorded session file from the tree volume into the
-// session table under the path the claim recorded, the key Oh My Pi resumes it by, and says per
-// claim what it did: copied, nothing recorded, or failed for a file the volume does not hold, which
-// exits 1. Run again it copies nothing twice, and a session an agent has since written is refused
-// and left as it was.
 func TestSessionsImportCopiesEachClaimsSessionOnceAndReportsPerClaim(t *testing.T) {
 	t.Parallel()
 	architect := agentSessions + "/--legion-workspaces-sjawhar-legion-legion-1--/2026-10-08T12-00-00-000Z_0001.jsonl"
@@ -398,9 +393,6 @@ func TestSessionsImportRefusesSymlinkedSessionDirectory(t *testing.T) {
 	})
 }
 
-// Each of these is a path the walk refuses before or during its descent, rather than at the leaf,
-// and every refusal names the component on the tree volume it stopped at, never the path the claim
-// recorded.
 func TestSessionsImportRefusesPathsTheWalkCannotDescend(t *testing.T) {
 	t.Parallel()
 	const (
@@ -467,10 +459,6 @@ func TestSessionsImportRefusesPathsTheWalkCannotDescend(t *testing.T) {
 	})
 }
 
-// O_NONBLOCK in the walk's flag set has one job: to stop the open of a named pipe from waiting
-// for a writer. Nothing else in the package pins it, so these two cases are what fails when it
-// goes, and each waits for the import's answer with testwait.Receive (refuses), because the
-// regression is a hang rather than a wrong answer.
 func TestSessionsImportRefusesNamedPipes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -508,9 +496,6 @@ func TestSessionsImportRefusesNamedPipes(t *testing.T) {
 	})
 }
 
-// The claims list is the one `legion claims list --json` prints, read from stdin with `-`; anything
-// else is refused before the database is opened, as is a missing flag.
-//
 //nolint:paralleltest // it replaces os.Stdin of the whole process.
 func TestSessionsImportRefusesWhatIsNotAClaimsList(t *testing.T) {
 	r := newSessionsImportRig(t, nil)

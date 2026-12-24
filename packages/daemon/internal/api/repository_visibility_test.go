@@ -74,8 +74,6 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 	}
 }
 
-// A retired claim's current boot token is refused CLAIM_RETIRED on both boot-token routes, and the
-// sentence names what was refused: the turn outcome's report, the visibility route's read.
 func TestARetiredClaimsRefusalNamesTheBootTokenOperation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

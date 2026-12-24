@@ -31,10 +31,6 @@ func readPassing(t *testing.T, apply func(id string, fact intake.Fact) intake.Re
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}})
 }
 
-// The merge of a child's pull request stands it in verifying, under a project that checks
-// production and under one that does not: the child is not done, and neither an entry notice
-// nor a child-closed notice is sent. Every claim and the pod stand, so a look of its production
-// check and its next change find them.
 func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, ""} {
@@ -62,10 +58,6 @@ func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 	}
 }
 
-// A project whose `production_check` is off checks nothing in production, so the read after the
-// merge closes its child outright: no production check record, no look and no bound row, every
-// claim of the issue retired (issue_close, the tester's among them) and the issue's Sandbox deleted
-// with the pod and the disk it ran on (an IssueSuspend).
 func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -98,10 +90,6 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 	}
 }
 
-// A merged root's close under a project whose `production_check` is off waits in verifying for its
-// child, and the read after the child's departure closes it: it lingers its tree as any root's
-// close does, with every claim of every member suspended and none spared, and no check record, no
-// look and no bound row.
 func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -135,10 +123,6 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 	}
 }
 
-// A merge that lands while the tree lingers stands the member in verifying: its status is testing,
-// nobody is told child-closed, no production check opens at the merge, and it retires nobody and
-// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote and
-// the tree's close completes.
 func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -174,9 +158,6 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	}
 }
 
-// A child closed as done with no pull request — a human's done on an issue short of its merge —
-// has nothing to check in production: today's close, every claim closed and the Sandbox deleted
-// with the pod and the disk that pod owns, and no check, no look and no bound.
 func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -208,11 +189,6 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	}
 }
 
-// A root's merge while a child runs records the merge and waits in verifying: the status testing
-// and no done written to Dispatch, no linger deadline and no member suspended, and its architect is
-// told once, by name, which issue the close waits for. The merged root holds no slot while it
-// waits, since verifying keeps none (record.KeepsSlot), and the merge takes none from the running
-// child.
 func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -249,9 +225,6 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	assertNoWaitNotice(t, rig.pool)
 }
 
-// While its root's merged close waits, a child's tree is not lingering, so the child's implementer
-// completes its phase and the child moves on. Before the wait the root's close lingered the tree
-// mid-turn and that completion was refused 409 TREE_LINGERING.
 func TestAWaitingRootsChildCompletesItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -269,8 +242,6 @@ func TestAWaitingRootsChildCompletesItsPhase(t *testing.T) {
 	assertPhase(t, rig.pool, phase.Verifying)
 }
 
-// A merge, a child leaving while another still runs, and a boot that finds the root still
-// waiting do not send an entry notice.
 func TestAWaitingRootDoesNotTellItsArchitectThatTheWaitBegan(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t,
@@ -288,11 +259,6 @@ func TestAWaitingRootDoesNotTellItsArchitectThatTheWaitBegan(t *testing.T) {
 	assertNoWaitNotice(t, rig.pool)
 }
 
-// A merged root closes once its last open child left the workflow and the read after that leave
-// finds nothing else holding it, however the child leaves: that child's own merge and its own close
-// on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
-// The close is the one a merge made before the wait: done written to Dispatch over testing, the
-// linger armed, and every claim of the tree suspended.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -340,8 +306,6 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	}
 }
 
-// An issue that reaches merging on an already-merged pull request waits in verifying the same way
-// while a child runs, without a notice just for the wait.
 func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -366,10 +330,6 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	assertNoWaitNotice(t, pool)
 }
 
-// Which members hold a merged root's close up: an issue is in the workflow when its status is one
-// the workflow runs in and its phase is short of done, so a child in backlog and a child already
-// done hold it not at all, while one held because its worker ran out of launches does. So does a
-// released child that has not started a phase: the merged root's close waits for it too.
 func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -402,11 +362,6 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	}
 }
 
-// A merged root stands in verifying for as long as its tree runs, so the facts that would take an
-// open pull request back to implementing can land on a merge GitHub already made: a synchronize
-// past the head the merger merged is older than the merge, since GitHub synchronizes only an open
-// pull request, and moves nothing there (pullRequestSynchronized), and a red check moves nothing
-// anywhere. There is nothing left to merge or to re-implement.
 func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -434,10 +389,6 @@ func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 	}
 }
 
-// A merged root can stand in verifying for days, and a pull request opened from its branch in that
-// time is new work, not the change the root waits to close on: GitHub has already merged that one
-// and never sends the merge again. The root still closes on that merge when its last child leaves
-// and the read after it passes, with pull request #42 still its record at merge.
 func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})

@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -39,6 +40,7 @@ go_library(
 
 go_test(
     name = "prompts_test",
+    size = "small",
     srcs = [
         "composition_test.go",
         "profile_test.go",
@@ -50,7 +52,6 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [
@@ -59,7 +60,14 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+go_control_test(
+    name = "control_composed_workflows_v87_drop_owner_hint",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":prompts",
+    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
+)
+
 # keep
 filegroup(
     name = "files_all_any_md",
@@ -69,8 +77,6 @@ filegroup(
     ],
 )
 
-# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",

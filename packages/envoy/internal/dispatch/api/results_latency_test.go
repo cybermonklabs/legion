@@ -127,8 +127,6 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 	}
 }
 
-// A held batch proves concurrency by arrival order rather than a wall-clock speed threshold.
-// Cancellation releases every held fetch and leaves no claims for work never applied.
 func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
@@ -142,7 +140,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			check, verification := "k1", parityBeforeMergeCheck
 			if branch {
 				check, verification = "d1", parityDefaultBranchCheck
-				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" }, nil)
+				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" })
 			} else {
 				handler, database, served, github = readThroughGitHub(t, parityRepo)
 			}

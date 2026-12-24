@@ -64,15 +64,6 @@ func plannerDone(t *testing.T, key string) intake.HandoffComplete {
 		HandoffRecord: "plan-" + key, HandoffVersion: 1}
 }
 
-// Two transitions before the issue's admission slot leave one start row, and the later one is a
-// row of its own: the earlier row is deleted and a new row written carrying its creation time,
-// never the earlier row's payload rewritten in place (record.Store.EnqueueStart).
-//
-// One outbox row is one task, which is what a claim's record of the rows it has already taken a
-// task from rests on (supervise.Claim.DeliveredRows). A row rewritten in place could be one whose
-// earlier payload had already reached the claim, and the lane running it would then recognise the
-// row, drop the later task and finish clean: a phase with no task, no error and no row behind it
-// (dispatch://INFRA-2800).
 func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -113,20 +104,6 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	}
 }
 
-// The twin of a run with plan rows: two transitions of one task before the issue's admission slot
-// leave one start row, the later one, carrying the earlier row's creation time, though its two
-// steps are two roles' and two agents'. The one task a of the run walks `implementer reviewer`:
-// the gate's opening owes the implementer's agent its start, and the implementer's step passes
-// before the slot comes, which owes the reviewer's agent its start in its place, since a pending
-// start is matched by its plan task (record.Store.EnqueueStart, record.SuperviseRequest.PlanTask).
-// So a run of one task keeps one start and its place in the waiting line. Each start stands for
-// the claim of its own step's agent, its role's own (startClaim), which it names none of
-// (record.SuperviseClaimNamed).
-//
-// The fault it catches is a pending start replaced only for its own claim (its control: a
-// condition on the claim each start stands for, its role's own where it names none, in place of
-// the plan task's, which leaves the implementer's start beside the reviewer's, each with a creation
-// time of its own).
 func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -162,11 +139,6 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 	}
 }
 
-// The issue's place in the admission waiting line is the same before the second transition and
-// after it: the start written over the one it owed carries that row's creation time, and the line
-// orders the issues whose work came back on that time (record.Waiting over record.OwedStarts). An
-// issue that took a new creation time would go to the back of the line for finishing a phase,
-// behind issues that came to wait after it.
 func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -16,23 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns holds the priorities read to one answer
-// across the fill of the fields priority_members stores (store.FillPriorityMembersFields), as a
-// deployment meets it when this release rolls out over rows its triggers wrote before the fields.
-// On the corpus of production's counts, both its fills done, it reads each form with no project and
-// with the largest project named, over the stored fields (priorityReadQuery, prioritySummaryQuery).
-// Then it writes the fields of about half the rows null, as a row stored before 20261206010100
-// holds them, and sets the fill's record back to its start. A new server reads that record not
-// done, sends the reads over the fields from issues (priorityReadIssuesQuery,
-// prioritySummaryIssuesQuery), which main sends, and answers the same bytes. The fill then runs, and
-// the server reads every form again and again while it runs: each answer is the same bytes. Once
-// the fill records itself done, no row's fields differ from its issue's, and within
-// fillRecordReread the server sends the reads over the stored fields again, which answer the
-// same bytes.
-//
-// Negative control: a read that takes the fields from priority_members before their fill is done
-// (priorityMembersFieldsFilled answering true) counts the rows whose fields are null in no status,
-// and the first read after the fields are nulled fails the comparison.
 // If this test fails because it is brittle, delete it.
 func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	t.Parallel()
@@ -114,20 +97,6 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 }
 
-// TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill holds the read over
-// the stored fields to the walk's answer once the fill of the fields has run over a row of an issue
-// that is gone, as a deployment holds the rows of an issue deleted before 20261206010101 created
-// the trigger that deletes a deleted issue's rows. On the corpus of production's counts, both its
-// fills done, it sets the membership fill's record back to not done, so a new server walks the
-// issues (priorityReadWalkQuery, prioritySummaryWalkQuery), reads each form with no project and with
-// the largest project named, and sets the record done again. It then writes a row of a live
-// priority for an issue key no issue holds, with its fields null, as such a row holds them, and sets
-// the fill of the fields back to its start. The fill (store.FillPriorityMembersFields) runs and
-// leaves no row of an issue that is gone, and a new server, which reads both fills done, answers
-// every read over the stored fields with the walk's bytes.
-//
-// Negative control: the fill without its last statement leaves the row, which the read over the
-// stored fields counts under no status, and the read with no project named fails the comparison.
 func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)

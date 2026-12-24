@@ -52,10 +52,6 @@ func inState(s *silentRun, state supervise.ClaimState) {
 	s.run.Claim.State = state
 }
 
-// The rule names a phase worker nothing will prompt, and every term of it is load-bearing: the
-// true case is a worker up and between turns with no task and a step older than the bound, and
-// each row below flips one term of that case and is answered false. The rows are the terms in
-// the order SilentPhaseWorker asks them.
 func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

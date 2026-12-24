@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
 
-// testBackupURL is the backups' prefix the backup goldens name.
 const testBackupURL = "https://storage.googleapis.com/example-backups/events/"
 
-// The goldens are the files the backup adds to the server, and the job's script, which a change
-// reviews whole.
 func TestTheBackupsFilesMatchTheirGoldens(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, readGolden(t, "config.d-backup.xml.golden"), eventstore.BackupEndpointXML(testBackupURL, "<http_client>gcp_oauth</http_client>"))
@@ -21,8 +18,6 @@ func TestTheBackupsFilesMatchTheirGoldens(t *testing.T) {
 	require.Equal(t, readGolden(t, "backup.sh.golden"), eventstore.BackupScript())
 }
 
-// The backup login holds its password's digest alone, a profile that lets its queries sign with the
-// server's credential, and the grants of a BACKUP of the database and the roles to the prefix.
 func TestBackupUsersXMLHoldsTheLoginAndItsProfile(t *testing.T) {
 	t.Parallel()
 	document := eventstore.BackupUsersXML("backupPassword0", testBackupURL)
@@ -36,8 +31,6 @@ func TestBackupUsersXMLHoldsTheLoginAndItsProfile(t *testing.T) {
 	require.Equal(t, eventstore.BackupGrants(testBackupURL), child(t, user, "grants").texts())
 }
 
-// The login may write under the prefix alone: the grant's filter, an RE2 pattern as ClickHouse
-// reads it, takes each backup's object and no URL beside the prefix.
 func TestTheBackupLoginWritesUnderThePrefixAlone(t *testing.T) {
 	t.Parallel()
 	grants := eventstore.BackupGrants(testBackupURL)

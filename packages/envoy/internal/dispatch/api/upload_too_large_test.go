@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// A refusal of an upload past what Dispatch takes says what to do with the file (INFRA-9261 R6,
-// c-refusal), on /api/v1 and on /api/v2, on each path such an upload is refused by:
-//   - a file one byte past 25 MiB, which the upload's own length test refuses;
-//   - a body past the route's limit with no Idempotency-Key, which the handler's own reader of
-//     the body refuses (the drain then has nothing left to read);
-//   - the same body under an Idempotency-Key, as the CLI sends every upload: the keyed layer
-//     refuses it on its Content-Length without reading it, and the drain, which then reads the
-//     rest and finds it past the limit, writes the 413 in place of the keyed layer's.
-//
-// Where the deployment names a place for larger files (DISPATCH_LARGE_FILE_STORAGE), the refusal
-// names it; where it names none, the refusal tells the agent to split the file or keep it outside
-// Dispatch. A refused upload leaves no artifact, no version and no object in the file store, and
-// a file of exactly 25 MiB is stored.
 // If this test fails because it is brittle, delete it.
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()

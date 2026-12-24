@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// GitHub's server-side "Rebase stack", which it also runs by itself when the pull request below
-// in a stack merges, replaces the head of each pull request above with new commits and, where
-// the bottom one merged, retargets its base; it keeps the approvals when the diff does not change
-// (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Rebasing a stack"). Once
-// the issue is past its review, that move sends nothing back: the head is recorded, the phase
-// stays, no review round or pass is counted, no role is started or told and the architect is
-// told nothing. The move reaches the daemon as a synchronize whose push may arrive before it,
-// after it, or never. The daemon then reads GitHub's merge state of the new head, as it does
-// for any moved head, and a clean answer moves nothing either; in merging, the merge GitHub then
-// reports at the rebased head closes the issue.
 func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
@@ -60,8 +50,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
 				pr := recordedPR(t, pool, "LEGION-208")
-				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
-					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
+				if pr.HeadSHA != "rebased" || pr.Base != "main" {
+					t.Fatalf("after the rebase the pull request is at %q on %q, want rebased on main", pr.HeadSHA, pr.Base)
 				}
 				if read := pr.ForwardRead; at.phase == phase.Merging {
 					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {

@@ -122,10 +122,6 @@ func wantThisContract(t *testing.T, body []byte) {
 	}
 }
 
-// A caller at ServingFloor — one that states it, and one in a pod whose claims all record it —
-// is served the two keys contract 59 removed, as the stand-ins its own reader requires, and no
-// check's `role`, the key contract 54 added. A caller at this daemon's own contract is served
-// the body this contract writes: neither stand-in, and every check's role.
 func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,19 +153,6 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	}
 }
 
-// The mixed pod: a caller that states no contract, in a pod whose claims record 46 and 73 at
-// once, is served `check.role`, the one key added between those two contracts that the newer
-// process requires, every other key added between them, which that process reads as optional,
-// and the stand-ins for the keys removed after 46, which the older process requires. The pod's
-// third claim records no contract and moves neither half. A caller of that same pod that states
-// its own contract is served that contract's shape, whichever of the two it states.
-//
-// Both builds of this pod read the body the pod reading decides: neither states a contract of
-// its own, so each is served what the pod says. No one body serves them both. A 46 reader
-// refuses `check.role`, a key it does not know, and every reader from 54 on requires it. So the
-// union body carries the 73 reader's required keys and the 46 reader's stand-ins, and the 46
-// process keeps failing until it is replaced. The pod of the next case differs in which of its
-// builds reads that body, and in nothing else.
 func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
@@ -208,18 +191,6 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 	}
 }
 
-// The pod a roll makes, holding one build at the floor and one at this daemon's own contract,
-// is served the floor's shape and not the union of the two. The build at 193 states its
-// contract in the header, so contractsFor answers it there and it never reads the body the pod
-// decides; the build at 46 does read it, and it is the only process that does. Counting the
-// newer one would serve that reader `admission.trees`, the memory fields and the rest, which
-// its own schema refuses the whole body for (podContracts).
-//
-// This narrows no rule: where both builds of a pod read the pod-decided body, that body is still
-// the union, which the `{46, 73}` case above holds. The union carries the 73 reader's required
-// keys, and the 46 process keeps failing on it until it is replaced: a 46 reader refuses
-// `check.role`, and every reader from 54 on requires it. The two pods differ in who reads the
-// answer and in nothing else.
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
@@ -719,26 +690,6 @@ func eachValueStrip(t *testing.T, read func(t *testing.T, row valueStrip, tc val
 	}
 }
 
-// A value follows the pod's lowest contract where a key follows its highest
-// (fieldArrivals.heldBack says why). Every row of valueStrips is read here on a mixed pod, a
-// caller that states no contract in a pod whose claims record low and high at once, low below
-// the arrival of a value the row takes and high at or above it. The body served at this daemon's
-// own contract carries the value, which is what makes the fixture prove anything; a pod whose
-// claims record high alone is served it; and the mixed pod is not. A strip keyed to the pod's
-// highest contract serves the mixed pod the value and fails here. The pod's third claim records
-// no contract and moves neither half, and every contract of each pod is one this daemon
-// describes, so neither edge line is written.
-//
-// That is the rule of a value newer than its field, which is what a row takes. A value that
-// arrived with its field rides the band of the field's key, which follows the pod's highest
-// contract (fieldArrivals.heldBack says why). So a row whose field arrived above the floor is
-// read on a second mixed pod, one whose claims record a contract below the field's arrival
-// beside high. That pod is served every value that arrived with the field, and still none the
-// row takes. A strip that took every value above the pod's lowest contract would take those
-// values too and fail here.
-//
-// A row with no case fails, so a strip is added to the table with the mixed pod it is read on
-// (eachValueStrip).
 func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 	t.Parallel()
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
@@ -785,19 +736,6 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 	})
 }
 
-// A value no row of the declared table names is read as arriving at this daemon's own contract
-// (fieldArrivals.heldBack): no older reader is known to admit it, so every row of valueStrips
-// holds it back from a caller below DaemonAPIVersion and serves it to a caller at
-// DaemonAPIVersion. Each half a row has is handed a body carrying such a value in the field it
-// strips, at both contracts (wantUndeclaredValueHeldBack). A strip that takes the words it
-// names, and not every word the table does not admit, serves the caller below a value its
-// reader refuses the whole body for, and fails here.
-//
-// The value is a made-up word, and the table is held to naming it in no list before any row is
-// read: a list that declared it at this daemon's own contract would pass a row by that arrival
-// and prove nothing of a value no row declares. A row with no case fails, and so does a case
-// whose body does not carry the word, so a strip is added to the table with the body it is read
-// on (eachValueStrip).
 func TestEveryValueStripHoldsBackAValueNoRowDeclares(t *testing.T) {
 	t.Parallel()
 	for _, field := range EnumeratedFields() {
@@ -897,14 +835,6 @@ var keysAddedAfterTheFloor = []string{
 
 var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"wake"`}
 
-// A claim that holds no process is in no pod's reckoning: suspending, failing or retiring a claim
-// ends what the machine had with its process, and the claim gives up its locator with it
-// (supervise's letGo), so no such claim records a pod. That is why no fixture here holds a
-// retired claim of a pod: there is no such claim to hold.
-//
-// The pod's live claims record claimsToRefreshContract rather than this daemon's own, because a
-// claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
-// contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	t.Parallel()
 	stopped := []supervise.Claim{
@@ -929,11 +859,6 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	}
 }
 
-// A claim that states its own contract is in no pod's reckoning either: every build at
-// shapedAnswersContract or later writes its number in pluginContractHeader, and contractsFor
-// answers on the header before it reads the pod, so counting such a claim would shape the
-// pod-decided body for a process that never reads it (podContracts). A pod of those alone
-// reports nothing, and its callers that state no contract are served this daemon's own body.
 func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 	t.Parallel()
 	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
@@ -949,8 +874,6 @@ func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 	}
 }
 
-// The four edges of the contract a caller is served, and the one log line each of the outer two
-// writes.
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
@@ -1107,14 +1030,6 @@ func processlessClaims(contract int) []supervise.Claim {
 	}
 }
 
-// Every answer of the table has a row in shapeAnswer: a shape change that lands with no row of
-// its own is an answer this names and that does not, which is a programming error rather than a
-// body served unshaped.
-//
-// Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
-// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
-// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
@@ -1239,10 +1154,6 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 	return ok && len(given) == len(body) && given["shape"] == body["shape"]
 }
 
-// The header decides the shape and nothing else: a caller that states a contract other than this
-// daemon's own is answered on a claim route and on a grant-bearing route exactly as it is today,
-// the stale-caller refusal reading the contract the claim's registration recorded rather than the
-// header's number.
 func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	t.Parallel()
 	h, logs := newStaleHarness(t)
@@ -1271,10 +1182,6 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	}
 }
 
-// The four exemptions staleClaim carries are the four it carried before a header existed, and a
-// caller that states a contract is exempt by none of them the less: a claim whose launch installs
-// no plugin, a claim whose update round is open, a claim stored working, and every claim of a
-// daemon that can relaunch nothing is served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	t.Parallel()
 	recorded := DaemonAPIVersion() - 1

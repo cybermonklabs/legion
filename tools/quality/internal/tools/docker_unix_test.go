@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// The exact -test.run selector keeps a helper copy from running any other test, even without
-// TestMain. It never starts another copy and all blocking roles have a parent-owned connection.
 func TestDockerCommandHelper(t *testing.T) {
 	if os.Getenv("QUALITY_DOCKER_HELPER") != "1" {
 		return
@@ -313,8 +311,6 @@ func checkDockerRemoval(t *testing.T, mode string) {
 	})
 }
 
-// Each call runs its container under a name of its own, and its cancellation removes that name
-// alone.
 func TestDockerCancellationRemovesEachCallsOwnedName(t *testing.T) {
 	f := newFakeDocker(t, "block")
 	var logs bytes.Buffer

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting: the P3 issue sits above the P1 issue
-// on the board. The decision is board rank alone, in the one band all: the returned keys in the
-// order sent, then the starting keys in board order.
 func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -67,8 +64,6 @@ func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteNamesTheFirstWaitingKey reads first along the one band: its returned keys
-// in the order sent, then its starting keys in board order.
 func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -99,8 +94,6 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs checks that an unreadable issue lends no rank to its holder.
-// The waiting issue ranks above both holders by their own ranks.
 func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -136,9 +129,6 @@ func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteDecidesA33LinkChain: the last of 33 dependents in a chain sits at the top of
-// the board, and the prerequisite at the chain's foot, at the bottom, inherits that place through
-// every link: it starts before an issue at the middle of the board.
 func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -165,8 +155,6 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteReadsOnlyReadableInputs checks that a public dependent lends its rank.
-// After its project becomes private, a credential that cannot read it gets no rank from it.
 func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

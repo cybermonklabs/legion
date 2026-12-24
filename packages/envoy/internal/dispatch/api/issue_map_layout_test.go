@@ -102,9 +102,6 @@ func mapSeed() ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue,
 	return nodes, links, outside, claim
 }
 
-// The seed draws a first lane of A, lane B with B1 then B2, and lane C with C1. C1's link to
-// B2a, which is no card, lifts to B2. B reads 1 of 4 done, and every name of the answer is the
-// one the route documents.
 func TestLayoutIssueMapSeed(t *testing.T) {
 	t.Parallel()
 	nodes, links, outside, claim := mapSeed()
@@ -157,9 +154,6 @@ func mapLoopSeed() ([]issueMapNode, []issueMapLink) {
 	return nodes, links
 }
 
-// A loop of lifted arrows keeps each arrow as its links run, and its cards stand in one column
-// as one group, each naming the other two. A card that waits on the group stands one column
-// after it.
 func TestLayoutIssueMapLoop(t *testing.T) {
 	t.Parallel()
 	t.Run("the loop seed", func(t *testing.T) {
@@ -191,8 +185,6 @@ func TestLayoutIssueMapLoop(t *testing.T) {
 	})
 }
 
-// Two links whose ends lift to the same two cards, in the same direction, give one arrow that
-// counts both.
 func TestLayoutIssueMapLinksAdd(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -208,7 +200,6 @@ func TestLayoutIssueMapLinksAdd(t *testing.T) {
 	requireMapLanes(t, answer, "B: B1@0 B2@1")
 }
 
-// A link whose two ends are under one card gives no arrow, and no column step.
 func TestLayoutIssueMapLinkUnderOneCard(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -224,8 +215,6 @@ func TestLayoutIssueMapLinkUnderOneCard(t *testing.T) {
 	requireMapLanes(t, answer, "B: B1@0")
 }
 
-// An issue whose children have no children draws one lane with no head, its cards in columns by
-// the links between them. A leaf counts itself alone.
 func TestLayoutIssueMapLeafChildren(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -242,9 +231,6 @@ func TestLayoutIssueMapLeafChildren(t *testing.T) {
 	}
 }
 
-// A card that waits on a sibling of the root, or on an issue of another tree, names it as an
-// outside issue, once however many links below it lead there, and draws no arrow for it. A link
-// to H, which is neither in the subtree nor in outside, gives nothing.
 func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -276,10 +262,6 @@ func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 	requireMapLanes(t, answer, "-: A@0", "B: B1@0")
 }
 
-// Lanes follow their heads' board ranks, from any project, then their keys, so ACME-9 stands
-// before ACME-10. In one column the cards stand by resolved priority, P0 first and none last,
-// then by rank, then by key, and a later column stands after them whatever its priority. With
-// every child a head, no lane has no head.
 func TestLayoutIssueMapOrder(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -303,7 +285,6 @@ func TestLayoutIssueMapOrder(t *testing.T) {
 		"OTHER-1: O1@0")
 }
 
-// A lane card's zero-value column is the first column, never an absent layout instruction.
 func TestLayoutIssueMapLaneCardAlwaysEncodesColumn(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(issueMapCard{})
@@ -319,7 +300,6 @@ func TestLayoutIssueMapLaneCardAlwaysEncodesColumn(t *testing.T) {
 	}
 }
 
-// A dependent waits for its latest prerequisite, not the first link the layout reads.
 func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
 	t.Parallel()
 	for _, reverse := range []bool{false, true} {
@@ -350,7 +330,6 @@ func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
 	}
 }
 
-// An incoming prerequisite moves every member of a loop, including members with no direct link.
 func TestLayoutIssueMapLoopFollowsItsPrerequisite(t *testing.T) {
 	t.Parallel()
 	nodes, links := mapLoopSeed()

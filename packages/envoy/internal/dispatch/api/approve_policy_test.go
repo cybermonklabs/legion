@@ -33,11 +33,6 @@ func policyTable() []apiRoute {
 	}
 }
 
-// TestTheApprovePolicyStampsTheRowsTheListNames: compiling an approve list against a table marks
-// ApproveOnly on each /api/v1 route the list names and on the /api/v2 route each has as its
-// successor, gives a successor taken by state the states its entries name and a successor taken
-// whole none, marks the routes of an entry that answers asks of every kind, and leaves every other
-// row as it was, including a route that shares a successor with one the list names.
 func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
 	t.Parallel()
 	table := policyTable()
@@ -73,13 +68,6 @@ func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
 	}
 }
 
-// TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable: a way an approve list can open
-// less or more than it names is a fault the compile reports, naming the route it concerns, and a
-// table with any fault is left unstamped: a route the table does not mount, one that is no
-// /api/v1 route, one listed twice; a route with no successor, a deleted one, or one the table does
-// not mount; a state for a successor that takes none or one the decoder does not read, a state it
-// does not declare, and no state for a successor that takes several operations by state. Every
-// fault is reported, sorted.
 func TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

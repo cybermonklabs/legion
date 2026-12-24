@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
@@ -37,6 +37,7 @@ import {
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
+import { useVersionPages } from "./useVersionPages";
 import { artifactVersionUrl } from "./version-address";
 
 export function versionLabel(version: Version): string {
@@ -72,10 +73,19 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
-  const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
+  const seed = useMemo(
+    () => toolbar?.versions ?? versionsNewestFirst(artifact.versions),
+    [toolbar?.versions, artifact.versions]
+  );
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+    artifact.id,
+    toolbar?.versionCount,
+    seed,
+    versionsOpen
+  );
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   const shown = version === undefined ? "" : String(version);
-  const [versionsOpen, setVersionsOpen] = useState(false);
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
   const drawn = useRef<string | undefined>(undefined);
@@ -105,7 +115,7 @@ export function ArtifactHeader({
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name version
+        {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </button>
     );
 
@@ -164,6 +174,7 @@ export function ArtifactHeader({
               >
                 <span aria-hidden="true">Version</span>
                 <MultiSelect
+                  afterOptions={afterOptions}
                   emptyMessage="No version matches that."
                   label="Version"
                   mode="single"
@@ -190,7 +201,14 @@ export function ArtifactHeader({
                       { replace: false }
                     );
                   }}
+                  onScrollEnd={onScrollEnd}
                   open={versionsOpen}
+                  optionDetail={(value) =>
+                    toolbar?.approvedVersion !== undefined &&
+                    value === String(toolbar.approvedVersion)
+                      ? "Approved"
+                      : undefined
+                  }
                   optionLabel={(value) =>
                     value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
                   }

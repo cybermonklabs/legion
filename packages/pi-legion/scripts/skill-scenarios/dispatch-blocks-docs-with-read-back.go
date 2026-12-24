@@ -8,8 +8,6 @@ func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.
 	return outcome, err
 }
 
-// SkillScenariosWritten is what the edit route answers as `written` for outcome, its Written, and
-// true: this commit's route answers that member.
 func SkillScenariosWritten(outcome EditOutcome) (string, bool) {
 	return outcome.Written, true
 }

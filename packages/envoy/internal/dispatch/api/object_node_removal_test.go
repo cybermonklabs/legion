@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A document's node is addressed by its ref_key, which a later document of the same issue and the
-// same slug takes again. The removal of a document states its node gone, in the removal's own
-// transaction and caused by its artifact.removed event, so no read takes a removed document for a
-// live one, and the document that later takes the address finds the node gone: its create moves
-// it back to live and states that under its own artifact.created event, rather than finding a
-// live node that states nothing and keeps the removed document's cause.
-//
-// Its control is the removal's node write taken out: the node then stays live after the removal,
-// and the new document's node keeps the removed one's event.
 func TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -54,24 +45,6 @@ func TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain(t *testing.T) {
 	}
 }
 
-// A document a build before this one created has no node until the backfill writes it, and its
-// removal can come first. The removal then writes the node the document's create would have
-// written - live, made by the document's creator at its created_at, at the sentinel, as the
-// backfill writes it - and states it gone under its own event, by the person who removed it and
-// when: the node keeps its made_at and made_by over its life, so a node the removal made would
-// otherwise carry the remover as its maker, and so would the document that takes the address
-// next.
-//
-// Its control is the removal writing the gone node alone, made by the remover at the removal's
-// time: the node is then made by alice now, not by bob at the row's created_at.
-//
-// The removal reads the time of its gone statement before its first write, so before the first
-// node it writes, which is dated at the row's created_at. A row of an earlier build dated past the
-// database's clock - a clock that stepped back, or a created_at the row was given - runs too: the
-// gone statement is dated past the live one all the same. That row is dated an hour past the
-// database's own clock, the one the removal dates its gone statement by, and not past the test
-// process's, which may stand apart from it. Its control is the removal's own date of the gone
-// statement taken alone, which then states the node gone an hour before it was live.
 func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

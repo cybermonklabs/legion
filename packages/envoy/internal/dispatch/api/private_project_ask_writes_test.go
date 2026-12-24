@@ -1,13 +1,3 @@
-// private_project_ask_writes_test.go holds the requests for one ask to the rule INFRA-6168 states
-// for a private project's records: a person who does not read the project gets, for a read of one
-// of its asks or a write to it, exactly the answer of the same request for an ask that does not
-// exist, and the write changes nothing. Each route the hidden-target layer holds (seenTargetOf) and
-// each whose path names an ask by its id is in the walk without any list naming it: among them a
-// reply in the ask's thread and a comment on its issue, which answer as for an issue that does not
-// exist. So are the writes that name the ask in their body: Define of its words, the caller's
-// batch of marks on it and its thread, and the Inbox's dismissal of its thread. One row reads an
-// ask on a file of an agent's conversation, which no project owns, by a caller the access rule of
-// an ask (access.ItemOwnerClause) holds it from: that conversation's party, its session, reads it.
 package api
 
 import (
@@ -279,21 +269,6 @@ func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseReco
 	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
 }
 
-// TestARequestForAPrivateProjectsAskAnswersAsAMissingOne: each request that names an ask
-// (askWrites), sent by each of the walk's callers (askCallers) for the unlisted person, answers a
-// read of an ask of the private project or a write to it exactly as the same request for an ask
-// that does not exist, and for an issue that does not exist where its path names the ask's issue,
-// in status, body and every header, once the missing ones are read as the private ones
-// (answerDifferences); a write sent again under its Idempotency-Key answers the repeat alike too;
-// and the requests change nothing of the private project's ask (askWritten). Each request is sent
-// with a body its route takes, so the control, the same request by the person the access list
-// names for an ask of its own, is taken, but where the route refuses that kind of credential for
-// any ask: for a scope it lacks, before anything is read (refusedForScope), or as askCaller.refuses
-// lists. The ask on a conversation's file (askWrite.onFile) answers the unlisted person as a missing
-// one too, and its control is the same read by that conversation's own session, which is taken. By
-// its short id (askWrite.short), which the prefix layer resolves before the route runs, each ask
-// answers as a short id no ask has; one the file's ask shares with a second ask (askWrite.twin)
-// answers so too, where the conversation's own session is answered that it names two.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)

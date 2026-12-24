@@ -82,14 +82,6 @@ func closeWaitState() State {
 	}
 }
 
-// A caller below the verifying entry knows neither `verifying`, which every plugin before it
-// parses `phase` with a strict enumeration that lacks, nor `closeWait`: the entry's value strip
-// serves it the phase as `merging`, the phase a merged issue waited in before (shaping.go's
-// withoutUnadmittedPhases, phaseStandIn), and its band serves every issue without `closeWait`
-// (withoutCloseWait). That holds for a caller stating a contract below the entry, for one from a
-// pod whose claims record one, and on the record route as on the state. A caller at the entry's
-// contract, and one stating nothing from no pod, reads both as the source holds them, and the
-// source is left as it was.
 func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
 	t.Parallel()
 	state := closeWaitState()

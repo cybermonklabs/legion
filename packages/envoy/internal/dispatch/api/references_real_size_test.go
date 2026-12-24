@@ -122,8 +122,6 @@ func newReferenceFixture(t *testing.T) referenceFixture {
 	return fixture
 }
 
-// TestIssueReferencesAtRealSize builds one production-sized referenceFixture and runs its checks
-// in order on it. The latest-versions check writes a new version, so it runs last.
 // If this test fails because it is brittle, delete it.
 func TestIssueReferencesAtRealSize(t *testing.T) {
 	t.Parallel()

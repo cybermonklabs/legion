@@ -143,16 +143,6 @@ func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
 	}}
 }
 
-// c-decision-node. A decision is a node of kind block and of the supertag decision, which the
-// store's own supertag path declares with its values and its tuple kinds beside the types main
-// carries. One write of a decision appends its shaped, from_ask and decided_by tuples and its
-// certainty values, each carrying its writer and the event that write appended; the markdown
-// read back renders shaped as serves is and never decided_by; the same markdown uploaded again
-// retracts no shaped tuple; and an index pass leaves from_ask and decided_by standing. The author
-// is the one the credential proved, never the one the markdown claimed, on each of the four
-// paths a write takes - the upload, the editor operation, the issue's first document and the
-// browser's settlement - and a later write, by the same writer or another, moves nothing of it.
-// An answered ask holds no uncertainty: a write giving it one is refused, naming the attribute.
 // If this test fails because it is brittle, delete it.
 func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	t.Parallel()
@@ -427,11 +417,6 @@ func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *sy
 	}
 }
 
-// The tie a write introduces to something of another issue is refused on every write that takes
-// markdown - the upload, the editor operation and the issue's first document - quoting the
-// attribute and the value: a decision's from_ask naming an ask of another issue, and a shaped
-// naming a block of another issue. A browser's write is never refused, and settlement stores it
-// with no tie to the other issue stated, while a tie of the same write inside the issue stands.
 func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
@@ -526,12 +511,6 @@ func requireTypedNode(t *testing.T, database *store.Store, what, address, want, 
 	}
 }
 
-// A settlement's version lists every person who edited the document since the version before,
-// and that list names nobody's decision: alice and bob both edit before one settlement - alice an
-// unrelated paragraph while both are connected, bob, once alone, a decision holding a reading -
-// and the decision's decided_by and the reading's authored_by name bob, who introduced the block,
-// never alice, whom the version lists first. The author is the one the room's update observer
-// recorded for the update that introduced the block (docs' askBlockSources.author).
 func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
@@ -576,10 +555,6 @@ func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.
 	}
 }
 
-// A reading inside an ask stands under the ask the block shows (R2: the parent of a reading inside
-// an ask is the ask node). A browser's new ask block holding a reading shows no ask at all - no
-// row, no source - and settlement flags it invalid, so the reading in it is a block like any
-// other: supertag block, placed in the ask block.
 func TestAReadingInAnAskBlockStandsUnderTheAskTheBlockShows(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})

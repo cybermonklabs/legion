@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A text a caller writes with a lone carriage return into a free-text field no reader reads as
-// markdown is stored with a line feed there, as a markdown field's is
-// (TestMarkdownFieldWritesStoreLineFeeds): an upload's summary; a named version's and an edit's
-// summary; an agent token's name; a body actor's origin, whether the credential proves a session or
-// not; a search's words, in its record; and a handoff's body, whose carriage returns, JSON
-// whitespace, are stored as line feeds and leave the JSON value it holds as sent. Each is written
-// through /api/v1, and through /api/v2 where both serve it, whose routes hand the text to one
-// handler body, and read back from the row it is stored in. An identifier's lone carriage return
-// keeps its existing handling and warns instead (TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR,
-// TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity).
 func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	live := true

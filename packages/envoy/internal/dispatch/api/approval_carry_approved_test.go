@@ -19,19 +19,6 @@ func attributeRemovalSentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
 
-// Carried: the version he approved shows a server-owned attribute on the block he answered - a
-// selection, an answer, or a copy's provenance other than its row's (pmdoc.ServerAttributes) -
-// which a browser's socket edit put there and the agent named a version of while a process of the
-// release before served, the one fleet whose version writes keep the seven attributes a version can
-// store: on a fleet of one build a version written before settlement takes them off
-// (docs' storableVersionTree). The human approved that version inside the settle window; the
-// release before's process then left, settlement takes the attribute off the block, as it takes
-// each of the seven off a block once the fleet is one build, and the version it writes differs
-// from the one he approved by that attribute alone. The two are byte-equal once both have had the
-// eight attributes taken off every ask block, and the block agrees with its node, so his approval
-// is carried to it with the attribute case's reason (R5: "It carries the approval when the new
-// rendering equals the approved rendering after both have had those eight attributes removed from
-// every ask block").
 func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -75,14 +62,6 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 	}
 }
 
-// Stale: the version he approved shows the block he answered under wording other than its row was
-// decided on - the one way an agent reaches this over HTTP alone. The human answered the block,
-// whose state the answer writes into its block (R3); the agent reworded its question through the edits route, which
-// versions in the route's own transaction; the human approved that version inside the settle
-// window, and settlement then wrote the decided wording back. That version differs from the one he
-// approved in the question's words, which no carry case takes out, so nothing is carried (R5: "A
-// write that changes one further character supersedes the approval"). The agent adds a second
-// block and the human answers it, which writes one version of its block's state alone, so the approval stays stale.
 func TestAnApprovedVersionShowingADecidedBlockUnderOtherWordingCarriesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)

@@ -98,10 +98,6 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	}
 }
 
-// A slot holder testing on `implementer:a tester:a reviewer` is read as the claim of its step's
-// agent, `…-implementer`, which the open run of the tester's step names: the repair over phase
-// workers weighs the run of the agent that works the step, not the run of the role's own token,
-// which holds no claim.
 func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -140,11 +136,6 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	})
 }
 
-// A start the tester of `implementer:a tester:a reviewer` owes, held for its slot, would reach key
-// a's claim `…-implementer`, which the open run of the tester's step names. That claim was stopped
-// after the run started, so the row would only start a stopped worker, and the repair finishes it.
-// A repair that weighed the claim of the role's own token, `…-tester`, finds no claim and keeps
-// the row.
 func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -186,17 +177,6 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	}
 }
 
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns each
-// open step's stored run, claim and entry (record.RunOfStep), and never
-// deduplicates by role alone or reads the role's phases row:
-//   - when both tasks run, both impl-a and impl-b are selected;
-//   - when only task b runs, impl-b alone is selected and a's impl-a is not.
-//
-// The fault it catches is selecting one worker per role instead of per step. The control is
-// phaseWorkersOf replacing record.RunOfStep(runs, issue.Key, step) with
-// the role's first open run among runs: token deduplication leaves impl-a alone in
-// subtest 1, and subtest 2 selects impl-a instead of impl-b.
 func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-311"
@@ -287,20 +267,6 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	}
 }
 
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, finishFencedStarts judges a
-// held start of task b against b's agent impl-b and never against the role's phases row:
-//   - when impl-b was retired after the start while impl-a is ready, the start is finished;
-//   - when impl-a was retired after the start while impl-b is ready, the start stays owed.
-//
-// The assertion reads the held start's own row, by its id. A count of the issue's implementer
-// starts would also count any entry repair starts the same pass queues.
-//
-// The fault it catches is judging task b's start against task a's claim. The control is
-// record.owedStartsSQL selecting Claim from the issue's highest-entry stored run of the payload's
-// role instead of record's queuedStartClaimSQL("outbox"), with no task or payload-claim filter.
-// finishFencedStarts then reads impl-a's stop instead of the queued impl-b's:
-// subtest 1 keeps the dead start and subtest 2 finishes the live one.
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -403,9 +369,6 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	}
 }
 
-// A held start of a plan of one task acts on the claim its stored run and queued start name,
-// not on a different worker left on its role's report row. This is the same rule as a plan of
-// several tasks: retiring the named worker finishes the start, while retiring the decoy does not.
 func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -567,21 +530,6 @@ func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 	return got
 }
 
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), each agent's claim ready, while the implementer's row now is a's (entry 4, b's entry 3),
-// the slot repair weighs each agent against the entry of its own task's phases row and sends it
-// that entry's work on its own task's scope (resumeSlottedWorkers, owedOf):
-//   - impl-a given 3 and impl-b given 2, each behind its own entry: impl-a is sent a's entry 4 for
-//     task a and impl-b b's entry 3 for task b, and no start of one agent carries the other task's
-//     entry or names the other task;
-//   - impl-b given 3, level with its own entry and behind the role's row now: impl-a alone is
-//     sent its work, and impl-b nothing.
-//
-// The faults it catches are the repair starting a holder on the scope of the first open step of
-// its role (its control: resumeSlottedWorkers starting the holder on workflow.Engine.PromotedScope
-// of its role, under which both sends go out on task a's scope to impl-a and the one row left is
-// impl-a's, failing the first case), and reading the role's row now instead of the holder's
-// own step's row (under which b is sent a's entry 4 in both cases).
 func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -634,16 +582,6 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 	}
 }
 
-// A promotion brings back the agent of each task's step of a member whose plan holds two tasks at
-// steps of one role (startMidPhaseMembers): a member of the running tree in implementing
-// with tasks a and b each at its implementer step, of impl-a and of impl-b, each claim suspended by
-// the daemon, has impl-a started for task a and impl-b for task b, and no start of one agent names
-// the other's task.
-//
-// The fault it catches is a promotion that brings back each role once, by the role's own token, on
-// the scope of the first open step of the role (its control: startMidPhaseMembers reading the
-// owner's scope from workflow.Engine.PromotedScope of its role, under which both starts go out on
-// task a's scope to impl-a, and the one start row left is impl-a's for task a).
 func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -687,19 +625,6 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	}
 }
 
-// A promotion starts the step whose plan names no agent on the role's own claim, and never on the
-// claim the role's phases row names (startMidPhaseMembers, through workflow.OpenStepWorkers and
-// its pre-run placeClaim selection): a member of the running tree in implementing with
-// tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
-// implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own
-// claim for task b, each claim suspended by the daemon, so a start of each task goes out, a's then
-// b's. Only the planTask of each start is held here; the claim a start names is the workflow's
-// (StartPromotedWorker and the start's record.StepRunClaim rule).
-//
-// The fault it catches is the pre-run owner read from another task's report. The control is
-// OpenStepWorkers selecting the nonempty Claim of the highest-entry row of step.Role from rows
-// instead of calling placeClaim in its no-open-run branch, leaving token deduplication intact.
-// Both owners then become impl-a, so no start of task b goes out.
 func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -823,10 +748,6 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 	}
 }
 
-// A task's start survives the repair of held starts (finishFencedStarts) while its sibling's start
-// is held by the issue's wait on its open child: the issue's tasks a and b stand at their testing
-// step, a's start of testing held by the wait, whose owner a is (record.ChildrenWait.Owner, read
-// from the store), and b's testing start queued. The repair keeps b's start and the wait on a's.
 func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

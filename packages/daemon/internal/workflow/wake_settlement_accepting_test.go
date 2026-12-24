@@ -64,9 +64,6 @@ func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// A settlement wakes an accepting issue's own architect if its claim was released.
-// If the issue has no architect claim, the settlement queues a message for that
-// role without waking an ancestor. The implementer receives the settlement in both cases.
 func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
@@ -141,14 +138,6 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 	}
 }
 
-// An architect that owns an acceptance and is live, its pod never released, is not woken by a
-// settlement of the issue's pull request: a settlement wakes only a released claim
-// (Pods.ReleasedClaimOfToken), and a live architect reads the CI message, which tellChecks sends it
-// once, beside the implementer's. The rows are the root's own acceptance and a child's acceptance
-// owned by its own architect.
-//
-// Negative control: with wakeOnSettlement queueing the owner's start whatever its claim's state,
-// both rows fail on the start row.
 func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobody(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
@@ -188,15 +177,6 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 	}
 }
 
-// An issue in accepting that has left the workflow (record.InWorkflow: it stands in triage,
-// icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
-// request wakes no architect. The child has its own released architect, so a missing claim cannot
-// mask the rule. The settlement still applies, but queues no wake and records no resume.
-//
-// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakeRoles
-// assertions therefore isolate its InWorkflow guard: backlog acceptance gives no role, while the
-// same acceptance in the workflow gives the architect. Removing that guard fails the first
-// assertion; never returning an architect fails the positive control.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -221,18 +201,6 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 	}
 }
 
-// A settlement of an issue one of whose tasks stands at the owner's acceptance wakes the architect
-// that owns that acceptance and the worker of each step of another task that takes work, whatever
-// the other tasks do: task a stands at its step `acceptance:owner`, task b at its implementer's
-// step, and c, which needs both, waits, so the issue stands in implementing. A CI settlement of the
-// issue's pull request wakes b's released implementer and the root's released architect, which
-// owns a's acceptance, each once, and each wake starts its role. An issue of one task in accepting
-// has no worker's step beside its acceptance, so it wakes its owner alone, as
-// TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
-//
-// The fault it catches is a settlement that wakes the owner of an acceptance only while no step
-// takes work (its control: settlementWakeRoles answering the workers of the steps that take work
-// alone wherever one does, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {

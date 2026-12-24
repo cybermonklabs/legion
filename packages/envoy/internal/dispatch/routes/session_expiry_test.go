@@ -10,7 +10,6 @@ import (
 
 func TestASessionDoesNotRenewOnUse(t *testing.T) {
 	t.Parallel()
-	// Keep the router's background work and its cleanup on real time.
 	handler := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
 	synctest.Test(t, func(t *testing.T) {
 		signIn := httptest.NewRecorder()

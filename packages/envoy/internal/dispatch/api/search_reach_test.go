@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// A normal plan on this small corpus can sort exactly and never exercise the per-kind
-// HNSW index. Force its walk over the fixture's near-duplicate vectors, and compare each
-// candidate set with the exact sort the issue, ask and message arms used before those indexes.
-// Counting candidates also catches a window arm that still reaches 100 items but loses most
-// of the 1,000 windows from which it chooses them.
 // If this test fails because it is brittle, delete it.
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()

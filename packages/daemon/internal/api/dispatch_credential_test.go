@@ -18,9 +18,6 @@ func dispatchCredentialServed(t *testing.T, body []byte) (map[string]any, bool) 
 	return credential, true
 }
 
-// The state route serves the daemon's Dispatch credential under dispatch_token_broker: the session
-// its own calls run under and the two counts a deployment reads before it removes
-// dispatch_token_transition_file, the time of the last transition launch null before the first.
 func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A plan is approved by the plan review that read it, never by a person: the review route records
-// that approval of one version, the document then reads as approved, a later version makes it
-// stale, and no approval request for a plan ever reaches a human.
 func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -53,11 +50,6 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	}
 }
 
-// A plan version whose text is the text the plan review approved carries that approval
-// (docs.carryApproval's restore), and the carry stays the plan review's: the carried review and
-// the artifact.approved it emits both record kind plan_review, so the document's chip still reads
-// "Approved by plan review" and the agent that restored the text is never recorded as a person
-// approving a plan.
 // If this test fails because it is brittle, delete it.
 func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	t.Parallel()
@@ -103,8 +95,6 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	}
 }
 
-// Only a plan document is approved by a plan review: the issue's spec, and every other document,
-// is refused.
 func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -124,7 +114,6 @@ func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
 	}
 }
 
-// A version the plan does not have is refused, so no approval ever names one nobody reviewed.
 func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -141,9 +130,6 @@ func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
 	}
 }
 
-// A plan row a rolling deploy left with no role is still the issue's plan: its slug says so, as
-// it does for every other reader of a document's role (documentPlays). The plan review takes it,
-// and an approval request for a person is still refused on it.
 func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -167,12 +153,6 @@ func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
 	}
 }
 
-// A role belongs to an issue's documents alone: documentRole gives a project's document none, and
-// the slug fallback of documentPlays exists for an issue document whose role column a rolling
-// deploy left null. So a project document named plan.md is a plain document, as the architect
-// ruled (dispatch://INFRA-3327/comment/6a7a54ba-a1c3-4de8-a7b7-504a422f48cf): a person's
-// approval of it is requested as any other project document's is, and no plan review takes it.
-// The project's notes.md is the control: its request opens an ask the same way.
 func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -207,10 +187,6 @@ func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 	}
 }
 
-// A closed issue takes no approval of any kind: its plan review is refused 409 ISSUE_CLOSED, as
-// every other write a closed issue refuses is. So an approval request on a closed issue's plan
-// answers ISSUE_CLOSED, the real blocker, and not PLAN_APPROVED_BY_REVIEW, whose advice to record
-// the approval with dispatch plan-approve would only be refused in its turn.
 func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

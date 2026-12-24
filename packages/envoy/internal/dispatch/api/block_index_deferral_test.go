@@ -48,10 +48,6 @@ func mentionOf(t *testing.T, handler http.Handler, target string) model.GraphEdg
 	return edges[0]
 }
 
-// A document of more blocks than a write indexes in its own request is stored with its blocks
-// owed, and one pass of the block-index reconciliation puts them there: the document's blocks
-// become nodes, and the backlink to what it mentions names the block holding the mention rather
-// than the document. The write itself records no block and no block edge.
 func TestADocumentPastTheBlockBoundLeavesItsBlocksToTheReconciliation(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -95,9 +91,6 @@ func TestADocumentPastTheBlockBoundLeavesItsBlocksToTheReconciliation(t *testing
 	}
 }
 
-// The control that the bound is a bound and not a cutover: a document of one block fewer is
-// indexed by its own write, with no block-index reconciliation pass at all. Its blocks are nodes
-// and the backlink names the block holding the mention as soon as the write answers.
 func TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -91,16 +91,6 @@ func referenceTargetOf(t *testing.T, handler http.Handler, reference string) dis
 	return members[0]
 }
 
-// The coverage read answers each requirement's whole content as `text_tree`, for a caller that
-// asked for trees: the link's target, which `text` drops, and the dispatch:// reference are both
-// in it, and so is the tail past the stored excerpt, and `text` is what it was. The tree is the
-// very bytes the batched reference read answers for the same block, since both read it from the
-// block's stored text by one rule: a requirement nested in a quote, one in a list nested two
-// levels deep and one in a footnote definition answer the tree of their content, as a top-level
-// one does, in both reads, with the same bytes, once the prefix of their containers, the quote's
-// `>` or the indentation, is taken off their lines after the first. So does a requirement that
-// calls a footnote the document defines outside it, which both reads answer as the reference the
-// document holds.
 // If this test fails because it is brittle, delete it.
 func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	t.Parallel()
@@ -239,21 +229,6 @@ func readFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
 	return read
 }
 
-// The coverage read answers a requirement's `[^label]` as the document reads it, for a caller
-// that asked for trees: a footnote reference where the document defines the label, outside the
-// requirement as much as inside it, since that is where the browser editor holds an atom, and
-// text where nothing in the document defines the label or the call is escaped. A requirement's
-// tree is read from its stored text, which holds no definition the document writes outside the
-// block, and a reading of that text alone reads every call as text, where the page could not
-// tell the reference from the text. The reference stands where the document reads one: after a
-// word, after a link's text and before a colon, where `[^k1]:` opens no definition. The document
-// stores a call written in a link's text after the link, carrying no mark, as the browser editor
-// holds it: the parse makes a reference with no marks, since the editor's store keeps a mark on
-// text alone, and the rendering closes every mark before one. So the reference stands right
-// after the link's text. The words around each call are in its tree, no tree holds a footnote
-// definition or the stand-in's `x` that the read resolves the calls with, and `text` is the
-// requirement's words as the read answers them with no tree, a link's text kept and its target
-// left out.
 func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -307,9 +282,6 @@ func requireCallsAsTheDocumentReadsThem(t *testing.T, defined, undefined json.Ra
 	requireFootnotedTree(t, "the block holding "+strconv.Quote(callsUndefinedFootnote), undefined, nil, callsUndefinedFootnote)
 }
 
-// The results read answers a check's `[^label]` as the document reads it, as the coverage read
-// answers a requirement's: a footnote reference where the document defines the label outside
-// the check, and text where nothing in the document defines it.
 func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -323,14 +295,6 @@ func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T
 		treeAt(t, handler, target, "checks.1.text_tree"))
 }
 
-// The batched reference read answers a block's `[^label]` as the document reads it, as the
-// coverage read does a requirement's: a footnote reference where the document defines the label
-// outside the block, and text where nothing in the document defines it. The block's stored text,
-// which the read cuts the tree's markdown from, holds no definition the document writes outside
-// it, so that text read alone reads every call as text. A requirement's calls are read from its
-// node in the document, and so are a plain paragraph's, which the rendering writes no id for, so
-// that the read finds no node of it and reads its calls from its stored text and the labels the
-// document defines.
 func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -559,35 +523,6 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 	}
 }
 
-// The batched reference read answers a document block that stands in a list item or a quote the
-// tree that its document draws for it, which is the tree it answers for the same block written
-// with no prefix at the top level of a document of its own that defines the note 1 as the first
-// does. The block's stored text is the document's markdown from the block's first byte to its
-// last, so each of its lines after the first carries the prefix that the block's containers
-// write: the four columns of an item after the marker `10. `, a quote's `> `, or the columns of a
-// list item and of the list item nested in it. Read alone, that prefix changes the block: a fenced
-// code block's closing fence four columns in, or after a `>`, closes nothing, so the code would
-// hold the prefix and the fence as code lines, and the second line of a paragraph in a quote,
-// which starts with `>`, would open a quote of its own. So the read takes the containers' prefix
-// off each line after the first, outermost first, and reads the block as its document does: a
-// code block's code is its one line, whose `[^1]` is code text, the paragraph is one paragraph,
-// whose call is a footnote reference, and the requirement in a quote answers its content, with no
-// directive line and no closing fence, whose call is a footnote reference, as the same requirement
-// at the top level does. A list nested in a list item, whose second item's line carries the outer
-// item's two columns, and a list in a quote, whose second item's line carries the quote's `>`,
-// each answer one list of their two items, which are siblings: read alone, `- b` then `  - c` is
-// a list whose item b holds a list of c, and `- x` then `> - y` a list of x and then a quote
-// holding a list of y. A list's own text cannot tell its containers' prefix from the indentation
-// of a list it holds, so the read learns the block's containers from the block index, which
-// records the block that holds each block, and the texts it stores for them. A paragraph of two
-// lines at the top level carries no prefix and answers the tree it always did. An ambiguous block,
-// whose stored bytes stand earlier in its outermost container at a start that a lead allows,
-// after a lead that writes another prefix (requireAmbiguousBlocks), answers the tree of the block
-// written with its own prefix taken off: a fenced code block in a quote, whose one line of code
-// starts with `> `, after a code block of the same quote whose code holds the block's bytes after
-// a `> ` of its own, answers the tree of the code block written with no prefix, whose code starts
-// with `> `, and not the tree of its text with the prefix `> > ` taken off, which the lead of that
-// first start writes.
 func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -612,19 +547,6 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 	}
 }
 
-// A typed block in a list item whose row in document_blocks records no container reads in the
-// batched reference read as the coverage read reads it. The graph backfill writes a block row's
-// node_kind and node_address and leaves its parent_block_id null until the reindex runs
-// (graphcensus/backfill_blocks.go), so the block index then names no block that holds the block,
-// as it names none for a block at the document's top level. The requirement here stands in the
-// item `10. ` of a numbered list, so each of its stored lines after the first, its closing fence
-// among them, stands four columns in, and its content is one paragraph of two lines split by a
-// hard break. The coverage read takes the closing fence's indentation out of each of those lines
-// (fencePrefix) and reads the requirement's content. Once the requirement's row has its
-// parent_block_id set to null, with its node_kind and its node_address kept, the requirement's
-// member of the batched reference read answers the same bytes as the coverage read's
-// requirement: the tree of its content written at the top level, one paragraph, and not the tree
-// of its lines left four columns in, which read as an indented code block.
 // If this test fails because it is brittle, delete it.
 func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadDoes(t *testing.T) {
 	t.Parallel()
@@ -674,17 +596,6 @@ func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadD
 	}
 }
 
-// The batched reference read reads the notes of at most 16 documents in one request, so one
-// request loads and parses no more than 16 documents however many its references name. It takes
-// the documents in the order in which the request's `ref` parameters first name a block of each,
-// and a document takes a place only where a text of it that the read draws holds a call (`[^`):
-// the first document named, whose block calls no note, takes none. So the 16 documents after it
-// each have their block read with the definitions the document holds, and each block reads its
-// call as the footnote reference its document holds outside it. The seventeenth document whose
-// block calls a note has no place left: its block keeps the tree of its text alone, as a block
-// whose document cannot be read does, and reads its call as text. The places follow the order of
-// the request and nothing else, so the same request sent again answers the same trees under the
-// same ETag.
 func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -750,8 +661,6 @@ func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing
 	}
 }
 
-// The results read answers each check's whole content as `text_tree`, as the coverage read does
-// a requirement's.
 func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -777,35 +686,6 @@ func referenceTargetsOf(references ...string) string {
 	return "/api/v1/reference-targets?" + query.Encode()
 }
 
-// The batched reference read answers each block's whole text as `text_tree`, for a caller that
-// asked for trees, which is where a plan task's words are read whole: its name is the block's
-// stored excerpt, which holds the directive line and stops at 480 runes. A typed block's tree is
-// of its own content, as the coverage and the results reads answer one, and a reference pinned
-// to an older version of its document answers the newest version's tree, as it answers the
-// newest name. A typed block nested in a quote answers its content, once the quote's `>` is taken
-// off its lines after the first, and so do one in a list item, one in a list nested two levels
-// deep, one in a footnote definition and one after the marker `10. `, whose lines stand four
-// columns in: its content reads as paragraphs, not as an indented code block. A block of no
-// declared type, of a comment, of a message and of an ask answers the tree of its own whole text,
-// and a comment's typed block that holds another, neither written with an id, answers its content
-// as the comment wrote it: no read gives the inner block an id, so two reads answer one tree
-// under one ETag, and that tag sent back is answered 304. A comment's typed block whose content
-// opens with a rule `---` and holds a second one answers both rules and both paragraphs: as the
-// opening of a document of its own, that `---` would start front matter that swallows the
-// content up to the second rule. A comment's typed block whose closing fence stands two spaces
-// in, or three, while its line of content stands at column 0, answers that line: the block's
-// lines start at column 0, where such a fence closes it.
-// A comment's typed block whose fence and lines stand two spaces in, with a line four spaces in
-// between them, answers that line as the comment's own parse reads it: a code block, not a heading.
-// A comment's and a message's typed block whose opening line stands two spaces in, after a
-// paragraph, answers its content with those spaces taken off it and off its lines, as the item's
-// own parse reads them, and no word of its opening line.
-// A member that names no block carries no tree, and neither does any member of a read that asked
-// for none. The names are the same either way.
-//
-// The texts cost as many statements however many blocks of a document the set names: a set of 20
-// blocks of one document makes as many statements as a set of 2, and so does the same set named
-// by ids written short.
 func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1047,11 +927,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 }
 
-// The batched read's ETag covers each block's tree. A block's name is its stored excerpt, which
-// stops at 480 runes, so a change past them moves the tree and leaves every name as it was: a
-// tag over the names alone would answer 304 for a tree the page no longer holds. The same set
-// unchanged is answered 304, and a read that asked for no tree never shares a tag with one that
-// did: the tag of a read without trees, sent by a caller asking for them, is answered the trees.
 func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)

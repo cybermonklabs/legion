@@ -174,10 +174,6 @@ func projectWriteRoutes() []string {
 	return routes
 }
 
-// TestEveryProjectRouteWritesAnotherPublicProjectsObject: for every route of class scopeProject, a
-// token that names BRK gets no 403 PROJECT_SCOPE at an object that exists in the public project
-// PUB, while the same write at an object that does not exist is 403 PROJECT_SCOPE, or is refused
-// OAUTH_SCOPE_REQUIRED first where the route needs the person scope.
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
@@ -218,10 +214,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	}
 }
 
-// TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne: for every route of class
-// scopeProject, a token that names BRK is answered at an object of the private project PRIV as it
-// is at an object that does not exist, with no 2xx and nothing written; a token that names PRIV is
-// not refused PROJECT_SCOPE. With no test database it skips, as each kind's server would.
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -305,9 +297,6 @@ func foreignKeys[T any](issues []T, key func(T) string) []string {
 	return keys
 }
 
-// TestAnAcceptanceListsOnlyThePublicChild: a PATCH to retro that carries refuse_open_foreign_children
-// over open children of a private and of a public project is 409 FOREIGN_CHILD_OPEN listing the
-// public child alone, and over a private child alone lists none; each refuses the write.
 func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
 	rig := newCascadeRig(t)
@@ -332,8 +321,6 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 	}
 }
 
-// TestAParentStatusConflictListsOnlyThePublicChild: with the rule on, a close over open children of
-// a public and of a private project is 409 listing the public child alone.
 func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject, "PUB"}})

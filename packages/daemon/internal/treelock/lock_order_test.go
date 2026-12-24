@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A tree-scope take waits on the project barrier before it takes any tree key (legion_take_trees
-// takes the barrier shared, then each tree's key): while an exclusive holder holds the barrier, the
-// take waits on it holding no tree key. The order of locks is the barrier, then the tree and
-// pull-request keys, then the rows.
 func TestATreeScopeTakeWaitingOnTheBarrierHoldsNoTreeKey(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()

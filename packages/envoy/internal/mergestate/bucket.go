@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// Bucket is the retained merge-state bucket: a read of one key, a create and a
-// compare-and-swap update, and a scan of the keys a filter names. bus.KeyValue serves it through
-// KV; a test serves it from memory.
 type Bucket interface {
 	Get(key string) (value []byte, revision uint64, err error)
 	Create(key string, value []byte) (uint64, error)
@@ -26,7 +23,6 @@ type Bucket interface {
 
 const updateAttempts = 8
 
-// ErrUnchanged is what an update's change answers to write nothing.
 var ErrUnchanged = errors.New("mergestate: unchanged")
 
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
@@ -89,7 +85,6 @@ func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]
 	return out, err
 }
 
-// KV serves Bucket over the retained merge-state bucket's handle.
 type KV struct {
 	KV  bus.KeyValue
 	JS  nats.JetStreamContext

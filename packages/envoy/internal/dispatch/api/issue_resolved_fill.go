@@ -3,13 +3,10 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunIssueResolvedFill runs store.FillIssueResolved at boot in the background until the fill
-// records itself done, its progress row is gone, or ctx ends, with no lease, as the fill of
-// priority_members runs (runUnleasedFill says why none).
 func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedFill)
 }

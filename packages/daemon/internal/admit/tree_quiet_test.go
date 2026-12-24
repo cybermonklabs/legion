@@ -21,17 +21,6 @@ const (
 	quietDone  = "LEGION-210"
 )
 
-// A tree's quiet time is measured from the facts of its members and from the steps of their
-// claims (record.QuietTrees), and nothing else moves it. It is read here through the admission
-// pass's own method (Admission.quietTrees), so the store read behind it
-// (record.Store.ProjectClaims) and the measure over it are held to together, exactly as a pass
-// takes them.
-//
-// This test reads the tree's quiet time rather than the issue's record, which is what
-// TestTheRecordKeepsWhenAnIssueLastMoved holds to: between them, one says what a fact writes on
-// an issue and this one says what a tree's stillness is made of. The clock every measure below
-// is read at is the admission's own (Admission.now), set far past every fact, so each quiet time
-// is a value only the fact it names could have given.
 func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

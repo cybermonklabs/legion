@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each merge of an issue keeps its own production check, so two checks of a closed issue can stand
-// open side by side, each with its look open. The project release stops the checks' role, and the
-// next boot starts it again on the newest open check whose look is open with that role
-// (OutOfWorkflowStartOf): one start of that check's current look, naming its opening and its look
-// id. A start of the older check's look would put the role to work on a check a later merge
-// replaced, while the newest check's look, which nothing else starts, ran out its bound unworked.
-// A second boot writes no further start. Only the start the release's restart writes is marked ruleResume, so a look's own wake or repair at the boot is not counted.
 func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)

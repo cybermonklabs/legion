@@ -103,11 +103,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 	}
 }
 
-// GET /api/v1/asks/open answers two people per row, and they are not the same one: the issue's
-// own assignee, under the owner the row names, and the person the question reaches. For a
-// question without an explicit recipient on an unassigned issue the first is null and the second is the project's default,
-// so an author reading the row can tell "nobody holds this issue" from "nobody is waiting on
-// this question", which is now never true.
 func TestOpenQuestionsAnswerTheAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

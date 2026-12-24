@@ -11,7 +11,6 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -207,11 +206,10 @@ export function AskRecipients({
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
-    onMutate: pressOfWrite,
-    onSuccess: (_result, press, writePress: WritePress) =>
+    reread: (press) =>
       holdUnfollowThrough(
         invalidateWaitingForPaused(queryClient, ["ask-thread", press.askId]),
-        writePress
+        null
       ),
   });
   const unsubscribe = useKeyedWrite({
@@ -230,11 +228,10 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.cached.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
-    onMutate: pressOfWrite,
-    onSuccess: (_result, press, writePress: WritePress) =>
+    reread: (press) =>
       holdUnsubscribeThrough(
         invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
-        writePress
+        null
       ),
   });
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
@@ -290,7 +287,7 @@ export function AskRecipients({
                 )}
                 type="button"
               >
-                Unfollow
+                {unfollow.isPending ? "Unfollowing…" : "Unfollow"}
               </button>
             </li>
           ))}
@@ -344,7 +341,7 @@ export function AskRecipients({
                     )}
                     type="button"
                   >
-                    Unsubscribe
+                    {unsubscribe.isPending ? "Unsubscribing…" : "Unsubscribe"}
                   </button>
                 ) : (
                   <span

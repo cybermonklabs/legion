@@ -20,12 +20,6 @@ func proxyURL(user, password string) string {
 	return parsed.String()
 }
 
-// NamesAirlockProxy holds a URL to the airlock's user: AirlockProxyUser alone, or the user
-// AirlockProxyUserFor writes, which starts with AirlockProxyUser and a "+". A proxy with no
-// credential, one whose user is another's, a user that only begins with agent-secrets, and a
-// value that is no URL are not the airlock's. cmd/cipher's
-// TestAirlockProxyURLCarriesThePasswordAndParsesBack holds the URL agent-secrets writes to
-// NamesAirlockProxy.
 func TestNamesAirlockProxyKnowsTheAirlocksUserAlone(t *testing.T) {
 	for value, want := range map[string]bool{
 		proxyURL(AirlockProxyUser, "placeholder"):                                    true,
@@ -45,11 +39,6 @@ func TestNamesAirlockProxyKnowsTheAirlocksUserAlone(t *testing.T) {
 	}
 }
 
-// TestAirlockProxyUserRoundTrips: the user AirlockProxyUserFor writes for a session, a machine and
-// an invocation reads back as those three through AirlockProxyCaller, also from the URL a client
-// sends it in; a part that is not 1 to 128 of [A-Za-z0-9._-] is written empty; all three empty is
-// AirlockProxyUser alone; and a user that is not the airlock's, or holds more or fewer parts,
-// reads as no caller.
 func TestAirlockProxyUserRoundTrips(t *testing.T) {
 	const session, machine, invocation = "00000000-0000-4000-8000-000000000001", "devbox-1", "0123456789abcdef"
 	user := AirlockProxyUserFor(session, machine, invocation)
@@ -91,10 +80,6 @@ func TestAirlockProxyUserRoundTrips(t *testing.T) {
 	}
 }
 
-// TestAUserOfAMebibyteOfPlusSignsIsReadInFewBytes: the proxy reads the user before it reads any
-// grant, so a user of a mebibyte of "+" is refused as no caller having allocated a few bytes, not
-// a string header for each "+" (12.6 MB): the split stops at its fourth part. The control: the
-// same user is refused, as any of more than three parts is.
 func TestAUserOfAMebibyteOfPlusSignsIsReadInFewBytes(t *testing.T) {
 	user := AirlockProxyUser + "+" + strings.Repeat("+", 1<<20)
 	if s, m, i, ok := AirlockProxyCaller(user); ok {

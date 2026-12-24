@@ -36,8 +36,6 @@ func newWindowServer(t *testing.T) (*windowServer, string) {
 	return s, server.URL + "/repos/acme/widgets/actions/workflows?per_page=1"
 }
 
-// Idle answers every four minutes must not move the real hour or discard its calls.
-// The real-answer-only run controls for ordinary expiry.
 func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 	for _, anomalies := range []bool{false, true} {
 		name := "control: real answers only"
@@ -90,7 +88,6 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 	}
 }
 
-// An idle first answer starts no window; the first non-idle answer establishes the real hour.
 func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 	for _, first := range []string{"real", "anomaly"} {
 		t.Run("first answer "+first, func(t *testing.T) {

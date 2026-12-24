@@ -65,10 +65,6 @@ func askWithEveryText() (model.Ask, model.AskEditPrevious) {
 	return ask, previous
 }
 
-// The one walk of an ask's stored texts answers exactly the texts askTextsByPath names, each
-// under its own path. Every path that touches an ask's texts makes this walk, so a text added to
-// it and missed by one of them is caught by the two tests below rather than costing a parse on
-// every read or storing a tree no reader takes.
 func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
@@ -98,9 +94,6 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 	}
 }
 
-// An ask event's payload carries the tree of each of those texts under that same path: the key
-// the dashboard reads it by. The payload is the one a write publishes, read as the event list and
-// a live frame read it.
 func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
@@ -111,11 +104,6 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	requireTreesOfAskTexts(t, "the event's trees map", trees)
 }
 
-// The ask read shapes register exactly those texts with the request's reader, each in the field
-// the dashboard reads it from. The fields are found in the shaped JSON rather than named here,
-// because a read names a text's tree `<field>_tree` beside the field itself: the read's
-// `options.0.label_tree` is the event's `payload.options.0.label`, and a text the shapes
-// registered nowhere has no such member at all.
 func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()

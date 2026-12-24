@@ -45,12 +45,6 @@ var (
 	errStoreRefused   = errors.New("the store refused the read")
 )
 
-// TestTheRunTellsItsUsageOnceWhateverItEndsBy: Request.OnUsage is told exactly once a run, on every
-// way a run ends - an answer, a fault, a failed frame write, a failed OnOutcome, a panic in the
-// writer, a cancel or the window's end - with the sum of the usage the provider reported for each
-// model call that ended, and the run's steps line spends the same tokens, so no path counts a
-// call twice or tells the caller twice.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 	never := make(chan struct{})
@@ -239,14 +233,6 @@ func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 	return lo
 }
 
-// TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast: through the real agentloop, a model
-// call whose first HTTP attempt the service answers 429 is made again; the pacer charged both
-// attempts the same estimate (the steps line's drew is twice it), and once the call ends the share
-// holds its whole less the first attempt's charge, which it keeps, less the 1,240 tokens the
-// provider reported, to which the last attempt's reservation settles. Settling both attempts, or
-// neither, leaves a different count. Settling the first in place of the last leaves the same one,
-// since both were charged alike: TestEachCallSettlesItsOwnLastReservation tells those apart.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) {
 	var logged logtest.Buffer
@@ -282,9 +268,6 @@ func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) 
 	}
 }
 
-// TestEachCallSettlesItsOwnLastReservation gives the structured and prose attempts different
-// prompt sizes. The structured call is retried; the prose call either reports usage or stays out.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
 	for _, secondOut := range []bool{false, true} {

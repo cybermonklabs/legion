@@ -179,10 +179,6 @@ func commitAll(t *testing.T, dir, message string) string {
 	return commit
 }
 
-// TestCitationsCommand runs the built binary over each citations fixture (v-citations, each run
-// alone), through files on disk: a copy of testdata/citations/repo outside the root go.work, so
-// its go commands need no GOWORK setting, with a reports/ tree and a needs.json. Each row asserts
-// the exit status, both streams and the --json file byte for byte.
 // If this test fails because it is brittle, delete it.
 func TestCitationsCommand(t *testing.T) {
 	t.Parallel()

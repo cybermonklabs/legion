@@ -1,6 +1,3 @@
-// label-features reads declarations, with -roles-calls the calls of DeploymentRolesFragment, and
-// with -step-roles the step roles the label's plan package declares. It imports none of the
-// label's packages and compiles no tests.
 package main
 
 import (

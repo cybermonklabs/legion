@@ -141,16 +141,6 @@ func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	}
 }
 
-// A defect a re-admission left carried starts the next change after the re-run's merge. The
-// implementer reports a defect in the root's retro, and the retro's return carries it by the
-// generation (workflow's carryReturn). A person then moves the root, whose work never merged, to
-// backlog and back to todo, and the re-admission runs it again at the next generation with the
-// defect still carried by the generation it ended: readmit writes no defect. The re-run merges, and
-// the first read after the merge starts the next change carrying the defect, since a carry of a
-// generation that never merged it ends nothing. Read as carried while `carried_by` was set at all,
-// the defect was no reason and still held the close as an open defect, so the issue waited in
-// verifying with no change started and none to come. A report of the same defect in the re-run's
-// merging answers it with that next change (workflow's defectReport).
 func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -208,16 +198,6 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	}
 }
 
-// A check's reason that a re-admission left carried is no reason again, and a fail of its check
-// after the re-run's merge, by a new deciding result, is one new reason. The child of a running
-// root merges and its check fails, which starts the child's next change carrying that fail. A
-// person then parks and closes the root, and the end of the root's linger hands the child, its
-// change still open, to Legion as a root of its own: the hand-over's todo re-admits it at the next
-// generation. The re-run merges and the check fails again: the fail is recorded once, and the next
-// change carries it alone, while the old reason stays with the change that carried it. Read as a
-// reason again once its carrying generation was left behind, the old fail stood for the new one
-// (recordCheckReasons took the check as already a reason, so nothing was recorded) and the next
-// change carried the old fail, whose deciding result decides nothing any more.
 func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

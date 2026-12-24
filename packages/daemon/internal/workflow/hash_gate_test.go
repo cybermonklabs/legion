@@ -244,20 +244,6 @@ func openedWithVerdict(approved, current int) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// The workflow follows Dispatch's verdict on whether the approval of a gated document stands
-// (dispatch://INFRA-6065, R3 and R5), one subtest per W row of the plan's state table, beside W6b
-// (a review of the latest version while its digest is owed answers a wait once), W10c (a step
-// open on a basis that entered hash mode on a version of its own reads closed once the basis
-// ends, since its entry verdict is the root's own), W21 (a registration whose read owes the
-// digest answers no wait for a person until the digest settles that version), W22 (a rise of
-// the approved version an owed digest held back queues the news at the settlement) and W29 (the
-// boot's reset after an earlier release's boot tells nothing, and the gate seed's verdict then
-// tells the change from the standing version mode reads, R2). Each row
-// asserts the record it leaves (record.GateOpen, record.ToldStanding, the approved version, the
-// root's wait) and the outbox rows it queues, exactly. Every event fact is decoded from the wire
-// fixtures of packages/contracts/fixtures/hash-gate through intake.DecodeDispatchEvent; every
-// read is the fact the gate seed builds of a read of Dispatch.
-// W20 replays the rows' facts with no digest field and asserts today's results.
 func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	t.Parallel()
 	engine := testEngine(config.DesignGateRootIssues, nil)

@@ -129,10 +129,6 @@ func rewritingTopLevelBlock(text, want string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// An edit whose text a concurrent browser change removes before the edit's version is rendered is
-// refused rather than reported applied: the merge annihilates the change, the version would record
-// the browser's document while naming the agent as its author, and the agent would move on
-// believing its edit landed (LEGION-269).
 // If this test fails because it is brittle, delete it.
 func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *testing.T) {
 	t.Parallel()
@@ -192,9 +188,6 @@ func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *t
 	}
 }
 
-// A concurrent change the merge does not annihilate leaves the edit reported exactly as before:
-// text typed into the same paragraph, text removed around the agent's own insertion, and a
-// deletion elsewhere in the document all merge with it.
 func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -243,8 +236,6 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 	}
 }
 
-// An operation whose only change is a removal inserts nothing a concurrent deletion could undo, so
-// a browser deleting the same paragraph never refuses it.
 func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
@@ -265,10 +256,6 @@ func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	}
 }
 
-// A concurrent change that lands after the version is rendered and before the committed write
-// reaches the room cannot be rolled back: the update is durable and the version written. The edit
-// reports it instead, so the agent learns the live document does not carry its change
-// (LEGION-269's second window).
 func TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
@@ -304,8 +291,6 @@ func TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish(t *testing.T
 	}
 }
 
-// Nothing concurrent, nothing lost: the uncontended edit reaches a verdict of its own rather than
-// leaving the caller unable to tell survival from an unanswered check.
 func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
@@ -325,12 +310,6 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 	}
 }
 
-// Accepting a suggestion writes the document the same way an edit does and loses its text the
-// same way. It has no operation index, so its refusal names the suggestion, as an accept and not a
-// reject, and a loss in the second window reports on the accept rather than on an operation.
-//
-// Control: the accept's write recorded as a reject's (applySuggestion passing rejected true to
-// recordInsertedText) fails the first row at its "want the accept named" assertion.
 // If this test fails because it is brittle, delete it.
 func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *testing.T) {
 	t.Parallel()
@@ -404,15 +383,6 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 	}
 }
 
-// A reject that joins the blocks an insert split writes text again: its update keeps the left
-// block's element and writes the right block's text into it under the write's client ID. A browser
-// that deletes that block before the reject's version is rendered takes text the reject wrote, so
-// the capture is refused, and the refusal names the suggestion as rejected. A browser that deletes
-// the block the join dropped takes nothing the reject wrote, and the version is taken.
-//
-// Control: the reject's write recorded as an accept's (applySuggestion passing rejected false to
-// recordInsertedText) still refuses the first case, but its refusal says rejected false and names
-// the accepted suggestion's text, and the row fails at its "want the reject of" assertion.
 // If this test fails because it is brittle, delete it.
 func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 	t.Parallel()
@@ -474,8 +444,6 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 	}
 }
 
-// A batch of several operations names the ones that went, not the batch: the refusal is
-// all-or-nothing, but the caller has to know which of its operations the document lost.
 func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
@@ -495,13 +463,6 @@ func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {
 	}
 }
 
-// A transaction's fork is built again after one of its operations abandons it (rebuildFork), and
-// the transaction's own earlier writes are applied to the rebuilt fork. That apply is not local and
-// advances the fork's own client clock, and ygo then gives the document a new client ID at commit,
-// as Yjs's cleanupTransactions does. The lost-write check finds what a batch inserted by the
-// write's client ID (recordInsertedText), so an edit made after the rebuild must still be found
-// under the ID its fork now has: a browser that removes that edit's text before the version is
-// rendered has the edit refused, not reported applied.
 func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
@@ -535,11 +496,6 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	}
 }
 
-// pmdoc.Update rewrites a block it passes over in place when an operation inserts or removes a
-// block above it, so a batch's own update re-inserts the text of paragraphs no operation names -
-// and a concurrent deletion takes that text exactly as it takes an operation's own. The batch
-// wrote it, so the batch answers for it: such a block belongs to every operation of the batch,
-// and the paragraph never vanishes while the edit reports success.
 func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -601,9 +557,6 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 	}
 }
 
-// An edit that inserts nothing - a delete, a replace that only shortens, a retype - has nothing a
-// concurrent change could remove, so it reaches the empty verdict. Only a publish that failed
-// leaves none, so the caller can always tell survival from an unanswered check.
 func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

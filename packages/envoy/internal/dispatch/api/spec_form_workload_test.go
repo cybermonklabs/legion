@@ -35,13 +35,6 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 
 const levelTwoWorkGrowth = 6
 
-// A document of the size of level two, 301 statements that all break the form, and the same
-// document with every statement clean, is judged in work in proportion to its statements. The
-// judgment (specFormOf) of a document of four times as many statements sends as many statements to
-// the database, so it reads the database once for the document and not once for each text. All the
-// documents stand under the root before any is judged, since the judgment reads each other covered
-// document under it. Through the request route, the broken document of 301 statements is refused,
-// and the clean one opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -97,11 +90,6 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 	}
 }
 
-// A judgment under a root reads the latest approved version of each other covered document under
-// that root, for the names of the system that those versions define, in one statement to the
-// database: a judgment under a root of 4 approved documents sends as many statements as one under
-// a root of 1, and so does one under 7. Each approved document defines one component, and the
-// judgment reads the name of each.
 func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

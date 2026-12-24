@@ -121,22 +121,6 @@ func owTask(t *testing.T, pool *pgxpool.Pool, task string) record.PlanTask {
 	return row
 }
 
-func owJoinsEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, tasks ...string) {
-	t.Helper()
-	for _, id := range tasks {
-		task := owTask(t, pool, id)
-		if task.StepWait != record.StepWaitJoin {
-			continue
-		}
-		fact := intake.TaskJoined{Issue: spParent, Generation: 1, Task: id, Branch: task.BranchOf(spParent), Needs: task.Needs,
-			Attempt: task.JoinAttempt, Head: "head-" + id, SourceHeads: map[string]string{}, Inputs: map[string]string{}}
-		result, err := applyRankedFact(t, context.Background(), pool, "outbox", "join-"+id, fact, admission.engine, admission)
-		if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
-			t.Fatalf("end the join of task %s of %s = %+v (%v), want it taken", id, spParent, result, err)
-		}
-	}
-}
-
 func owKept(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, at phase.Phase) int {
 	t.Helper()
 	if rule.KeepsSlotAt(issue(t, pool, spParent), at) {
@@ -152,8 +136,6 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 	wait := owSeedWaiting(t, pool)
 
 	applyOwnersCall(t, pool, admission, "version-2", owAddedTasks(t))
-	owJoinsEnd(t, pool, admission, "b", "c")
-
 	t.Run("admitted-aggregate", func(t *testing.T) {
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
@@ -175,32 +157,6 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 	return pool, admission, wait
 }
 
-// A task its issue's wait on open Dispatch children does not hold keeps admission while the task the
-// wait holds waits. spParent, a released parent of one task,
-// waits in awaiting_children with no slot on its open child, holding the start of its task a's
-// implementing, a the wait's owner (owSeedWaiting). Its architect's version 2 adds b and c, each
-// running at implementing on an agent of its own, the phase of a's held start among them: each
-// starts once through the admission pass, the issue stands in implementing, where they put it, and
-// holds the one slot the slot rule gives an issue there, counted once, while a's wait stands
-// unchanged and a starts nothing (owAdmitted).
-//
-//   - sibling-completion: c's implementer completes c, a free task, as the completion route
-//     applies a completion (the pull request open on c's branch at the completion's commit, then
-//     the completion of c's one step under the claim and the entry of its run). c ends at its step,
-//     and the wait and its owner stand as they stood, b still at work and the issue where b puts
-//     it. c's end would change what the next two subcases read, so it runs on a pool of its own.
-//   - sibling-leave: the owner's stop of c, a free task, leaves the wait and its owner as they
-//     stand, b still at work and the issue where b puts it.
-//   - last-free-task-ends: the stop of b, the last free task, leaves a unfinished, still the wait's
-//     owner, and the issue back in awaiting_children, never done, verifying or admitted, holding
-//     the slot the rule gives an issue there: none under record.MainRule.
-//
-// Each runs under record.MainRule and under the existing rule with awaiting_children's keep of a
-// slot flipped (flippingSlotIn), so the slot each standing holds is the rule's.
-//
-// The faults it catches: the whole issue classified as slotless awaiting_children while its free
-// tasks need admission; the owner's wait cleared on a free sibling's leave or completion; and the
-// owned waiter ignored when the last free task ends.
 func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	for _, rule := range []record.SlotRule{record.MainRule, flippingSlotIn(phase.AwaitingChildren)} {
@@ -220,13 +176,12 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 							{ID: "d", Text: "Do d.", Steps: []plan.Step{{Role: "implementer", Key: "d"}}},
 							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Steps: []plan.Step{{Role: "tester"}}},
 						}}})
-				owJoinsEnd(t, pool, admission, "d")
 
 				t.Run("running-place", func(t *testing.T) {
 					if d := owTask(t, pool, "d"); d.State != record.TaskRunning ||
 						d.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
 						d.StepWait != record.StepWaitNone || d.StepWaitSince != nil {
-						t.Fatalf("task d of %s after its join = %+v, want it running at step 1 with no step wait", spParent, d)
+						t.Fatalf("task d of %s after version 3 = %+v, want it running at step 1 with no step wait", spParent, d)
 					}
 				})
 				t.Run("queued-starts", func(t *testing.T) {
@@ -387,17 +342,6 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 	}
 }
 
-// The re-admission of a carried hand-over, admission's own move that opens a generation (readmit),
-// clears the wait on open children of the generation it leaves with the wait's owner: no task of the
-// new generation, a's namesake among them, takes the wait or its start, task text, reason or moment.
-// A child of the root, whose tree's linger after its close has ended, waits in awaiting_children
-// on its own open child, holding the start of its one task a's reviewing; the linger's end handed
-// it over, and Dispatch's todo of it re-admits it as a root of its own at generation 2, carrying its
-// run. Any wait it holds there is one that generation began, of a task of that generation. The
-// workflow's moves that open a generation are held in internal/workflow's test of this name.
-//
-// The fault it catches is a re-admission that keeps the old wait and owner, which the store refuses,
-// or names the new generation's task a as its owner.
 func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("re-admission of a carried hand-over", func(t *testing.T) {

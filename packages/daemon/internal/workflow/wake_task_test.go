@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A followed-topic wake's task names the topic and the release.
 func TestWakeTaskNamesItsWake(t *testing.T) {
 	t.Parallel()
 	t.Run(pods.WakeFollowedTopic, func(t *testing.T) {
@@ -21,10 +20,6 @@ func TestWakeTaskNamesItsWake(t *testing.T) {
 	})
 }
 
-// Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
-// The project was paused, its pause stopped the session, and the pod, the workspace and the
-// unpushed work are as the session left them; the pod was never released. The lines about the
-// message that woke it stay.
 func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -49,12 +44,6 @@ func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589), against decision 12 of
-// dispatch://INFRA-3759: a cancel of an idle release made while the project is paused keeps a wake
-// that the release let run, and the release took no pod. The kept start's task becomes the task
-// WakeTask writes for a session the pause stopped: the same wake and detail under the pause's
-// words, with the sentences the queue appended after it, such as a reviewer's review round. A task
-// that does not begin with the release's words for that wake is left as it is.
 func TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
@@ -81,13 +70,6 @@ func TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589, R4): a wake of a role that a project's
-// pause stopped, taken while a release that recorded the role still stood, is told the pause's
-// words, and the release's record then takes the pod. The record retells that wake's start as
-// the task WakeTask writes for a session the release stopped: the same wake and detail under the
-// release's words, with the sentences the queue appended after it, such as a reviewer's review
-// round. ReleasedWakeTask is the inverse of PausedWakeTask both ways. A task that does not begin
-// with the pause's words for that wake is left as it is.
 func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
@@ -120,13 +102,6 @@ func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589, R4): a cancel of an idle release keeps
-// the wake's start of a role whose claim a close, a linger or an operator took over, and the role
-// reads that start's task when the operator resumes it. The release took no pod. So the task
-// becomes the same wake and detail under a cancelled release's words: its preamble says that the
-// release did not finish and the role goes on in the same pod, a message wake says the message
-// came while the session was stopped, and the wake's own sentences and those the queue appended
-// stay. A task that does not begin with the release's words for that wake is left as it is.
 func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
@@ -168,13 +143,6 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-3589: a wake that comes during a release is applied again, never dropped
-// in silence. A CI settlement and a backstop reach the woken role only through the wake's task,
-// so a cancel that drops such a wake hands its task to the role's resume. A wake of a role that a
-// project's pause stopped, taken while the release stood, is told the pause's words, which say
-// that the pod was kept. The cancel kept the pod, so the resume carries that task as it is, with
-// the sentences the queue appended after it. A message wake still answers "": its message reaches
-// the session anyway.
 func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
@@ -212,14 +180,6 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	}
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true: every retell renders WakeTask
-// again from the wake's kind and detail (retellWakeTask) and cuts no words out of the sentence.
-// A detail is whatever the wake names, a role token, a session, a head's settlement, and here it
-// holds the very words a retell of a message wake changes, ") while your pod was gone. ". A retell
-// that replaced the first such words in the task would change the detail and leave the sentence's
-// own words. Rendered again, the detail stays as it was and the sentence is told in the new words.
-// Each kind of WakeTask, a kind still to come among them (its default), is told so by every
-// retell, with what the queue appended after it kept.
 func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
@@ -244,13 +204,6 @@ func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 	}
 }
 
-// A role message wake tells the woken role what Envoy kept for it (dispatch://INFRA-2846/spec
-// R7): a message kept for the role reaches the woken session for one hour after the keep, as an
-// Envoy card that shows kept_at, possibly before the wake's task; when that hour ends before a
-// session takes it, Envoy drops it and tells its sender; and a message sent with keep: false is
-// not kept, so its sender must send it again. Each clause is matched on its own, so a sentence
-// that drops one fails and names it. The task says the same whether an idle release or a
-// project's pause stopped the session.
 func TestTheRoleMessageWakeTaskSaysWhatWasKept(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {

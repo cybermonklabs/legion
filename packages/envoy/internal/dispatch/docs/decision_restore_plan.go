@@ -243,12 +243,6 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 	return specRemoval{person: person, version: removing, at: at}, nil
 }
 
-// ReturnDeclined answers whether the restore declines to write back the ask of work, a return of
-// the main shape (graphcensus.RestoreReturns): whether a person took its block out of the spec, as
-// the restore reads it before it writes one back (readSpecRemoval, removalOf). It reads the ask's
-// row and the spec work names through q and writes nothing, so the store census runs it in its
-// read-only snapshot (graphcensus.ReturnDeclined), and the dangling counter's returning set holds
-// only the asks the restore writes back.
 func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.RestoreWork) (bool, error) {
 	var specID string
 	ask, err := ScanAsk(q.QueryRow(ctx, `

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Read a regular file as the layers leave it, taking OCI whiteouts into account.
 set -euo pipefail
 tar=$1 jq=$2 layout=$3 path=$4 out=$5
 relative=${path#/}

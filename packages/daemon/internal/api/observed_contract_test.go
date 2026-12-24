@@ -79,18 +79,6 @@ func observedPart(state State) State {
 	return State{Daemon: state.Daemon, Settings: state.Settings, Admission: admission, Issues: issues}
 }
 
-// The observed view follows the whole state's rule (stateSeqContract's entry, shaping.go's
-// observedFor): at every contract this daemon answers, the view's daemon block, settings,
-// admission block and each issue's observed members are the whole state's at that same contract,
-// whether the caller states its contract or the claims of its pod record it. So an older contract
-// keeps its narrowing in both bodies: a caller below entryNumber(stateSeqContract) reads no
-// `stateSeq`, `stateId` or `stateRun` in either, a caller below treeContract no `admission.trees`
-// and no issue's `tree`, and a caller below heldContract no `admission.held`.
-//
-// Each state fixture of the shape gate (stateFixtures) is served by one daemon whose observed read
-// answers the part of that state the view carries (observedPart), and both routes are asked by the
-// same caller at the same contract. The whole body is the reference: its members are read from its
-// own JSON (observedMembers), not from the view's Go value.
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	t.Parallel()
 	var seqHeld, seqServed, treesHeld int

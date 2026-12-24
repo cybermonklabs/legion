@@ -58,11 +58,6 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 	}
 }
 
-// Every blocks route says where meaning search stands on each block it lists: pending while a
-// window covering the block waits for its vector, embedded once every one of them holds a vector
-// of the text the window has now, and none for a block no window covers - what every block of an
-// item reads while its windows are not written, as an item a build before them wrote has none
-// until the block-index tick reaches it.
 func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -140,12 +135,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	}
 }
 
-// A listing is one answer of the server. The three text routes carry the document's blocks when
-// the request asks for them with ?blocks=true, beside the markdown, the token and the version they
-// already carry, and every part of that answer is rendered from the one tree: a write by another
-// session cannot leave a listing's byte ranges indexing markdown they were not computed over.
-// Each block is what GET /api/v1/artifacts/{id}/blocks reports, references and embedding included,
-// and that route still answers the bare array a client older than the server reads.
 func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestACommentAskedForAuthorIsRefusedNamingItsKind holds the refusal of `author` on a kind the
-// read registry does not flag to a route of a kind that exists today
-// (spec requirement r-node-visibility): a comment asked for `author` on a credential
-// that proves an author is refused by the store, 400 VISIBILITY_NOT_ADMITTED, whose message names
-// the kind comment, and nothing of it is stored - the issue's comment list, the comments table and
-// the store's comment nodes hold what they held. On the shared bearer the same ask is refused
-// earlier, 403 AUTHOR_NAMES_NOBODY, by the one author rule; a word that is no visibility is 400
-// INVALID_ATTRIBUTE_VALUE, naming the attribute, the word and the two values it takes. `project`,
-// or no visibility at all, writes the comment as today, project-visible.
 func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -95,26 +86,6 @@ func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 	}
 }
 
-// TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee holds the person page to its
-// rule: GET /api/v1/people/{login}/nodes answers 200 only where that
-// person holds at least one node the reader may see, through each node's own kind's predicate,
-// or where the reader is that person, and otherwise, byte for byte, what a login nobody holds
-// answers. carol's only node is a comment reserved for her: bob reads her page as a login nobody
-// holds, and carol reads her own with the comment as author. alice holds a project comment, one
-// reserved for her, a lens on the issue reserved for her, a run of the command bar her cookie
-// asked and one her personal token asked: bob's page of her lists the project comment alone; the
-// page her cookie reads lists the three, the lens titled by its verdict and opening the issue's
-// page, and the cookie's run titled by the first line of its words and opening nothing; and the
-// page her token reads lists the project comment, the comment reserved for her and the lens,
-// whose predicates both compare the author a credential proved (cybermonklabs/legion#3178's one rule),
-// and the token's run, and not the run her cookie asked, whose predicate compares the whole
-// credential. Each row answers its state and its visibility.
-//
-// The store's writer takes no comment reserved for its author (graphstore.ErrVisibilityNotAdmitted),
-// so each such comment's node is seeded as such a write would store it
-// (graphseedtest.SeedAuthorOnly), with its row and its authored_by tuple beside it. The lens is
-// written through the one write path of its kind (writeReasoningNodes), and each run through the
-// going POST's own record (recordGoingRequest), the token's as the token resolves.
 func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

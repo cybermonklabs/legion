@@ -39,13 +39,6 @@ func requireCloser(t *testing.T, rig *legionStatusRig, what, ask string, want mo
 	}
 }
 
-// TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson: a resolve or a retract of an ask
-// another session opened, made with a credential holding the person scope, is recorded as that
-// person with the agent beside them, as an answer, a decline and a reword of another session's ask
-// are: a browser sign-in as the person, and a personal token holding person and a broker token
-// scoped to a person as the person with the session each acts for in the act. Every credential
-// without that scope is recorded as the session it acts for. Each of the four close routes records
-// it alike, the /api/v2 one in both of its states.
 func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -72,15 +65,6 @@ func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T
 	}
 }
 
-// TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk: the cases beside the one above that
-// decide who a close records. A session closing its own question stays that session, acting for
-// its owner, though its credential holds the person scope: nobody acted for the person. A person's
-// pod's token holds the scope but is not the person, so its close of another session's question,
-// which Dispatch permits it, stays its session's. A body naming another session than the one the
-// token proved is refused, as on every other route, and closes nothing. A question the person
-// opened at their browser and closes with their token, and another session's approval request the
-// person's token closes, are each the person's. A repeat of the person's close on /api/v2 through
-// the same token is the same actor's close and answers as it stands.
 func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -152,10 +136,6 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 	})
 }
 
-// TestAPodsRewordOfAnotherSessionsAskStaysItsSessions: a reword of another session's ask needs the
-// person scope, and a person's pod's token holds it, so the reword is made; but the pod's token is
-// not the person, so the reword is recorded as the pod's session, where the person's own token's is
-// recorded as the person, on both routes that reword.
 func TestAPodsRewordOfAnotherSessionsAskStaysItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

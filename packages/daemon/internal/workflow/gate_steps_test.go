@@ -208,13 +208,6 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 	}
 }
 
-// Under two gated steps every one of them holds the tree's work. With the Verification document
-// and the primary document both registered and only one approved, the root starts no phase and a
-// child released into its tree is recorded and left where it stands. The approval of that step
-// starts the child the gate held, and the root's own first phase then waits for that open child
-// (children-first), its row given back for the wait. Both approval orders are
-// driven, because the step the work stands on is the first of the configured list that is closed,
-// whichever a person approved first.
 func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 	t.Parallel()
 	orders := []struct {
@@ -298,22 +291,6 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 	}
 }
 
-// Under a deployment that gates [criteria, spec] the step a resume speaks of (stepInQuestion) need
-// not be the step whose document the act that answered the wait was of: an approval that opens the
-// last closed step leaves every step open, and the resume then speaks of the first required step
-// (criteria); a registration of the other step's document moves a gate wait to that document,
-// whose review answers it while the step in question stays closed; a wait on a question is
-// answered by a review of either document; and the step in question moves when a review of the
-// other document lands after the answer. The answer records the document it was of, the step
-// whose row held it and the version reviewed (record.AnsweredDocument), so the resume names that
-// document and asks the predicate of that step's gate whether the person's review is still their
-// word (SupersedingApproval): it never says an approval the predicate holds standing no longer
-// stands, and never says a changes request the predicate holds standing asks for no revision. What
-// it says of the gate of the step in question is what that gate holds. Both orders of the two
-// steps are driven for an approval. (INFRA-3136 R2, the doubt left by review round 16.) A document
-// registered on the step after the answer, in place of the one reviewed, is named as what that
-// step holds now, the step in question or not: no changes request cleared the approval it took the
-// place of, and the changes request of the document before it still stands (INFRA-3136 R29).
 func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -528,9 +505,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 	}
 }
 
-// A person's changes request reaches the step whose document they reviewed and no other. With
-// both steps open, a changes request on the Verification document closes the criteria step,
-// leaves the spec step open, and tells the architect once with the reason the person gave.
 func TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -577,11 +551,6 @@ func gatesOf(t *testing.T, pool *pgxpool.Pool, issue string) map[record.DesignSt
 	return gates
 }
 
-// A hand-over carries a copy of every step of its old root's gate, and each copy holds the new
-// root's work until it is open. The carry itself is admission's (internal/admit's test of this
-// name drives it); here the new root holds the two copies the carry left, its architect's
-// catch-up says the gate was carried and names both steps, and the approval of the old root's
-// Verification document opens the copy that was closed, which starts the new root's first phase.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -629,11 +598,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	}
 }
 
-// Every design decision a notice carries names the document the person reviewed, because a
-// decision nobody in its tree hears is kept and relayed under that reference, newest per
-// reference (the outbox's parkDecision, record.Store.AddParkedDecision): two steps of one root
-// that answered to one reference would replace each other's decision. The spec step keeps the
-// reference it has always had, so a one-step deployment's decisions are keyed as before.
 func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -658,11 +622,6 @@ func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 	}
 }
 
-// A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
-// the root starts no phase and does not enter the wait on a person, because the record knows no
-// document to ask a person about. The same root with that step registered and closed does wait,
-// which is what tells the two apart, and it starts once that step is registered and approved.
-// Neither root tells the controller anything.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	t.Parallel()
 	steps := twoSteps()
@@ -725,12 +684,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A step nobody has registered holds the work, and that is all it does: the wait a registered
-// step after it raised still reaches the person. Under the criteria step and the spec, with the
-// criteria step unregistered and the spec registered, unapproved and its approval request with
-// the person, the root enters the wait on its primary document, and the controller is told
-// nothing of it. Reading the unregistered step as the step the person has would leave the root
-// with nothing to answer the wait that never began, while the person holds its request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -754,13 +707,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	}
 }
 
-// The step list is read at every boot and nothing of it is stored for a tree, so a tree admitted
-// under one list is held by a step a longer list adds: the approval that would have started it
-// leaves its root and the child released into it where they stand. The boot that drops that step
-// starts the child, whose open run then holds the root's own first phase (children-first), and
-// nothing else could: no fact about a gate is coming, since an approval of a
-// document the deployment no longer gates is ignored. Both directions are driven from the one
-// stored tree.
 func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -811,10 +757,6 @@ func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	}
 }
 
-// `gates.design: root-issues` resolves to the one step spec and behaves as it did before a
-// deployment could name a list: the registration records that one step, an approval opens it and
-// is told once, a changes request is told once with the person's reason, and a carried copy opens
-// on an approval of the old root's document.
 func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
@@ -873,9 +815,6 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 	})
 }
 
-// `gates.design: off` resolves to the empty list and behaves as it did before: the registration
-// records the spec step and opens it at once, with no person asked, and the root's first phase
-// starts at the admission pass after it.
 func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -895,14 +834,6 @@ func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 	}
 }
 
-// Under `root-issues` the spec is the one step every root must register, and a root that also
-// registers its Verification document as criteria is held on it too (record.TreeSteps). Nothing
-// binds that document to the step before: the registration writes the criteria row itself, and
-// writes it closed, since a person has still to approve the document. So one approval of both
-// documents, which Dispatch records as one artifact.approved for each, opens the tree only at
-// the second of them, whichever comes first; the child released into the tree waits with it. The
-// second approval starts the child, and the root's own first phase then waits for that open child
-// (children-first), its row given back for the wait.
 func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -954,15 +885,6 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 	}
 }
 
-// A new version of a registered Verification document closes the standing gate under the workers
-// already running, as a new spec version does: the merger and the root architect are told it
-// closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
-// outbox's readGateSnapshot asks) holds the start of a merger that has not started until a person
-// approves that version. The merger here is at work, so it is told that its phase goes on and no
-// row stops it, and the architect is told that a merger that has not started waits. The approval
-// opens the gate, and they are told that too: each took the version before, so each is owed the
-// new one's news, and the task that carries it leads with the opening, its told row recording the
-// opening as owed in place of the opened message (openingDelivery).
 func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -999,9 +921,6 @@ func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t 
 	}
 }
 
-// A tree whose root registered no Verification document is gated on the spec alone, as every
-// gate registered before register_gate took criteria is: a version of that document reaches no
-// row, and the spec's approval opens the tree.
 func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1022,11 +941,6 @@ func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	}
 }
 
-// Under `gates.design: off` no step holds a tree, a criteria row among them. register_gate
-// records a Verification document as the spec step there (internal/api's
-// TestRegisterGateStepRefusals), and a criteria row a tree kept from a deployment that gated spec
-// holds nothing, closed as it stands: the spec's registration opens the tree at once, and a new
-// version of the kept document moves no row and tells nobody.
 func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1048,12 +962,6 @@ func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 	assertOutboxCount(t, pool, "role_message", 0)
 }
 
-// "Ever opened" is whether the tree's work was ever released, and a Verification document
-// registered as criteria reads right in both orders. Registered before the first opening, with
-// the spec approved first, it holds that release: the tree reads never opened and closed, so the
-// root still has its design to finish at admitted and waits on the person for that document.
-// Registered after the gate already opened, it joins a tree its gate released: the row is
-// written as ever opened, and the tree reads opened once and closed.
 func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T) {
 	t.Parallel()
 	t.Run("registered before the first opening", func(t *testing.T) {

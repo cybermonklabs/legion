@@ -2,9 +2,12 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
+import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { QueryError } from "./QueryError";
 
 function Read({ read }: { read: () => Promise<string> }): ReactNode {
@@ -46,5 +49,60 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   } finally {
     view.unmount();
     client.clear();
+  }
+});
+
+function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
+  const [retrying, setRetrying] = useState(false);
+  const [failed, setFailed] = useState(true);
+  return (
+    <main>
+      <button type="button">Back</button>
+      {failed ? (
+        <QueryError
+          message="References unavailable"
+          onRetry={() => {
+            if (answer === undefined) {
+              setFailed(false);
+              return;
+            }
+            setRetrying(true);
+            void answer.then(() => {
+              setRetrying(false);
+              setFailed(false);
+            });
+          }}
+          retrying={retrying}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+test.each([
+  ["Retry hands the focus on when its press takes the error away", "at press"],
+  ["Retry hands the focus on when the landing takes the error away", "at answer"],
+] as const)("%s", async (_name, clears) => {
+  const answer = clears === "at answer" ? Promise.withResolvers<void>() : undefined;
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<RetryPage answer={answer?.promise} />);
+  try {
+    const back = screen.getByRole("button", { name: "Back" });
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    if (answer !== undefined) {
+      await afterFrameAndTasks();
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(retry);
+      await act(async () => answer.resolve());
+    }
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });

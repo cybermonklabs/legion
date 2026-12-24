@@ -168,9 +168,6 @@ func announce(t *testing.T, rig *hubRig, project string) time.Time {
 	return time.Now()
 }
 
-// TestAnIssuesLegionLiveView is the plan's live rows (legionLiveViewRows) in the lane every run
-// makes: each delta's send time after its store is logged and held to no figure, and each hub's
-// quiet window is passed once it has routed the store's notification (passQuietWindow).
 func TestAnIssuesLegionLiveView(t *testing.T) {
 	t.Parallel()
 	legionLiveViewRows(t)
@@ -474,10 +471,6 @@ func legionLiveViewRows(t *testing.T) {
 	pages[0].step(t, heard, body, "state")
 }
 
-// TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt: a view of a key
-// Dispatch holds no issue of is told what GET /api/v1/issues/{key}/legion answers it, NOT_FOUND in
-// its words, once, and nothing after: once the hub owes nothing (requireNothingSent), the conn
-// holds no frame.
 func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -497,10 +490,6 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	}
 }
 
-// TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an
-// issue of a project with a daemon, which the daemon does not record yet, is answered a snapshot
-// that is configured with a null state, and a delta with the state once a phase row and its notify
-// land. The delta is read and held to no figure.
 func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)

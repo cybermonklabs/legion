@@ -89,13 +89,6 @@ func spent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	return marked
 }
 
-// A person's status change after a session's write the daemon sets back retires that set-back in
-// the change's own transaction (retireSupersededSetBacks), as the outbox would finish it without
-// writing (the daemon's setBackOwed): the set-back undoes the session's write at seq 12, and the
-// person's in_progress at seq 13 came after it. The in_progress is no leave, so the wait stands.
-// The person's retro at seq 14 then finds no set-back over retro, and the copy of Dispatch showing
-// it, so it ends the wait at its own event, with one basis-ended notice and no seed, though the
-// status lane that held the set-back never ran.
 func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
@@ -116,12 +109,6 @@ func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent
 	}
 }
 
-// A later session's status change supersedes the set-back of an earlier session's write and is
-// set back in turn: after one session's retro at seq 12, set back over retro, a second session,
-// which also holds no claim in LEGION-100's tree, writes needs_review at seq 13. The event retires
-// the set-back observed at seq 12 in its own transaction (retireSupersededSetBacks), and the
-// daemon sets the second session's write back (sessionStatusWrite), so the outbox holds one
-// set-back, over needs_review and observed at seq 13. The wait stands.
 func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
@@ -137,16 +124,6 @@ func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn(t *tes
 	stillWaits(t, pool, "the session's needs_review")
 }
 
-// Nothing but a status change of anyone but the daemon, after the write a set-back undoes, retires
-// that set-back, and while it stands a person's retro accepts nothing. Each case queues the
-// session's set-back over retro at seq 12 first (or, for the legacy row, a set-back with no
-// sequence), applies its event, and holds the set-back and the wait as they stood: a person's edit
-// of the title, which carries no changed list; the daemon's own status change; the session's own
-// event at seq 12 delivered again; and a person's status change over a set-back with no sequence,
-// after which the person's changed retro still ends nothing. The daemon's own changed retro of an
-// issue its record holds in the workflow and not accepted, a sign_off's write ahead of its fact,
-// ends nothing and queues no seed (signOffWriteAhead), its changed list notwithstanding, and it
-// retires the route's set-back of that write neither.
 func TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -213,12 +190,6 @@ func TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing(t *testing.T) 
 	})
 }
 
-// A person's changed retro ends the wait at its own event even where the record already holds
-// retro from an earlier event, at seq 12, because the status event between them, the daemon's own
-// write at seq 13, has not been applied: the copy of Dispatch shows the retro at seq 14, and the
-// event is at least as new as the record. The end is one basis-ended notice and queues no seed.
-// With a set-back observed at seq 12 still queued, the event retires it first, and the wait ends
-// all the same.
 func TestAPersonsRetroThatSupersedesAnUnappliedStatusEndsTheWaitAtItsEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -251,11 +222,6 @@ func TestAPersonsRetroThatSupersedesAnUnappliedStatusEndsTheWaitAtItsEvent(t *te
 	}
 }
 
-// A person's changed retro at seq 14 delivered after the record and the copy of Dispatch took a
-// retro at seq 16 ends nothing at its event: an older or replayed change defers to the seed, as an
-// event without a changed list does. It queues one seed, and that seed's read of Dispatch showing
-// retro, which no set-back covers, ends the wait. Were the event's sequence not held to the
-// record's, the wait would end at the event.
 func TestAnOlderStatusChangeUnderANewerRecordDefersToTheSeed(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := registeredPending(t)
@@ -274,10 +240,6 @@ func TestAnOlderStatusChangeUnderANewerRecordDefersToTheSeed(t *testing.T) {
 	ended(t, pool, retroAct)
 }
 
-// A boot listing can record a person's retro at its event's own sequence before the event arrives:
-// the record and the copy of Dispatch hold retro at seq 14. The event at seq 14, with its changed
-// list, still retires the session's set-back observed at seq 12 and ends the wait at itself, since
-// its sequence is at least the record's.
 func TestAListingAtTheEventsSequenceStillLetsItsRetroEndTheWait(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
@@ -297,13 +259,6 @@ func TestAListingAtTheEventsSequenceStillLetsItsRetroEndTheWait(t *testing.T) {
 	}
 }
 
-// A person's changed done at seq 13 arrives where a boot listing has put the copy of Dispatch ahead
-// of the record, at a later session's retro at seq 15 that has no set-back yet, with the record at
-// retro from seq 12 and the session's set-back of seq 12 still queued. The done retires that
-// set-back, but its own status is no retro the copy shows, so it ends nothing at its event and
-// queues one seed: a person's done stays on the seed path, whose verdict names whoever closed the
-// request. Were the event's own status not held to the copy's, the wait would end at the event on
-// the session's retro.
 func TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
@@ -323,15 +278,6 @@ func TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath(t *testing.T) {
 	}
 }
 
-// A person's done stays on the seed path where a later session's retro at seq 15, with no set-back
-// yet, has put the copy of Dispatch at retro, whatever the record holds of the ancestor. Each case
-// applies a person's event at seq 13 whose own status is done: a changed done over a record at work
-// from seq 12, the same done where the daemon records no issue of LEGION-100, an edit of the done
-// issue with no changed list over a record of done from seq 12, and the same edit with no record.
-// None ends the wait at its event, since its status is no retro the copy shows, and each queues
-// one seed, whose verdict names whoever closed the request. Were the event's own status held to
-// the copy's only where the record shows the copy's retro, each would end the wait at its event on
-// the session's retro.
 func TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent(t *testing.T) {
 	t.Parallel()
 	edit := ancestorEvent(13, record.DoneStatus, false, byPerson)
@@ -374,12 +320,6 @@ func TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent(t *testing.T) {
 	}
 }
 
-// The seed's read of Dispatch showing retro while the daemon's set-back over retro stands changes
-// nothing, and its fact is left unspent (intake.Result.Unspent), so the mark of its id is
-// forgotten. Once the set-back is gone, finished by the outbox without writing because a person's
-// retro superseded it with an event the stream never delivered, the same read under the same id
-// is no duplicate: it is judged again, and ends the wait, once. A read that changes nothing with no
-// set-back over the status it read is spent as ever, so the same read again is a duplicate.
 func TestASeedReadUnderASetBackIsLeftUnspentAndJudgedAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a read under the set-back, judged again once the set-back is gone", func(t *testing.T) {

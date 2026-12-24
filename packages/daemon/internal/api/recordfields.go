@@ -1,31 +1,15 @@
 package api
 
-// RecordColumn is one of the three places a field of a durable record stands in.
 type RecordColumn string
 
 const (
-	// ColumnAgents is served to the agent surfaces, and its keys are those surfaces' own. The
-	// operator route carries most of these fields as well, under the same key or under one of
-	// its own, and carries none of `servingGeneration`, `pendingCause`, `providerErrorRun` and
-	// `updateReasons` (api.OperatorClaim, which internal/api's own half of
-	// TestEveryRecordFieldIsServedOrExcluded holds to this column).
-	ColumnAgents RecordColumn = "agents"
-	// ColumnOperator is the operator route's alone. Two reasons put a field here and no third
-	// has yet: a session-facing schema must not name it, or the store never writes it, so the
-	// state route — which reads its claims from the store — would serve a constant while the
-	// operator route reads the live machine (supervise.Machine.Claim).
+	ColumnAgents   RecordColumn = "agents"
 	ColumnOperator RecordColumn = "operator"
-	// ColumnWithheld reaches no surface: a secret, another system's record, or bookkeeping.
 	ColumnWithheld RecordColumn = "withheld"
 )
 
-// BookkeepingReason is the one phrase every field withheld as bookkeeping carries, so a field
-// withheld for a reason of its own is told from the default at a glance.
 const BookkeepingReason = "bookkeeping a reader decides nothing on"
 
-// RecordFieldDecision is one field of a durable record, the column it stands in, the wire paths
-// it is served under and why it stands there. Keys are dotted where the field is served inside
-// another key (`failure.cause`), and empty for a field no surface carries.
 type RecordFieldDecision struct {
 	Field  string
 	Column RecordColumn
@@ -33,7 +17,6 @@ type RecordFieldDecision struct {
 	Reason string
 }
 
-// ClaimRecordFields is every field of `supervise.Claim`, in the order the record declares them.
 var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Token", Column: ColumnOperator, Keys: []string{"token"},
 		Reason: "the operator's routes address a claim by it; both agent surfaces carry a claim under the issue and the role that hold it"},
@@ -61,6 +44,9 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "WorkRevisionOp", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "WorkAdvance", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "CompletionWrite", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "RetireNoStop", Column: ColumnWithheld,
+		Reason: "the machine's memory-only word to the store that a retirement is no stop, so its write stamps no stop mark; the store keeps no copy of it and no surface carries it"},
+	{Field: "RetirementMark", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "SessionAgent", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "StepSuspended", Column: ColumnWithheld,
 		Reason: "the daemon's own mark that the claim is suspended by the preparation of a step's start, read off the claim by the outbox to leave a start that names no agent from resuming it; no surface carries it"},
@@ -168,7 +154,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UpdateReasons", Column: ColumnAgents, Keys: []string{"updateReasons"},
 		Reason: "why the daemon must replace this pod, which the worker answering the round is told to act on"},
 	{Field: "UpdateRepository", Column: ColumnWithheld,
-		Reason: "the repository a round's pod was built from, which the round's reasons name to the worker and to the operator on a round that a correction of the issue's repository opened; the daemon reads it for its own message on the issue alone"},
+		Reason: "the repository a round's pod was built from, which the round's reasons name to the worker and to the operator on a round that a correction of the issue's repository opened; the daemon reads it for its own comment on the issue alone"},
 	{Field: "UpdateOpenedAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateTaskedAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateSignalledAt", Column: ColumnWithheld, Reason: BookkeepingReason},
@@ -211,9 +197,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }
 
-// IssueRecordFields is every field of `record.Issue`, in the order the record declares them. No
-// field of it is a secret and none is the operator route's alone, so every entry is served to
-// the agent surfaces or withheld, as bookkeeping or for the reason its own entry gives.
 var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Key", Column: ColumnAgents, Keys: []string{"key"}, Reason: "the issue the whole view is about"},
 	{Field: "Tree", Column: ColumnAgents, Keys: []string{"tree"},
@@ -293,13 +276,13 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
 		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
 	{Field: "NextChange", Column: ColumnWithheld,
-		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge it starts from (record.IssueBranchOf, `NextChangeStart`): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
+		Reason: "the generation of the open next change; it prevents a second next change from starting while one is open. A reader sees the open change as the issue's generation and phase, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
 		Reason: "the number of the merged pull request the newest next change started from, which tells that change's own pull request from the merge it follows once a person merges the change's pull request before the issue reaches merging: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
 	{Field: "NextChangeFollowsRepo", Column: ColumnWithheld,
 		Reason: "the repository of the merged pull request the newest next change started from, read with `NextChangeFollows` since a pull request is named by its repository and its number and the merge a change follows can be a linked pull request's in another repository: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
 	{Field: "NextChangeStart", Column: ColumnWithheld,
-		Reason: "the merge of the issue's own repository the newest next change starts its branch from, its number, base and final head, read before that change's clear deleted the run's rows: it is the daemon's own record of where it moves the branch (record.IssueBranchOf) and of where each phase task of the change tells its role to start its working copy, and a reader acts on the work on the branch and never on the merge it started from"},
+		Reason: "the merge number, base and final head, read before clearing the previous run. A next change's task gives those coordinates to the worker's working-copy command"},
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
 		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,
@@ -318,14 +301,6 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 }
 
-// AssignmentRecordFields is every field of `record.Assignment`, in the order the record declares
-// them. The keys are `api.AssignmentView`'s, one of which rides each issue's `assignments` for
-// every experiment answer that applies to it; the issue's `memoryGroup`, `memoryDrawMode` and
-// `memoryDrawnAt` are the `memory` row's own arm, mode and instant spelled out for the readers
-// that knew them before any experiment was declared (internal/projection's memoryOf), so they
-// are those three fields read a second way rather than a second decision. No field of it is a
-// secret and none is the operator route's alone, so every entry is served to the agent surfaces
-// or withheld.
 var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Experiment", Column: ColumnAgents, Keys: []string{"experiment"},
 		Reason: "the name the project declares the experiment under, which is what names the answer and what a reader of one experiment finds its row by"},

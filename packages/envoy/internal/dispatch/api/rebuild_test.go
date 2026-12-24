@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A rebuild is only for a history ygo cannot load. A healthy, idle document can carry updates
-// newer than its latest version, so the route refuses it without deleting any history. The route
-// needs the person scope, which the deployment's shared token does not hold.
 func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -120,10 +117,6 @@ func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoad
 	return handler, database, broken
 }
 
-// A stored history that does not decode is the one state a rebuild repairs, so a read of it says
-// so with a code of its own, DOCUMENT_UNLOADABLE, rather than the 503 any failed room or store
-// answers; the dashboard offers its rebuild on that code alone. The room it failed recovers, and
-// once the history loads the same read answers the document.
 func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -149,10 +142,6 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// A caller-supplied rebuild source is a document change: it writes the next immutable version,
-// emits its artifact.version event, and moves the open approval request to that version, where it
-// waits on its agent. Omitting markdown intentionally keeps the latest-version rebuild behavior,
-// including its existing version and approval state.
 func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)
@@ -231,12 +220,6 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	}
 }
 
-// A rebuild from the latest saved version reads markdown the request did not send, so the route
-// answers for what that version holds. A version holding an element this build does not know is
-// 409 DOC_NEWER_CONTENT, as every other route over the document answers, and not 400
-// INVALID_MARKDOWN. A version holding an element this build reads but may not create yet rebuilds:
-// the seed only puts back content the document stored.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T) {
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)
@@ -285,9 +268,6 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	}
 }
 
-// The close's settlement loads the document's room, and the close's commit closes it on every
-// process (migration 20261101181500's trigger, which room sync hears), so the rebuild that follows
-// meets no live room and is refused for the closed issue alone.
 func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	t.Parallel()
 	var broken *invalidLoadOnceStore
@@ -324,9 +304,6 @@ func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	}
 }
 
-// A rebuild from supplied markdown commits with its version: a failure after its destructive write
-// and before the version is written leaves the document's history, versions and events as they
-// were.
 func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)

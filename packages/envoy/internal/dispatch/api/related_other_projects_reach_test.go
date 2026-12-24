@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Force the cross-project leg's per-kind walk over near-duplicate vectors, rather
-// than accepting an exact plan on the small fixture.
 func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)

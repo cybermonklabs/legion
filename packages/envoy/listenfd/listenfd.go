@@ -1,11 +1,3 @@
-// Package listenfd serves on a listening TCP socket a process inherited from whatever started it,
-// named by a descriptor number in an environment variable. A test harness that opens the socket on
-// port 0 holds the port the kernel chose from that moment until the process serves on it, so no
-// other program can take the port in between, as one can take a port number a harness found free
-// and released before the process bound it.
-//
-// It is public because the Legion daemon's module imports it as well as envoy-dispatch and
-// envoy-listener.
 package listenfd
 
 import (
@@ -17,7 +9,6 @@ import (
 	"strings"
 )
 
-// Socket is an inherited listening TCP socket, as Inspect found it.
 type Socket struct {
 	name  string
 	fd    int
@@ -25,18 +16,12 @@ type Socket struct {
 	inet6 bool
 }
 
-// Setting is one of a process's own settings for the address it serves on, which CheckAgainst
-// compares with an inherited socket's address.
 type Setting struct {
 	Name  string
 	Value string
 	Set   bool
 }
 
-// Inspect reads the descriptor value names, which the variable name holds, and returns it when it
-// is an open, listening IPv4 or IPv6 TCP socket. It takes no ownership: the descriptor stays open
-// whatever it returns, and only Adopt closes it. Each refusal names name and what is wrong; none
-// binds an address in the descriptor's place.
 func Inspect(name, value string) (Socket, error) {
 	n, err := strconv.ParseUint(value, 10, 31)
 	if err != nil {
@@ -53,26 +38,14 @@ func Inspect(name, value string) (Socket, error) {
 	return Socket{name: name, fd: fd, addr: addr, inet6: inet6}, nil
 }
 
-// Addr is the address the socket listens on.
 func (s Socket) Addr() *net.TCPAddr {
 	return s.addr
 }
 
-// String names the socket as refusals do: its variable, its descriptor and its address.
 func (s Socket) String() string {
 	return fmt.Sprintf("%s=%d, a socket listening on %s", s.name, s.fd, s.addr)
 }
 
-// CheckAgainst refuses the socket when a host or port setting that is set names another address
-// than the socket's. It compares only the settings that are set, and fills in no default for one
-// that is not.
-//
-// A set port must be a port number equal to the socket's; port 0 never matches. A set host must be
-// an IP literal, in brackets or not, equal to the socket's IP and of its family: IPv4 and IPv6
-// never match each other, so 0.0.0.0 matches only an IPv4 socket on every interface and :: only an
-// IPv6 one. An empty host, which means every interface, matches only a socket on every interface,
-// and a host name matches nothing. Each refusal names the setting, the socket's variable and its
-// address.
 func (s Socket) CheckAgainst(host, port Setting) error {
 	var refusals []error
 	if host.Set {
@@ -119,9 +92,6 @@ func (s Socket) checkPort(port Setting) error {
 	return nil
 }
 
-// Adopt returns a listener serving on the socket, and closes the inherited descriptor whether it
-// succeeds or not. The listener serves on its own close-on-exec copy of the socket, so no process
-// the server starts inherits it. A Socket is adopted once: its descriptor number is closed after.
 func Adopt(s Socket) (net.Listener, error) {
 	if s.addr == nil {
 		return nil, errors.New("listenfd: adopt a Socket Inspect did not return")

@@ -24,7 +24,6 @@ var clusteredHubRouteStageNames = [...]string{
 	routeStageAuthorization: "authorization",
 }
 
-// String is the stage's name, as routeAuthorization.stage takes it.
 func (s clusteredHubRouteStage) String() string { return clusteredHubRouteStageNames[s] }
 
 const (

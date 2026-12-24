@@ -21,10 +21,6 @@ func set(t *testing.T, names ...string) map[int]string {
 	return versions
 }
 
-// Each identifier the rule does not allow is refused with the file that carries it: a number of
-// the set's own sequence no file takes, a number past the one the series closed at, digits that
-// are 13 or 15 rather than 14, and an instant that does not exist. Each crafted set is held to
-// the number its own series closed at, as a runner holds its set to the one it declares.
 func TestCheckRefusesAnIdentifierThatBreaksTheRule(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -87,8 +83,6 @@ func TestCheckRefusesAnIdentifierThatBreaksTheRule(t *testing.T) {
 	}
 }
 
-// The set a store really has: its numbered migrations, 1 to the number its series closed at and
-// each taken once, and timestamped ones past them, including an instant a leap day makes real.
 func TestCheckTakesNumbersThenTimestamps(t *testing.T) {
 	versions := set(t,
 		"0002_b.up.sql",
@@ -102,8 +96,6 @@ func TestCheckTakesNumbersThenTimestamps(t *testing.T) {
 	}
 }
 
-// A set that breaks the rule twice over is refused once, naming both files: an author reading the
-// refusal fixes every identifier it names rather than one per run.
 func TestCheckReportsEveryProblem(t *testing.T) {
 	versions := set(t, "0001_a.up.sql", "0003_c.up.sql", "20261332120000_month_thirteen.up.sql")
 	err := CheckClosedAt(versions, 3)
@@ -117,8 +109,6 @@ func TestCheckReportsEveryProblem(t *testing.T) {
 	}
 }
 
-// Every number past the closing one is named, not only the first: each is a file to rename, and
-// an author fixing one would otherwise come back for the next.
 func TestCheckNamesEveryNumberAboveTheClosingOne(t *testing.T) {
 	versions := set(t, "0001_a.up.sql", "0002_b.up.sql", "0003_c.up.sql")
 	err := CheckClosedAt(versions, 1)
@@ -132,8 +122,6 @@ func TestCheckNamesEveryNumberAboveTheClosingOne(t *testing.T) {
 	}
 }
 
-// A closing number below 1 names no migration, so no set can keep it: it is the caller's mistake,
-// and Check says so rather than passing a set it checked nothing about.
 func TestCheckRefusesAClosingNumberBelowOne(t *testing.T) {
 	versions := set(t, "0001_a.up.sql")
 	err := CheckClosedAt(versions, 0)
@@ -177,6 +165,7 @@ func TestCheckFindsTheSeriesByItsClosingFile(t *testing.T) {
 		files []string
 	}{
 		{"unknown series", []string{"0001_a.up.sql", "0002_b.up.sql"}},
+		{"wrong file at closing number", []string{"0067_unrelated.up.sql"}},
 		{"ambiguous series", []string{"0067_phase_assignment.up.sql", "0161_delivery_run_warnings.up.sql"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

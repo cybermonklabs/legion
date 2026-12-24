@@ -22,15 +22,6 @@ func defaultTaskWorkedBack(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
-// tell names the task: each prompt a work-back hook sends starts `task <id>: `, since a run with
-// plan rows can hold more than one task and the owner must know which one went round. The default
-// task of an issue whose owner gave no plan is named too: a work-back hook's prompt reads
-// `task default: `.
-//
-// The fault this holds: a prompt that names no task, which with two tasks at one time cannot say
-// whose review went round. Its control is taskLabel answering "" for every run, under which the
-// prompt is the hook's own text alone.
 func TestTheHookPromptNamesTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan of task a", func(t *testing.T) {
@@ -76,9 +67,6 @@ func twoTasksAtReview() []planTask {
 	}
 }
 
-// Two tasks of one issue keep their own return counts and hook recipients. Task b returns once
-// and task a returns three times before a reaches the review-round cap. Before a's fifth return,
-// b starts the role's newest reviewer run: that run must not receive a's hook prompt.
 func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -130,16 +118,6 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// The messages a task's counts post on the issue name that task too: of tasks a and b, each
-// `implementer reviewer` with agents of their own, both at their review, b's review requests
-// changes once and a's five times, so its fifth return fires the hook a deployment runs that
-// names none (config.DefaultHooks). The firing's message keeps the fixed start a reader of a
-// fleet greps them out by, and ends `Task: a.`: a's counts, said as a's and not b's. The firing's
-// message of the default task of an issue whose owner gave no plan ends `Task: default.`.
-//
-// The fault it catches is a message that tells the count of one task of several as the issue's,
-// so its reader cannot say whose returns they were (its control: the task's sentence left off
-// each message).
 func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan of tasks a and b", func(t *testing.T) {

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each input of what a merged issue's close waits for has an event that judges the close again,
-// one case for each row of the plan's table of events (D15): the production check's close and a
-// defect's withdrawal among them.
 func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue beneath leaves", func(t *testing.T) {
@@ -166,11 +163,6 @@ func readsQueued(t *testing.T, rig *waitRig, want int) {
 	}
 }
 
-// A read the backoff of a read that did not decide left waiting holds back every event that asks
-// for one: the ask queues no second row, and the row it finds can be due an hour out. An event
-// asks for a read now (askCloseRead), so the waiting row is made due now, and the issue still
-// holds one read at a time. The control is the backoff's own ask, which is for a later read and
-// moves no nearer row out.
 func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 	t.Parallel()
 	unplaced := func() record.CheckReadAnswer {

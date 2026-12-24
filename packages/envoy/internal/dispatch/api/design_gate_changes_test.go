@@ -42,15 +42,6 @@ func designGateEntry(step, document string, holds *bool) map[string]any {
 	return entry
 }
 
-// An issue's design-gate record is what its readers read: its gates without the retired
-// `decisions` step, and its publication's open and open_present, an issue with no publication
-// reading as open null and open_present false. writeDesignGates records a change of that record
-// in design_gate_changes, one row in the write's own transaction where the record it leaves
-// differs from the one it found, and none for a republish of the same record, a write it refuses
-// or a publication whose time alone moved. No write appends to the event log. A write that
-// records no change, one that records a change for an equal record, or one that compares the
-// set by order, by step alone, without holds, without open or open_present, or with the
-// decisions row, fails its row here.
 func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -148,13 +139,6 @@ type designGateChangeRead struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// GET /api/v2/design-gate-changes?day= answers the design-gate changes of one UTC day, oldest
-// first by changed_at and then id, as {"changes":[{"id","issue","changed_at"}]}: not the last
-// microsecond of the day before nor the first of the day after, and to a caller who does not see
-// an issue's project, none of that issue's changes. A day with no change answers an empty list, a
-// caller with no identity is refused 401 NO_IDENTITY before its query is read, and a missing day
-// or one that is no YYYY-MM-DD date 400 INVALID_QUERY. A read in id order, with an inclusive end
-// or an exclusive start, or that answers an issue of a project its caller does not see, fails here.
 func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

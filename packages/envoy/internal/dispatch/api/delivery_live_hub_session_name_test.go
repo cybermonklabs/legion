@@ -38,15 +38,6 @@ func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 	return read.SessionTitles
 }
 
-// TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle: a session's name is the newest title
-// it stamped, so a later write carrying none is no change of name. The test drives three writes
-// of one session through the hub's intake -- one carrying the title "Release sender", one whose
-// actor carries no origin at all (what postDeliveryReply writes), and one whose origin carries an
-// empty title -- and the page still holds that name: the two writes that carry none mark no view
-// dirty, record nothing for the session while a read is under way, and leave the resolved read
-// (delivery.ResolveSessionTitles, which the GET this delta must land on makes) naming it. A
-// session that never stamped a title is held by its bare id throughout, which is the limit chosen
-// for INFRA-1368: nothing backfills a name for it.
 func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	t.Parallel()
 	var pause *notePause

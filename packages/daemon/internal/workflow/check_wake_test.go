@@ -39,11 +39,6 @@ func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 	return rows[0]
 }
 
-// The checking agent names its own next look: a pending report carries the time, the check
-// records it, and one check_wake row is due at that moment and at no earlier one — the only other
-// row that could start a look is the check's own bound, two days out. The tester remains live
-// between looks, and ordinary idle release decides its pod. When the row's fact arrives the
-// next look starts, woken by the report. Both a three-hour and a one-hour wake keep their time.
 func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T) {
 	t.Parallel()
 	for _, ahead := range []time.Duration{3 * time.Hour, time.Hour} {
@@ -95,9 +90,6 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 	}
 }
 
-// A wake at or past the check's own bound names no row at all and leaves the record with none:
-// the bound row already stands and starts the check's last look, and a wake row beside it would
-// start an ordinary look after the last one.
 func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,9 +122,6 @@ func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.
 	}
 }
 
-// A wake under a minute out is moved to the floor: a look costs a pod launch and an agent turn,
-// so a report naming its own moment, or one already past, starts its next look a minute after the
-// report and no sooner.
 func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -165,10 +154,6 @@ func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T
 	}
 }
 
-// A look nobody reported — its bound came due, the outbox met an operator's hold on its start, or
-// the checking role's claim failed in it — names the next look a look bound out, with the retry
-// as its reason, and that row starts it. Nothing else would: no boot and no deploy event reads
-// production.
 func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -212,8 +197,6 @@ func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) 
 	}
 }
 
-// The same three ends on the check's last look close the check as not run, as a pending of that
-// look does: no look follows the bound's, so no wake is named and no row is left behind.
 func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -250,11 +233,6 @@ func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 	}
 }
 
-// A pending on an issue back in the workflow — a root reopened inside its linger, whose
-// implementer works the new run — names the wake and suspends nobody: the claims and the pod are
-// the run's. The row, finding the issue in a phase when it comes due, starts no look and is
-// queued again a look bound later rather than dropped, so a check whose issue re-entered the
-// workflow and closed again on the same merge still holds its agent's wake.
 func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -300,10 +278,6 @@ func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *test
 	}
 }
 
-// A wake row with no look to start changes nothing and is not queued again: a check closed since,
-// a check a later merge of the same issue replaced (its look 1 is not this row's), a row of a look
-// the check has left, and a row whose look is already open. Without these the queue a running
-// issue's wake takes would make an orphan row immortal.
 func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a closed check", func(t *testing.T) {

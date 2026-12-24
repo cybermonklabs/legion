@@ -27,27 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
-// credential. It proves an author, itself, by the id it carries (graphstore.ProvesAuthor), so it
-// reads the checks it names as an author no node is reserved for; and it names no person or
-// session (graphstore.AuthorOf), so what it converts holds no authored_by tuple and the conversion
-// writes no author's node, as the catalogue command's writer (graphstore.AddLensKind) writes none.
-// The conversion asks for no visibility, so every node it writes is project-visible.
 var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
 
-// PremortemEntry is one entry of the map from each risk of a pre-mortem to the checks that prevent
-// it: one line of the file `envoy-dispatch premortem-convert --prevented-by` reads, and one member
-// of the route's prevented_by.
 type PremortemEntry struct {
 	Risk   int      `json:"risk" required:"true"`
 	Checks []string `json:"checks" required:"true"`
 	Reason string   `json:"reason" required:"true"`
 }
 
-// PremortemReport is what one conversion did, or with dry_run would do: the document it reads, the
-// lens and the risks it writes, each risk with the checks its prevented_by tuples point at and the
-// reason its entry gave. A conversion of a document converted already writes nothing and names the
-// lens the document's moved_to tuple points at, with no risk.
 type PremortemReport struct {
 	Document         PremortemDocument `json:"document"`
 	DryRun           bool              `json:"dry_run"`
@@ -57,8 +44,6 @@ type PremortemReport struct {
 	Summary          string            `json:"summary"`
 }
 
-// PremortemDocument is the document a conversion reads and retires: its address, its id, the
-// version read, and the lens its address moves to, null on a dry run.
 type PremortemDocument struct {
 	Address string  `json:"address"`
 	ID      string  `json:"id"`
@@ -66,10 +51,6 @@ type PremortemDocument struct {
 	MovedTo *string `json:"moved_to"`
 }
 
-// PremortemLens is the lens a conversion writes: its address, null on a dry run, its kind, the
-// issue it stands under, and its verdict - the document's verdict followed by its two closing
-// sections - null for a document converted already, with the verdict's display tree for a caller
-// of the route that sent `Dispatch-Trees: 1` (PremortemReport.shape).
 type PremortemLens struct {
 	Address     *string                  `json:"address"`
 	Kind        string                   `json:"kind"`
@@ -78,11 +59,6 @@ type PremortemLens struct {
 	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
 }
 
-// PremortemRisk is one risk a conversion writes under the lens: its number in the document, its
-// address (null on a dry run), its heading, early warning and prevention word for word, each with
-// its display tree for a caller of the route that sent `Dispatch-Trees: 1` (riskTexts,
-// PremortemReport.shape), the addresses of the checks its prevented_by tuples point at, and the
-// reason its entry gave. A report without the header, the command's among them, keeps its bytes.
 type PremortemRisk struct {
 	Number  int     `json:"number"`
 	Address *string `json:"address"`
@@ -102,17 +78,6 @@ func (report *PremortemReport) shape(reader *displayTreeReader) {
 	report.texts(reader.text)
 }
 
-// PremortemMapError is a map the conversion refuses, naming the entry: its position in the map,
-// from 1, and the risk it names, or, with Entry 0, the risk the document holds that no entry names.
-// The route answers it 400 ARTIFACT_INPUT, and the command names the line of its file that entry
-// came from. An entry naming a check of another project than the issue's, a check of a retired
-// document, or a check of the document the conversion retires, is refused by the store's rule
-// (graphstore's pointerRules) once the conversion writes: refusal is that refusal, naming the
-// check, which Problem words and the error wraps, so the route answers it 400 INVALID_POINTER. An
-// entry naming a check of a document whose block index is owed is refused before anything is
-// written: refusal is its 409 BLOCK_INDEX_OWED (owedBlock), which Problem words and the error
-// wraps, so the route answers it 409 BLOCK_INDEX_OWED with that refusal's Retry-After. refusal is
-// nil for every other refusal.
 type PremortemMapError struct {
 	Entry   int
 	Risk    int
@@ -129,11 +94,6 @@ func (e *PremortemMapError) Error() string {
 
 func (e *PremortemMapError) Unwrap() error { return e.refusal }
 
-// PremortemDocumentError is a document the conversion cannot read as a pre-mortem: no document of
-// the issue at that slug (Missing), a document its delete marked (it wraps the refusal
-// artifactDeletedError answers, which the route answers 410 ARTIFACT_DELETED with the mark), a file
-// that holds no markdown, or markdown that lacks a section a pre-mortem holds. The route answers a
-// missing one 404 ARTIFACT_NOT_FOUND and any other 400 ARTIFACT_INPUT.
 type PremortemDocumentError struct {
 	Missing bool
 	Problem string
@@ -560,46 +520,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-// ConvertPremortem converts the pre-mortem document slug of the issue key into nodes, in the
-// caller's transaction tx, as the credential proving that proved the caller and the actor recorded
-// the write records (reasoningWrite): it is the one conversion, which the route and the command
-// both run.
-//
-// It first takes, in one call, the issue's owner lock - the lock the order on
-// api/inbox_read.go's markInboxReadThreads puts before every other, and the owner of the document
-// it converts - and the owner lock of the document of every check the map names (its race with a
-// retirement or an index pass: lockReasoningOwners). So two conversions of one issue queue there
-// and the second reads what the first wrote. It reads the document's newest version. A
-// document whose address carries a moved_to tuple already is converted: the call answers that
-// lens, AlreadyConverted, and writes nothing. Otherwise it parses the document (parsePremortem),
-// holds entries to it (checkPremortemMap), retires the document and moves its address to the lens
-// (retireConvertedDocument), and then writes, through writeReasoningNodes at graphstore.NoEvent,
-// one lens of kind pre-mortem under the issue's node, whose verdict is the document's verdict
-// followed by its two closing sections, and under it one risk for each risk of the document in
-// the order of their numbers, each with its heading, its early warning and its prevention and a
-// prevented_by tuple to each check its entry names. It answers the report and the events the
-// conversion appended - the document.retired of the retirement - which the caller publishes once
-// tx commits.
-//
-// The document is retired before the risks are written so that the store holds their
-// prevented_by tuples to the document as it will stand: nobody runs a retired document's checks,
-// so an entry naming a check the document itself holds is refused by the store's rule as any
-// check of a retired document is (graphstore's pointerRules), rather than written and then
-// retracted by the retirement that follows (docs.RetireDocument), which would answer the caller a
-// pointer the store no longer holds (spec requirement r-premortem-nodes).
-//
-// With dryRun it runs every one of those writes in a savepoint of tx and rolls the savepoint back,
-// so the store's own rules hold the write as they would hold the real one and nothing of it
-// remains, and it answers the report without the addresses nothing holds, and no event.
-//
-// A map the document refuses is a PremortemMapError, and a document that is none, deleted, no
-// pre-mortem, or retired by anything but a conversion a PremortemDocumentError; each is refused
-// before anything is written. An entry naming a check of another project than the issue's, a
-// check of a retired document, or a check of the document the conversion retires, is refused by
-// the store's rule as the write runs, in a dry run as in a real one, and answered as the
-// PremortemMapError of that entry, wrapping the store's graphstore.ErrInvalidPointer
-// (refusedPrevention); the write it refused is the savepoint's, rolled back, or tx's, which the
-// caller rolls back on that error, so nothing of it remains and the document stays unretired.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {

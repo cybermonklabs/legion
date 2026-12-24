@@ -1,12 +1,3 @@
-// priority_newest_event_test.go holds the newest event under each priority, the part of the
-// priorities read's one statement (priorityReadQuery) that reads it (priorityNewestEventCTE), to
-// what it reads and to what it answers. It reads the event of last_seq of each member issue
-// through the unique (issue_key, seq) of events, and no other event, and every read it makes is
-// through an index. The walking statement's walk (priorityReadWalkQuery's priorityMemberWalk),
-// main's with its step taken through the children term, reads issues once and no more shared
-// buffers than main's walk. Its time is main's (mainPriorityNewestEventQuery) where no two writes
-// of an issue overlap. Where a write of an issue began before another write of that issue
-// committed, its time can be earlier, but by less than the time from that start to that commit.
 package api
 
 import (
@@ -230,14 +221,6 @@ func priorityReadNewestEvents(t *testing.T, database *store.Store, statement str
 	return times
 }
 
-// TestPriorityNewestEventAnswersMainsTime holds the newest event under each priority to main's
-// time where no two writes of an issue overlap. Over the corpus of seedNewestEventCorpus, whose
-// events rise in time with their seq, the priorities read's statement (priorityReadQuery), which
-// reads the member issues from priority_members as the corpus's writes left it through its
-// triggers, answers main's (priority, time) rows, read with no project named and with one. The
-// read that the route answers from (readPriorities), which walks the issues on this store since
-// no fill of priority_members has run on it, carries main's time on each priority, and null where
-// main answers none: a priority whose members have no event, or none in the project named.
 // If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	t.Parallel()
@@ -288,53 +271,6 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	}
 }
 
-// TestPriorityNewestEventReadsOneEventOfEachMember holds the plans of the newest event under each
-// priority to what they read. The plans are two, each run and measured at the planner's default
-// settings, with no enable_* setting changed, which are the settings the server's connections
-// plan under: the generic plan that a prepared statement settles on
-// (explaintest.AnalyzedGenericPlan) and the plan made for the values of the read
-// (explaintest.AnalyzedPlanUnder). Each is read with no project named and with one. Sequential
-// scans stay on: with them off, the planner reads a table it would scan whole through the whole of
-// one of its indexes instead, with no index condition, which is the same read under another name,
-// in a plan the server does not run. The corpus is read in three states of each issue's
-// newest-event pair (newestEventStates): as written, with every pair null, which is a deployment
-// before 20261125144002 fills it; after that fill; and with one member issue's pair a seq behind
-// its last_seq, as an append by the release before 20261125143901 leaves it during a roll or
-// after a rollback. In each, the priorities read's statement (priorityReadQuery) answers main's
-// times, and each of its plans:
-//
-//   - reads, in its newest event (newestEventRead), the event of last_seq of exactly the member
-//     issues whose pair does not name it, and no other event (requireNewestEventProbes): every
-//     member issue with an event before the fill, none after it, and the one whose pair is behind
-//     in the third state. Each read is an Index Scan of events_issue_key_seq_key on both its
-//     columns that answers at most one row;
-//   - reads every table through an index in its newest event (requireKeyedBesideTheWalk), and
-//     reads no issues row of a member issue at all: it takes each member issue's last_seq and
-//     newest-event pair from priority_members (20261206010100), so it holds no member_issue
-//     (requireNoMemberIssueRead). The rule the walking statement's member_issue is held to, one
-//     scan of issues that runs once (requireMemberIssueReadsIssuesOnce), is the bound against
-//     probing issues_pkey once for each member issue, which a statement that reads none keeps.
-//
-// The statement holds no walk: it reads the member issues from priority_members. The walk of the
-// walking statement (priorityReadWalkQuery) is held on the corpus of production's counts
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus), where it walks as a deployment's does; on this
-// corpus the planner sizes it from the few relations it holds and reads the children term at each
-// step. The newest event alone with its walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) is held to one event of each member issue
-// (requireOneEventOfEachMember) and to an index condition on every scan (requireEveryScanKeyed).
-//
-// Each check must fail a control under each plan over each scope, and the test fails when one
-// passes, since the check would then be one that cannot fail (explaintest.RequireControlFails):
-//
-//   - main's text fails the read of events and the reads beside the walk: it joins every event of
-//     every member issue, and its plans read events in a Seq Scan and the members' issues rows
-//     with no index condition, in a Seq Scan or a whole Index Only Scan of issues_pkey;
-//   - a copy of the walking statement whose member_issue probes issues_pkey for each member issue
-//     (priorityMemberIssueProbedQuery) fails the one read of issues in member_issue.
-//
-// The control of the index condition on every scan, the statement's walk, which reads issues in a
-// Seq Scan, is held on the corpus of production's counts with the walk holds
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus).
 // If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	t.Parallel()
@@ -637,19 +573,6 @@ func requireEveryScanKeyed(t testing.TB, plan json.RawMessage, subject string) {
 	}
 }
 
-// TestPriorityNewestEventIsEarlierOnlyInsideItsBound holds the newest event under each priority,
-// where two writes of an issue overlap, to a time earlier than main's by less than the time from
-// the start of the write that began first to the other write's commit. Each write is an append
-// through the broker (events.Broker.Append) on a transaction of the test's own pool, as Dispatch
-// appends an event. In each case, the transaction that began first commits last, so its event is
-// the issue's event of last_seq, and its created_at, its own start, is earlier than the other
-// write's. The newest event is then that earlier time, main's is the later one, and the two stand
-// apart by less than the time from the first write's start to the other write's commit. The
-// commit is read as the server's clock_timestamp() once the commit has returned, which is after
-// the commit.
-//
-// Each case holds a priority of its own, whose members no other case writes to. The cases run one
-// after another, since the second counts the backends of the test's database that wait on a lock.
 func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -19,17 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// FactReads is each read of a launch's totals that a fact made before its transaction and that
-// gave totals, by launch (Config.ReadTotals).
 type FactReads map[record.LaunchKey]record.LaunchRead
 
-// FactPendingFinals is the set of live launches whose final totals a fact's read is sure are on
-// the way: ones whose read the shim refused because the harness exited (finalsFollow), or whose
-// connection was gone or closed and the stream's pump has taken every frame (readTotals). A step's
-// end awaits such a launch's final totals when it is still live with no read and no final kept yet,
-// so its late final is counted (stepSpans, Engine.CountLateFinal). A live launch the read failed to
-// reach for any other reason is not in it, so the end does not await it: its final totals, when
-// they come at all, would hold calls the launch made after the step's end.
 type FactPendingFinals map[record.LaunchKey]bool
 
 type appliedFact struct {
@@ -51,25 +42,6 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 
 var _ intake.Reader = (*Engine)(nil)
 
-// ReadFact reads, before fact's transaction, the totals of each live launch of the agents whose
-// steps fact can start or end (intake.Reader), and waits for the writes of their final totals that
-// a step's end reads (Config.ReadTotals). It answers ctx carrying fact and those reads.
-//
-// The agents are the claims of the issue fact names, and the architects of its tree
-// (record.Store.StepAgentClaims). A fact of a pull request or a branch names the issue of its
-// pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
-// read-only transaction on pool. That transaction ends before the totals are read, so a read that
-// waits holds no connection. Without Config.ReadTotals nothing is read.
-//
-// A change of what Dispatch computes for an issue's checks (intake.DispatchResultChanged) reads
-// nothing, not even its issue's agents. Its handler (resultChanged) starts and ends no step: it
-// asks for a read of the checks, opens one more look of a production check, or tells the
-// controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
-// The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
-// which reads the totals as every other fact does. So an agent that answers no read does not hold
-// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it. A
-// check's state (intake.DispatchCheckState) reads nothing either: its handler (checkState) holds
-// the state and starts and ends no step.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
 	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:

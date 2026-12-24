@@ -45,12 +45,14 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/presence/presence_test.tsv",
 )
 
 # keep
 go_tagged_test(
     name = "presence_natslive_test",
+    size = "small",
     of = "presence_test",
-    deadline = 600,
+    deadline = 60,
     tag = "natslive",
 )
