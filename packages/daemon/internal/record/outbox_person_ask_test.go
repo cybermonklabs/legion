@@ -9,6 +9,7 @@ import (
 )
 
 func TestAPersonAskEpisodeIsNotQueuedAgainAfterDelivery(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	ctx := context.Background()
