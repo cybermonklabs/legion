@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
@@ -42,12 +43,31 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
+// catchUpAnswers runs the recipients' catch-up pass until its cursor passes every published
+// person's event: a pass moves the cursor only below the oldest start of another transaction open
+// in the database that can write events, and not at all while it cannot read such a start.
 func (f *answersFixture) catchUpAnswers(t *testing.T) {
 	t.Helper()
 	f.database.RecipientsCatchUpMargin = time.Microsecond
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the answers catch-up pass: %v", err)
-	}
+	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
+		if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("run the answers catch-up pass: %v", err)
+		}
+		var passed bool
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			select not exists (
+				select from events e
+				where e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`
+				  and e.published_at is not null
+				  and not exists (
+					select from event_recipients_catch_up k where (k.published_at, k.event_id) >= (e.published_at, e.id)
+				  )
+			)
+		`).Scan(&passed); err != nil {
+			t.Fatalf("read whether the catch-up cursor passed every published person's event: %v", err)
+		}
+		return struct{}{}, passed
+	})
 }
 
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
