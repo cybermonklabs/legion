@@ -217,11 +217,15 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 }
 
 func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
-	excerpts := make(map[string]model.GraphExcerpt)
 	if len(documents) == 0 {
-		return excerpts, nil
+		return make(map[string]model.GraphExcerpt), nil
 	}
-	rows, err := q.Query(ctx, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
+	return readStoredExcerpts(ctx, q, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
+}
+
+func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, args ...any) (map[string]model.GraphExcerpt, error) {
+	excerpts := make(map[string]model.GraphExcerpt)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
@@ -241,28 +245,32 @@ func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toK
 }
 
 func storedExcerptsStatement() string {
+	return storedExcerptsSelect("", VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3"))
+}
+
+func pageStoredExcerptsStatement(viewer func() string) string {
+	block := `coalesce(excerpt_block.node_id, a.ref_key || '#' || r.excerpt_block_id)`
+	return storedExcerptsSelect(`
+		left join document_blocks excerpt_block on excerpt_block.artifact_id = a.id and excerpt_block.block_id = r.excerpt_block_id`,
+		`(coalesce(r.excerpt_block_id, '') = '' or (true`+readableBlock(block, "$3", viewer)+`))`)
+}
+
+func storedExcerptsSelect(join, block string) string {
 	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
+		join artifacts a on a.id = r.from_id::uuid` + join + `
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.from_id = any($4)
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		  and ` + citingDocumentNotOwedWhole + `
 		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
-		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+		  and ` + block + `
 	`
 }
 
 func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
-	var documents []string
-	held := map[string]bool{}
-	for _, edge := range edges {
-		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
-			held[edge.Node.ID] = true
-			documents = append(documents, edge.Node.ID)
-		}
-	}
+	documents := mentioningDocuments(edges)
 	if len(documents) == 0 {
 		return nil
 	}
@@ -272,6 +280,40 @@ func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.
 	}
 	applyStoredExcerpts(edges, stored)
 	return nil
+}
+
+// SetPageMentionExcerpts is SetDocumentMentionExcerpts for edges of a page of listing's list
+// (ReferencedByRows): each document's mention takes the excerpt stored on it only where who and
+// the reader (listing.Viewer) may read the block the excerpt was cut from, by that block's own
+// reservation and by the rule of every document that holds it (readableBlock), the block named by
+// the node id its document's document_blocks row holds, which a document that moved keeps from its
+// old ref_key. A block no row holds now is named by the document's ref_key, as the whole read names
+// every block an excerpt was cut from.
+func SetPageMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, listing ReferencedByQuery, edges []Edge) error {
+	documents := mentioningDocuments(edges)
+	if len(documents) == 0 {
+		return nil
+	}
+	args := []any{"issue", listing.Issue, VisibilityArg(who), documents}
+	statement := pageStoredExcerptsStatement(readerArgument(binder(&args), listing.Viewer))
+	stored, err := readStoredExcerpts(ctx, q, statement, args...)
+	if err != nil {
+		return err
+	}
+	applyStoredExcerpts(edges, stored)
+	return nil
+}
+
+func mentioningDocuments(edges []Edge) []string {
+	var documents []string
+	held := map[string]bool{}
+	for _, edge := range edges {
+		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
+			held[edge.Node.ID] = true
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	return documents
 }
 
 func isDocumentMention(edge model.GraphEdge) bool {

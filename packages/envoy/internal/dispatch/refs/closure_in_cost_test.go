@@ -53,79 +53,95 @@ var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 // Each statement is the one Closure sends for the reader bob, explained as the planner plans it
 // with no setting of its own (explaintest.ExplainBuffered). The route's read runs them under the
 // generic plan (api's closureSettings), which explaintest.PlanCacheModes holds beside the plan
-// made for the values, so this test reads the plan the route runs on each shape.
+// made for the values, so each test reads the plan the route runs on its shape: this one
+// blockyShape, and the two below it linkedShape and sparseShape.
 //
 // Negative control: main 2847aebb's in statement (refstest.Main2847aebbClosure), whose targets
 // hold every current block of the issue's documents and items, fails the check under each mode.
 func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
 	t.Parallel()
-	for _, shape := range []referencesShape{blockyShape, linkedShape, sparseShape} {
-		t.Run(shape.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			ctx := context.Background()
-			seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
-			links := linksIntoOwnContent(t, database.Pool, "SHAPE-1")
-			own := ownNodesThatAreNoBlock(t, database.Pool, "SHAPE-1")
-			t.Logf("%d rows of the link tables end at SHAPE-1 or its own content, which holds %d nodes that are no block", links, own)
-			args := closureArgs("SHAPE-1", model.Actor{Kind: "user", ID: "bob"})
-			head := explaintest.Statement{SQL: ClosureTag + linksInQuery(), Args: args}
-			control := explaintest.Statement{SQL: ClosureTag + refstest.Main2847aebbClosure(t).In, Args: args}
-			check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
-				tb.Helper()
-				blockRows, targetLoops, joinFiltered := 0.0, 0.0, 0.0
-				var scans, faults, filtering []string
-				for at, node := range nodes {
-					if slices.Contains(blockTables, node.Relation) {
-						rows := (node.Rows + node.RowsRemovedByFilter) * node.Loops
-						blockRows += rows
-						scans = append(scans, fmt.Sprintf("  %s, %.0f loops, %.0f rows", node.String(), node.Loops, rows))
+	requireInStatementReadsOnlyWhereLinksEnd(t, blockyShape)
+}
+
+// TestTheInStatementReadsTheBlocksOfAnIssueOfThe2ndMost503sOnlyWhereItsLinksEndAt is
+// TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt's check on the shape of the issue
+// with the 2nd most 503s on production.
+func TestTheInStatementReadsTheBlocksOfAnIssueOfThe2ndMost503sOnlyWhereItsLinksEndAt(t *testing.T) {
+	t.Parallel()
+	requireInStatementReadsOnlyWhereLinksEnd(t, linkedShape)
+}
+
+// TestTheInStatementReadsTheBlocksOfASparseIssueOnlyWhereItsLinksEndAt is
+// TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt's check on a sparse issue.
+func TestTheInStatementReadsTheBlocksOfASparseIssueOnlyWhereItsLinksEndAt(t *testing.T) {
+	t.Parallel()
+	requireInStatementReadsOnlyWhereLinksEnd(t, sparseShape)
+}
+
+func requireInStatementReadsOnlyWhereLinksEnd(t *testing.T, shape referencesShape) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
+	links := linksIntoOwnContent(t, database.Pool, "SHAPE-1")
+	own := ownNodesThatAreNoBlock(t, database.Pool, "SHAPE-1")
+	t.Logf("%d rows of the link tables end at SHAPE-1 or its own content, which holds %d nodes that are no block", links, own)
+	args := closureArgs("SHAPE-1", model.Actor{Kind: "user", ID: "bob"})
+	head := explaintest.Statement{SQL: ClosureTag + linksInQuery(), Args: args}
+	control := explaintest.Statement{SQL: ClosureTag + refstest.Main2847aebbClosure(t).In, Args: args}
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+		tb.Helper()
+		blockRows, targetLoops, joinFiltered := 0.0, 0.0, 0.0
+		var scans, faults, filtering []string
+		for at, node := range nodes {
+			if slices.Contains(blockTables, node.Relation) {
+				rows := (node.Rows + node.RowsRemovedByFilter) * node.Loops
+				blockRows += rows
+				scans = append(scans, fmt.Sprintf("  %s, %.0f loops, %.0f rows", node.String(), node.Loops, rows))
+			}
+			if removed := node.RowsRemovedByJoinFilter * node.Loops; removed > 0 && !hiddenNodeJoin.MatchString(node.JoinFilter) {
+				joinFiltered += removed
+				filtering = append(filtering, fmt.Sprintf("    %s (join type %s), %.0f rows removed; hash %q, merge %q, filter %q",
+					node.String(), node.JoinType, removed, node.HashCond, node.MergeCond, node.JoinFilter))
+			}
+			if node.Type == "CTE Scan" && node.CTE == "targets" {
+				targetLoops += node.Loops
+				if read := node.Rows + node.RowsRemovedByFilter; read > float64(own) {
+					faults = append(faults, fmt.Sprintf("  %s (alias %s) reads %.0f rows at each of %.0f loops, more than the %d own nodes that are no block",
+						node.String(), node.Alias, read, node.Loops, own))
+				}
+				for above := node.Parent; above >= 0 && nodes[above].Subplan == node.Subplan; above = nodes[above].Parent {
+					if nodes[above].JoinType != "" {
+						faults = append(faults, fmt.Sprintf("  %s (join type %s) joins rows with targets (alias %s), the issue's own nodes, at position %d",
+							nodes[above].String(), nodes[above].JoinType, node.Alias, at))
+						break
 					}
-					if removed := node.RowsRemovedByJoinFilter * node.Loops; removed > 0 && !hiddenNodeJoin.MatchString(node.JoinFilter) {
-						joinFiltered += removed
-						filtering = append(filtering, fmt.Sprintf("    %s (join type %s), %.0f rows removed; hash %q, merge %q, filter %q",
-							node.String(), node.JoinType, removed, node.HashCond, node.MergeCond, node.JoinFilter))
-					}
-					if node.Type == "CTE Scan" && node.CTE == "targets" {
-						targetLoops += node.Loops
-						if read := node.Rows + node.RowsRemovedByFilter; read > float64(own) {
-							faults = append(faults, fmt.Sprintf("  %s (alias %s) reads %.0f rows at each of %.0f loops, more than the %d own nodes that are no block",
-								node.String(), node.Alias, read, node.Loops, own))
-						}
-						for above := node.Parent; above >= 0 && nodes[above].Subplan == node.Subplan; above = nodes[above].Parent {
-							if nodes[above].JoinType != "" {
-								faults = append(faults, fmt.Sprintf("  %s (join type %s) joins rows with targets (alias %s), the issue's own nodes, at position %d",
-									nodes[above].String(), nodes[above].JoinType, node.Alias, at))
-								break
-							}
-						}
-					}
-				}
-				if blockRows > 2*float64(links) {
-					faults = append(faults, fmt.Sprintf("  it reads %.0f rows of the tables of blocks, more than twice the %d links into the issue and its own content:\n%s",
-						blockRows, links, strings.Join(scans, "\n")))
-				}
-				if targetLoops > targetsScans {
-					faults = append(faults, fmt.Sprintf("  it scans targets %.0f times, more than %d", targetLoops, targetsScans))
-				}
-				if joinFiltered > 2*float64(links) {
-					faults = append(faults, fmt.Sprintf("  its joins' filters removed %.0f rows, more than twice the %d links into the issue and its own content:\n%s",
-						joinFiltered, links, strings.Join(filtering, "\n")))
-				}
-				if len(faults) > 0 {
-					tb.Errorf("under %s the in statement reads the issue's own content otherwise than its links need:\n%s", mode, strings.Join(faults, "\n"))
-				} else {
-					t.Logf("under %s the in statement read %.0f rows of the tables of blocks for %d links, and scanned targets %.0f times", mode, blockRows, links, targetLoops)
 				}
 			}
-			for _, mode := range explaintest.PlanCacheModes {
-				check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
-				plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-				explaintest.RequireControlFails(t, "main 2847aebb's in statement under "+mode, "the control",
-					"a read of the own content the links need from a read of all of it", plan,
-					func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
-			}
-		})
+		}
+		if blockRows > 2*float64(links) {
+			faults = append(faults, fmt.Sprintf("  it reads %.0f rows of the tables of blocks, more than twice the %d links into the issue and its own content:\n%s",
+				blockRows, links, strings.Join(scans, "\n")))
+		}
+		if targetLoops > targetsScans {
+			faults = append(faults, fmt.Sprintf("  it scans targets %.0f times, more than %d", targetLoops, targetsScans))
+		}
+		if joinFiltered > 2*float64(links) {
+			faults = append(faults, fmt.Sprintf("  its joins' filters removed %.0f rows, more than twice the %d links into the issue and its own content:\n%s",
+				joinFiltered, links, strings.Join(filtering, "\n")))
+		}
+		if len(faults) > 0 {
+			tb.Errorf("under %s the in statement reads the issue's own content otherwise than its links need:\n%s", mode, strings.Join(faults, "\n"))
+		} else {
+			t.Logf("under %s the in statement read %.0f rows of the tables of blocks for %d links, and scanned targets %.0f times", mode, blockRows, links, targetLoops)
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+		explaintest.RequireControlFails(t, "main 2847aebb's in statement under "+mode, "the control",
+			"a read of the own content the links need from a read of all of it", plan,
+			func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
 	}
 }
 

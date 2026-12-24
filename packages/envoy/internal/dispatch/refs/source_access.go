@@ -49,25 +49,34 @@ func binder(args *[]any) func(any) string {
 	}
 }
 
-func issueSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
+func readerRule(rule func(id, viewer string) string) sourceAccessRule {
+	return func(id, _ string, viewer func() string) string {
+		if viewer == nil {
+			return everyRowTrue
+		}
+		return rule(id, viewer())
 	}
-	return access.IssueProjectClause(id, viewer())
 }
 
-func artifactSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
-	return `exists (select 1 from artifacts source_document where source_document.id = ` + store.CastableUUID(id) +
-		` and ` + access.DocumentClause("source_document", viewer()) + ` offset 0)`
-}
+var (
+	issueSourceReadable    = readerRule(access.IssueProjectClause)
+	personSourceReadable   = readerRule(access.PersonClause)
+	sessionSourceReadable  = readerRule(access.SessionClause)
+	roleSourceReadable     = readerRule(access.RoleClause)
+	artifactSourceReadable = readerRule(func(id, viewer string) string {
+		return `exists (select 1 from artifacts source_document where source_document.id = ` + store.CastableUUID(id) +
+			` and ` + access.DocumentClause("source_document", viewer) + ` offset 0)`
+	})
+	componentSourceReadable = readerRule(func(id, viewer string) string {
+		return `exists (select 1 from components source_component
+			where source_component.project_key = split_part(` + id + `, '/', 1)
+			and source_component.project_key || '/' || source_component.id = ` + id + `
+			and ` + access.ProjectClause("source_component.project_key", viewer) + ` offset 0)`
+	})
+)
 
 func blockSourceReadable(id, seen string, viewer func() string) string {
-	return `exists (select 1 from document_blocks source_block
-			join artifacts source_document on source_document.id = source_block.artifact_id
-			where source_block.node_id = ` + id + ` and ` + documentReadable("source_document", seen, viewer) + ` offset 0)`
+	return `(true` + readableBlock(id, seen, viewer) + `)`
 }
 
 func documentReadable(alias, seen string, viewer func() string) string {
@@ -78,45 +87,23 @@ func documentReadable(alias, seen string, viewer func() string) string {
 	return rule
 }
 
-func componentSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
-	return `exists (select 1 from components source_component
-			where source_component.project_key = split_part(` + id + `, '/', 1)
-			and source_component.project_key || '/' || source_component.id = ` + id + `
-			and ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
-}
-
-func personSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
-	return access.PersonClause(id, viewer())
-}
-
-func sessionSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
-	return access.SessionClause(id, viewer())
-}
-
-func roleSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
-	return access.RoleClause(id, viewer())
-}
-
-func pageSourceReadable(id, _ string, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
+func pageSourceReadable(id, seen string, viewer func() string) string {
 	role, session := graphstore.RolePageID(""), graphstore.SessionPageID("")
-	return `(case when starts_with(` + id + `, '` + role + `') then ` + access.RoleClause(pageSubject(id, role), viewer()) + `
-			when starts_with(` + id + `, '` + session + `') then ` + access.SessionClause(pageSubject(id, session), viewer()) + `
-			else false end)`
+	unnamed := `false`
+	if viewer == nil {
+		unnamed = everyRowTrue
+	}
+	return `(case when starts_with(` + id + `, '` + role + `') then ` + pageSubjectReadable(graphstore.KindRole, pageSubject(id, role), seen, viewer) + `
+			when starts_with(` + id + `, '` + session + `') then ` + pageSubjectReadable(graphstore.KindSession, pageSubject(id, session), seen, viewer) + `
+			else ` + unnamed + ` end)`
+}
+
+func pageSubjectReadable(kind, subject, seen string, viewer func() string) string {
+	rule := VisibleKind(kind, subject, seen)
+	if viewer != nil {
+		rule = nodeRegistry[kind].access(subject, seen, viewer) + ` and ` + rule
+	}
+	return rule
 }
 
 func pageSubject(id, prefix string) string {
@@ -127,14 +114,11 @@ func resultSourceReadable(string, string, func() string) string { return `false`
 
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
-	return func(id, _ string, viewer func() string) string {
-		if viewer == nil {
-			return everyRowTrue
-		}
-		owners, rule := itemReadable(kind, "source_item", viewer())
+	return readerRule(func(id, viewer string) string {
+		owners, rule := itemReadable(kind, "source_item", viewer)
 		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) +
 			` and ` + rule + ` offset 0)`
-	}
+	})
 }
 
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
@@ -171,14 +155,11 @@ func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 }
 
 func storeSourceReadable(kind string) sourceAccessRule {
-	return func(id, _ string, viewer func() string) string {
-		if viewer == nil {
-			return everyRowTrue
-		}
+	return readerRule(func(id, viewer string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and (source_node.project_key is null or ` + access.ProjectClause("source_node.project_key", viewer()) + `) offset 0)`
-	}
+			and (source_node.project_key is null or ` + access.ProjectClause("source_node.project_key", viewer) + `) offset 0)`
+	})
 }
 
 type sourceNodeTest func(own func() string, seen string, viewer func() string) string
@@ -199,20 +180,20 @@ func referencedByComponentTest(_ func() string, seen string, viewer func() strin
 }
 
 func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
-	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id where x.node_id = e.other_id
-			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)
-			and (source_document.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
-				or source_document.ref_key = any((select documents from block_scope)::text[]))` +
-		loaderVisible(BlockNodeKind, "x.node_id", seen) + ` and ` + documentReadable("source_document", seen, viewer) + ` offset 0)`
+	return blockHoldersReadable("e.other_id", seen, viewer,
+		`not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = holding_block.artifact_id and deletion.deleted_at is not null)
+			and (holding_document.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
+				or holding_document.ref_key = any((select documents from block_scope)::text[]))`, `false`) +
+		loaderVisible(BlockNodeKind, "e.other_id", seen)
 }
 
 func referencedByResultTest(func() string, string, func() string) string { return `false` }
 
 func accessOf(kind, seen string, viewer func() string) string {
-	if viewer == nil {
-		return ""
+	if rule := nodeRegistry[kind].access("e.other_id", seen, viewer); rule != everyRowTrue {
+		return ` and ` + rule
 	}
-	return ` and ` + nodeRegistry[kind].access("e.other_id", seen, viewer)
+	return ""
 }
 
 func documentAccess(alias string, viewer func() string) string {

@@ -26,11 +26,13 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
 // issue whose blocks far outnumber the links into its content), each with links planted into it
-// from nodes reserved for another author and from a private project (seedReferencesPlants), on the
-// one-hop fixture, whose content holds every kind of link the read reads (newOneHopFixture), and on
-// 50 random graphs (loadRandomGraphs), whose links reach documents, blocks and blocks no version
-// holds. A separate fixture puts direct block-source rows in refs, including a block whose document
-// moved, so the inbound statement sends both block ids to the frozen and current block loaders.
+// from nodes reserved for another author and from a private project (seedReferencesPlants), each
+// shape a test of its own (TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s and
+// the two beside it); and here on the one-hop fixture, whose content holds every kind of link the
+// read reads (newOneHopFixture), and on 50 random graphs (loadRandomGraphs), whose links reach
+// documents, blocks and blocks no version holds. A separate fixture puts direct block-source rows
+// in refs, including a block whose document moved, so the inbound statement sends both block ids
+// to the frozen and current block loaders.
 //
 // It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
 // asks and messages linking in, and alice's answer differs from bob's, since the shapes reserve
@@ -45,49 +47,7 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, shape := range []referencesShape{linkedShape, sparseShape, blockyShape} {
-		t.Run(shape.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
-			seedReferencesPlants(t, database.Pool, "SHAPE-1")
-			answers := map[string]string{}
-			for _, who := range edgeReaders {
-				answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
-			}
-			if answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})] == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
-				t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
-			}
-			var references References
-			if err := json.Unmarshal([]byte(answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]), &references); err != nil {
-				t.Fatal(err)
-			}
-			requireEveryListHolds(t, shape.name, references)
-
-			control := refstest.Main2847aebbClosure(t)
-			cut := `
-			where exists (select 1 from targets t where t.kind = r.to_kind and t.id = r.to_id)`
-			if strings.Count(control.In, cut) != 5 {
-				t.Fatalf("main's in statement holds its range reads' test of targets %d times, not once for each of the five link tables", strings.Count(control.In, cut))
-			}
-			control.In = strings.ReplaceAll(control.In, cut, "")
-			differs := false
-			for _, who := range edgeReaders {
-				cutAnswer, err := frozenClosure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, control)
-				if err != nil {
-					t.Fatalf("the control's read for %s: %v", edgeReaderName(who), err)
-				}
-				if marshalReferences(t, cutAnswer) != answers[edgeReaderName(who)] {
-					differs = true
-				}
-			}
-			if !differs {
-				t.Errorf("main's in statement without its range reads' test of targets answers main's references of %s for every reader, so the comparison cannot see a link into a block no row holds", shape.name)
-			}
-		})
-	}
 	t.Run("direct references from blocks after a document moves", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		seedMovedDocument(t, database.Pool)
 		seedInOneTransaction(t, ctx, database.Pool, "direct block references", []struct{ what, statement string }{
@@ -128,19 +88,81 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 		}
 	})
 	t.Run("the one-hop fixture", func(t *testing.T) {
-		t.Parallel()
 		fixture := newOneHopFixture(t)
 		for _, who := range edgeReaders {
 			requireMainsAnswer(t, ctx, fixture.database.Pool, who, fixture.issue)
 		}
 	})
 	t.Run("50 random graphs", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		for _, graph := range loadRandomGraphs(t, database, 0, 50) {
 			requireMainsAnswer(t, ctx, database.Pool, model.Actor{}, graph.issue)
 		}
 	})
+}
+
+func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
+	seedReferencesPlants(t, database.Pool, "SHAPE-1")
+	answers := map[string]string{}
+	for _, who := range edgeReaders {
+		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
+	}
+	if answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})] == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
+		t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
+	}
+	var references References
+	if err := json.Unmarshal([]byte(answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]), &references); err != nil {
+		t.Fatal(err)
+	}
+	requireEveryListHolds(t, shape.name, references)
+
+	control := refstest.Main2847aebbClosure(t)
+	cut := `
+			where exists (select 1 from targets t where t.kind = r.to_kind and t.id = r.to_id)`
+	if strings.Count(control.In, cut) != 5 {
+		t.Fatalf("main's in statement holds its range reads' test of targets %d times, not once for each of the five link tables", strings.Count(control.In, cut))
+	}
+	control.In = strings.ReplaceAll(control.In, cut, "")
+	differs := false
+	for _, who := range edgeReaders {
+		cutAnswer, err := frozenClosure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, control)
+		if err != nil {
+			t.Fatalf("the control's read for %s: %v", edgeReaderName(who), err)
+		}
+		if marshalReferences(t, cutAnswer) != answers[edgeReaderName(who)] {
+			differs = true
+		}
+	}
+	if !differs {
+		t.Errorf("main's in statement without its range reads' test of targets answers main's references of %s for every reader, so the comparison cannot see a link into a block no row holds", shape.name)
+	}
+}
+
+// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s is
+// TestTheReferencesReadAnswersAsMain2847aebb's comparison on the shape of the issue with the 2nd
+// most 503s on production.
+func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s(t *testing.T) {
+	t.Parallel()
+	requireShapeAnswersAsMain2847aebb(t, linkedShape)
+}
+
+// TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue is
+// TestTheReferencesReadAnswersAsMain2847aebb's comparison on a sparse issue.
+func TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue(t *testing.T) {
+	t.Parallel()
+	requireShapeAnswersAsMain2847aebb(t, sparseShape)
+}
+
+// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks is
+// TestTheReferencesReadAnswersAsMain2847aebb's comparison on an issue whose blocks far outnumber
+// the links into its content.
+func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks(t *testing.T) {
+	t.Parallel()
+	requireShapeAnswersAsMain2847aebb(t, blockyShape)
 }
 
 func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) string {

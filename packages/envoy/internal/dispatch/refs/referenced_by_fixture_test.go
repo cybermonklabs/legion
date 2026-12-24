@@ -21,17 +21,17 @@ import (
 const referencedByFootnoteDocuments = 20
 
 type referencedByFixture struct {
-	database                      *store.Store
-	issue                         string
-	privateIssue                  string
-	privateRows                   []referencedByArmRow
-	privateEnd                    referencedByArmRow
-	privateDocument, privateReply string
-	reservedDocument              string
-	everyReadersPerson            string
-	reserved                      referencedByWithheld
-	reservedRows                  []referencedByReply
-	replies                       []referencedByReply
+	database                        *store.Store
+	issue                           string
+	privateIssue                    string
+	privateRows                     []referencedByArmRow
+	privateEnd                      referencedByArmRow
+	privateDocument, privateReply   string
+	reservedDocument, movedDocument string
+	everyReadersPerson              string
+	reserved                        referencedByWithheld
+	reservedRows                    []referencedByReply
+	replies                         []referencedByReply
 }
 
 func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
@@ -609,14 +609,32 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		lensRisk     = "77777777-7777-4777-8777-777777777772"
 		blockRisk    = "77777777-7777-4777-8777-777777777773"
 		documentRisk = "77777777-7777-4777-8777-777777777774"
+		pinnedRisk   = "77777777-7777-4777-8777-77777777777b"
 	)
 	documentBlock := s.blockNode(document, "b1")
+	pinned, pinnedKey := s.document("", "pinned-md", s.at(127))
+	s.indexedBlockLinks(pinned, 1, s.at(127), "A pinned plan.\n", "A pinned block.\n")
+	s.indexedBlockLinks(pinned, 2, s.at(128), "A pinned plan.\n")
+	reserveForAuthor(s.t, s.tx, "artifact", pinnedKey)
+	pinnedBlock := pinnedKey + "#b2"
+	moving, movingKey := s.document("ACME-2", "moving-md", s.at(129))
+	execFixture(s.t, s.tx, "index the block of "+movingKey, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
+		values ($1::uuid, 'b1', $2, 'paragraph', 'sha', 'A moved note[^1].', 1, $3, $3)`, moving, movingKey+"#b1", s.at(129))
+	reserveForAuthor(s.t, s.tx, BlockNodeKind, movingKey+"#b1")
+	execFixture(s.t, s.tx, "move "+movingKey+" to ACME-5", `update artifacts set issue_key = 'ACME-5' where id = $1::uuid`, moving)
+	execFixture(s.t, s.tx, "cite ACME-1 in the moved document's text, its excerpt cut from its block reserved for alice", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', 'ACME-1', 'mentions', $2, 'b1', 'A moved note[^1] on dispatch://ACME-1.', 1)`, moving, s.at(129))
 	s.storeNode(graphstore.KindLens, lens, "ACME", s.at(144))
 	reserveForAuthor(s.t, s.tx, graphstore.KindLens, lens)
+	lensFinding := graphstore.FindingID(lens, "f2")
 	for _, placed := range []struct{ kind, id, toKind, toID string }{
 		{graphstore.KindRisk, lensRisk, graphstore.KindLens, lens},
 		{graphstore.KindRisk, documentRisk, BlockNodeKind, documentBlock},
 		{graphstore.KindRisk, blockRisk, BlockNodeKind, headBlock},
+		{StoredKindOf(graphstore.KindLensBlock), lensFinding, graphstore.KindLens, lens},
+		{graphstore.KindRisk, pinnedRisk, BlockNodeKind, pinnedBlock},
 	} {
 		s.storeNode(placed.kind, placed.id, "ACME", s.at(145))
 		s.storeTuple(placed.kind, placed.id, graphstore.TuplePartOf, placed.toKind, placed.toID, s.at(145))
@@ -648,6 +666,10 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		s.storeNode(placed.kind, placed.id, "ACME", s.at(152))
 		s.storeTuple(placed.kind, placed.id, graphstore.TuplePartOf, placed.toKind, placed.toID, s.at(152))
 	}
+	sessionPage := graphstore.SessionPageID(session)
+	s.storeNode(graphstore.KindPage, sessionPage, "", s.at(153))
+	s.mention(graphstore.KindPage, sessionPage, "ACME-1", s.at(153))
+	fixture.reservedRows = append(fixture.reservedRows, referencedByReply{what: "the page of a session reserved for alice", kind: graphstore.KindPage, id: sessionPage})
 
 	commentReply := scanFixture(s.t, s.tx, "reply to the reserved comment", `
 		insert into comments (issue_key, author, body, reply_to, created_at)
@@ -693,15 +715,19 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		{"a risk on a block of a comment reserved for alice", graphstore.KindRisk, blockRisk, model.NodeParent{Kind: BlockNodeKind, ID: headBlock}, ""},
 		{"a risk on a lens finding reserved for alice", graphstore.KindRisk, findingRisk, model.NodeParent{Kind: graphstore.KindLensBlock, ID: findingRow}, ""},
 		{"a lens on a risk reserved for alice", graphstore.KindLens, riskLens, model.NodeParent{Kind: graphstore.KindRisk, ID: reservedRisk}, ""},
+		{"a lens finding of a lens reserved for alice", graphstore.KindLensBlock, lensFinding, model.NodeParent{Kind: graphstore.KindLens, ID: lens}, ""},
+		{"a risk on a block since removed from a document reserved for alice", graphstore.KindRisk, pinnedRisk,
+			model.NodeParent{Kind: BlockNodeKind, ID: pinnedBlock}, ""},
 	}
 	for at, reply := range replies {
 		s.mention(reply.kind, reply.id, "ACME-1", s.at(134+at))
 	}
-	fixture.reservedDocument, fixture.replies = document, replies
+	fixture.reservedDocument, fixture.movedDocument, fixture.replies = document, moving, replies
 	fixture.reserved = referencedByWithheld{
 		documents: []string{ArtifactRef(nil, "ACME", nil, "reserved-md", "doc", false)},
 		names: []string{head, ask, message, headBlock, askBlock, messageBlock, document, documentBlock, "ACME-6", session, "ACME/core", lens,
-			findingRow, reservedRisk},
+			findingRow, reservedRisk, pinnedBlock},
+		excerpts: []string{moving},
 	}
 	for _, row := range fixture.reservedRows[1:] {
 		fixture.reserved.rows = append(fixture.reserved.rows, row.id)
@@ -728,6 +754,7 @@ func (f referencedByFixture) withheld(who model.Actor, viewer model.Viewer) refe
 		withheld.rows = append(withheld.rows, f.reserved.rows...)
 		withheld.documents = append(withheld.documents, f.reserved.documents...)
 		withheld.names = append(withheld.names, f.reserved.names...)
+		withheld.excerpts = append(withheld.excerpts, f.reserved.excerpts...)
 	}
 	if f.privateIssue != "" && !viewer.All && !slices.Contains(viewer.Sees, "PRIV") {
 		for _, row := range f.privateRows {
