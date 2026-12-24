@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const (
@@ -304,5 +305,35 @@ func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 			rewriteDefineModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry Rewrite and Define's model group's key in clear text")
 		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}),
 			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster")
+	}
+}
+
+// Each mark setting wires its own reader into the API: ENVOY_MARK_LEADER_READ alone gives claim
+// writes the leader's mark read, which keeps a suspended holder's claim, whatever
+// ENVOY_SUSPENDED_ROSTER says, and ENVOY_SUSPENDED_ROSTER alone gives only the display its read.
+func TestEachMarkSettingWiresItsOwnReader(t *testing.T) {
+	t.Parallel()
+	_, natsURL := testnats.Start(t)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	for _, row := range []struct {
+		name                        string
+		leaderRead, suspendedRoster bool
+	}{
+		{"neither", false, false},
+		{"ENVOY_MARK_LEADER_READ alone", true, false},
+		{"ENVOY_SUSPENDED_ROSTER alone", false, true},
+		{"both", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			boot := bootConfig{IdentityHeader: "X-Test-Identity", MarkLeaderRead: row.leaderRead, SuspendedRoster: row.suspendedRoster}
+			deps := builtStartup(t, boot, client).appCtx.APIDeps()
+			if wired := deps.LeaderSuspension != nil; wired != row.leaderRead {
+				t.Errorf("claim writes' leader mark read wired = %t, want %t", wired, row.leaderRead)
+			}
+			if wired := deps.SessionSuspension != nil; wired != row.suspendedRoster {
+				t.Errorf("display's mark read wired = %t, want %t", wired, row.suspendedRoster)
+			}
+		})
 	}
 }
