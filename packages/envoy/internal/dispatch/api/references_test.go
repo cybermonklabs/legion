@@ -1077,6 +1077,43 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 	return decodeBody[model.GraphReferences](t, response)
 }
 
+func TestReferenceNameReadKeepsTheNodeWithoutEdges(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "NAMES")
+	mentioned := createReferenceAPIIssue(t, handler, "NAMES")
+	createReferenceAPIProject(t, handler, "CITES")
+	source := createReferenceAPIIssue(t, handler, "CITES")
+	ref := "dispatch://" + mentioned.Key + "/spec"
+	posted := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages",
+		map[string]any{"body": "Use the requirements in " + ref, "actor": sessionActor()})
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("make backlink: %d %s", posted.Code, posted.Body)
+	}
+	target := "/api/v1/references?to=" + url.QueryEscape(ref)
+	read := func(path string) (json.RawMessage, []json.RawMessage, int) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read reference: %d %s", response.Code, response.Body)
+		}
+		body := decodeBody[struct {
+			Node  json.RawMessage   `json:"node"`
+			Edges []json.RawMessage `json:"edges"`
+		}](t, response)
+		return body.Node, body.Edges, response.Body.Len()
+	}
+	fullNode, fullEdges, fullBytes := read(target)
+	if len(fullEdges) != 1 || !strings.Contains(string(fullNode), mentioned.Key) {
+		t.Fatalf("control did not read the intended document and its backlink: node=%s edges=%v", fullNode, fullEdges)
+	}
+	node, edges, size := read(target + "&view=node")
+	if !bytes.Equal(node, fullNode) || len(edges) != 0 || size >= fullBytes {
+		t.Fatalf("name read got %d edges and %d bytes; want the same node, zero edges and fewer than %d bytes", len(edges), size, fullBytes)
+	}
+	t.Logf("reference response bytes: full=%d node-only=%d", fullBytes, size)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()

@@ -18,7 +18,6 @@ import (
 
 type gitTrailer struct{ key, value string }
 
-// String is the line as git writes it, `<key>: <value>`, and the value of its --trailer option.
 func (l gitTrailer) String() string { return l.key + ": " + l.value }
 
 func (l gitTrailer) sameAs(held string) bool {

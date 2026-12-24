@@ -142,6 +142,7 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -152,6 +153,7 @@ func machineLoginToken(jkt string, life time.Duration) ciphertoken.Introspection
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(life).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -174,6 +176,7 @@ func jobToken(jkt string, life time.Duration, scope string, projects ...string) 
 		ProjectScope: scope,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -187,6 +190,7 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -307,8 +311,9 @@ func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
 			rig.broker.Says(token, tc.answer)
 			got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, tc.want)
+			want := verifiedCaller(tc.want, caller.jkt)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, want)
 			}
 		})
 	}
@@ -390,6 +395,10 @@ func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 		},
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
@@ -415,6 +424,10 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 		"SessionCaller": func() (ciphertoken.Caller, error) { return ciphertoken.SessionCaller(answer) },
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
@@ -466,8 +479,9 @@ func TestCallerCarriesTheProjects(t *testing.T) {
 		token := "a-" + name + "-token-with-projects"
 		rig.broker.Says(token, c.answer)
 		decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-		if err != nil || !reflect.DeepEqual(decided, c.want) {
-			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, c.want)
+		want := verifiedCaller(c.want, caller.jkt)
+		if err != nil || !reflect.DeepEqual(decided, want) {
+			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, want)
 		}
 	}
 }
@@ -483,8 +497,8 @@ func TestATokenNamingAServiceAndNoPersonIsASessionsCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify refused a token naming a service and no person: %v", err)
 	}
-	if !reflect.DeepEqual(decided, want) {
-		t.Fatalf("Verify = %+v, want %+v: the session and the service, with no person and no project", decided, want)
+	if verified := verifiedCaller(want, caller.jkt); !reflect.DeepEqual(decided, verified) {
+		t.Fatalf("Verify = %+v, want %+v", decided, verified)
 	}
 	live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if err != nil || !reflect.DeepEqual(live, want) {
@@ -551,8 +565,8 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
 				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
@@ -603,10 +617,14 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 			t.Fatalf("the golden answer %s carries the project scope %q, which is no narrowed word", kind, answer.ProjectScope)
 		}
 		narrowedWords[answer.ProjectScope] = true
-		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: ciphertoken.Caller{
+		want := ciphertoken.Caller{
 			Session: session, Person: answer.Person, Service: answer.Service, Projects: answer.Projects,
 			ProjectScope: base, ReadOnly: true, Cut: cuts[kind],
-		}})
+		}
+		if answer.Person != "" && !answer.PersonPod {
+			want.BoxMachine = answer.Machine
+		}
+		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: want})
 	}
 	if len(narrowedWords) != len(bases) {
 		t.Fatalf("the golden answers carry the narrowed words %v, want each of %v", slices.Sorted(maps.Keys(narrowedWords)), slices.Sorted(maps.Keys(bases)))
@@ -695,8 +713,8 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
 				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
@@ -780,6 +798,13 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	}
 }
 
+func verifiedCaller(want ciphertoken.Caller, thumbprint string) ciphertoken.Caller {
+	if want.Session != "" {
+		want.KeyThumbprint = thumbprint
+	}
+	return want
+}
+
 func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -791,13 +816,14 @@ func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 		t.Fatalf("Verify refused a live token with a sound proof: %v", err)
 	}
 	wantCaller := ciphertoken.Caller{
-		Session:      "ses_a1b2c3",
-		Person:       "sjawhar",
-		Projects:     []string{"INFRA"},
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session:       "ses_a1b2c3",
+		Person:        "sjawhar",
+		Projects:      []string{"INFRA"},
+		ProjectScope:  ciphertoken.ProjectScopeNamed,
+		KeyThumbprint: caller.jkt,
 	}
 	if !reflect.DeepEqual(decided, wantCaller) {
-		t.Fatalf("Verify = %+v, want the session, the person, the project and its scope and nothing else of the answer", decided)
+		t.Fatalf("Verify = %+v, want %+v", decided, wantCaller)
 	}
 	if rig.broker.Count() != 1 {
 		t.Fatalf("the broker was asked %d times, want once", rig.broker.Count())
@@ -820,6 +846,7 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 		t.Fatalf("Verify refused a person-scoped token: %v", err)
 	}
 	want := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson}
+	want = verifiedCaller(want, caller.jkt)
 	if !reflect.DeepEqual(decided, want) {
 		t.Fatalf("Verify = %+v, want the session and the person with the person scope and no project", decided)
 	}
@@ -829,7 +856,8 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	rig.broker.Says(token, liveToken(caller.jkt, 2*time.Second))
+	answer := answerFor(caller.jkt, 2)
+	rig.broker.Says(token, answer)
 
 	for request := range 8 {
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
@@ -840,12 +868,16 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 		t.Fatalf("8 requests cost %d introspections, want 1", rig.broker.Count())
 	}
 
-	rig.clock.advance(3 * time.Second)
+	rig.clock.advance(2*time.Second - time.Nanosecond)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || rig.broker.Count() != 1 {
+		t.Fatalf("the request a nanosecond before the answer's deadline = %v after %d introspections, want the kept answer and 1", err, rig.broker.Count())
+	}
+	rig.clock.advance(time.Nanosecond)
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+		t.Fatalf("the request at the answer's deadline: %v", err)
 	}
 	if rig.broker.Count() != 2 {
-		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
+		t.Fatalf("the request at the answer's deadline cost %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 
@@ -1430,12 +1462,14 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-kept-for-the-cache-ttl"
-		shortToken = "a-token-whose-expiry-comes-first"
+		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
-	rig.broker.Says(longToken, liveToken(caller.jkt, time.Hour))
-	shortAnswer := liveToken(caller.jkt, 2*time.Second)
+	longAnswer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(longToken, longAnswer)
+	shortAnswer := liveToken(caller.jkt, time.Hour)
+	shortAnswer.ValidFor = new(int64(3))
 	rig.broker.Says(shortToken, shortAnswer)
 
 	longReq := caller.at(resourcePath, longToken)
@@ -1445,7 +1479,10 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
-	wantLong := start.Add(ciphertoken.AffirmativeCacheTTL)
+	moved := time.Second
+	rig.clock.advance(moved)
+	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	wantLong := start.Add(longValidity)
 	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
 		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
 	}
@@ -1457,17 +1494,17 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
 	}
 	shortReq := caller.at(resourcePath, shortToken)
-	wantShort := time.Unix(shortAnswer.ExpiresAt, 0)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
-		t.Fatalf("LiveKeptUntil on short-lived token = %v, %v; want %v", got, err, wantShort)
+		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
 	}
 	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
-		t.Fatalf("KeptUntil on short-lived token = %v, want %v", got, wantShort)
+		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
 	}
 
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL)
+	rig.clock.advance(longValidity - moved)
 	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil at cache end = %v, want zero", got)
+		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
 	}
 }
 

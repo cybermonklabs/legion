@@ -60,15 +60,6 @@ func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervis
 	return machine.Claim(), len(rt.CallsOf("Resume"))
 }
 
-// A production check look's start against its checking role's claim failed at a budget's limit is
-// the half-open trial of a role that keeps failing: it retries the claim with one attempt left of
-// each budget the failure spent, not a fresh budget, so one more failure of the same kind fails the
-// claim again and the look ends at once, and every count the failure did not spend stands as the
-// failure left it. The launch budget for a failure whose launch failures reached the launch
-// failure limit, the death budget for one whose deaths did (measured against the same limit), and
-// both prompt counts for one whose prompt retirements ran out. The retry relaunches the recorded
-// session, as every retry that asks for no new one does. At main the retry zeroed every budget
-// (supervise's retry), so the role was launched a whole budget's worth of times at every look.
 func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,12 +93,6 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	}
 }
 
-// A failure that spent no budget the claim records is retried by a look's start as every retry
-// is, with a fresh run: a provider error that cannot clear, whose counts are the run of refused
-// turns the claim keeps apart from its budgets, and a launch the runtime refused in a way no try
-// changes (a system prompt past the start frame), which fails the claim with no budget spent. The
-// one-attempt rule has nothing to keep of either, and the look after the next failure backs off
-// all the same (workflow's TestACheckRoleFailureDoublesTheNextLookInterval).
 func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,15 +133,6 @@ func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.
 	return starts[0]
 }
 
-// The half-open trial of a checking role that keeps failing is that one attempt and no more. A
-// look's start retries the claim, failed at its launch budget, with one attempt left; the runtime
-// refuses that launch as it refused the ones before, so the claim fails again at once, and its
-// failure ends the look it was started for as the second failed look in a row, which names the
-// next look twice the look bound out. The same start row run again, as the outbox runs a row again
-// after an error, finds its look ended and launches nothing: the runtime is asked for no launch past
-// the one attempt, and the claim stays failed for the next look's start. A retry at a fresh budget
-// would have launched the role twice in the look, and at a start that is not fenced on its look,
-// again at the rerun.
 func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)

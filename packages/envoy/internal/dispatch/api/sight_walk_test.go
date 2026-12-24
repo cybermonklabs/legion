@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func (f *sightFixture) hiddenMarkers() []string {
@@ -262,6 +263,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
+	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
@@ -388,8 +390,30 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	const privateLabel = "private-census-label"
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedHiddenReads(t, tour, f)
+		labeled := f.rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+f.hidden.issue, map[string]any{
+			"labels_add": []string{privateLabel},
+		})
+		if labeled.Code != http.StatusOK {
+			t.Fatalf("label HIDDEN's issue: %d %s", labeled.Code, labeled.Body.String())
+		}
+		f.walkMarkers = append(f.walkMarkers, privateLabel)
+	})
 	f.empty = seedEmptyProject(t, f.rig)
+	for _, project := range []struct {
+		key  string
+		want []string
+	}{
+		{f.hidden.key, []string{privateLabel}},
+		{f.empty.key, nil},
+	} {
+		read := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/projects/"+project.key+"/labels", nil, sightControl)
+		if read.Code != http.StatusOK || !slices.Equal(decodeBody[projectLabelsAnswer](t, read).Labels, project.want) {
+			t.Fatalf("read %s's labels as %s: %d %s, want %q", project.key, sightControl, read.Code, read.Body.String(), project.want)
+		}
+	}
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
@@ -437,7 +461,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
-				case route.Sight == sightPath:
+				case route.Sight == sightProjectSettings && login == sightRestricted:
+					missing := f.serve(route, f.missingCall(route, call), login)
+					if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
+						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
+						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
+							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+					}
+				case route.Sight == sightPath || route.Sight == sightProjectSettings:
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)

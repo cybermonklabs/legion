@@ -260,6 +260,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -392,7 +396,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since = positions.after
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}
