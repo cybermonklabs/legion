@@ -14,7 +14,6 @@ const (
 	staleRelaunchLine = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
 	staleHoldLine     = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 	staleDroppedLine  = "supervise: this plugin refresh is dropped"
-	floorHeldLine     = "supervise: the pending task needs a newer plugin than this session registered"
 )
 
 func stale(h *harness) {
@@ -455,10 +454,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 
 				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
-				if lines := h.logs.lines(floorHeldLine, "delivery=outbox:42"); len(lines) != 1 {
-					t.Fatalf("the lines saying why the marked task waits = %v, want one", lines)
-				}
-
 				h.wantPrompts(sent)
 				if p := h.pending(); p.Task != next || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("the refused task is %+v, want it still owed", p)

@@ -125,24 +125,21 @@ func (m *Machine) gatePluginTask(p Delivery) bool {
 }
 
 func (m *Machine) floorRelaunchable(p Delivery) bool {
-	if m.claim.UpdateRound != "" || m.floorHeld == p.ID {
+	if m.claim.UpdateRound != "" {
 		return false
 	}
 	var why string
-	switch {
-	case m.claim.PluginRelaunchSpent(m.deps.PluginContract):
+	if m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
 		why = fmt.Sprintf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it", m.claim.PluginRelaunchFor)
-	case m.floorMoves != p.ID:
+	} else {
 		why = m.floorHoldReason(p.MinPluginContract)
 	}
-	if why != "" {
-		m.floorHeld = p.ID
-		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
-			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
-		return false
+	if why == "" {
+		return true
 	}
-	m.floorMoves = p.ID
-	return true
+	m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+	return false
 }
 
 func (m *Machine) floorHoldReason(floor int) string {

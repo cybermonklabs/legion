@@ -580,8 +580,6 @@ type Machine struct {
 	askFirst              bool
 	unansweredAsks        int
 	staleRelaunch         *string
-	floorHeld             string
-	floorMoves            string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string

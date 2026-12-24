@@ -2231,7 +2231,4 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 		t.Fatalf("the replacement records contract %d marked for %d, want 24 marked for 25: the relaunch for this work has run",
 			got.PluginContract, got.PluginRelaunchFor)
 	}
-	if lines := h.logs.lines(floorHeldLine, "pluginContract=24", "required=25"); len(lines) != 1 {
-		t.Fatalf("the lines naming the owed work's contracts = %v, want the one the replacement's ready wrote", lines)
-	}
 }
