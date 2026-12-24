@@ -64,7 +64,6 @@ export function subsetBindings(
       !positions.has(position),
       `subset ${operation} has duplicate bindings for ${position}`
     );
-    // AgentToken (packages/daemon/internal/claim/token.go) defines this derivation for peers.
     const token = `legion-${project.toLowerCase()}-${adopted.toLowerCase()}-${binding.agent}`;
     positions.set(position, { token, role: binding.role });
     tokens.add(token);

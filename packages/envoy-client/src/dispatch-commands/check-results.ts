@@ -45,7 +45,7 @@ const COMPARISON_REASONS: Readonly<
     repo === undefined
       ? "a read Dispatch made did not answer"
       : `a read Dispatch made of ${repo} did not answer`,
-  not_merged: () => "the work has no merge that Dispatch knows",
+  not_merged: () => "Dispatch knows of no merge into a default branch",
 };
 
 function isComparisonReason(reason: string): reason is keyof typeof COMPARISON_REASONS {

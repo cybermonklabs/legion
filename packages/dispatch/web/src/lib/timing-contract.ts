@@ -225,9 +225,10 @@ type SendTiming = {
 };
 
 export type ModelAid = "rewrite" | "define";
-type ModelAidTiming =
+type ModelAidTiming = { instructions?: boolean } & (
   | { aid: ModelAid; outcome: "shown"; first_word_ms: number; whole_ms: number }
-  | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never };
+  | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never }
+);
 
 export const DISPLAY_MISSING_REASON = {
   publish: "missing_publish",

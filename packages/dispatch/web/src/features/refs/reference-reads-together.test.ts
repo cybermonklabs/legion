@@ -825,6 +825,30 @@ test("an opening pause that never releases cannot strand the shared reads", asyn
   }
 });
 
+test("a reader's open surface sends the reads an opening pause holds, and later pauses hold none", async () => {
+  jest.useFakeTimers();
+  try {
+    const reads = answeringEach();
+    const together = new ReadsTogether(reads.readSeveral);
+    together.pause();
+    together.open();
+    const pending = together.read(comment(1));
+    await jump(0);
+    expect(reads.sent).toEqual([]);
+    together.beginInteractiveReads();
+    await jump(0);
+    expect(reads.sent).toEqual([[comment(1)]]);
+    expect(await pending).toEqual({ read: comment(1) });
+    together.pause();
+    const later = together.read(comment(2));
+    await jump(0);
+    expect(reads.sent).toEqual([[comment(1)], [comment(2)]]);
+    expect(await later).toEqual({ read: comment(2) });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("closing a page sends its reads despite a document pause and a reader's hold", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);

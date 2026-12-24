@@ -175,12 +175,14 @@ function AgentStateMark({
 export function SessionAgentName({
   className,
   inline,
+  state: subjectState,
   stateWords,
   subject,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
+  state?: AgentState | undefined;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
@@ -199,7 +201,7 @@ export function SessionAgentName({
   const { name, unnamed } = drawnSessionName(subject, registry, page);
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
-  const state = registry.state(sessionId);
+  const state = subjectState ?? registry.state(sessionId);
   const cuts = useContext(BylineCutsLine);
   const linked = variant.kind !== "static";
   const box: SessionNameBox | undefined =

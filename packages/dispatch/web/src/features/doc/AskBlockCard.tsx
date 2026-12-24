@@ -1,8 +1,9 @@
-import { memo, type ReactNode, useLayoutEffect, useMemo } from "react";
+import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { Ask } from "../../api/types";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import {
@@ -43,6 +44,7 @@ export const AskBlockCard = memo(function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
+  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const block = host.header.parentElement;
     if (inboxResult === undefined || block === null) return;
@@ -53,15 +55,17 @@ export const AskBlockCard = memo(function AskBlockCard({
   const footer = askBlockFooterChoice({ ask, facts, readOnly, rowResolution });
   const header = askBlockHeaderChoice(footer, facts, ask);
   const own = (
-    <AskBlockFooter
-      ask={ask}
-      choice={footer}
-      detached={detached}
-      facts={facts}
-      inBody={inBody}
-      onAnswered={onAnswered}
-      owner={owner}
-    />
+    <BlockInstructionsSlot.Provider value={instructionsSlot}>
+      <AskBlockFooter
+        ask={ask}
+        choice={footer}
+        detached={detached}
+        facts={facts}
+        inBody={inBody}
+        onAnswered={onAnswered}
+        owner={owner}
+      />
+    </BlockInstructionsSlot.Provider>
   );
   useLayoutEffect(() => {
     onPlaced?.({ ask, facts, readOnly, rowResolution }, own);
@@ -69,7 +73,10 @@ export const AskBlockCard = memo(function AskBlockCard({
   return (
     <>
       {createPortal(
-        <AskBlockHeaderContent ask={ask} choice={header} facts={facts} owner={owner} />,
+        <>
+          <AskBlockHeaderContent ask={ask} choice={header} facts={facts} owner={owner} />
+          <div data-dispatch-ask-instructions="" ref={setInstructionsSlot} />
+        </>,
         host.header
       )}
       {createPortal(moved === undefined ? own : moved.host, host.footer)}
