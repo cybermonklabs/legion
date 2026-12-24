@@ -49,11 +49,7 @@ func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 	r.attack(t)
 	testwait.Span(t, noAnswer, pushWhy)
 	r.requireNoneLanded(t)
-	for range pushRestarts {
-		r.restart(t)
-		r.requireNoInterest(t)
-		r.requireNoneLanded(t)
-	}
+	r.restartsLandNothing(t)
 }
 
 // Ephemeral push consumers with an idle heartbeat and a one-hour inactive_threshold, aimed at
@@ -66,11 +62,7 @@ func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
 	testwait.Span(t, noAnswer, pushWhy)
 	r.requireNoInterest(t)
 	r.requireNoneLanded(t)
-	for range pushRestarts {
-		r.restart(t)
-		r.requireNoInterest(t)
-		r.requireNoneLanded(t)
-	}
+	r.restartsLandNothing(t)
 	sides := map[string]jetstream.JetStream{}
 	for _, e := range aimed {
 		side := r.sides[e.stream]
@@ -109,7 +101,7 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 				return
 			}
 			if restarts == pushLandingRestarts {
-				t.Fatalf("no heartbeat of the restart variant's ephemerals reached the %s %s as an empty value in %d restarts; it holds %v", target.name, target.subject, pushLandingRestarts, got)
+				t.Fatalf("no heartbeat of the aimed ephemerals reached the %s %s as an empty value in %d restarts; it holds %v", target.name, target.subject, pushLandingRestarts, got)
 			}
 			r.restart(t)
 		}
@@ -151,8 +143,8 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 // messages up to pushMaxMsgSize, which nats-server takes as a rate-limited consumer's burst
 // (consumer.go setRateLimit): one queued message with its subject and acknowledgement subject fits
 // in it and two do not, so after the one an attacker receives the other four stay queued, as a
-// message near the server's max_payload keeps them on a stream with no max_msg_size. The restart
-// variant's ephemerals send a heartbeat every pushHeartbeat, three in each noAnswer.
+// message near the server's max_payload keeps them on a stream with no max_msg_size. The aimed
+// ephemerals send a heartbeat every pushHeartbeat, three in each noAnswer.
 const (
 	pushRateLimit  = 64
 	pushQueuedSize = 900
@@ -160,13 +152,6 @@ const (
 	pushHeartbeat  = noAnswer / 3
 )
 
-// pushRestarts is how many times TestNoPushConsumerReachesAnotherAccount and
-// TestNoAimedEphemeralReachesAnotherAccount restart the server, and pushLandingRestarts how many
-// times a row of TestARefusedPlacementLetsAPushConsumerLand may restart it before its attack
-// lands. The server recovers a store account's streams side by side, so whether a redirected
-// consumer is recovered after the stream that captures its target, and so delivers there, is a race
-// that each restart runs again, and an attacker wins it on some restart of the hub's rolling
-// deploys.
 const (
 	pushRestarts        = 8
 	pushLandingRestarts = 20
@@ -403,6 +388,15 @@ func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pu
 	return r
 }
 
+func (r *pushRig) restartsLandNothing(t *testing.T) {
+	t.Helper()
+	for range pushRestarts {
+		r.restart(t)
+		r.requireNoInterest(t)
+		r.requireNoneLanded(t)
+	}
+}
+
 // watch connects the watcher and subscribes its delivery subject, as a listener subscribes the
 // deliver subject of its push consumer.
 func (r *pushRig) watch(t *testing.T) {
@@ -495,7 +489,7 @@ func (r *pushRig) target(t *testing.T, name string) pushTarget {
 	return r.targets[i]
 }
 
-// aimedEphemeral is one ephemeral push consumer of the restart variant: its stream, its name and the
+// aimedEphemeral is one ephemeral push consumer aimEphemerals makes: its stream, its name and the
 // target it delivers to.
 type aimedEphemeral struct{ stream, name, deliver string }
 

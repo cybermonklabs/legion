@@ -902,8 +902,8 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.Empty(t, msg.Header.Get("Status"), "%s delivered no message: %v", subject, msg.Header)
 		require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+call.stream+"."+call.consumer+"."), "%s delivered %q, no message of its consumer", subject, msg.Reply)
 	case "STREAM.CREATE":
-		// The store side made the stream, so it deletes it, the client's create makes it again with
-		// the store side's configuration, and the store side stores the seed the other operations read.
+		// The store side made the stream, so it deletes it, and the client's create makes it again
+		// with the store side's configuration.
 		require.NoError(t, rigJetStream(t, d.sides[call.stream].Conn).DeleteStream(rigContext(t), call.stream))
 		body, err := json.Marshal(jetstream.StreamConfig{Name: call.stream, Subjects: todaySubjects(t, call.stream), Storage: jetstream.MemoryStorage, AllowDirect: true})
 		require.NoError(t, err)
