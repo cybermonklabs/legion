@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch requires an independent pass at the current pull request head for each contributing task, except in the solo-architect experiment. It sends queue outcomes to the affected issue and blocks verified close while defects or undelivered work remain.
+body: Dispatch requires an independent pass at the current pull request head for each contributing task, except in the solo-architect experiment. It blocks verified close while defects or undelivered work remain.
 time: 2026-12-24T04:52:23.585061188Z
 custom:
     Issue: infra-3570-e5
