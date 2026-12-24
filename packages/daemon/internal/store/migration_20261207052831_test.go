@@ -23,7 +23,15 @@ const legacyReviewerRunsVersion = 20261210084214
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion,
+	flowRunsVersion}
+
+const flowRunsVersion = 20261223063823
+
+func rollBackFlowFences(t *testing.T, store *Store) {
+	t.Helper()
+	execAll(t, store, wayBackOf(t, flowRunsVersion, "the flow run record"))
+}
 
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
