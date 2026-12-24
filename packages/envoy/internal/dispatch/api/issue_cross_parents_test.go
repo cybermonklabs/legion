@@ -63,30 +63,41 @@ func TestEveryCutRootIsAnIssueWhoseParentIsInAnotherProject(t *testing.T) {
 }
 
 // TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize runs v2_cut_roots on Production's
-// corpus for the two restricted readers whose arms it once read apart: the reader of the largest
-// project alone, whose cut roots joined every issue of the projects it may see to its parent, and
-// the reader of every project but the smallest, whose cut roots probed the children of every
-// issue of that project. Each statement's plan reads issues through issues_cross_parents alone,
-// and each answers the issues its reader may read under a parent it may not.
+// corpus for two restricted readers: the reader of every project but the one that the most issues
+// of other projects hang under, as Tenfold's token reader may read every project but the private
+// one, whose cut roots once probed the children of every issue of that project, and the reader of
+// the largest project alone, whose cut roots once joined every issue of that project to its
+// parent. Each reads issues through issues_cross_parents alone, and each answers the issues its
+// reader may read under a parent it may not. A statement that tests a row's project with
+// project_key = any(<the reader's projects>) fails it: the planner reads every issue of those
+// projects from issues_project_list_order, since it cannot count the projects an InitPlan's array
+// holds.
 func TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize(t *testing.T) {
 	t.Parallel()
 	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	var hidden string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select split_part(parent_key, '-', 1) from issues
+		where `+issueCrossParentSQL("issues")+`
+		group by 1 order by count(*) desc, 1 limit 1`).Scan(&hidden); err != nil {
+		t.Fatalf("read the project the most issues of other projects hang under: %v", err)
+	}
 	seedExec(t, database, "two restricted members", `insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`,
 		keySetWalkReader, keySetCutReader)
 	seedExec(t, database, "the walk reader on the largest project's access list", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))`,
 		corpus.LargestProject, keySetWalkReader, issuelistseed.Login(0))
-	seedExec(t, database, "the cut reader on every access list but the smallest project's", `
+	seedExec(t, database, "the cut reader on every access list but the hidden project's", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		select p.key, 'person', $1, jsonb_build_object('kind', 'user', 'id', $2::text)
 		from projects p
-		where p.key <> (select key from projects order by next_number, key limit 1)`,
-		keySetCutReader, issuelistseed.Login(0))
+		where p.key <> $3`,
+		keySetCutReader, issuelistseed.Login(0), hidden)
 	issues := loadStoredIssues(t, database)
-	for _, login := range []string{keySetWalkReader, keySetCutReader} {
-		t.Run(login, func(t *testing.T) {
-			viewer := resolveCutRootReader(t, database, login)
+	for _, reader := range []string{keySetWalkReader, keySetCutReader} {
+		t.Run(reader, func(t *testing.T) {
+			viewer := resolveCutRootReader(t, database, reader)
 			sees := map[string]bool{}
 			for _, project := range viewer.Sees {
 				sees[project] = true
@@ -102,17 +113,25 @@ func TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize(t *testing.T) {
 			}
 			slices.Sort(want)
 			if len(want) == 0 {
-				t.Fatalf("%s, who sees %v, has no cut root on Production's corpus, so the read decides nothing", login, viewer.Sees)
+				t.Fatalf("%s, who sees %v, has no cut root on Production's corpus, so the read decides nothing", reader, viewer.Sees)
 			}
-			if got := readCutRoots(t, database, login); !slices.Equal(got, want) {
-				t.Errorf("v2_cut_roots of %s answers %d issues, want the %d it may read under a parent it may not", login, len(got), len(want))
+			if got := readCutRoots(t, database, reader); !slices.Equal(got, want) {
+				t.Errorf("v2_cut_roots of %s answers %d issues, want the %d it may read under a parent it may not", reader, len(got), len(want))
 			}
-			scans := planScansOfIssues(t, database, cutRootsStatement(), []any{access.VisibilityArgument(viewer)})
-			if !slices.Equal(scans, []string{"issues_cross_parents"}) {
-				t.Errorf("v2_cut_roots of %s reads issues through %v, want issues_cross_parents alone", login, scans)
+			if scans := planScansOfIssues(t, database, cutRootsStatement(), []any{access.VisibilityArgument(viewer)}); !slices.Equal(scans, []string{"issues_cross_parents"}) {
+				t.Errorf("v2_cut_roots of %s, who may not read %v, reads issues through %v", reader, hiddenOf(t, database, sees), scans)
 			}
 		})
 	}
+}
+
+func hiddenOf(t *testing.T, database *store.Store, sees map[string]bool) []string {
+	t.Helper()
+	var projects []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from projects`).Scan(&projects); err != nil {
+		t.Fatalf("read the projects: %v", err)
+	}
+	return slices.DeleteFunc(projects, func(project string) bool { return sees[project] })
 }
 
 func cutRootsStatement() string {

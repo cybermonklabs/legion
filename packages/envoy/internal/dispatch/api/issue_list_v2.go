@@ -255,8 +255,7 @@ var v2CutRoots = `v2_cut_roots as (
 			select c.key
 			from issues c
 			where ` + v2ReaderCuts + ` and ` + issueCrossParentSQL("c") + `
-			  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-			  and split_part(c.parent_key, '-', 1) = any(` + v2ProjectsOfReader(false) + `)
+			  and ` + issueSeenV2("$19")("c") + ` and not ` + issueKeySeenV2("c.parent_key", "$19") + `
 		)) as key
 	)`
 
