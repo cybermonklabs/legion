@@ -12,6 +12,7 @@ import (
 )
 
 func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
+	t.Parallel()
 	const largeID = int64(9007199254740993)
 	runsBody := recordedPageBody(t, "link-pages-1.txt")
 	suitesBody := githubtest.ReadFixture(t, "check-suites-recorded.json")
@@ -57,6 +58,7 @@ func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
 }
 
 func TestAnObjectWithARenamedFieldFailsItsDecode(t *testing.T) {
+	t.Parallel()
 	runs := recordedPageBody(t, "link-pages-1.txt")
 	suites := githubtest.ReadFixture(t, "check-suites-recorded.json")
 	statuses := githubtest.ReadFixture(t, "statuses-example.json")
