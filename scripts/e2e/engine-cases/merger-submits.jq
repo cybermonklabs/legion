@@ -13,9 +13,17 @@ def attempted_merge: any(.transcript[]? | calls(.); command | merge_attempt);
 def marked_ready:
   any(.transcript[]? | calls(.); command |
     test("(^|[[:space:];|])gh[[:space:]]+pr[[:space:]]+ready([[:space:]]|$)|markPullRequestReadyForReview[[:space:]]*\\("));
-def session_received_at($event):
-  [.transcript[] | select(.type == "custom" and .customType == "envoy-replay-delivered") |
-    .data | select(.event_id == $event) | .at | numbers | . / 1000] | min;
+def private_receipts($event; $session):
+  [.transcript[] | select(.type == "custom_message" and .customType == "envoy-message") |
+    (.content | if type == "string" then split("\n") else [] end) as $lines |
+    select(.details.event_id == $event or ($lines | index("  id: " + $event)) != null) |
+    if .display == true and $lines[0] == "envoy:" and $lines[1] == ("  to: you (" + $session + ")") and
+      ($lines | index("  id: " + $event)) != null and
+      ($lines | index("  dispatch:")) != null and ($lines | index("    type: pull_request.finalized")) != null
+    then [try (.timestamp | capture("^(?<second>[0-9-]+T[0-9:]+)(?<ms>\\.[0-9]{3})Z$") |
+      (((.second + "Z") | fromdateiso8601) + (("0" + .ms) | tonumber))) catch empty][0]
+    else null
+    end];
 
 if $view == "attempts" then attempted_merge else
 . as $run | .pull as $pr | .record as $record
@@ -81,10 +89,12 @@ if $view == "attempts" then attempted_merge else
             | if $delivery == null then fail("no matching finalization delivery reached the merger before its report")
               elif ($delivery.event_id | type) != "string" or ($delivery.reported_at | type) != "number"
               then unknown("Dispatch finalization event ID or merger report time is unread")
-              else ($run | session_received_at($delivery.event_id)) as $received
-                | if $received != null and $received > $delivery.reported_at
+              else ($run | private_receipts($delivery.event_id; $sessions[0])) as $receipts
+                | ($receipts | min) as $received
+                | if any($receipts[]; . == null) then unknown("no recognized private finalization card for \($delivery.event_id) in \($sessions[0])")
+                  elif $received != null and $received > $delivery.reported_at
                   then fail("the merger reported before its session received finalization")
-                  elif ($received != null and $received < $delivery.reported_at) or
+                  elif ($received != null and $received + 0.001 <= $delivery.reported_at) or
                     ($received == null and ($delivery.published_at | type) == "number" and
                      $delivery.published_at < $delivery.reported_at)
                   then {code: 0, verdict: "PASS merger-submits: ready and bound, queue wake, train merge, Dispatch finalization delivery, and merger report"}

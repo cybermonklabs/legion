@@ -34,6 +34,7 @@ The proof requires a draft that the merger makes ready, an architect's delivery 
 The proof matches the finalization that Dispatch published to the current merger's own session to a receipt in that session, before the report for its attempt.
 If the session has no receipt, an earlier Dispatch publication timestamp proves the message reached its inbox before the report.
 A late all-destinations timestamp alone cannot say which destination was late; that case is `UNKNOWN`.
+An issue-topic card with the same event ID, or a card whose private recipient cannot be read, is also `UNKNOWN`.
 The report must match the delivered pull request, head and merge commit.
 The driver reads the delivery record; the merger does not need access to the issue's work record.
 The merger's tool calls expose direct merge or native enqueue attempts; they are not evidence of a delivery.

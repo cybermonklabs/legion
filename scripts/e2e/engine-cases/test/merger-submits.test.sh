@@ -109,7 +109,8 @@ cat >"$work/green.json" <<'JSON'
     "payload": {"repo": "example/train", "number": 7, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "outcome": "merged", "merged_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base_ref": "main", "protected_base": true}}],
   "transcript": [{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"ready","arguments":{"command":"gh pr ready 7 -R example/train"}}]}},
-    {"type":"custom","customType":"envoy-replay-delivered","data":{"event_id":"dispatch-101","at":35000}},
+    {"type":"custom_message","customType":"envoy-message","display":true,"timestamp":"1970-01-01T00:00:35.000Z",
+      "details":{"event_id":"dispatch-101"},"content":"envoy:\n  to: you (merger-session)\n  id: dispatch-101\n  dispatch:\n    type: pull_request.finalized"},
     {"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"report","id":"report","arguments":{"outcome":"pass"}}]}}]
 }
 JSON
@@ -136,7 +137,13 @@ if [[ ${1:-all} != boot ]]; then
     jq "$mutation" "$work/green.json" >"$work/control.json"
     check 1 "$message" judge "$work/control.json"
   }
-  control 'merger reported before its session received finalization' '.transcript[1].data.at = 41000'
+  jq '.transcript[1].content = "envoy:\n  id: dispatch-101\n  dispatch:\n    type: pull_request.finalized" |
+    .deliveries[0].published_at = 30' "$work/green.json" >"$work/control.json"
+  check 3 'no recognized private finalization card' judge "$work/control.json"
+  jq '.transcript[1].content |= sub("  to:"; "  recipient:") |
+    .deliveries[0].published_at = 30' "$work/green.json" >"$work/control.json"
+  check 3 'no recognized private finalization card' judge "$work/control.json"
+  control 'merger reported before its session received finalization' '.transcript[1].timestamp = "1970-01-01T00:00:41.000Z"'
   control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].session_id = "elsewhere-session" | .deliveries[0].published_destinations = ["notifications.agent.elsewhere-session"]'
   control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].published_destinations = []'
   control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].payload.head = "stale"'
