@@ -309,15 +309,15 @@ front_backends_stack() {
 }
 
 logged_addr() {
-	jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" || true
+	jq -Rnr --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message) | .addr][0] // empty' "$2" || true
 }
 
 bound_call_lines() {
-	jq -Rc 'fromjson? | select(.message == "airlock proxy: a call to a bound host" or (.message == "broker: answer refused" and .caller_class == "airlock"))' "$@" 2>/dev/null || true
+	jq -Rc 'fromjson? | objects | select(.message == "airlock proxy: a call to a bound host" or (.message == "broker: answer refused" and .caller_class == "airlock"))' "$@" 2>/dev/null || true
 }
 
 tunnel_lines() {
-	jq -Rc 'fromjson? | select(.message == "airlock proxy: a tunnel")' "$@" 2>/dev/null || true
+	jq -Rc 'fromjson? | objects | select(.message == "airlock proxy: a tunnel")' "$@" 2>/dev/null || true
 }
 
 refusal_lines() {
@@ -1835,7 +1835,7 @@ check_k8() {
 	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "1800"}')" "the-k8-test-value"
 	k8_reread "$name"
 	over_answers="$K8_ANSWERS"
-	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
+	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | objects | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
 	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
 	k8_some_answer_lacks "$over_answers" 'reason=judge-out-of-range' && ok=1
@@ -2459,7 +2459,7 @@ check_k47() {
 	AWAITING=""
 	k47_await_lines other "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
 	k47_read_out other
-	other_lines="$(k47_log_since | jq -Rc 'fromjson? | select(.host == "api.anthropic.com")' | wc -l | tr -d ' ')"
+	other_lines="$(k47_log_since | jq -Rc 'fromjson? | objects | select(.host == "api.anthropic.com")' | wc -l | tr -d ' ')"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-other.json"
 	other_api="$(k47_api "$d/api-other.json" "$d/tokens.json" none)"
 	control "a parent with NO_PROXY=$before_parent and a grant of AIRLOCK_DEMO_TOKEN (kind stest): the child's NO_PROXY was '${K47OUT[no_proxy]:-}', its GET ${K47OUT[get]:-}; the brokers wrote $other_lines line(s) for api.anthropic.com; the stand, which the call reaches directly at its --resolve address when it leaves the proxy out: $other_api"

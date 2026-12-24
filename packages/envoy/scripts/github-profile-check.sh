@@ -267,7 +267,7 @@ answers() {
 }
 
 logged_left_out() {
-	jq -Rr --arg name "$1" 'fromjson? | select(.message == "broker: a profile'"'"'s permission was left out, since the installation does not hold it" and .name == $name) | .permission' "$BROKER_LOG" |
+	jq -Rr --arg name "$1" 'fromjson? | objects | select(.message == "broker: a profile'"'"'s permission was left out, since the installation does not hold it" and .name == $name) | .permission' "$BROKER_LOG" |
 		sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
@@ -290,7 +290,7 @@ release() {
 
 p1_digest="$(sha256sum "$DEV_BROKER_PROFILES_FILE" | cut -d' ' -f1)"
 p1_count="$(jq '.profiles | length' "$DEV_BROKER_PROFILES_FILE")"
-p1_lines="$(jq -Rc 'fromjson? | select(.message == "broker: profiles applied") | {served, refused, file_digest}' "$BROKER_LOG")"
+p1_lines="$(jq -Rc 'fromjson? | objects | select(.message == "broker: profiles applied") | {served, refused, file_digest}' "$BROKER_LOG")"
 judge "p1 the broker logged one profiles-applied line, serving all $p1_count of the file's profiles and refusing none, with the SHA-256 of the file it read (it logged: ${p1_lines:-no such line})" \
 	is "{\"served\":$p1_count,\"refused\":0,\"file_digest\":\"$p1_digest\"}" "$p1_lines"
 

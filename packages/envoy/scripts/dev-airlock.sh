@@ -253,7 +253,7 @@ await() { await_until "$1" "$1" "$4" "$2" -- grep -qsE "$3" "$2"; }
 await "dev-broker.sh" "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
 
 first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
-logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
+logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
 
 BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then

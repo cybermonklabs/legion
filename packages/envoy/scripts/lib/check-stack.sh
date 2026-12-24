@@ -52,7 +52,7 @@ start_extra_broker() {
 
 log_records() {
 	local records
-	records="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | select(.message == $message)]' "$2" 2>/dev/null)" || true
+	records="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message)]' "$2" 2>/dev/null)" || true
 	printf '%s\n' "${records:-[]}"
 }
 
