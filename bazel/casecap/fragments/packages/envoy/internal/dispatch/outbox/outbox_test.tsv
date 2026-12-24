@@ -220,7 +220,14 @@
 ["TestCommentRouteSuppressionFollowsTheResolvedHolder"]	300
 ["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestDispatchWritePopulationActorEvidenceReachesNATS"]	60
+["TestDispatchWritePopulationBackfillsOnlyObservableClosedDaysAfterOutage"]	60
+["TestDispatchWritePopulationInterruptedAttemptDoesNotPinTheNextHolder"]	60
+["TestDispatchWritePopulationPassReachesProject129AfterARefusal"]	60
 ["TestDispatchWritePopulationReceiptOutbox"]	60
+["TestDispatchWritePopulationResetBeforeSendDropsTheReceiptAndAllowsReplacement"]	60
+["TestDispatchWritePopulationResetBeforeStagingRefusesTheOldObservation"]	60
+["TestDispatchWritePopulationSendBackoffDoesNotBlockAnotherProject"]	60
+["TestDispatchWritePopulationSettlesPendingV1WithoutSendingIt"]	60
 ["TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight"]	60
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300

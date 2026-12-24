@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,6 +40,7 @@ func TestDispatchWritePopulationReceiptOutbox(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select date_trunc('day', clock_timestamp(), 'UTC')`).Scan(&to); err != nil {
 		t.Fatal(err)
 	}
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
 	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err == nil {
 		t.Fatal("coverage accepted without a copier durable")
 	}
@@ -110,8 +112,13 @@ func TestDispatchWritePopulationReceiptOutbox(t *testing.T) {
 	if envelope.Topic != subject || envelope.Source != "dispatch" || envelope.SourceSession != "" || sent.Project != "OPEN" || string(sent.IssueKey) != "null" || sent.ArtifactID != nil || sent.Notify || !sent.Quiet || sent.Actor.Kind != "system" || sent.Type != "project.dispatch_write_population_verified" {
 		t.Fatalf("wrong receipt scope, authorship or route: %+v (%+v)", envelope, sent)
 	}
-	if sent.Payload.EventCount != 0 || !sent.Payload.CoveredTo.Equal(to) {
-		t.Fatalf("empty project receipt = %+v; want no writes through %v", sent.Payload, to)
+	if sent.Payload.SchemaVersion != 2 || sent.Payload.EventCount != 0 || !sent.Payload.CoveredTo.Equal(to) {
+		t.Fatalf("empty project receipt = %+v; want V2 with no writes through %v", sent.Payload, to)
+	}
+	for _, field := range []string{"source_anchor", "oldest_id", "oldest_at", "newest_id", "newest_at"} {
+		if bytes.Contains([]byte(envelope.Payload), []byte(field)) {
+			t.Fatalf("receipt exposed the private source anchor field %s", field)
+		}
 	}
 	eventID := sourceEventID(t, envelope)
 	var created time.Time
@@ -134,7 +141,7 @@ func TestDispatchWritePopulationReceiptOutbox(t *testing.T) {
 		}
 	}
 
-	if _, err := db.Pool.Exec(ctx, `update dispatch_write_population_receipts set settled = false where event_id = $1`, eventID); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update dispatch_write_population_receipts set send_after = now() where event_id = $1`, eventID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `update events set published_at = null, published_destinations = '{}' where id = $1`, eventID); err != nil {
@@ -322,6 +329,7 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	if err := db.Pool.QueryRow(ctx, `select date_trunc('day', clock_timestamp(), 'UTC') - interval '1 day'`).Scan(&to); err != nil {
 		t.Fatal(err)
 	}
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
 	deps := Deps{Store: db, Publisher: client, Broker: broker, CoverageStore: db.Pool}
 	observed, err := events.ObserveDispatchWritePopulation(ctx, db.Pool, events.NewHorizon(db.Pool), "DEMO", to)
 	if err != nil {
@@ -330,6 +338,10 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	id, err := stageWritePopulation(ctx, deps, "DEMO", observed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var legacyPending bool
+	if err := db.Pool.QueryRow(ctx, `select not settled from dispatch_write_population_receipts where event_id = $1`, id).Scan(&legacyPending); err != nil || legacyPending {
+		t.Fatalf("the V1 sender sees the V2 receipt as pending: %t, %v", legacyPending, err)
 	}
 	legacy := deps
 	legacy.CoverageStore = nil
@@ -342,7 +354,8 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	deps.Publisher = coveragePausedAck{Publisher: client, ack: ack, sent: sent}
 	wait := make(chan error, 1)
 	go func() {
-		wait <- New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"})
+		_, err := New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"})
+		wait <- err
 	}()
 	if err := testwait.Receive(t, "NATS to acknowledge the actual send", sent); err != nil {
 		t.Fatal(err)
@@ -359,11 +372,11 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'DEMO'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update dispatch_write_population_receipts set settled = false where event_id = $1`, id); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update dispatch_write_population_receipts set send_after = now() where event_id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	deps.Publisher = client
-	if err := New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"}); err != nil {
+	if _, err := New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"}); err != nil {
 		t.Fatal(err)
 	}
 	var refused *string
@@ -377,6 +390,306 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	if err != nil || info.State.Msgs != 1 {
 		t.Fatalf("the stream did not retain exactly the one receipt accepted while public: %+v, %v", info, err)
 	}
+}
+
+func TestDispatchWritePopulationInterruptedAttemptDoesNotPinTheNextHolder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)
+		values ('ALFA', 'First', 'ann'), ('ZEND', 'Last', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	block, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer block.Rollback(ctx)
+	if _, err := block.Exec(ctx, `lock table projects in exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	pass, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := New(deps).writePopulationPass(pass, unfenced{}, to)
+		ended <- err
+	}()
+	waitFor(t, "the first attempt to be reserved before staging", func() bool {
+		var reserved bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select from dispatch_write_population_attempts
+			where project_key = 'ALFA' and covered_to = $1 and retry_at > now())`, to).Scan(&reserved); err != nil {
+			t.Fatal(err)
+		}
+		return reserved
+	})
+	cancel()
+	if err := testwait.Receive(t, "the interrupted coverage pass", ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("attempt did not stop on interruption: %v", err)
+	}
+	if err := block.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	more, err := New(deps).writePopulationPass(ctx, unfenced{}, to)
+	if err != nil || !more {
+		t.Fatalf("next holder: more = %t, error = %v; want the interruption still backed off", more, err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("ALFA")); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the interrupted attempt was not backed off: %v", err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("ZEND")); err != nil {
+		t.Fatalf("the interrupted early key held up the next project: %v", err)
+	}
+}
+
+func TestDispatchWritePopulationPassReachesProject129AfterARefusal(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)
+		select 'S' || lpad(n::text, 3, '0'), 'Example', 'ann' from generate_series(1, 129) n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		values ('S001', 1, 'project.created', '{"kind":"system","id":"dispatch"}', '{"pending":true}', false, $1, now())`,
+		to.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	more, err := New(deps).writePopulationPass(ctx, unfenced{}, to)
+	if !more || !errors.Is(err, events.ErrWritePopulationPending) {
+		t.Fatalf("first pass: more = %t, error = %v; want bounded progress despite a pending project", more, err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("S129")); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the first pass reached beyond its limit: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update events set payload = '{}' where project_key = 'S001'`); err != nil {
+		t.Fatal(err)
+	}
+	more, err = New(deps).writePopulationPass(ctx, unfenced{}, to)
+	if err != nil || !more {
+		t.Fatalf("restarted pass: more = %t, error = %v; want the refused project still backed off", more, err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("S129")); err != nil {
+		t.Fatalf("project 129 did not receive its receipt on the next pass: %v", err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("S001")); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the first project's back-off did not survive restart: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update dispatch_write_population_attempts set retry_at = now()
+		where project_key = 'S001' and covered_to = $1`, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("S001")); err != nil {
+		t.Fatalf("the first project's receipt did not retry after back-off: %v", err)
+	}
+}
+
+func TestDispatchWritePopulationBackfillsOnlyObservableClosedDaysAfterOutage(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-72*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('DEMO', 'Public', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err != nil {
+		t.Fatal(err)
+	}
+	var recovered, total int
+	if err := db.Pool.QueryRow(ctx, `select count(*) filter (
+		where r.covered_to in ($1::timestamptz, $1 - interval '24 hours', $1 - interval '48 hours')
+		   and e.published_at is not null), count(*)
+		from dispatch_write_population_receipts r join events e on e.id = r.event_id
+		where r.project_key = 'DEMO'`, to).Scan(&recovered, &total); err != nil {
+		t.Fatal(err)
+	}
+	if recovered != 3 || total != 3 {
+		t.Fatalf("published %d of the three observable closed days, staged %d total; want all three and no unavailable or open day", recovered, total)
+	}
+}
+
+func TestDispatchWritePopulationSendBackoffDoesNotBlockAnotherProject(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, coverageSubject("ZEND"), "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)
+		values ('DENY', 'Denied by the broker', 'ann'), ('ZEND', 'Allowed by the broker', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	more, err := New(deps).writePopulationPass(ctx, unfenced{}, to)
+	if err == nil || !more {
+		t.Fatalf("pass with a denied receipt: more = %t, error = %v; want a held retry and an error", more, err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("ZEND")); err != nil {
+		t.Fatalf("the healthy project's receipt did not pass the denied one: %v", err)
+	}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err != nil {
+		t.Fatalf("another holder retried the refused send before its back-off elapsed: %v", err)
+	}
+}
+
+func TestDispatchWritePopulationResetBeforeStagingRefusesTheOldObservation(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	to := coverageToday(t, db)
+	oldest := seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('DEMO', 'Public', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	observed, err := events.ObserveDispatchWritePopulation(ctx, db.Pool, events.NewHorizon(db.Pool), "DEMO", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from events where id = $1`, oldest); err != nil {
+		t.Fatal(err)
+	}
+	seedCoverageBoundary(t, db, to.Add(-time.Hour))
+	if id, err := stageWritePopulation(ctx, deps, "DEMO", observed); id != 0 || !errors.Is(err, events.ErrWritePopulationPending) {
+		t.Fatalf("staging after losing the source history: id = %d, error = %v; want refusal before recording a marker", id, err)
+	}
+	var staged int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from events where type = $1`, events.WritePopulationVerified).Scan(&staged); err != nil || staged != 0 {
+		t.Fatalf("stale observation produced %d markers, %v; want none", staged, err)
+	}
+}
+
+func TestDispatchWritePopulationResetBeforeSendDropsTheReceiptAndAllowsReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	head := seedCoverageBoundary(t, db, to.Add(-time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('DEMO', 'Public', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: events.NewBroker(), CoverageStore: db.Pool}
+	observed, err := events.ObserveDispatchWritePopulation(ctx, db.Pool, events.NewHorizon(db.Pool), "DEMO", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := stageWritePopulation(ctx, deps, "DEMO", observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update events set created_at = $2 where id = $1`, head, to.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"}); err != nil || !dropped {
+		t.Fatalf("send after moving the source head: dropped = %t, error = %v", dropped, err)
+	}
+	if _, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("DEMO")); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the old observation reached the broker after its head moved: %v", err)
+	}
+	var dropped bool
+	if err := db.Pool.QueryRow(ctx, `select published_at is null and publish_error is not null from events where id = $1`, id).Scan(&dropped); err != nil || !dropped {
+		t.Fatalf("old marker %d dropped with publish_error: %t, %v", id, dropped, err)
+	}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err != nil {
+		t.Fatal(err)
+	}
+	var replacement int64
+	if err := db.Pool.QueryRow(ctx, `select r.event_id from dispatch_write_population_receipts r join events e on e.id = r.event_id
+		where r.project_key = 'DEMO' and r.covered_to = $1 and e.published_at is not null`, to).Scan(&replacement); err != nil || replacement == id {
+		t.Fatalf("published replacement = %d, %v; want a new receipt for the same day, not %d", replacement, err, id)
+	}
+}
+
+func TestDispatchWritePopulationSettlesPendingV1WithoutSendingIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	to := coverageToday(t, db)
+	seedCoverageBoundary(t, db, to.Add(-24*time.Hour))
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('DEMO', 'Public', 'ann')`); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.NewBroker()
+	legacy := appendEvent(t, db, broker, model.Event{
+		Type: events.WritePopulationVerified, Actor: model.Actor{Kind: "system", ID: "dispatch"},
+		Payload: events.DispatchWritePopulationRecord{Pending: true},
+	})
+	observed, err := events.ObserveDispatchWritePopulation(ctx, db.Pool, events.NewHorizon(db.Pool), "DEMO", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed.SchemaVersion = 1
+	if _, err := db.Pool.Exec(ctx, `insert into dispatch_write_population_receipts (event_id, project_key, covered_to, body)
+		values ($1, 'DEMO', $2, $3)`, legacy.ID, to, observed); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Store: db, Publisher: client, Broker: broker, CoverageStore: db.Pool}
+	if _, err := New(deps).writePopulationPass(ctx, unfenced{}, to); err != nil {
+		t.Fatal(err)
+	}
+	var skipped bool
+	if err := db.Pool.QueryRow(ctx, `select published_at is null and publish_error is not null and payload = '{"pending":true}'
+		from events where id = $1`, legacy.ID).Scan(&skipped); err != nil || !skipped {
+		t.Fatalf("legacy marker %d settled without a send: %t, %v", legacy.ID, skipped, err)
+	}
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil || info.State.Msgs != 1 {
+		t.Fatalf("want the broker to receive only the V2 replacement: %+v, %v", info, err)
+	}
+	msg, err := client.JS().GetLastMsg(bus.Stream, coverageSubject("DEMO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if id := sourceEventID(t, envelope); id == legacy.ID || !bytes.Contains([]byte(envelope.Payload), []byte(`"schema_version":2`)) {
+		t.Fatalf("want a V2 replacement with a different ID, got %d: %s", id, envelope.Payload)
+	}
+}
+
+func coverageToday(t *testing.T, db *store.Store) time.Time {
+	t.Helper()
+	var to time.Time
+	if err := db.Pool.QueryRow(t.Context(), `select date_trunc('day', clock_timestamp(), 'UTC')`).Scan(&to); err != nil {
+		t.Fatal(err)
+	}
+	return to
+}
+
+func seedCoverageBoundary(t *testing.T, db *store.Store, at time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := db.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (1, 'test.source', '{"kind":"system","id":"dispatch"}', '{}', false, $1, now()) returning id`, at).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func coverageSubject(project string) string {
+	return contracts.DispatchRecordSubject(project, "coverage", events.WritePopulationVerified)
 }
 
 type coveragePausedAck struct {

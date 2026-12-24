@@ -347,10 +347,11 @@ While a release rolls, a process of the release before that holds the outbox rea
 A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
 A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
 
-When Dispatch has an event store whose NATS consumer reads the record subject, its outbox certifies the preceding closed UTC day for each public project it can enumerate completely.
+When Dispatch has an event store whose NATS consumer reads the record subject, its outbox certifies closed UTC days for public projects with a complete source window.
 It publishes the receipt only on `notifications.dispatch.record.<PROJECT>.coverage.project.dispatch_write_population_verified`.
 The receipt names no issue or document and does not reach Dispatch's Inbox or live event feed.
-The body gives the half-open interval, the number of owned events, two SHA-256 digests of their membership and actor evidence, and an expiry 35 days after the interval ends.
+The version 2 body gives the half-open interval, the number of owned events, two SHA-256 digests of the population and the evidence used for attribution, and an expiry 35 days after the interval ends.
+The outbox retries missing recent days after an outage. It does not certify a window that begins before the surviving log.
 No body of an observed event, actor identity or list of event IDs is in the receipt.
 A missing receipt does not mean zero events, and the reader verifies both digests against its own copy before it uses a receipt.
 Dispatch leaves a project-day unverified if its log is not closed, its scope is unknown, the read fails, or it has more than 400,000 owned events.

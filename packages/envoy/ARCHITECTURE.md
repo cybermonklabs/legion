@@ -94,9 +94,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
-- The outbox holder certifies a closed UTC day's Dispatch writes from the Postgres event log, not from the copier's current contents.
-  The event log holds only an ownerless pending marker so an older build's global event log cannot expose receipt scope or evidence.
-  The outbox reads the receipt by that event's ID and locks the project's current visibility through its bounded send to the copier's record lane.
+- The outbox holder certifies closed UTC days from the Postgres event log, not from the copier's current contents. It does not certify a day whose start precedes the surviving log.
+  The event log holds only an ownerless pending marker so an older build's global event log cannot expose receipt scope or evidence. The source-log anchor stays with the private staged record.
+  Before sending to the copier, the outbox rechecks the anchor and locks the project's current visibility.
 
 ### The infrastructure module
 

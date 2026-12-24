@@ -1,3 +1,3 @@
 kind: Added
 body: |-
-  Dispatch certifies a closed UTC day's writes for public projects and sends the count and digests on the event store's record lane. It does not send a queued receipt after the project becomes private.
+  Dispatch certifies closed UTC days for public projects and sends counts and attribution digests on the event store's record lane. It retries missing recent days after an outage without issuing receipts for missing history or sending queued receipts for projects that became private.
