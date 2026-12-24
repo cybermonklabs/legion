@@ -1,5 +1,7 @@
 package pmdoc
 
+import "github.com/reearth/ygo/crdt"
+
 // anchorQuotes collects, while a streaming pass walks a document's text nodes, what FindMarks
 // answers for a set of mark identities: each key's range, the text it covers and the attributes of
 // its first run, with a key no run carries absent. It is FindMarks' walk with the pass's text
@@ -7,6 +9,9 @@ package pmdoc
 // refreshes its open anchors pays only for the text they cover.
 type anchorQuotes struct {
 	wanted map[MarkRef]*markSearch
+	// types are the mark types the keys name. A text node carrying none of them holds no wanted
+	// mark, so a pass that collects quotes alone skips decoding its marks.
+	types map[string]struct{}
 	// open are the searches a run carried and the next has not ended yet.
 	open []*markSearch
 	// unfinished counts the keys no run has ended, which is how a pass knows it needs no more of
@@ -18,14 +23,31 @@ type anchorQuotes struct {
 }
 
 func newAnchorQuotes(keys []MarkRef) *anchorQuotes {
-	quotes := &anchorQuotes{wanted: make(map[MarkRef]*markSearch, len(keys))}
+	quotes := &anchorQuotes{wanted: make(map[MarkRef]*markSearch, len(keys)), types: make(map[string]struct{})}
 	for _, key := range keys {
 		if _, ok := quotes.wanted[key]; !ok {
 			quotes.wanted[key] = &markSearch{last: -1}
 		}
+		quotes.types[key.Type] = struct{}{}
 	}
 	quotes.unfinished = len(quotes.wanted)
 	return quotes
+}
+
+// carriesWantedType reports whether a text node's live attributes hold a mark of a type some key
+// names. It refuses an attribute value that is no object, as marksOfYAttributes does, and decodes
+// no attribute.
+func (a *anchorQuotes) carriesWantedType(attrs crdt.Attributes) (bool, error) {
+	carries := false
+	for name, raw := range attrs {
+		if _, ok := rawMarkAttrs(raw); !ok {
+			return false, markAttrsRefusal(name, raw)
+		}
+		if _, ok := a.types[yattrToMarkName(name)]; ok {
+			carries = true
+		}
+	}
+	return carries, nil
 }
 
 // wants reports whether any of a text node's marks is a key the collector is looking for, which is

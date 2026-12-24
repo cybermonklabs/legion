@@ -284,10 +284,16 @@ func marksOfYAttributes(dst []Mark, attrs crdt.Attributes) ([]Mark, error) {
 	for name, raw := range attrs {
 		marked, err := attrsFromY(yattrToMarkName(name), raw, false)
 		if err != nil {
-			return dst, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
+			return dst, markAttrsRefusal(name, raw)
 		}
 		dst = append(dst, Mark{Type: yattrToMarkName(name), Attrs: marked})
 	}
 	sortMarks(dst)
 	return dst, nil
+}
+
+// markAttrsRefusal is the refusal of a live mark attribute whose value is no object
+// (rawMarkAttrs), the only value attrsFromY refuses.
+func markAttrsRefusal(name string, raw any) error {
+	return fmt.Errorf("%w: mark %q attributes: want object, got %T", ErrSchema, name, raw)
 }

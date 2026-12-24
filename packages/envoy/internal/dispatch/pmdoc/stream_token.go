@@ -153,6 +153,19 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		if visit == nil && (anchors == nil || walk.inLeaf > 0) {
 			return nil
 		}
+		if stream == nil && visit == nil {
+			// A pass that collects quotes alone reads a node's marks only where one may be wanted:
+			// decoding every formatted run would cost in proportion to the document's text.
+			carries, err := anchors.carriesWantedType(attrs)
+			if err != nil {
+				return err
+			}
+			if !carries {
+				marks = marks[:0]
+				runText.Reset()
+				return nil
+			}
+		}
 		var err error
 		if marks, err = marksOfYAttributes(marks[:0], attrs); err != nil {
 			return err

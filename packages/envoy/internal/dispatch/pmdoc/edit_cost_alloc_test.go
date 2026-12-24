@@ -38,10 +38,11 @@ func allocatedBytes(run func()) (bytes uint64, allocations float64) {
 // TestThePrimitivesAllocateInProportion bounds the streamed token, locators and per-block index
 // scan: the token of a 1 MiB document and of one untouched
 // text run of about 1 MiB within 64 KiB, the token of 100 and of 10,000 untouched attributed
-// elements within 4 KiB of each other, a quote located on the 1 MiB document within 64 KiB beyond
-// the read of the block it is found in, and the mentions and the question blocks of one block of
-// that document within 64 KiB. Whole-document stand-ins exceed these bounds and fail through
-// the EDITCOST-EXPECTED marker.
+// elements within 4 KiB of each other, the anchor quotes of the same anchors among 100 and among
+// 10,000 untouched linked runs within 4 KiB of each other, a quote located on the 1 MiB document
+// within 64 KiB beyond the read of the block it is found in, and the mentions and the question
+// blocks of one block of that document within 64 KiB. Whole-document stand-ins exceed these bounds
+// and fail through the EDITCOST-EXPECTED marker.
 //
 //nolint:paralleltest // it measures what the whole process allocates (runtime.MemStats.TotalAlloc and testing.AllocsPerRun).
 func TestThePrimitivesAllocateInProportion(t *testing.T) {
@@ -51,6 +52,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
 	rangeBlocks := primitive(t, probe, "RangeBlocks", wholeRangeBlocks)
 	blockBounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
+	anchorQuotes := primitive(t, probe, "AnchorQuotes", wholeAnchorQuotes)
 
 	million := generatedDocument(t, 1<<20)
 	markdown, _, layout, err := RenderWithLayout(million)
@@ -100,6 +102,32 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	}
 	if grown := int64(elements[10_000]) - int64(elements[100]); grown > 4<<10 {
 		t.Errorf("the streamed token allocates %d bytes more among 10,000 untouched attributed elements than among 100; want at most %d", grown, 4<<10)
+	}
+
+	// An orphaned key keeps the quotes unfinished, so the pass walks every run, as a refresh whose
+	// anchors reach the document's last block does.
+	quoted := map[int]uint64{}
+	for _, count := range []int{100, 10_000} {
+		blocks := make([]*Node, count)
+		for index := range blocks {
+			link := MarkAttrs{Core: LinkAttrs{Href: Some(fmt.Sprintf("https://example.com/%d", index)), Title: Null[string]()}}
+			blocks[index] = paragraphOf(textOf(fmt.Sprintf("Paragraph %d holds ", index)), &Node{Type: "text", Text: "a link", Marks: []Mark{{Type: "link", Attrs: link}}})
+		}
+		linked, linkedFragment := markedDocument(t, document(blocks...))
+		tree, err := Read(linkedFragment)
+		if err != nil {
+			t.Fatalf("read the document of %d linked runs: %v", count, err)
+		}
+		keys := []MarkRef{{Type: "proofComment", ID: "an-orphaned-anchor"}}
+		for _, marked := range ListMarks(tree) {
+			keys = append(keys, marked.MarkRef)
+		}
+		bytes, allocations = allocatedBytes(func() { anchorQuotes(linked, linkedFragment, keys) })
+		t.Logf("anchor quotes of %d keys among %d untouched linked runs: %d bytes, %.0f allocations", len(keys), count, bytes, allocations)
+		quoted[count] = bytes
+	}
+	if grown := int64(quoted[10_000]) - int64(quoted[100]); grown > 4<<10 {
+		t.Errorf("the anchor quotes allocate %d bytes more among 10,000 untouched linked runs than among 100; want at most %d", grown, 4<<10)
 	}
 
 	// The quote is one block's own text, found in that block alone, so the pass reads no other.
