@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +38,7 @@ func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	return newKnownTouchRigOn(t, setupNATS(t).Conn, ids...)
+	return newKnownTouchRigOn(t, setupHeldNATS(t).Conn, ids...)
 }
 
 func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
@@ -140,7 +141,7 @@ func TestTheSweepTouchesOnceAfterAStartAndThenEachHour(t *testing.T) {
 
 func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	if err := register(t, seed, KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
@@ -200,7 +201,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 
 func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
@@ -208,7 +209,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
-	raw, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket)
+	raw, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +494,7 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 // If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
-	conn := setupSessionBus(t, kvchunktest.SmallPayloadURL(t)).Conn
+	conn := setupSessionBus(t, kvchunktest.SmallPayloadURL(t), bustest.Held(t)...).Conn
 	r := newKnownTouchRigOn(t, conn, "ses_touch_chunks")
 	topics := kvchunktest.Topics("daily", 250)
 	r.clock.set(r.clock.Now().Add(-25 * time.Hour))

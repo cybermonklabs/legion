@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// Migration is one forward migration, identified by the version its file name carries, with its
-// rollback script where the set holds one.
 type Migration struct {
 	Version          int
 	Name             string
@@ -86,24 +84,6 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
-// LoadBuilt is Load for the set a runner's binary embeds, which is fixed when the binary is built
-// and which a test of the runner's package holds to Load at every change. It makes every check
-// Load makes but one: it does not parse each non-transactional migration's statement with
-// libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
-// module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
-// times that time under -race, which Load would pay at every start of the runner, whether or not
-// the database owes a migration. Nor does the runner parse the statement when it applies it:
-// ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
-// compiles nothing and reads a build's head or a concurrent drop of one index. Before the
-// statement runs, the scanner refuses a text that holds no statement, a statement whose head is
-// neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
-// CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
-// rest of what Load refuses when it runs the statement, after a build's leftover check.
-// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
-// marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
-// the whole set before it applies anything: a bad marked migration is refused at its turn, after
-// the pending migrations before it have been applied. The runner's package test makes the whole
-// check of the embedded set instead, so such a set does not ship.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
@@ -282,7 +262,6 @@ func joinNames(migrations []Migration) string {
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
-// Thousands writes n with , separators for counts in reports.
 func Thousands(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	for i := len(s) - 3; i > 0; i -= 3 {

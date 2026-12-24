@@ -20,8 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -33,8 +33,6 @@ const (
 	goingCallSlots      = 16
 )
 
-// AgentListener serves the agent/v1 socket. Only the supervisor and the agent it
-// launches receive the connection secret. The run store owns leases and their deadlines.
 type AgentListener struct {
 	s          *server
 	dir        string

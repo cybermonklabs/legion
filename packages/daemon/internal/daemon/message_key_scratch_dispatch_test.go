@@ -351,12 +351,6 @@ func (l *requestLog) all() []string {
 	return slices.Clone(l.requests)
 }
 
-// A daemon stopped after its notice's comment landed and before its row settled finds the
-// notice's marker in the issue's comment.created event once it starts again, and posts no second
-// comment, though a suggestion with no text has come on one of the issue's documents since and the
-// row's key has ended in Dispatch, as it does after its 24 hours. The restarted daemon logs the
-// kind of event that held the marker. No request the daemon sends Dispatch, through the post and
-// the restart, goes to a message route.
 func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -431,8 +425,6 @@ func sentPosts(t *testing.T, requests *requestLog) []string {
 	return posts
 }
 
-// A notice whose event the restarted daemon does not read yet is posted again under its row's
-// key, which Dispatch answers from the first post: the issue holds the notice once.
 func TestANoticeStoppedBeforeItsRowSettlesIsReplayedUnderItsKeyAfterARestart(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -455,10 +447,6 @@ func TestANoticeStoppedBeforeItsRowSettlesIsReplayedUnderItsKeyAfterARestart(t *
 	proxy.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
-// A notice an older daemon posted as a message before its upgrade, its row still open, is found
-// in its message.created event by the upgraded daemon, which posts no comment for it: one row whose
-// message went under the row's key, which the comment route would answer KEY_REUSED, and one whose
-// message went with no key. Each row settles, and the issue holds each notice once, as the message.
 func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -492,9 +480,6 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 	}
 }
 
-// A notice longer than one event carries, posted as a comment on one issue and as a message on
-// another, each under its row's key, which has since ended in Dispatch, is read whole from its
-// post by the restarted daemon, which finds the marker that closes it and posts neither again.
 func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
