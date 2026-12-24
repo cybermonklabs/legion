@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// the room stores them on their own once the update is applied (onPeerUpdate, storeParkedEntry,
 func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -93,7 +94,7 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	if failed.Load() {
 		t.Error("the gate's refusal of the parked bytes on the closed issue failed the room rather than closing it for its issue")
 	}
-	if !instance.issueCloseStarted.Load() {
+	if instance.refusedAppendClose.Load() != appendCloseIssue {
 		t.Error("the gate's refusal of the parked bytes did not close the room for its issue: refuseClosedIssueAppend never ran for the instance that parked them")
 	}
 	if !strings.Contains(stored, "typed while open") {
@@ -117,10 +118,13 @@ func (s *failingParkedStore) AppendParkedUpdate(context.Context, string, []byte)
 	return 0, errParkedAppendBroke
 }
 
-func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
-	return s.AppendParkedUpdate(ctx, room, update)
+func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error) {
+	version, err := s.AppendParkedUpdate(ctx, room, update)
+	return version, nil, err
 }
 
+// as the test above holds; every other error of that append still fails the room (storeParkedEntry,
+// untaken (refusedAppendClose). A storeParkedEntry that answered every error as the closed issue's
 func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -210,7 +214,7 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	if refused.Load() {
 		t.Error("the store's error on the parked bytes' append began a close of the room for its issue (beforeRefusedAppendClose), although the issue is open and the error is not ErrIssueClosed")
 	}
-	if instance.issueCloseStarted.Load() {
-		t.Error("refuseClosedIssueAppend ran for the instance that parked the bytes: its issueCloseStarted mark is taken on a store error that is not ErrIssueClosed")
+	if instance.refusedAppendClose.Load() != appendCloseNone {
+		t.Error("a refused-append close started for the instance that parked the bytes on a generic store error")
 	}
 }

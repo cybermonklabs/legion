@@ -1454,7 +1454,7 @@ func liveCommitRows() []liveCommitRow {
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
-			testwait.Until(t, "storeParked to store the guarded bytes", func() (int, bool) {
+			testwait.Until(t, "the room's appender to store the guarded bytes", func() (int, bool) {
 				count := storedUpdateCount(t, room.database, room.artifactID)
 				return count, count >= stored+1
 			})
@@ -1509,7 +1509,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, err := testVersioned(t, room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := testVersioned(t, room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)
@@ -1548,7 +1548,7 @@ func liveCommitRows() []liveCommitRow {
 			for sent := 1; sent <= 2; sent++ {
 				sendRaw(t, peer, deletion)
 				room.stream.awaitEntries(t, from+sent)
-				testwait.Until(t, fmt.Sprintf("storeParked to store the parked bytes of send %d", sent), func() (int, bool) {
+				testwait.Until(t, fmt.Sprintf("the room's appender to store the parked bytes of send %d", sent), func() (int, bool) {
 					count := storedUpdateCount(t, room.database, room.artifactID)
 					return count, count >= stored+sent
 				})

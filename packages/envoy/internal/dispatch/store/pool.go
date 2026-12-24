@@ -878,7 +878,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
 			_ = t.Tx.Rollback(ctx)
-			return err
+			return &BeforeCommitError{Err: err}
 		}
 	}
 	return t.Tx.Commit(ctx)

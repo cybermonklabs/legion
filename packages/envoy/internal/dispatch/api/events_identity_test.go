@@ -193,7 +193,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 }
 
-// upgrade (refuseDocumentSocketCredential), at each of its checks (documentSocketStillResolves)
 type documentSocketRig struct {
 	database   *store.Store
 	pool       *oidctest.Issuer
