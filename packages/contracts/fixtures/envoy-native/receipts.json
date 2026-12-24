@@ -186,6 +186,26 @@
       "refused": true
     },
     {
+      "name": "a refusal for eXpired, which holds an uppercase letter after its first",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"eXpired\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for _expired, which starts with an underscore",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"_expired\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for -x, which starts with a hyphen",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"-x\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for a.b, which holds a dot",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"a.b\"}",
+      "refused": true
+    },
+    {
       "name": "a refusal for a word holding a byte outside ASCII",
       "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"expiréd\"}",
       "refused": true

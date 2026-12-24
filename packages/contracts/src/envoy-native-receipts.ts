@@ -1,3 +1,4 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
 import { wholeNumberText } from "./envoy-native-text";
@@ -96,7 +97,7 @@ function readAnswer(reader: RecordReader): RoleReceiptAnswer {
         reason: reader.matching(
           "reason",
           (value) =>
-            value.length <= ROLE_RECEIPT_REASON_MAX_BYTES &&
+            utf8Bytes(value) <= ROLE_RECEIPT_REASON_MAX_BYTES &&
             ROLE_RECEIPT_REASON_PATTERN.test(value),
           "a refusal reason"
         ),

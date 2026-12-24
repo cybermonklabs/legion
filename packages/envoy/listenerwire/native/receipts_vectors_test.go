@@ -35,7 +35,7 @@ func readReceiptAnswerVectors(t *testing.T) []receiptAnswerVector {
 		Answers []receiptAnswerVector `json:"answers"`
 	}
 	readVectors(t, "receipts", &vectors)
-	atLeast(t, "answers", len(vectors.Answers), 40)
+	atLeast(t, "answers", len(vectors.Answers), 44)
 	return vectors.Answers
 }
 
@@ -107,7 +107,7 @@ func TestEncodeRoleReceiptAnswerRefusesAnUnknownReason(t *testing.T) {
 		if err != nil || answer.Outcome != native.ReceiptOutcomeRefused {
 			t.Fatalf("%s: decoded %+v (%v), want a refusal", vector.Name, answer, err)
 		}
-		if encoded, err := native.EncodeRoleReceiptAnswer(answer); err == nil {
+		if encoded, err := native.EncodeRoleReceiptAnswer(answer); err == nil || encoded != nil {
 			t.Fatalf("%s: encoded %s, want the reason %q refused", vector.Name, encoded, answer.Reason)
 		}
 	}
