@@ -296,27 +296,121 @@ func TestAnAbsentProgressRowOrTableReadsOwed(t *testing.T) {
 
 // TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd runs each history's fill as the server runs it,
 // over events stored before its trigger: the progress row reads done only once every event the
-// fill selects up to end_id has its row, over a fixture whose event at end_id it selects; a fill
-// stopped and started again goes on from its cursor; two processes write each row once, pass over
-// no event when one finds the row held by the other's range under a small statement timeout, and
-// leave as long between two ranges as the first of them ran; a range past a small statement
-// timeout runs again at half its width, once it has rested as long as it ran, and the fill
-// finishes; a range whose write pgx refuses before Postgres sees it runs again at half its width;
-// a running fill logs that it is filling at each interval, with its cursor, rows, ranges, time and
-// slowest range; an event the fill cannot write is logged by its id while the fill stays owed and
-// its entity stays out of the gate, and the next fill then runs; a passed fill is tried again once
-// no other fill is owed and no sooner than its retry, and the range that writes the event it
-// passed over clears the pass; the next fill's first range starts no sooner than the rest_until
-// the last range of the fill before it set; a process writes no range of a fill another process
-// passed over after it read the rows; the fill waits for the transactions older than its
-// migration; a range that loses its connection runs again whole; and so does a range whose socket
-// closes under its write, which pgx answers with a closed connection and no Postgres error.
+// fill selects up to end_id has its row, over a fixture whose event at end_id it selects. It runs
+// each history that no test below runs, and fails where a test below names a history no entity
+// holds or two name one; each test below runs one history's fill, or one way a fill runs.
 //
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads, and so does each of its subtests.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
-	ctx := context.Background()
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, historyFillsOfNoTestOfTheirOwn(t))
+}
 
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the issues.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssues(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"issues"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the issues' links.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssueLinks(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"issue_links"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the issues' external links.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssueExternalLinks(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"issue_external_links"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the issues' components.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssueComponents(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"issue_components"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the projects.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfProjects(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"projects"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the asks.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfAsks(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"asks"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the asks' followers.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfAskFollowers(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"ask_followers"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the comments.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfComments(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"comments"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the messages.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfMessages(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"messages"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the comments' delivery attempts.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfCommentDeliveries(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"comment_deliveries"})
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd's run for the messages' delivery attempts.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfMessageDeliveries(t *testing.T) {
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"message_deliveries"})
+}
+
+var historyFillsWithATestOfTheirOwn = []string{
+	"issues", "issue_links", "issue_external_links", "issue_components", "projects", "asks", "ask_followers",
+	"comments", "messages", "comment_deliveries", "message_deliveries",
+}
+
+func historyFillsOfNoTestOfTheirOwn(t *testing.T) []string {
+	t.Helper()
+	named := map[string]bool{}
+	for _, entity := range historyFillsWithATestOfTheirOwn {
+		if HistoryIndex(entity) < 0 {
+			t.Fatalf("a test of TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd names %s, which no history holds", entity)
+		}
+		if named[entity] {
+			t.Fatalf("two tests of TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd name %s, which would run twice", entity)
+		}
+		named[entity] = true
+	}
+	var rest []string
 	for _, entity := range HistoryEntities {
+		if !named[entity] {
+			rest = append(rest, entity)
+		}
+	}
+	return rest
+}
+
+func historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t *testing.T, entities []string) {
+	ctx := context.Background()
+	for _, entity := range entities {
 		t.Run("done only past its end, "+entity, func(t *testing.T) {
 			selected, leftOut := historySelected[entity], historyLeftOut(entity)
 			events := []historyFillEvent{selected, leftOut, selected, selected, leftOut, selected, leftOut, selected}
@@ -396,7 +490,21 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			oneLine(t, again, historyFillLine(entity, "has nothing to do: every event stored before its trigger has its row"))
 		})
 	}
+}
 
+func refuseHistoryEvent(t *testing.T, database *Store, id int64) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(
+		`alter table public.issue_links_history add constraint history_fill_test_refused check (event_id <> %d)`, id)); err != nil {
+		t.Fatalf("refuse event %d: %v", id, err)
+	}
+}
+
+// A history fill stopped and started again goes on from its cursor.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndWhenStoppedAndStartedAgain(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a fill stopped and started again goes on from its cursor", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 8)
@@ -435,7 +543,15 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("after the fill started again the history holds the rows of %v, want %v, done", held, ids)
 		}
 	})
+}
 
+// Two processes filling one history write each row once, pass over no event when one finds the row
+// held by the other's range under a small statement timeout, and leave as long between two ranges
+// as the first of them ran.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndWithTwoProcesses(t *testing.T) {
+	ctx := context.Background()
 	t.Run("two processes write each row once and rest rather than wait for each other", func(t *testing.T) {
 		const entity = "issue_links"
 		const timeout = 300 * time.Millisecond
@@ -574,7 +690,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the gates hold %b and %b, want both to hold the fill", gateA.Done(), gateB.Done())
 		}
 	})
+}
 
+// A history fill's range past a small statement timeout runs again at half its width, once it has
+// rested as long as it ran, and the fill finishes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndPastAStatementTimeout(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a range past its statement timeout runs again at half its width and the fill finishes", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 4)
@@ -620,7 +743,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the row reads done=%t passed_at=%v, want done with no event passed over", record.done, record.passedAt)
 		}
 	})
+}
 
+// A history fill's range whose write pgx refuses before Postgres sees it runs again at half its
+// width.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndWhenPgxRefusesAWrite(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a range whose write pgx refuses before Postgres sees it runs again at half its width", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 4)
@@ -661,7 +791,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
 		}
 	})
+}
 
+// A running history fill logs that it is filling at each interval, with its cursor, rows, ranges,
+// time and slowest range.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndLoggingAtEachInterval(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a running fill logs that it is filling at each interval, with its cursor, rows, ranges, time and slowest range", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 8)
@@ -687,15 +824,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			}
 		}
 	})
+}
 
-	refuseHistoryEvent := func(t *testing.T, database *Store, id int64) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
-			`alter table public.issue_links_history add constraint history_fill_test_refused check (event_id <> %d)`, id)); err != nil {
-			t.Fatalf("refuse event %d: %v", id, err)
-		}
-	}
-
+// An event a history fill cannot write is logged by its id while the fill stays owed and its entity
+// stays out of the gate.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOverAnEventItCannotWrite(t *testing.T) {
+	ctx := context.Background()
 	t.Run("an event the fill cannot write is logged by its id while the fill stays owed", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 6)
@@ -729,7 +865,13 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("ReadHistoryDone = %b (%v), want it to leave the owed fill out", read, err)
 		}
 	})
+}
 
+// A history fill that passed over an event gives way to the next fill, which then runs.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndGivingWayAfterAPass(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a fill that passed over an event gives way to the next", func(t *testing.T) {
 		events := repeatedHistoryEvent(historySelected["issue_links"], 6)
 		database, _ := historyFillFixture(t, events)
@@ -770,7 +912,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 				issuesFinished, linksPassed, nextBegan)
 		}
 	})
+}
 
+// A passed history fill is tried again once no other fill is owed and no sooner than its retry, and
+// the range that writes the event it passed over clears the pass.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndRetryingAPassedFill(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a passed fill is tried again once its retry time has come, and the range that writes its event clears the pass", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 6)
@@ -845,7 +994,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the gate does not hold the %s fill once it is done", entity)
 		}
 	})
+}
 
+// The next history fill's first range starts no sooner than the rest_until the last range of the
+// fill before it set.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndAfterThePreviousFillsRest(t *testing.T) {
+	ctx := context.Background()
 	t.Run("the next fill's first range starts no sooner than the previous fill's rest_until", func(t *testing.T) {
 		first, second := HistoryEntities[0], HistoryEntities[1]
 		events := repeatedHistoryEvent(historySelected[first], 3)
@@ -900,7 +1056,13 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the %s and %s fills are not both done", first, second)
 		}
 	})
+}
 
+// A process writes no range of a history fill another process passed over after it read the rows.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndWithoutARangeAnotherProcessPassedOver(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a process writes no range of a fill another process passed over after it read the rows", func(t *testing.T) {
 		const passed, next = "issue_links", "issue_external_links"
 		events := repeatedHistoryEvent(historySelected[passed], 3)
@@ -966,7 +1128,13 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the %s row reads done=%t passed_id=%v, want owed, passed over 1", passed, record.done, record.passedID)
 		}
 	})
+}
 
+// A history fill waits for the transactions older than its migration.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndAfterTheTransactionsOlderThanItsMigration(t *testing.T) {
+	ctx := context.Background()
 	t.Run("the fill waits for the transactions older than its migration", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 3)
@@ -1011,7 +1179,13 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
 		}
 	})
+}
 
+// A history fill's range that loses its connection runs again whole.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndAfterALostConnection(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a range that loses its connection runs again whole", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 4)
@@ -1053,7 +1227,14 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
 		}
 	})
+}
 
+// A history fill's range whose socket closes under its write runs again whole, which pgx answers
+// with a closed connection and no Postgres error.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndAfterAClosedSocket(t *testing.T) {
+	ctx := context.Background()
 	t.Run("a range whose socket closes under its write runs again whole", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 4)
