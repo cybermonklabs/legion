@@ -224,6 +224,10 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if err != nil {
 		return false, err
 	}
+	if os.Getenv("D011_FORCE") == "1" {
+		fmt.Fprintln(os.Stderr, "D011 control: adding 5.0s to the live template build")
+		time.Sleep(5 * time.Second)
+	}
 	if err := migrate(connect); err != nil {
 		return false, fmt.Errorf("migrate the template's build %s: %w", build, err)
 	}

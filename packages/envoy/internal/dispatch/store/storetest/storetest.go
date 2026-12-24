@@ -1223,6 +1223,12 @@ func adminExecUntil(end time.Time, bounded bool, statement string, timing *clone
 	if timing != nil {
 		executing = time.Now()
 	}
+	if timing != nil && os.Getenv("D011_FORCE") == "1" && strings.HasPrefix(statement, "create database ") {
+		d011SlowFirstClone.Do(func() {
+			fmt.Fprintln(os.Stderr, "D011 control: adding 12.1s to the first clone")
+			time.Sleep(12100 * time.Millisecond)
+		})
+	}
 	_, err = connection.Exec(context.Background(), statement)
 	if timing != nil {
 		timing.end = time.Now()
@@ -1230,6 +1236,8 @@ func adminExecUntil(end time.Time, bounded bool, statement string, timing *clone
 	}
 	return err
 }
+
+var d011SlowFirstClone sync.Once
 
 // acquireAdminUntil is adminExecUntil's wait for one of the admin pool's connections, with its
 // bound and its error, for a caller that runs more than one statement on the connection
