@@ -1135,8 +1135,6 @@ func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		hold.wait()
 	}
 	if bounded {
-		// A setting that fails is traced with its error, as every statement is, and the statement
-		// then runs under the bound its transaction set.
 		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
 	}
 	s.mu.Lock()
@@ -1182,6 +1180,7 @@ func (s *statementTrace) boundStart(sql string, bound time.Duration) {
 	}
 	s.bounds[sql] = bound
 }
+
 func (s *statementTrace) holdRollbackAfter(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
@@ -1285,7 +1284,6 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
 	endSearchStatementsAt(t, w.served, time.Hour)
-	w.served.searchFallbackBudget = bound
 	w.trace.boundStart(meaning, bound)
 	release := holdMeaningStatements(t, w.database)
 	mark := len(w.trace.recorded())
@@ -1445,6 +1443,7 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
 		endSearchStatementsAt(t, w.served, time.Hour)
+		w.served.searchFallbackBudget = pastTheRun
 		w.trace.boundStart(meaning, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark := len(w.trace.recorded())
