@@ -699,8 +699,8 @@ const DefaultRequestTime = defaultRequestTime
 // T_a of a held attempt and of a collection record's attempt, the second read of a set-aside
 // context and the bound of one context's held attempts, M, the confirmation writer's read interval
 // and retry, the minute after a run's reads in which its answer is published or given up, Q's, D's
-// and R's defaults, the collection's pass interval, refresh age and delete age, and the period of
-// the peer activity read.
+// and R's defaults, the collection's pass interval, refresh age and delete age, the period of the
+// peer activity read, and the window in which a replica collects the answers to its slot ping.
 const (
 	DefaultLandingWait       = defaultLandingWait
 	DefaultDrainLimit        = defaultDrainLimit
@@ -724,6 +724,7 @@ const (
 	CollectionRefreshAge     = collectionRefreshAge
 	CollectionDeleteAge      = collectionDeleteAge
 	PeerSampleEvery          = peerSampleEvery
+	SlotPingWait             = slotPingWait
 )
 
 func StopContextEndpointsForTest(s *Service) {

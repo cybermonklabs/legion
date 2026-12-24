@@ -40,6 +40,7 @@ func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 		{"collection_refresh_age", catchup.CollectionRefreshAge, 48 * time.Hour},
 		{"collection_delete_age", catchup.CollectionDeleteAge, 72 * time.Hour},
 		{"peer_sample_every", catchup.PeerSampleEvery, 30 * time.Second},
+		{"slot_ping_wait", catchup.SlotPingWait, time.Second},
 	} {
 		t.Run("default/"+row.name, func(t *testing.T) {
 			if row.got != row.want {
