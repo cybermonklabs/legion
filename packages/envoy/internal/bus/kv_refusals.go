@@ -37,8 +37,8 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 	return refusedAfter(kv.owner, subjects, call)
 }
 
-func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {
-	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
+func writtenOn[T any](kv KeyValue, key, method string, send func() (T, error)) (T, error) {
+	value, err := refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
 		started := time.Now()
 		kv.countSend(key)
 		value, err := send()
@@ -52,9 +52,10 @@ func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error
 			return send()
 		})
 	})
+	return value, kv.owner.bucketFull(kv.Bucket(), method, err)
 }
 
-func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {
+func writtenWithin[T any](kv KeyValue, caller context.Context, key, method string, send func(context.Context) (T, error)) (T, error) {
 	started := time.Now()
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
@@ -62,7 +63,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
 		defer cancelFirst()
 	}
-	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
+	value, err := refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
 		if firstCtx.Err() == nil {
 			kv.countSend(key)
 		}
@@ -82,6 +83,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 			return send(retrySends)
 		})
 	})
+	return value, kv.owner.bucketFull(kv.Bucket(), method, err)
 }
 
 func (kv KeyValue) countSend(key string) {

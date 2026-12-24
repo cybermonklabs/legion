@@ -1007,6 +1007,7 @@ func main() {
 		log.Fatal(err)
 	}
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
 	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
@@ -1094,7 +1095,8 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects))
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects),
+		bus.WithStoreFullRefusals(storeFullRefusals))
 	startingClient.Store(client)
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
@@ -1435,7 +1437,7 @@ func main() {
 	relays.setLog(relayLog)
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
+		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection(), bus.WithStoreFullRefusals(storeFullRefusals))
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))

@@ -32,7 +32,9 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	} else {
 		var err error
 		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met)
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects))
+		state.storeFullRefusals = bus.RegisterStoreFullRefusals(state.met)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects),
+			bus.WithStoreFullRefusals(state.storeFullRefusals))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}

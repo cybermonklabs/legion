@@ -63,6 +63,7 @@ type startupState struct {
 
 	natsClient         *bus.Client
 	unreadableSubjects *metrics.Counter
+	storeFullRefusals  *metrics.Counter
 	presence           *streamPresence
 	agentStream        agentstream.Source
 	agentPublisher     api.AgentPublisher

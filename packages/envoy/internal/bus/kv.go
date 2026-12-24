@@ -812,7 +812,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
+	revision, err := writtenOn(kv, key, storeWritePut, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -820,7 +820,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
+	revision, err := writtenOn(kv, key, storeWritePut, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -832,7 +832,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if kv.sends != nil {
 		create = func() (uint64, error) { return kv.legacyCreateOverMarker(key, value) }
 	}
-	revision, err := writtenOn(kv, key, watched(kv, create))
+	revision, err := writtenOn(kv, key, storeWriteCreate, watched(kv, create))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -852,7 +852,7 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
+	revision, err := writtenOn(kv, key, storeWriteUpdate, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
 }
 
@@ -889,7 +889,7 @@ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (
 	if kv.readsFromLeader() || kv.sends != nil {
 		create = func(sends context.Context) (uint64, error) { return kv.createOverMarker(sends, key, value) }
 	}
-	revision, err := writtenWithin(kv, ctx, key, create)
+	revision, err := writtenWithin(kv, ctx, key, storeWriteCreate, create)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
 
@@ -932,7 +932,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
+	revision, err := writtenWithin(kv, ctx, key, storeWriteUpdate, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
@@ -942,7 +942,7 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
+	revision, err := writtenWithin(kv, ctx, key, storeWritePut, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Put(sends, key, value) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
@@ -1058,7 +1058,7 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	}
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
-	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
+	_, err := writtenWithin(kv, ctx, key, storeWriteDelete, func(sends context.Context) (struct{}, error) {
 		_, err := kv.streams.PublishMsg(sends, msg)
 		return struct{}{}, err
 	})
@@ -1068,7 +1068,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
-	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
+	_, err := writtenOn(kv, key, storeWriteDelete, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
 	return kvAnswer(key, err)
 }
 
@@ -1076,7 +1076,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
+	_, err := writtenWithin(kv, ctx, key, storeWriteDelete, func(sends context.Context) (struct{}, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
 			return struct{}{}, kv.watch.Delete(sends, key, opts...)
 		})
@@ -1137,7 +1137,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
+	_, err := writtenOn(kv, key, storeWritePurge, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
 	return kvAnswer(key, err)
 }
 

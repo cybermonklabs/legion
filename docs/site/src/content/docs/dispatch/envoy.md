@@ -1278,6 +1278,17 @@ outside `ENVOY_TRUSTED_PROXY_RANGES` in `envoy_listener_direct_refusals_total`, 
 names its caller in the same way, once a minute, as `listener: request refused without a broker
 token`; a refusal through a trusted proxy is counted in `envoy_listener_proxy_refusals_total`.
 
+`envoy_store_full_refusals_total` counts each write of the listener that a full store refused, once,
+by `store`, the store's stream as the hub's stream series name it (`ENVOY_NOTIFICATIONS`, or
+`KV_<bucket>` for a bucket), and by `method`, the write it refused: `publish`, `window_publish`
+and `window_request` for a stream, and `put`, `create`, `update`, `delete` and `purge` for a
+bucket. Each store the topology declares has a series at 0 for each of its methods from the
+listener's start, so the first refusal is an increase. The listener's bus client counts it where it
+reads the server's refusal as a full store, so every route and every write of the listener's own
+is counted, and no delivery and no other refusal is. A route answers the refusal 503 with
+`Retry-After: 1` and an error that opens `envoy: the message bus refused the message because its
+stream is full`, a bucket's refusal as well as the notification stream's.
+
 A listener that takes broker tokens also exports `envoy_listener_broker_token_live_peak`, the
 most distinct tokens whose introspection answers were live at once since it started, counted
 whether or not its answer cache had room for them, and `envoy_listener_broker_token_cache_capacity`,

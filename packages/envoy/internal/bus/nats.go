@@ -108,6 +108,7 @@ type connectOpts struct {
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadableSubjects          *metrics.Counter
 	subjectGuardRequests        jetStreamRequests
+	storeFullRefusals           *metrics.Counter
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -458,6 +459,7 @@ type Client struct {
 	finishedTakeovers       finishedTakeovers
 	unreadableSubjects      *metrics.Counter
 	subjectGuardRequests    jetStreamRequests
+	storeFullRefusals       *metrics.Counter
 
 	recovering int32
 	stopCh     chan struct{}
@@ -644,6 +646,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		logger:                      opts.logger,
 		unreadableSubjects:          opts.unreadableSubjects,
 		subjectGuardRequests:        opts.subjectGuardRequests,
+		storeFullRefusals:           opts.storeFullRefusals,
 	}
 	guard := c.subjectGuard()
 	for _, writer := range []string{handoverRecordWriter, takeoverRecordWriter, keptRoleCursorWriter, directSendReceiptWriter} {
@@ -2001,21 +2004,6 @@ var ErrInvalidSubject error = refusal("not a subject NATS accepts")
 
 var ErrInvalidKey error = refusal("not a key nats.go accepts")
 
-var ErrStreamFull = errors.New("stream " + Stream + " is full")
-
-const (
-	jsStreamStoreFailed = 10077
-	maxBytesExceeded    = "maximum bytes exceeded"
-)
-
-func streamFull(err error) error {
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
-		return fmt.Errorf("%w: %w", ErrStreamFull, err)
-	}
-	return err
-}
-
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
 const jsStreamDuplicateMessageConflict = 10158
@@ -2028,8 +2016,8 @@ func duplicateInProcess(err error) error {
 	return err
 }
 
-func storedRefusal(err error) error {
-	return duplicateInProcess(streamFull(err))
+func (c *Client) storedRefusal(stream string, err error) error {
+	return duplicateInProcess(c.streamFull(stream, storeWritePublish, err))
 }
 
 const maxSubjectBytes = 4<<10 - 64
@@ -2274,7 +2262,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+		return StoredAck{}, unacknowledged(c.storedRefusal(expected, c.refused(err, msg)), mayHold)
 	}
 	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
