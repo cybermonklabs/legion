@@ -231,7 +231,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		st.testingWaits(t, row, entry, cause, move)
 		return false
 	}
-	if len(move.Failing) > 0 {
+	if len(move.Failing) == 1 {
 		if failed, main := st.failedOnMain(t, row); main {
 			st.tellTestingOnMain(t, row, entry, move, failed)
 			return false
