@@ -6790,13 +6790,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       .then(async () => {
         const manager = readManager();
         if (manager !== undefined) {
-          await readReducersAhead(manager, [
-            SESSION_REDUCERS.cards,
-            SESSION_REDUCERS.live,
-            SESSION_REDUCERS.handled,
-            SESSION_REDUCERS.origins,
-            SESSION_REDUCERS.managed,
-          ]);
+          await readReducersAhead(manager, [SESSION_REDUCERS.cards]);
         }
       })
       .catch(() => undefined);

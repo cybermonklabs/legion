@@ -112,6 +112,7 @@ interface FallbackWalk {
   entryTip: unknown;
   branch: number;
   branchTip: unknown;
+  ahead: { readonly branch: number; readonly tip: unknown } | undefined;
 }
 
 interface FallbackRead {
@@ -136,13 +137,15 @@ function fallbackRead(
     (known.entries === 0 || list[known.entries - 1] === known.entryTip)
   ) {
     if (reducer.scope === "path") return { walk: known, list, onPath: undefined };
+    const labelled = known.ahead ?? { branch: known.branch, tip: known.branchTip };
     if (
-      known.branch <= branch.length &&
-      (known.branch === 0 || branch[known.branch - 1] === known.branchTip)
+      labelled.branch <= branch.length &&
+      (labelled.branch === 0 || branch[labelled.branch - 1] === labelled.tip)
     ) {
       const added = new Set(list.slice(known.entries).map(entryId));
-      const onPath = new Set(branch.slice(known.branch).map(entryId));
-      if ([...onPath].every((id) => added.has(id))) return { walk: known, list, onPath };
+      if (branch.slice(labelled.branch).every((entry) => added.has(entryId(entry)))) {
+        return { walk: known, list, onPath: new Set(branch.slice(known.branch).map(entryId)) };
+      }
     }
   }
   const walk: FallbackWalk = {
@@ -152,6 +155,7 @@ function fallbackRead(
     entryTip: undefined,
     branch: 0,
     branchTip: undefined,
+    ahead: undefined,
   };
   fallbackWalks.set(reducer, walk);
   return {
@@ -182,9 +186,16 @@ function grownState<State>(
   while (read.walk.entries < read.list.length) stepFallback(any, read);
   read.walk.branch = branch.length;
   read.walk.branchTip = branch.at(-1);
+  read.walk.ahead = undefined;
   return read.walk.state as State;
 }
 
+/**
+ * Advances the fallback folds of `reducers` over what the session gained, in slices of the event
+ * loop, on a host without session reducers. While a file-scope walk is part done it records the
+ * branch it labels entries against: a read keeps the walk only when its branch extends that one,
+ * and a read-ahead stops once a read or another read-ahead takes the walk over.
+ */
 export async function readReducersAhead(
   manager: ReducerManager,
   reducers: readonly AnySessionReducer[]
@@ -198,17 +209,31 @@ export async function readReducersAhead(
       reducer.scope === "file" ? manager.getEntries() : [],
       branch
     );
+    const ahead =
+      reducer.scope === "file" && read.walk.entries < read.list.length
+        ? { branch: branch.length, tip: branch.at(-1) }
+        : undefined;
+    if (ahead !== undefined) read.walk.ahead = ahead;
+    let finished = true;
     while (read.walk.entries < read.list.length) {
       if (slice.spent) {
         const at = read.walk.entries;
         await slice.next();
-        if (fallbackWalks.get(reducer) !== read.walk || read.walk.entries !== at) break;
+        if (
+          fallbackWalks.get(reducer) !== read.walk ||
+          read.walk.entries !== at ||
+          read.walk.ahead !== ahead
+        ) {
+          finished = false;
+          break;
+        }
       }
       stepFallback(reducer, read);
     }
-    if (fallbackWalks.get(reducer) === read.walk && read.walk.entries === read.list.length) {
+    if (finished) {
       read.walk.branch = branch.length;
       read.walk.branchTip = branch.at(-1);
+      read.walk.ahead = undefined;
     }
   }
 }

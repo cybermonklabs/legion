@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
   envoyPluginInterface,
   resetEnvoyPluginInterfaceForTests,
 } from "./interface";
+import { LOOP_SLICE_MS } from "./loop-slice";
 import type { AnySessionReducer, PiApi, SessionReducer } from "./pi-types";
 import {
   declareSessionReducers,
@@ -81,6 +82,104 @@ test("an older host's read-ahead folds the entries a read would fold, so the rea
   await readReducersAhead({ ...manager, readReducer: host }, [counting as AnySessionReducer]);
   expect(steps).toBe(5);
 });
+
+type OnPathIds = SessionReducer<{ ids: string[] }, string[], undefined>;
+
+async function withSlowSteps(
+  slow: readonly string[],
+  body: (reducer: OnPathIds, spendSlice: () => void) => Promise<void>
+): Promise<void> {
+  const realNow = performance.now.bind(performance);
+  let skipped = 0;
+  const spendSlice = () => {
+    skipped += LOOP_SLICE_MS;
+  };
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
+  try {
+    await body(
+      {
+        id: "example.on-path-ids",
+        version: 1,
+        scope: "file",
+        retains: "the ids of the entries on the active branch",
+        init: () => ({ ids: [] }),
+        step(state, entry, { onPath }) {
+          if (slow.includes(String(entry.id))) spendSlice();
+          if (onPath) state.ids.push(String(entry.id));
+        },
+        read: (state) => state.ids,
+        validate: (state): state is { ids: string[] } =>
+          typeof state === "object" && state !== null && "ids" in state && Array.isArray(state.ids),
+      },
+      spendSlice
+    );
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+test("an older host's read after a part-done read-ahead whose leaf moved back folds again", () =>
+  withSlowSteps(["b"], async (reducer) => {
+    const [r, a, b, c] = ["r", "a", "b", "c"].map((id) => ({ id }));
+    const entries: Record<string, unknown>[] = [r, a];
+    let branch: Record<string, unknown>[] = [r, a];
+    const manager = { getEntries: () => entries, getBranch: () => branch };
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
+    entries.push(b, c);
+    branch = [r, a, b, c];
+    const ahead = readReducersAhead(manager, [reducer as AnySessionReducer]);
+    branch = [r, a];
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
+    await ahead;
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
+  }));
+
+test("an older host's read-ahead that a read finished while it yielded keeps that read's branch", () =>
+  withSlowSteps(["b"], async (reducer) => {
+    const [r, a, b, c, d, e] = ["r", "a", "b", "c", "d", "e"].map((id) => ({ id }));
+    const entries: Record<string, unknown>[] = [r, a];
+    let branch: Record<string, unknown>[] = [r, a];
+    const manager = { getEntries: () => entries, getBranch: () => branch };
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
+    entries.push(b, c);
+    branch = [r, a, b, c];
+    const ahead = readReducersAhead(manager, [reducer as AnySessionReducer]);
+    entries.push(d);
+    branch = [r, a, b, c, d];
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "d"]);
+    await ahead;
+    entries.push(e);
+    branch = [r, a, b, c, e];
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "e"]);
+  }));
+
+test("an older host's read-ahead stops once another read-ahead takes its walk over", () =>
+  withSlowSteps(["b", "x"], async (reducer, spendSlice) => {
+    const [r, a, b, c, x, y] = ["r", "a", "b", "c", "x", "y"].map((id) => ({ id }));
+    const entries: Record<string, unknown>[] = [r, a];
+    let branch: Record<string, unknown>[] = [r, a];
+    let onEntries = () => {};
+    const manager = {
+      getEntries: () => {
+        onEntries();
+        return entries;
+      },
+      getBranch: () => branch,
+    };
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
+    entries.push(b, c);
+    branch = [r, a, b, c];
+    const first = readReducersAhead(manager, [reducer as AnySessionReducer]);
+    entries.push(x, y);
+    branch = [r, a, b, c, x, y];
+    onEntries = spendSlice;
+    const second = readReducersAhead(manager, [reducer as AnySessionReducer]);
+    onEntries = () => {};
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "x", "y"]);
+    await Promise.all([first, second]);
+    expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "x", "y"]);
+  }));
 
 test("re-bound factories and copies hand the host the first copy's object and add no carry rule", () => {
   const registered: AnySessionReducer[] = [];
