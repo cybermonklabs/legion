@@ -606,8 +606,11 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 // connection closed. Without the hook, every later statement of that text on the connection
 // answers 0A000. A statement of another text whose plan changed answers 0A000 as pgx answers it
 // and leaves the connection open, so its caller goes on: on a connection of Connect's that
-// prepared a lock wait under its lift, a bare read of another table whose column changed type
-// may answer 0A000, and the connection stays open and answers the next read.
+// prepared a lock wait under its lift, a read of another table whose column changed type may
+// answer 0A000, and the connection stays open and answers the next read. So it does when that
+// read is bare, when it runs in a batch between the save and the restore of a bound, texts the
+// lock wait prepared under its lift, and when it runs outside pgx's queries and batches, as a
+// statement prepared and run through the PgConn, which the registry's tracer does not see.
 func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChanges(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -694,31 +697,66 @@ func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChan
 			}
 		}
 	})
-	t.Run("another text on a connection of Connect's", func(t *testing.T) {
-		lockSQL, _ := staleTable(t, "lifted_kept_lock")
-		otherSQL, change := staleTable(t, "lifted_kept_other")
-		conn, err := Connect(ctx, s.Pool.Config().ConnString(), "dispatch-test-lifted-kept")
-		if err != nil {
-			t.Fatalf("connect: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		if err := wait(t, conn, lockSQL); err != nil {
-			t.Fatalf("the lock wait answered %v, want nil", err)
-		}
-		if _, err := read(t, conn, otherSQL); err != nil {
-			t.Fatalf("the other read before the change answered %v, want nil", err)
-		}
-		change()
-		if _, err := read(t, conn, otherSQL); err != nil && !cachedPlanChanged(err) {
-			t.Fatalf("the other read after the change answered %v, want nil or SQLSTATE 0A000", err)
-		}
-		if conn.IsClosed() {
-			t.Fatal("a statement of a text no lock wait prepared answered SQLSTATE 0A000 and closed its connection")
-		}
-		if name, err := read(t, conn, otherSQL); err != nil || name != "one" {
-			t.Fatalf("the next read answered %q, %v, want %q, nil", name, err, "one")
-		}
-	})
+	for _, tc := range []struct {
+		name, table string
+		// prime prepares the statement that send runs, where send does not prepare it.
+		prime, send func(t *testing.T, conn *pgx.Conn, otherSQL string) error
+	}{
+		{name: "another text", table: "lifted_kept_bare", send: func(t *testing.T, conn *pgx.Conn, otherSQL string) error {
+			_, err := read(t, conn, otherSQL)
+			return err
+		}},
+		{name: "another text in a bounded batch", table: "lifted_kept_batch", send: func(t *testing.T, conn *pgx.Conn, otherSQL string) error {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the bounded batch's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var batch pgx.Batch
+			restore := queueAround(func(sql string) { batch.Queue(sql) }, StatementTimeoutConfig(time.Minute))
+			var name string
+			batch.Queue(otherSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&name) })
+			restore()
+			return tx.SendBatch(ctx, &batch).Close()
+		}},
+		{name: "another text outside pgx's queries and batches", table: "lifted_kept_untraced", prime: func(t *testing.T, conn *pgx.Conn, otherSQL string) error {
+			_, err := conn.PgConn().Prepare(ctx, "lifted_kept_untraced", otherSQL, nil)
+			return err
+		}, send: func(t *testing.T, conn *pgx.Conn, otherSQL string) error {
+			return conn.PgConn().ExecPrepared(ctx, "lifted_kept_untraced", nil, nil, nil).Read().Err
+		}},
+	} {
+		t.Run(tc.name+" on a connection of Connect's", func(t *testing.T) {
+			lockSQL, _ := staleTable(t, tc.table+"_lock")
+			otherSQL, change := staleTable(t, tc.table+"_other")
+			conn, err := Connect(ctx, s.Pool.Config().ConnString(), "dispatch-test-"+strings.ReplaceAll(tc.table, "_", "-"))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			if err := wait(t, conn, lockSQL); err != nil {
+				t.Fatalf("the lock wait answered %v, want nil", err)
+			}
+			if tc.prime != nil {
+				if err := tc.prime(t, conn, otherSQL); err != nil {
+					t.Fatalf("the other text's preparation answered %v, want nil", err)
+				}
+			}
+			if err := tc.send(t, conn, otherSQL); err != nil {
+				t.Fatalf("the other text before the change answered %v, want nil", err)
+			}
+			change()
+			if err := tc.send(t, conn, otherSQL); err != nil && !cachedPlanChanged(err) {
+				t.Fatalf("the other text after the change answered %v, want nil or SQLSTATE 0A000", err)
+			}
+			if conn.IsClosed() {
+				t.Fatal("a statement of a text no lock wait prepared answered SQLSTATE 0A000 and closed its connection")
+			}
+			if name, err := read(t, conn, otherSQL); err != nil || name != "one" {
+				t.Fatalf("the next read answered %q, %v, want %q, nil", name, err, "one")
+			}
+		})
+	}
 }
 
 type lockWaitBeginner interface {

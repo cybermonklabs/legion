@@ -284,7 +284,6 @@ type connection struct {
 	querySQL   string
 	batch      *pgx.Batch
 	batchIndex int
-	sending    *pgx.Batch
 }
 
 func (s *connection) holdsTransaction(id lockID) bool {
@@ -549,16 +548,15 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 	s.reconcile(conn)
 }
 
-// TraceBatchStart marks the takes of a part that Batch.Send sent as traced, and starts the
-// connection's reading of the part's queries (TraceBatchQuery). It sets no S: pgx calls it before
-// deallocation and preparation. The opening T0 query's rewriter later arms this part's write
-// capture; the part reads S from that capture at its first answer (sentPart.readS).
+// TraceBatchStart starts the connection's reading of the batch's queries (TraceBatchQuery), which
+// tells the statement a server error answers (RefreshLiftedPrepares), and marks the takes of a
+// part that Batch.Send sent as traced. It sets no S: pgx calls it before deallocation and
+// preparation. The opening T0 query's rewriter later arms this part's write capture; the part
+// reads S from that capture at its first answer (sentPart.readS).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	s := tracked(conn)
-	s.sending = data.Batch
+	s.batch, s.batchIndex = data.Batch, 0
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-		s.batch = data.Batch
-		s.batchIndex = 0
 		for _, a := range p.attempts {
 			a.traced = true
 		}
@@ -571,8 +569,10 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
-		if a := ctx.Value(batchKey{}).(*sentPart).takes[q]; a != nil {
-			a.finish(ctx, conn, s, time.Now(), data.Err, true)
+		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
+			if a := p.takes[q]; a != nil {
+				a.finish(ctx, conn, s, time.Now(), data.Err, true)
+			}
 		}
 	}
 	if data.Err == nil {
@@ -585,7 +585,7 @@ func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceB
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
 		p.end(s, data.Err)
 	}
-	s.batch, s.sending = nil, nil
+	s.batch = nil
 	s.reconcile(conn)
 }
 

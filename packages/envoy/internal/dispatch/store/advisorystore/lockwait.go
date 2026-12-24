@@ -168,21 +168,24 @@ const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
 
 // RefreshLiftedPrepares installs on config an OnPgError that calls the config's own handler (pgx's
 // closes the connection on a FATAL) and closes the connection where that handler does, and also
-// where the server answers SQLSTATE 0A000 to a statement, or a batch holding a statement, of a text
-// the connection prepared under a lock wait's lift (prepareUnderLift). A statement whose result
-// type a migration changed answers 0A000 (cached plan must not change result type) each time it
-// runs. prepareUnderLift prepares each statement by its text; pgx drops a statement of its
-// statement cache on a failure but never one so prepared, and runs one so prepared for every
-// statement of that text the connection sends: a bare query, such as the keyword fill's read of
-// its cursor, as well as a lock wait. So only a new connection prepares that statement again. With
-// the close, each connection fails one statement of that text, and a pool gives the next caller a
-// fresh connection; without it, every statement of that text fails until the connection closes.
-// A 0A000 of another statement leaves the connection open, as pgx does, so its caller goes on, as
-// a search goes on past a progress read whose plan changed. The error names no statement: the
-// registry's tracer (TraceConn) tells which statement or batch was running, and on a connection
-// without it any 0A000 closes a connection that prepared under a lift. Install it on every
-// Dispatch connection configuration, beside TraceConn: store.PoolConfig, store.ConnConfig and
-// store.Connect call it.
+// where the server answers SQLSTATE 0A000 to a statement of a text the connection prepared under a
+// lock wait's lift (prepareUnderLift). A statement whose result type a migration changed answers
+// 0A000 (cached plan must not change result type) each time it runs. prepareUnderLift prepares
+// each statement by its text; pgx drops a statement of its statement cache on a failure but never
+// one so prepared, and runs one so prepared for every statement of that text the connection sends:
+// a bare query, such as the keyword fill's read of its cursor, as well as a lock wait. So only a
+// new connection prepares that statement again. With the close, each connection fails one
+// statement of that text, and a pool gives the next caller a fresh connection; without it, every
+// statement of that text fails until the connection closes. A 0A000 of a statement of another
+// text leaves the connection open, as pgx does, so its caller goes on, as a search goes on past a
+// progress read whose plan changed: in a batch too, where a statement of a lifted text, such as
+// the save of the bound, runs beside it. The error names no statement: the registry's tracer
+// (TraceConn) tells the statement running, or the statement of a batch whose answer pgx is
+// reading. A 0A000 while neither runs, of a call outside pgx's queries and batches (Prepare,
+// CopyFrom, a PgConn call), is of no statement so prepared and leaves the connection open; on a
+// connection without the tracer, any 0A000 closes a connection that prepared under a lift.
+// Install it on every Dispatch connection configuration, beside TraceConn: store.PoolConfig,
+// store.ConnConfig and store.Connect call it.
 func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
@@ -213,9 +216,9 @@ func runsLiftedPrepare(conn *pgconn.PgConn) bool {
 		return true
 	case s.querySQL != "":
 		return lifted[s.querySQL]
-	case s.sending != nil:
-		return slices.ContainsFunc(s.sending.QueuedQueries, func(q *pgx.QueuedQuery) bool { return lifted[q.SQL] })
+	case s.batch != nil:
+		return s.batchIndex < s.batch.Len() && lifted[s.batch.QueuedQueries[s.batchIndex].SQL]
 	default:
-		return true
+		return false
 	}
 }
