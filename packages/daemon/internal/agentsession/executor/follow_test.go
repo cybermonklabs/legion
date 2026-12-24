@@ -50,7 +50,8 @@ func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
 		t.Fatal("the watcher lost the record needed to reconcile the call")
 	}
 	other := *r
-	other.sid = r.log.session(t)
+	other.work = t.TempDir()
+	other.sid = r.log.session(t, other.work)
 	other.run("healthy", "printf healthy")
 	if got := text(other.result("healthy")); got != "healthy" {
 		t.Fatalf("other session's result: %q", got)

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -13,15 +15,10 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, 30*time.Second)
-	sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	execID := "executor"
-	inc, err := l.RegisterExecutor(ctx, Executor{ID: execID, URL: "http://127.0.0.1:1", Token: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	const execID = "executor"
+	sid, start := registeredToolWorkspace(t, l, execID)
+	start.CallID = "running"
+	inc := uuid.MustParse(start.ExecutorIncarnation)
 	acquire := func() int64 {
 		t.Helper()
 		epoch, err := l.Acquire(ctx, sid, "driver")
@@ -57,7 +54,7 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	second := acquire()
 	seq, err := l.Write(ctx, sid, second,
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "running", Turn: 1, Placement: event.PlacementExecutor}),
-		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "running", ExecutorID: execID}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
 	)
 	if err != nil {
 		t.Fatal(err)
