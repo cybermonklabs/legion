@@ -54,6 +54,7 @@ type previousBuild struct {
 }
 
 func openPreviousBuild(t *testing.T) previousBuild {
+	defer upkeepStep(t, "openPreviousBuild")()
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
@@ -397,12 +398,14 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 }
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	defer upkeepStep(t, "startPrevious")()
 	t.Helper()
 	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
 	return b.a
 }
 
 func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	defer upkeepStep(t, "launchPrevious")()
 	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
@@ -411,6 +414,7 @@ func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatc
 }
 
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
+	defer upkeepStep(t, "startCurrent")()
 	t.Helper()
 	b.b = b.launchCurrent(t, b.databaseURL(t), env)
 	waitTwoBuildReady(t, b.b)

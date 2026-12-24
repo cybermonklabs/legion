@@ -1823,6 +1823,7 @@ func (a httpAnswer) String() string {
 }
 
 func (p *dispatchProcess) call(t *testing.T, method, path, body string, status int) []byte {
+	defer upkeepStep(t, "call")()
 	t.Helper()
 	answer, err := p.tryCall(method, path, body, status)
 	if err != nil {

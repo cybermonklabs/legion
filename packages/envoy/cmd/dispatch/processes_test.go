@@ -94,6 +94,7 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 }
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
+	defer upkeepStep(t, "stop")()
 	t.Helper()
 	for _, p := range processes {
 		p.Terminate(t)

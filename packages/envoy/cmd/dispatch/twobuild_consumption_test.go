@@ -207,6 +207,7 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 }
 
 func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) {
+	defer upkeepStep(t, "waitTwoBuildHealthy")()
 	t.Helper()
 	process.waitHealthy(t)
 	recordTwoBuildServer(t, process)
