@@ -1192,6 +1192,7 @@ go_test_part(
 go_test_part(
     name = "event_store_containers_test_part_1",
     size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
