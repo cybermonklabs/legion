@@ -158,6 +158,7 @@ go_test_part(
     tags = [],
     tools = [
         "go",
+        "jj",
         "source_tree",
     ],
 )
