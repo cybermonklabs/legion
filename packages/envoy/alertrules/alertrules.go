@@ -62,19 +62,12 @@ type AlertingRule struct {
 	Annotations map[string]string `yaml:"annotations"`
 }
 
-// groupName is the name of the one group a render holds.
 const groupName = "envoy_delivery"
 
-// parameterName is the shape of a parameter's name.
 var parameterName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
-// placeholderPattern is a placeholder: ${, a parameter's name, }. Any other $ is the
-// expression's own, such as a regular expression's end anchor or label_replace's $1, and a render
-// keeps it as it is.
 var placeholderPattern = regexp.MustCompile(`\$\{([a-z_][a-z0-9_]*)\}`)
 
-// The file as YAML holds it. A parameter's value is a pointer so that a value left out is told
-// from a value of 0.
 type (
 	fileYAML struct {
 		Rules []ruleYAML `yaml:"rules"`
@@ -190,7 +183,6 @@ func Parse(data []byte) (File, error) {
 // have, whatever another rule names.
 func (f File) Render(values Values) (Group, error) {
 	var problems []error
-	// Sorted, so that a refusal names its problems in the same order on every run.
 	for _, ruleName := range slices.Sorted(maps.Keys(values)) {
 		i := slices.IndexFunc(f.Rules, func(r Rule) bool { return r.Name == ruleName })
 		if i < 0 {
@@ -238,9 +230,6 @@ func (g Group) Marshal() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// expand is the rule's expression with each placeholder replaced by its parameter's value in
-// values, or its production value where values holds none. It refuses a placeholder that names no
-// parameter of the rule, which a File that Parse built does not hold.
 func (r Rule) expand(values map[string]float64) (string, error) {
 	var b strings.Builder
 	last := 0
@@ -261,14 +250,11 @@ func (r Rule) expand(values map[string]float64) (string, error) {
 	return b.String(), nil
 }
 
-// placeholder is one ${<parameter>} of an expression: where it starts, where it ends, and the
-// parameter it names.
 type placeholder struct {
 	start, end int
 	name       string
 }
 
-// placeholders are the placeholders of expr in order.
 func placeholders(expr string) []placeholder {
 	matches := placeholderPattern.FindAllStringSubmatchIndex(expr, -1)
 	found := make([]placeholder, len(matches))

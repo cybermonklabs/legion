@@ -61,20 +61,14 @@ type Registry struct {
 	floatFuncs  []*floatGaugeFunc
 	gaugeSets   []*gaugeSet
 	gaugeGroups []*gaugeGroup
-	// metrics holds the kinds of fixed.go, float.go and max.go, in the order they were registered.
-	metrics []metric
+	metrics     []metric
 }
 
-// metric is a metric of the kinds fixed.go, float.go and max.go define, as the registry serves and
-// lists it.
 type metric interface {
-	// series is the metric as Registry.Series lists it, sharing its slices with the metric.
 	series() Series
-	// write writes the metric's HELP, TYPE and sample lines.
 	write(w *bytes.Buffer)
 }
 
-// register adds ms to the registry's metrics, together, in their order.
 func (r *Registry) register(ms ...metric) {
 	r.mu.Lock()
 	r.metrics = append(r.metrics, ms...)
@@ -84,22 +78,17 @@ func (r *Registry) register(ms ...metric) {
 // New creates an empty metrics registry.
 func New() *Registry { return &Registry{} }
 
-// ---------------------------------------------------------------------------
-// Counter
-// ---------------------------------------------------------------------------
-
 // Counter is a monotonically increasing metric with optional labels.
 type Counter struct {
 	name   string
 	help   string
 	mu     sync.Mutex
 	series map[string]*counterEntry
-	// names is every label name a series of the counter carries, in the order they first came.
-	names []string
+	names  []string
 }
 
 type counterEntry struct {
-	formatted string // pre-rendered label string, e.g. `{source="agent"}`
+	formatted string
 	value     atomic.Int64
 }
 
@@ -147,7 +136,6 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
-// entry is the counter's series of labels, created at 0 where it has none.
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
@@ -161,10 +149,6 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 	return e
 }
 
-// ---------------------------------------------------------------------------
-// Histogram
-// ---------------------------------------------------------------------------
-
 // Histogram records the distribution of observed values in pre-defined buckets.
 type Histogram struct {
 	name   string
@@ -172,19 +156,16 @@ type Histogram struct {
 	bounds []float64
 	mu     sync.Mutex
 	series map[string]*histEntry
-	// names is every label name a series of the histogram carries, in the order they first came.
-	names []string
+	names  []string
 }
 
 type histEntry struct {
-	formatted string // pre-rendered label string
+	formatted string
 	buckets   []*atomic.Int64
 	count     atomic.Int64
-	sumBits   atomic.Uint64 // float64 stored as bits for lock-free CAS
+	sumBits   atomic.Uint64
 }
 
-// newHistEntry is a series of a histogram with bounds buckets, its label text formatted, with
-// nothing observed.
 func newHistEntry(formatted string, bounds int) *histEntry {
 	bc := make([]*atomic.Int64, bounds)
 	for i := range bc {
@@ -193,10 +174,7 @@ func newHistEntry(formatted string, bounds int) *histEntry {
 	return &histEntry{formatted: formatted, buckets: bc}
 }
 
-// observe records value in the series: in the first bucket of bounds that holds it, in its count
-// and in its sum.
 func (e *histEntry) observe(bounds []float64, value float64) {
-	// Increment only the first matching bucket (non-cumulative storage).
 	for i, bound := range bounds {
 		if value <= bound {
 			e.buckets[i].Add(1)
@@ -207,7 +185,6 @@ func (e *histEntry) observe(bounds []float64, value float64) {
 	addFloat(&e.sumBits, value)
 }
 
-// sortedBounds is a copy of buckets in ascending order, as a histogram keeps its bounds.
 func sortedBounds(buckets []float64) []float64 {
 	b := make([]float64, len(buckets))
 	copy(b, buckets)
@@ -229,7 +206,6 @@ func (h *Histogram) Observe(value float64, labels ...[2]string) {
 	h.entry(labelKey(labels), labels).observe(h.bounds, value)
 }
 
-// entry is the series of key, labelled labels, made the first time it is asked for.
 func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -268,10 +244,6 @@ func (s *HistogramSeries) Observe(value float64) {
 	e.observe(s.histogram.bounds, value)
 }
 
-// ---------------------------------------------------------------------------
-// Gauge
-// ---------------------------------------------------------------------------
-
 // Gauge is a metric that can increase and decrease.
 type Gauge struct {
 	name  string
@@ -305,10 +277,6 @@ func (g *Gauge) Inc() { g.value.Add(1) }
 // Dec subtracts 1 from the gauge.
 func (g *Gauge) Dec() { g.value.Add(-1) }
 
-// ---------------------------------------------------------------------------
-// GaugeFunc
-// ---------------------------------------------------------------------------
-
 // GaugeFunc evaluates fn at scrape time to produce a gauge value. When fn reports no value, the
 // scrape carries the gauge's HELP and TYPE lines and no sample, so a value that cannot be stood
 // behind reads as missing rather than as a number.
@@ -332,7 +300,6 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
-// floatGaugeFunc is a gauge whose float value fn computes at each scrape.
 type floatGaugeFunc struct {
 	name string
 	help string
@@ -350,10 +317,6 @@ func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
 	r.mu.Unlock()
 }
 
-// ---------------------------------------------------------------------------
-// Gauge set
-// ---------------------------------------------------------------------------
-
 // GaugeSample is one named gauge series. A nonzero FloatValue overrides Value.
 type GaugeSample struct {
 	Labels     [][2]string
@@ -361,7 +324,6 @@ type GaugeSample struct {
 	FloatValue float64
 }
 
-// gaugeSet is a labelled gauge whose series fn computes on each scrape.
 type gaugeSet struct {
 	name string
 	help string
@@ -385,7 +347,6 @@ type GaugeFamily struct {
 	Name, Help string
 }
 
-// gaugeGroup is gauges whose samples fn computes together on each scrape.
 type gaugeGroup struct {
 	families []GaugeFamily
 	fn       func() [][]GaugeSample
@@ -401,10 +362,6 @@ func (r *Registry) NewGaugeGroupFunc(families []GaugeFamily, fn func() [][]Gauge
 	r.mu.Unlock()
 }
 
-// ---------------------------------------------------------------------------
-// Timer
-// ---------------------------------------------------------------------------
-
 // Timer measures elapsed time for histogram observations.
 type Timer struct{ start time.Time }
 
@@ -415,10 +372,6 @@ func NewTimer() Timer { return Timer{start: time.Now()} }
 func (t Timer) ObserveDuration(h *Histogram, labels ...[2]string) {
 	h.Observe(time.Since(t.start).Seconds(), labels...)
 }
-
-// ---------------------------------------------------------------------------
-// Handler
-// ---------------------------------------------------------------------------
 
 // Handler returns an http.Handler that writes all registered metrics in
 // Prometheus text exposition format (text/plain; version=0.0.4).
@@ -445,9 +398,6 @@ func (r *Registry) Text(names ...string) []byte {
 	return r.render(func(name string) bool { return slices.Contains(names, name) })
 }
 
-// render is the exposition text of the registry's metrics whose name keep takes. It holds the
-// registry's lock only to copy the list of metrics, and each metric's only while it reads that
-// metric's series into the text, and writes to no client.
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
@@ -540,8 +490,6 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 	return w.Bytes()
 }
 
-// writeSamples writes one line for each of a gauge's samples, in the order of their label text, so
-// two scrapes of one gauge read alike whatever order its function answered them in.
 func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	lines := make([]string, len(samples))
 	for i, s := range samples {
@@ -557,25 +505,12 @@ func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Series
-// ---------------------------------------------------------------------------
-
 // Series is one metric a registry serves, as Registry.Series lists it.
 type Series struct {
-	// Name is the metric's name, as its HELP and TYPE lines write it.
-	Name string
-	// Type is the metric's TYPE: counter, gauge or histogram.
-	Type string
-	// Labels are the metric's labels, in the order its samples write them. A fixed metric's each
-	// carry their list, Other among its values. Another metric's carry no values, and are the
-	// label names its samples carry at the read: none for a metric with no sample yet.
+	Name   string
+	Type   string
 	Labels []Label
-	// Fixed reports that the metric writes no label but Labels, and no label value outside its
-	// list: a metric of fixed.go or max.go, or one that writes no label at all, a FloatGauge, a
-	// Gauge or a gauge function. A Counter, a Histogram, a gauge set and a gauge group write
-	// whatever labels their callers pass them, so they are not fixed.
-	Fixed bool
+	Fixed  bool
 }
 
 // Series lists every metric the registry serves, in the order its scrape writes them, for a
@@ -631,7 +566,6 @@ func (r *Registry) Series() []Series {
 	return list
 }
 
-// namedLabels is a Label for each of names, with no values, or nil for no names.
 func namedLabels(names []string) []Label {
 	if len(names) == 0 {
 		return nil
@@ -643,8 +577,6 @@ func namedLabels(names []string) []Label {
 	return labels
 }
 
-// sampleNames is every label name samples carry, taken in the order of their label text, as a
-// gauge set writes them.
 func sampleNames(samples []GaugeSample) []string {
 	texts := make([]string, len(samples))
 	order := make([]int, len(samples))
@@ -659,7 +591,6 @@ func sampleNames(samples []GaugeSample) []string {
 	return names
 }
 
-// addNames is names with each label name of labels it does not hold yet added, in labels' order.
 func addNames(names []string, labels [][2]string) []string {
 	for _, kv := range labels {
 		if !slices.Contains(names, kv[0]) {
@@ -669,7 +600,6 @@ func addNames(names []string, labels [][2]string) []string {
 	return names
 }
 
-// cloneLabels is a copy of labels that shares no slice with them.
 func cloneLabels(labels []Label) []Label {
 	if labels == nil {
 		return nil
@@ -681,11 +611,6 @@ func cloneLabels(labels []Label) []Label {
 	return clone
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-// addFloat adds delta to the float64 that bits holds, by compare-and-swap, so no lock is taken.
 func addFloat(bits *atomic.Uint64, delta float64) {
 	for {
 		old := bits.Load()
@@ -695,8 +620,6 @@ func addFloat(bits *atomic.Uint64, delta float64) {
 	}
 }
 
-// writeHistEntry writes one series of a histogram: its cumulative buckets, its +Inf bucket, its
-// sum and its count.
 func writeHistEntry(w *bytes.Buffer, name string, bounds []float64, e *histEntry) {
 	inner := stripBraces(e.formatted)
 	var cum int64
@@ -757,11 +680,6 @@ func labelKey(labels [][2]string) string {
 	return b.String()
 }
 
-// labelValueEscaper writes a label value as the Prometheus text format requires: a backslash, a
-// double quote and a line feed each as a backslash escape. A value a caller takes from text it
-// does not choose - a secret's store id, an owner tag - can hold any of the three, and unescaped
-// one would end the value, or the whole sample line, early. A value holding none of them is
-// written as it is, byte for byte.
 var labelValueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 func labelFormat(labels [][2]string) string {

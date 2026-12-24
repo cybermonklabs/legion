@@ -236,6 +236,10 @@ type Config struct {
 	// than ShutdownGrace from then, leaves ShutdownGrace as the bound. The stop's read of the set
 	// (Scopes) takes no context, so its own bound is the caller's.
 	StopBy func() time.Time
+	// FirstAfter, where above zero, is how long after Run begins its first pass comes, in place of
+	// the next whole minute of Clock; every later pass comes at a whole minute. A test build of a
+	// program sets it so that a pass comes within a short run; zero is production's.
+	FirstAfter time.Duration
 }
 
 // The waiting buffer is bounded by both message count and accounted bytes. An oversized message
@@ -382,11 +386,15 @@ func (p *Pass) stop(ctx context.Context) {
 	}
 }
 
-// Run publishes at each whole minute of the Pass's clock (Once) until ctx ends, then stops
-// (stop) within ShutdownGrace, or by Config.StopBy where that comes first.
+// Run publishes at each whole minute of the Pass's clock (Once), the first pass FirstAfter after
+// Run begins where that is set, until ctx ends, then stops (stop) within ShutdownGrace, or by
+// Config.StopBy where that comes first.
 func (p *Pass) Run(ctx context.Context) {
+	next := p.cfg.Clock.Now().Truncate(Interval).Add(Interval)
+	if p.cfg.FirstAfter > 0 {
+		next = p.cfg.Clock.Now().Add(p.cfg.FirstAfter)
+	}
 	for {
-		next := p.cfg.Clock.Now().Truncate(Interval).Add(Interval)
 		timer := p.cfg.Clock.NewTimerAt(next)
 		select {
 		case <-ctx.Done():
@@ -404,6 +412,7 @@ func (p *Pass) Run(ctx context.Context) {
 		case <-timer.C():
 		}
 		p.Once(ctx, next)
+		next = p.cfg.Clock.Now().Truncate(Interval).Add(Interval)
 	}
 }
 

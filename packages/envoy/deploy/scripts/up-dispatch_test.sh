@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# up-dispatch.sh refuses to start Dispatch when Compose resolves neither of its identity settings,
-# reading them from Compose's own resolution (`docker compose config`). The script runs from a copy
-# of the deploy directory, so no real compose/.env is read. The Docker stand-in forwards only
-# `compose version` and `compose ... config ...` to the declared Compose binary.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,12 +26,7 @@ fail() {
   printf 'up-dispatch: %s\n--- output:\n%s\n--- docker:\n%s\n' "$1" "$output" "$(cat "$log" 2>/dev/null)" >&2
   exit 1
 }
-# The database's canary password, which holds an @ as the deployer test's does: no output may
-# carry it.
 canary='s@cret-canary'
-# up_with LINE [VAR=value...] runs up-dispatch.sh with compose/.env holding the settings the compose
-# file requires and LINE, with no identity setting in the environment unless a VAR=value names it.
-# test_path, when set, is the PATH the script sees: the missing-python row uses it to hide python3.
 write_env() {
   local line=$1
   cat >"$root/deploy/compose/.env" <<EOF
@@ -57,7 +48,6 @@ up_with() {
 }
 
 for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
-  # Compose resolves these empty: the start is refused naming both settings, and nothing is started.
   for spelling in "$name=\"\"" "$name=\"\${UP_DISPATCH_TEST_UNSET:-}\""; do
     if output=$(up_with "$spelling"); then
       fail "started Dispatch with $spelling in compose/.env, which Compose resolves empty"
@@ -66,7 +56,6 @@ for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
       fail "did not refuse $spelling by name before starting anything"
     fi
   done
-  # Compose resolves these to the value: Dispatch is started.
   for spelling in "export $name=envoy-listener" "$name=envoy-listener # a note" "$name=\${UP_DISPATCH_TEST_VALUE}"; do
     output=$(up_with "$spelling" UP_DISPATCH_TEST_VALUE=envoy-listener) ||
       fail "refused $spelling in compose/.env, which Compose resolves to envoy-listener"
@@ -74,8 +63,6 @@ for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
   done
 done
 
-# The shell's value wins, as Compose takes it: one set empty refuses though compose/.env sets the
-# setting, and one set in the shell starts with a compose/.env that sets neither.
 if output=$(up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener" ENVOY_ACCOUNT_GOOGLE_AUDIENCE=); then
   fail "started Dispatch with ENVOY_ACCOUNT_GOOGLE_AUDIENCE set empty in the shell, which Compose uses over compose/.env"
 fi
@@ -84,10 +71,6 @@ output=$(up_with "# no identity here" ENVOY_ACCOUNT_TOKEN_FILE=/srv/token) ||
   fail "refused ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
 [[ -s "$log" ]] || fail "did not start Dispatch with ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
 
-# A refusal prints no text of Compose's. A required variable missing a value behind a `${...}`
-# warning is named alone; an unterminated quote around a password (one with an @, one with a space)
-# or around the agent token prints no value, and names the command that shows Compose's message.
-# The second .env line is written as the file holds it, `${...}` unexpanded.
 # shellcheck disable=SC2016
 if output=$(up_with $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener\nDISPATCH_PORT=${UP_DISPATCH_TEST_UNSET}' NATS_URLS=); then
   fail "started Dispatch with NATS_URLS empty, which Compose refuses"
@@ -104,14 +87,12 @@ for line in "DATABASE_URL=\"postgres://dispatch:$canary@db.test:5432/dispatch" \
   [[ "$output" != *cret* && "$output" != *CANARY* ]] || fail "the refusal carries a value of ${line%%=*}: $output"
 done
 
-# Without `docker compose`, the script refuses by name.
 if output=$(test_real_docker=/bin/false up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener"); then
   fail "started Dispatch when docker compose cannot run"
 fi
 [[ "$output" == *"docker compose cannot run"* && ! -s "$log" ]] ||
   fail "did not refuse by name when docker compose cannot run"
 
-# `python3` first has to be on PATH, then has to read Compose's JSON. Both refusals stop before up.
 mkdir "$root/no-python"
 ln -s "$(command -v bash)" "$root/no-python/bash"
 ln -s "$(command -v dirname)" "$root/no-python/dirname"
@@ -140,16 +121,6 @@ output=$(test_real_docker="$root/docker-2.12" up_with "ENVOY_ACCOUNT_GOOGLE_AUDI
   fail "refused to start Dispatch through Compose 2.12.2"
 [[ -s "$log" ]] || fail "did not start Dispatch through Compose 2.12.2"
 
-# The compose file gives Dispatch the listener's verdict App from one compose/.env:
-# DISPATCH_VERDICT_APP_ID where it is set, else the listener's ENVOY_VERDICT_APP_ID, and the
-# listener's ENVOY_REVIEWER_APP_ID as DISPATCH_REVIEWER_APP_ID, which Dispatch reads while
-# DISPATCH_VERDICT_APP_ID is empty, as the listener reads that name while its ENVOY_VERDICT_APP_ID
-# is empty. Each case is read from Compose's own resolution of the real compose file, through the
-# declared Compose 2.40.3 and 2.12.2, the oldest release the deploy scripts are held to, with no
-# shell value to override compose/.env, and with the image tag up-dispatch.sh itself defaults.
-# resolved_dispatch_variable DOCKER NAME LINES is NAME in the dispatch service's environment as
-# DOCKER's Compose resolves it with compose/.env holding LINES, or <absent>; a resolution or a read
-# that fails fails the test by name rather than answering empty.
 resolved_dispatch_variable() {
   local docker=$1 name=$2 lines=$3 json="$root/dispatch-config.json"
   write_env "${lines:-# no App id}"
@@ -159,7 +130,6 @@ resolved_dispatch_variable() {
   NAME="$name" python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get(os.environ["NAME"], "<absent>"))' <"$json" ||
     fail "UNKNOWN: could not read $name from $docker's resolution of the compose file"
 }
-# Each row: the variable read, compose/.env's App id lines (\n between two), and the value wanted.
 verdict_cases='DISPATCH_VERDICT_APP_ID|DISPATCH_VERDICT_APP_ID=5341240|5341240
 DISPATCH_VERDICT_APP_ID||
 DISPATCH_VERDICT_APP_ID|ENVOY_VERDICT_APP_ID=5341240|5341240

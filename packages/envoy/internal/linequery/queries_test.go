@@ -7,34 +7,59 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-// TestTheQueryFiles runs each query file of packages/envoy/docs/queries but native_day_flags.sql,
-// which reads no entries and which TestTheFanOutNumbers runs, over hand-made entries and reads, one
-// case for each of its counting and window rules. Each case's controls run a copy of the file with
-// one rule taken out or changed, and each copy must answer other than the case wants.
-func TestTheQueryFiles(t *testing.T) {
-	for _, file := range []struct {
-		name  string
-		cases func() []queryCase
-	}{
+// The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries but
+// native_day_flags.sql, which reads no entries and which TestTheFanOutNumbers runs, over hand-made
+// entries and reads, one case for each of its counting and window rules. Each case's controls run a
+// copy of the file with one rule taken out or changed, and each copy must answer other than the case
+// wants. The files are split between five tests so that each Bazel part of them stays short.
+func TestTheQueryFilesOfDelivery(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"stored_messages.sql", storedMessagesCases},
 		{"recipients.sql", recipientsCases},
 		{"fanout_bytes.sql", fanoutBytesCases},
 		{"deliveries.sql", deliveriesCases},
 		{"durable_acks.sql", durableAcksCases},
 		{"webhooks.sql", webhooksCases},
+	})
+}
+
+func TestTheQueryFilesOfSessions(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"registrations_accepted.sql", registrationsAcceptedCases},
 		{"topics_per_session.sql", topicsPerSessionCases},
 		{"live_sessions.sql", liveSessionsCases},
 		{"empty_instance.sql", emptyInstanceCases},
 		{"deregistrations.sql", deregistrationsCases},
 		{"session_starts_ends.sql", sessionStartsEndsCases},
+	})
+}
+
+func TestTheQueryFilesOfRoles(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"roles_held.sql", rolesHeldCases},
 		{"role_sends.sql", roleSendsCases},
-		{"jetstream_api_errors.sql", jetstreamAPIErrorsCases},
+	})
+}
+
+func TestTheQueryFilesOfJetStreamAPIErrors(t *testing.T) {
+	runQueryFiles(t, []queryFile{{"jetstream_api_errors.sql", jetstreamAPIErrorsCases}})
+}
+
+func TestTheQueryFilesOfLines(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"absent_population.sql", absentPopulationCases},
 		{"line_gaps.sql", lineGapsCases},
 		{"record_gaps_tails.sql", recordGapsTailsCases},
-	} {
+	})
+}
+
+type queryFile struct {
+	name  string
+	cases func() []queryCase
+}
+
+func runQueryFiles(t *testing.T, files []queryFile) {
+	for _, file := range files {
 		t.Run(file.name, func(t *testing.T) { runCases(t, file.name, file.cases()) })
 	}
 }

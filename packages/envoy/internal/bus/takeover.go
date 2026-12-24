@@ -15,45 +15,18 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// TakeoverSubjectPrefix begins the listener's takeover lane (TakeoverSubject).
 const TakeoverSubjectPrefix = NotificationTopicPrefix + "envoy.takeover."
 
-// TakeoverSubject is the subject of one takeover record: role was taken from previous, by the try
-// of a claim write named attempt. Every try of a claim write gets a subject of its own, and every
-// later write of a record goes to that record's own subject, so a record's newest message is the
-// one that stands, and a pass of an older takeover never writes over a newer one. role is the
-// role's claim key (contracts.RoleClaimKey): its bare name, one subject token
-// (roles.PatternString), or <project>.<role> for a free-form role claimed under a project, two
-// tokens; previous is a session id a session consumer can be named for (SessionConsumerName) and
-// attempt an id, one token each. So a subject's role is every token before its last two, and
-// contracts.SubjectProject reads its project from that key.
 func TakeoverSubject(role, previous, attempt string) string {
 	return TakeoverSubjectPrefix + role + "." + previous + "." + attempt
 }
 
 const handoverAttemptPrefix = "handover-"
 
-// HandoverSubject is the subject of the handover record of a claim of role that landed for
-// successor and named previous as the session it replaces (the claim route's
-// previous_session_id): TakeoverSubject with an attempt that names successor. Every claim of role
-// by successor naming previous has this one subject, so the claim route writes one such record
-// however often successor claims the role again, and its passes go on from where the last one
-// stopped. previous and successor are session ids a session consumer can be named for
-// (SessionConsumerName), so neither holds a dot, and the subject names all three of role,
-// previous and successor (handoverOf).
-//
-// The body is a TakeoverRecord whose role and previous session are written empty (takeoverBody)
-// and read back from the subject (TakeoverRecords). A listener from before handover records
-// leaves out a record that names no role or no previous session, as one no pass can act on, so it
-// never runs a handover record's passes as a takeover record's: such a pass would copy the role's
-// own messages alone and move the record past every direct message it did not copy.
 func HandoverSubject(role, previous, successor string) string {
 	return TakeoverSubject(role, previous, handoverAttemptPrefix+successor)
 }
 
-// TakeoverSuccessor is the session the record on subject hands its previous session's messages
-// to, and whether subject is a handover record's (HandoverSubject); a takeover record of a claim
-// that named no session it replaces names none.
 func TakeoverSuccessor(subject string) (string, bool) {
 	_, _, successor, ok := handoverOf(subject)
 	return successor, ok
@@ -74,19 +47,6 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 	return rest[:before], rest[before+1:], successor, true
 }
 
-// HandoverSuccessors is every session a handover record the stream holds names as the successor of
-// previous (HandoverSubject), sorted and each once: the sessions that replaced previous, which its
-// unread messages are copied to. It reads subjects alone and no record's body, in one STREAM.INFO
-// for each form a role takes in a record's subject - one token, and two (<project>.<role>) - with
-// previous in the place before the record's last token as its filter, and keeps each subject
-// handoverOf reads as a handover record whose previous session is previous: a takeover record of
-// a claim that named no session it replaces names no successor. A finished record still names its
-// successor for as long as the stream keeps it, since the copies it made stay on the successor's
-// subject. A previous no session consumer can be named for (SessionConsumerName) has no record,
-// and answers none, as does a previous that no record names. Its errors are the stream's own,
-// named with the lane and previous. Each STREAM.INFO waits under a watch of the connection it went
-// out on (RequestOnConnection), as TakeoverRecords' does, so a read whose answer was lost with its
-// connection fails at the drop with ErrRequestLostWithConnection rather than at ctx's end.
 func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, error) {
 	if _, ok := SessionConsumerName(previous); !ok {
 		return nil, nil
@@ -113,9 +73,6 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 	return slices.Compact(successors), nil
 }
 
-// TakeoverRecord is the body of one takeover record (TakeoverSubject): what a pass of the
-// listener's copy needs to go on from where the last one stopped. A writer writes every field at
-// once, since a reader takes the whole body as one answer.
 type TakeoverRecord struct {
 	Role         string `json:"role"`
 	Previous     string `json:"previous"`
@@ -126,9 +83,6 @@ type TakeoverRecord struct {
 	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
 }
 
-// StoredTakeoverRecord is a takeover record as the stream holds it: its subject, the stream
-// sequence of the message that was read, which a write of the record names as the one it replaces
-// (WriteTakeoverRecordAt), its newest body, and when the stream stored that body.
 type StoredTakeoverRecord struct {
 	Subject  string
 	Sequence uint64
@@ -136,17 +90,8 @@ type StoredTakeoverRecord struct {
 	Written  time.Time
 }
 
-// ErrTakeoverRecordMoved is the refusal of a write of a takeover record whose subject no longer
-// holds the message its writer read (Client.WriteTakeoverRecordAt): another listener's pass wrote
-// the record in between, or the stream removed it (its age limit, a purge), and this write would
-// put an older state back, or bring back a record that was removed. The pass that met it writes
-// nothing and reads the record again next time.
 var ErrTakeoverRecordMoved = errors.New("bus: the takeover record changed under this write")
 
-// ErrTakeoverRecordFinished is the refusal of a write over a takeover record its writer read
-// finished (Client.WriteTakeoverRecordAt): no pass runs a finished record, and the read-once cache
-// of finished records rests on no write landing over one (TakeoverRecords, its rule of
-// finishedTakeovers).
 var ErrTakeoverRecordFinished = errors.New("bus: the takeover record is finished")
 
 func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
@@ -156,19 +101,6 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 	return json.Marshal(record)
 }
 
-// WriteTakeoverRecord publishes record on subject, a takeover record's own subject
-// (TakeoverSubject), only while that subject holds nothing (expectLastSubjectSequence(0)):
-// the claim route's first write of the record, under a fresh attempt id. So no send of it lands
-// over a record the subject holds, a finish a pass wrote there (WriteTakeoverRecordAt) among them,
-// and the finish stays terminal, as TakeoverRecords' rule of finishedTakeovers needs.
-//
-// Every failure is the write's error, wrapping the publish's own, with one exception: an
-// unanswered write (ErrUnacknowledged) may have stored its record. It is sent once, so the subject's
-// newest message is read back (heldTakeoverClaim), and the write returns nil when that message
-// names this same claim: the Role, Previous and ClaimedAt of record, which a pass writes back as
-// it read them while changing Next, FloorMissed, Finished and HolderSeenAt. A failed read, an
-// invalid body or another claim leaves the write's error unchanged. A refusal of the
-// precondition with no ErrUnacknowledged is another writer's record and is the error too.
 func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
@@ -196,13 +128,6 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 	return held.Role == record.Role && held.Previous == record.Previous && held.ClaimedAt == record.ClaimedAt
 }
 
-// WriteHandoverRecord publishes record on subject, a handover record's subject (HandoverSubject),
-// while the subject holds nothing, and answers nil when it holds a record already: an earlier
-// claim's, whose passes go on from where they stopped. An unanswered write is read back once:
-// it is sent once, and a message on the subject proves the record is there, which is all its
-// writer asks. No write lands over a record, a finished one
-// included (TakeoverRecords' rule of finishedTakeovers). Its stored body names no role and no
-// previous session (takeoverBody).
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
@@ -220,24 +145,6 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 }
 
-// WriteTakeoverRecordAt publishes record on stored's subject while that subject's newest message
-// is the one stored was read at (StoredTakeoverRecord.Sequence). It returns the stream sequence of
-// the message it stored, which the writer's next write names: the stream's sequences are its own
-// and not a subject's, so a message stored on another subject in between leaves the next one of
-// this subject further on.
-//
-// A stored record that is finished is ErrTakeoverRecordFinished, with nothing sent. A subject
-// whose newest message is another, or that holds none since the stream removed the record, is
-// ErrTakeoverRecordMoved, and nothing is written: either code JetStream answers a lost conditional
-// write with (preconditionLost), so a write that meets another write of the record still being
-// replicated, which a stream of more than one copy answers 10164 and not 10071, has lost all the
-// same. An unanswered write is sent once and returns its error, not ErrTakeoverRecordMoved:
-// it may have stored this write, and a later pass reads the record again before writing.
-//
-// The two make a record's finish terminal: a pass that read the record unfinished and was then
-// held - a stall, a slow read - cannot write that older state over the finish a later pass wrote,
-// and no pass writes over a finish it read, so no reader after the finish sees the record
-// unfinished again. TakeoverRecords' rule of finishedTakeovers rests on that.
 func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeoverRecord, record TakeoverRecord) (uint64, error) {
 	if stored.Record.Finished {
 		return 0, fmt.Errorf("%w: %s", ErrTakeoverRecordFinished, stored.Subject)
@@ -256,28 +163,6 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	return ack.Sequence, nil
 }
 
-// TakeoverRecords reads every takeover record the stream holds for role, or for every role when
-// role is empty, sorted by subject: one STREAM.INFO with the lane as its filter, and one read of
-// the newest message on each subject it names, except a subject whose finished record this client
-// holds (finishedTakeovers). A record no read can decode is left out, since no pass can act on it.
-// Its errors are the stream's own, named with the lane.
-// The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
-// each stored-message read waits under its own (requestConfirmed): nats.go fails no request whose
-// connection drops, so a read whose answer was lost with its connection fails at the drop
-// with ErrRequestLostWithConnection rather than holding its caller to ctx's end, which for the
-// claim route's handover (cmd/listener's runTakenRoleDrain) is a window of 10 minutes under the
-// role's guard. It waits for its connection before it sends as a request does (connForRequest), so
-// a caller holding that guard, which marks ctx so (WithLockHeld), hears the loss at once, unsent,
-// while the connection is down, and waits for it with the guard let go (Reconnected).
-//
-// The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
-// to: this client reads a finished record's subject again only when the STREAM.INFO count of its
-// messages differs from the count at its last read. While that count stands, the subject's newest
-// message is the one this client read: no write lands over a finished record
-// (WriteTakeoverRecordAt), so all that changes the subject afterwards is the stream's age limit
-// removing its older messages, and each removal moves the count and costs one read. A stream with
-// a per-subject limit (MaxMsgsPerSubject) drops a message at each write past it and leaves the
-// count where it stood, so on such a stream every subject is read each time.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
@@ -378,26 +263,10 @@ func (f *finishedTakeovers) keepListed(listed map[string]uint64) {
 	}
 }
 
-// ProbeConsumerCalls checks the session consumer grant with a bounded consumer list on this
-// client's connection (SessionConsumers.ProbeConsumerCalls).
 func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 	return sessionConsumersOn(c, 0, nil).ProbeConsumerCalls(ctx)
 }
 
-// SessionReadFloor is the stream sequence up to which session sessionID had every message of its
-// session consumer acknowledged, and whether one is known: the consumer's own floor
-// (CONSUMER.INFO, read by ackFloor's rules, which every restart of a session consumer reads its
-// floor by) while the consumer exists, else the floor the listener recorded when it deleted the
-// consumer (the session resume lane), read with the stream identity check the resume lane's own
-// readers make. The consumer is s-<session id> in the fixed mode and the session's current in the
-// fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts is
-// no floor known, which is no error. Every other failure of a read is its error,
-// ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
-//
-// The reads go through one SessionConsumers handle for the life of the client (sessionReader):
-// the listener's durable asks this of every copy it holds back for a session's consumer
-// (cmd/listener's consumer_hold.go), and a handle per read would build the fresh mode's
-// selection store and read this machine's name again for each of them.
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
 	consumers := c.sessionReader()
 	info, err := consumers.Info(ctx, sessionID)
@@ -419,11 +288,6 @@ func (c *Client) sessionReader() *SessionConsumers {
 	return c.sessionReaderHandle
 }
 
-// FirstStoredMessageSince reads the first message the notification stream holds on subject that
-// it stored at or after since: a stored-message read by start time (start_time with next_by_subj,
-// which nats-server answers from 2.11 on), over the stored-message API subject every other read
-// here uses. Its errors are NextStoredMessage's, nats.ErrMsgNotFound for a subject holding no
-// such message.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
 	return c.storedMessage(ctx, struct {
 		StartTime time.Time `json:"start_time"`

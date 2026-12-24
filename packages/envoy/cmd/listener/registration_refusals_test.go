@@ -19,17 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// architectureDoc is packages/envoy/docs/architecture.md, from this package's directory.
 var architectureDoc = filepath.Join("..", "..", "docs", "architecture.md")
 
-// The markers around docs/architecture.md's list of registration refusal causes.
 const (
 	refusalCausesBegin = "<!-- registration-refusal-causes:begin -->"
 	refusalCausesEnd   = "<!-- registration-refusal-causes:end -->"
 )
 
-// docsRefusalCauses is the list between the markers of doc: each item's cause, the first
-// backquoted word of a line that opens "- `", and whether the item ends "; fault-only".
 func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 	t.Helper()
 	_, rest, begun := strings.Cut(doc, refusalCausesBegin)
@@ -204,7 +200,6 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 					t.Errorf("make %s's consumer at %d as another call: %v", sessionID, elsewhere, err)
 				}
 			})
-			// An answer that did not come back (consumerCallAnswered) is settled by the read.
 			return context.DeadlineExceeded
 		})
 		t.Cleanup(func() { consumers.SetCreateFault(nil) })
@@ -240,8 +235,6 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 	})
 }
 
-// errReadContext holds the first Err after it has read the run's state. Cancellation can then
-// happen before restartFailed uses that reading, without relying on a scheduler window.
 type errReadContext struct {
 	context.Context
 	once      sync.Once

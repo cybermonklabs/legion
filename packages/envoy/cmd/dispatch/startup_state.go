@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -50,27 +51,23 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
-	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
-	// kill is when the runtime kills the process a signal stopped (killAt), nil before the signal;
-	// grace is how long after the signal that comes: stopGrace, or a test build's stopGraceBuild.
-	kill  atomic.Pointer[time.Time]
+	// lines is the stop window of the process's Log (eventline.StopWindow), which a signal opens at
+	// the runtime's kill (killAfter) and any other stop at the cancel that ends ctx (cancel, which
+	// calls Begin first); grace is how long after a signal the kill comes: stopGrace, or a test
+	// build's stopGraceBuild.
+	lines eventline.StopWindow
 	grace time.Duration
 	// marks are the options of the process's Log, which main starts (startLines) and whose writer
-	// it holds where holdLines is set (holdLinesBuild).
-	marks     []eventline.Option
-	holdLines bool
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// it holds where holdLines is set (holdLinesBuild). serveFailure says whether SIGUSR2 closes the
+	// served socket (serveFailureBuild).
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
-	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server, its request observer and the readiness gate after the publisher's stream check, and
-	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
-	// state.gate and state.observer stay nil.
-	// registration is this process's row in the registry of live server processes once the
-	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
@@ -90,31 +87,31 @@ type startupState struct {
 	attributor         *delivery.Attributor
 	// intakeLimits is the delivery intake's limits the build's settings lower (buildSettings), the
 	// zero value, production's, in every other build.
-	intakeLimits   delivery.IntakeLimits
-	webDistDir     string
-	release        readiness.Build
-	dashboardEntry string
-	releaseEnv     releasePassEnv
-	fileStore      files.Store
-	// searchIndexesInBackground is that openDatabase left the search indexes to the background
-	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	intakeLimits delivery.IntakeLimits
+	// githubRateFirstAfter is how long after its start the github_rate pass first runs, which a
+	// test build sets (githubRateFirstAfterBuild); zero, production's, runs it at the next whole
+	// minute.
+	githubRateFirstAfter      time.Duration
+	webDistDir                string
+	release                   readiness.Build
+	dashboardEntry            string
+	releaseEnv                releasePassEnv
+	fileStore                 files.Store
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
-	people          *peoplestore.PgPeopleStore
-	signingKey      auth.SigningKeys
-	sessions        *peoplestore.PgSessionStore
-	requestIdentity identity.Identity
-	identityCache   *identity.Cache
-	broker          *events.Broker
-	documentService *docs.Service
-	specForm        api.SpecForm
-	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.VerifierSet
-	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	// githubRatePublications counts the github_rate messages the process publishes
-	// (githubRatePass).
+	signIn                 *oidc.CodeFlow
+	people                 *peoplestore.PgPeopleStore
+	signingKey             auth.SigningKeys
+	sessions               *peoplestore.PgSessionStore
+	requestIdentity        identity.Identity
+	identityCache          *identity.Cache
+	broker                 *events.Broker
+	documentService        *docs.Service
+	specForm               api.SpecForm
+	decisionStep           *docs.DecisionStep
+	serviceTokens          *oidc.VerifierSet
+	embedder               embed.Embedder
+	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
@@ -141,22 +138,17 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
-	waitCancel func()
-	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
-	// serving exit deadline, before NATS closes.
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
+	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
+	exitDeadline     time.Time
 }
 
 type startupLeases struct {
@@ -195,6 +187,7 @@ type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	blockIndexTest                                    <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

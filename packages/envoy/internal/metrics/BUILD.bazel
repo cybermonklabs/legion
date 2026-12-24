@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "metrics_test",
+    size = "small",  # keep
     srcs = [
         "fixed_test.go",
         "float_test.go",
@@ -32,6 +33,5 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/testwait",
     ],
 )

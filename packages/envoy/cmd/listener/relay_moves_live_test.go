@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// moveListenerBinary shares the observation build used by the barrier tests. The larger store
-// budget lets a held consumer start wait for the test's release without exhausting its call.
 func moveListenerBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
 }
 
-// startMoveListener starts the observation build for machine on uri, held at its first bind when
-// held, with env added to its settings.
 func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
 	options := listenertest.Options{Binary: moveListenerBinary(t), NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: env}
@@ -64,8 +60,6 @@ func registerMoveSession(t *testing.T, listener *listenertest.Listener, sessionI
 	registerAsTheClientDoes(t, listener.Port, consumerRegistration(sessionID, "epoch-1"))
 }
 
-// requireProcessMoves reads every fixed kind, including zero and other. The count is of committed
-// relay starts, not of frames or broker attempts.
 func requireProcessMoves(t *testing.T, listener *listenertest.Listener, machine, binding float64) {
 	t.Helper()
 	text := processMetrics(listener.Port)(t)

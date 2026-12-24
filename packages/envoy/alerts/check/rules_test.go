@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-// The files the tests read, by their paths from this directory.
 var (
 	rulesFile      = filepath.Join("..", "delivery.rules.yaml")
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
@@ -34,37 +33,25 @@ var (
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
-// renderedFile is the committed render, which the rule tests name in their rule_files.
 const renderedFile = "delivery.rules.rendered.yaml"
 
-// The rule tests' evaluation interval, and the input interval of a group of the probe's series and
-// of a group of the listener's: each program's scrape interval in production.
 const (
 	evaluationInterval = 30 * time.Second
 	probeInterval      = 10 * time.Second
 	listenerInterval   = time.Minute
 )
 
-// The labels a scrape adds to each series of its target, which every rule aggregates away so that
-// one alert stands for the whole fleet.
 var targetLabels = []string{"pod", "instance"}
 
-// prometheusModule is the module of the PromQL parser.
 const prometheusModule = "github.com/prometheus/prometheus"
 
-// promql parses as promtool does when it is given no feature flag.
 var promql = parser.NewParser(parser.Options{})
 
-// rule is one rule of the rules file with its expression as a render with the production values
-// writes it, parsed.
 type rule struct {
 	source alertrules.Rule
 	expr   parser.Expr
 }
 
-// freshRender loads the rules file and renders it with its production values, so each test reads
-// the source and not the committed render alone. It answers the file too, for a render with other
-// values.
 func freshRender(t *testing.T) (alertrules.File, []rule) {
 	t.Helper()
 	file, err := alertrules.Load(rulesFile)
@@ -86,13 +73,10 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 	return file, rules
 }
 
-// servedBy is the program that serves a series and the file that lists what it serves.
 type servedBy struct {
 	program, file string
 }
 
-// servedSeries is every sample name the listener and the probe serve: counter and gauge names
-// from the # TYPE lines of their lists, and only _bucket, _sum and _count for each histogram.
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
@@ -121,8 +105,6 @@ func servedSeries(t *testing.T) map[string]servedBy {
 	return series
 }
 
-// metricName is the series a selector names: its name, or the value of its __name__ equality
-// matcher, and "" for a selector that names none.
 func metricName(vs *parser.VectorSelector) string {
 	if vs.Name != "" {
 		return vs.Name
@@ -300,7 +282,6 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
 	}
 }
 
-// promtoolVersion is the version of the promtool row of .github/ci-tools.yaml.
 func promtoolVersion(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(ciTools)
@@ -325,8 +306,6 @@ func promtoolVersion(t *testing.T) string {
 	return ""
 }
 
-// threshold is one comparison of a rule's expression with one of its parameters: the parameter,
-// its production value, and the comparison, written `compared op value`.
 type threshold struct {
 	param    string
 	value    float64
@@ -334,14 +313,12 @@ type threshold struct {
 	compared parser.Expr
 }
 
-// comparison is a comparison of an expression with a number, written with the number on its right.
 type comparison struct {
 	number   float64
 	op       parser.ItemType
 	compared parser.Expr
 }
 
-// comparisons are the comparisons of expr with a number, in the order Inspect meets them.
 func comparisons(expr parser.Expr) []comparison {
 	var found []comparison
 	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
@@ -359,11 +336,6 @@ func comparisons(expr parser.Expr) []comparison {
 	return found
 }
 
-// thresholds pairs each comparison of the rule's production render with the parameter it came
-// from, by a second render in which each parameter of the rule holds a marker, a value of its own
-// that no threshold of these rules takes. It answers the problems it finds: a number compared
-// that is no parameter, a parameter compared with nothing, and a production render that compares
-// with another value than the parameter's.
 func thresholds(file alertrules.File, r rule) ([]threshold, []string) {
 	name := r.source.Name
 	params := slices.Sorted(maps.Keys(r.source.Params))
@@ -412,7 +384,6 @@ func thresholds(file alertrules.File, r rule) ([]threshold, []string) {
 	return found, problems
 }
 
-// unparen is e without the parentheses around it.
 func unparen(e parser.Expr) parser.Expr {
 	for {
 		p, ok := e.(*parser.ParenExpr)
@@ -423,7 +394,6 @@ func unparen(e parser.Expr) parser.Expr {
 	}
 }
 
-// flipped is the comparison operator that reads the same with its two sides swapped.
 func flipped(op parser.ItemType) parser.ItemType {
 	switch op {
 	case parser.LSS:
@@ -438,7 +408,6 @@ func flipped(op parser.ItemType) parser.ItemType {
 	return op
 }
 
-// compare is `a op b`.
 func compare(op parser.ItemType, a, b float64) bool {
 	switch op {
 	case parser.GTR:
@@ -457,12 +426,6 @@ func compare(op parser.ItemType, a, b float64) bool {
 	return false
 }
 
-// targetLabelsKept is the part of e whose results this test cannot show to carry neither target
-// label, or nil where no result of e carries one. It reads the few forms the rules write, and any
-// other form shows nothing and is answered as kept: a number and time() carry no label; sum, min,
-// max, avg, count and group by labels that name neither keep those labels alone; absent and
-// absent_over_time of a selector keep the labels of its equality matchers alone; an operation of
-// a vector with a scalar keeps the vector's labels, and `or` the labels of both its sides.
 func targetLabelsKept(e parser.Expr) parser.Expr {
 	switch n := e.(type) {
 	case *parser.ParenExpr:
@@ -502,17 +465,14 @@ func targetLabelsKept(e parser.Expr) parser.Expr {
 	return e
 }
 
-// isTargetLabel is whether a label is one a scrape adds to each series of its target.
 func isTargetLabel(name string) bool { return slices.Contains(targetLabels, name) }
 
-// ruleTests is the rule tests' file, the fields these tests read of what promtool reads.
 type ruleTests struct {
 	RuleFiles          []string        `yaml:"rule_files"`
 	EvaluationInterval string          `yaml:"evaluation_interval"`
 	Tests              []ruleTestGroup `yaml:"tests"`
 }
 
-// ruleTestGroup is one group of the rule tests' file, as promtool reads it.
 type ruleTestGroup struct {
 	Name        string `yaml:"name"`
 	Interval    string `yaml:"interval"`
@@ -534,19 +494,12 @@ type ruleTestGroup struct {
 	} `yaml:"promql_expr_test"`
 }
 
-// testGroup is one group of the rule tests as these tests read it: for each alert it lists,
-// whether it lists it firing at each evaluation, and for each expression it evaluates, by its
-// parsed form, the values it expects at each evaluation.
 type testGroup struct {
 	name   string
 	alerts map[string]map[time.Duration]bool
 	values map[string]map[time.Duration][]float64
 }
 
-// readGroup reads one group of the rule tests, and answers what is wrong with it: input series
-// neither program serves, or of both programs, or at another interval than their program's
-// scrape; an alert no rule has, listed twice at one evaluation, or at a time that is no
-// evaluation; and a time or an expression that does not parse.
 func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
@@ -620,8 +573,6 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 	return group, problems
 }
 
-// firstFiring is the first evaluation at which listed lists the alert firing, and false where it
-// lists it firing at none.
 func firstFiring(listed map[time.Duration]bool) (time.Duration, bool) {
 	var first time.Duration
 	found := false
@@ -633,7 +584,6 @@ func firstFiring(listed map[time.Duration]bool) (time.Duration, bool) {
 	return first, found
 }
 
-// duration reads a Prometheus duration, as promtool reads an interval or an eval_time.
 func duration(text string) (time.Duration, error) {
 	d, err := model.ParseDuration(text)
 	return time.Duration(d), err

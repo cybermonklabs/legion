@@ -37,7 +37,6 @@ func TestAToldResumePointSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
 		t.Fatalf("an entry with no told resume point encodes as %s, want no told_resume_gap key", none)
 	}
 
-	// A build that does not know the field: its entry names every other key this one writes.
 	type olderEntry struct {
 		SessionID string   `json:"session_id"`
 		MachineID string   `json:"machine_id"`

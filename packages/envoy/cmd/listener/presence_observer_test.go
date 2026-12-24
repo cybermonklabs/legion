@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakePresence is the stream a presence row's observer reads (presenceReads): the state a row
-// sets, the sequences it holds no message at, the reads that fail and how, and every sequence read.
 type fakePresence struct {
 	mu      sync.Mutex
 	state   bus.StreamPresence
@@ -44,28 +42,24 @@ func (f *fakePresence) StoredMessageExists(_ context.Context, seq uint64) (bool,
 	return !f.missing[seq], nil
 }
 
-// set has the stream answer state from the next cycle on.
 func (f *fakePresence) set(state bus.StreamPresence) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state = state
 }
 
-// remove has the stream hold no message at seq, or one again where removed is false.
 func (f *fakePresence) remove(seq uint64, removed bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.missing[seq] = removed
 }
 
-// failRead has each read of seq fail with err, or answer again where err is nil.
 func (f *fakePresence) failRead(seq uint64, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fail[seq] = err
 }
 
-// takeReads is the sequences read since the last call, in the order they were read.
 func (f *fakePresence) takeReads() []uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -74,28 +68,20 @@ func (f *fakePresence) takeReads() []uint64 {
 	return reads
 }
 
-// presenceRig is a presence observer over relays whose identity records the row fills itself
-// (owe), on a fake stream (fakePresence), its cycles on a clock only the row moves (cycle). Its
-// relays' delivery counts on met, and the gauges read the relays' records, as main wires them.
 type presenceRig struct {
 	relays *sessionRelays
 	stream *fakePresence
 	met    *metrics.Registry
 	logs   *cmdtest.LockedBuffer
 	fake   *clocktest.Fake
-	// next is the moment of the observer's next cycle; runs is each session's run, which owns its
-	// relay.
-	next time.Time
-	runs map[string]*relayRun
+	next   time.Time
+	runs   map[string]*relayRun
 }
 
 const presenceStream = "stream-presence"
 
-// presenceStart is the moment a presence rig's clock starts at.
 var presenceStart = time.Unix(1_800_000_000, 0)
 
-// presenceStoredAt is when the stream stored the message a presence row's relay frames at seq: an
-// hour before the rig's start, seq seconds in, so a lower sequence is older.
 func presenceStoredAt(seq uint64) time.Time {
 	return presenceStart.Add(-time.Hour).Add(time.Duration(seq) * time.Second)
 }
@@ -126,9 +112,6 @@ func newPresenceRig(t *testing.T, state bus.StreamPresence) *presenceRig {
 	return rig
 }
 
-// owe has sessionID's relay frame the stored message at seq of streamID, recorded and counted as
-// publishFrame records and counts a copy that went out (frameRecordedLocked, framePublished), and
-// the session answer nothing: the message is owed.
 func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 	run := r.runs[sessionID]
 	if run == nil {
@@ -145,7 +128,6 @@ func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 	}
 }
 
-// owedOf is the sequences sessionID's relay owes, sorted.
 func (r *presenceRig) owedOf(sessionID string) []uint64 {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -159,8 +141,6 @@ func (r *presenceRig) owedOf(sessionID string) []uint64 {
 	return owed
 }
 
-// cycle runs the observer's next cycle and returns once its work is done: the observer's ticker
-// arms the cycle after it only then (clock.Ticker).
 func (r *presenceRig) cycle(t *testing.T) {
 	t.Helper()
 	r.fake.Set(r.next)
@@ -168,7 +148,6 @@ func (r *presenceRig) cycle(t *testing.T) {
 	r.fake.AwaitArmedAt(t, "the presence observer's cycle after the one the row moved to", r.next)
 }
 
-// requireReads fails the row unless the cycles since the last call read exactly want, in order.
 func (r *presenceRig) requireReads(t *testing.T, what string, want ...uint64) {
 	t.Helper()
 	if got := r.stream.takeReads(); !slices.Equal(got, want) {
@@ -176,13 +155,11 @@ func (r *presenceRig) requireReads(t *testing.T, what string, want ...uint64) {
 	}
 }
 
-// requireRemoved fails the row unless the observer counted n stream_removed expiries in all.
 func (r *presenceRig) requireRemoved(t *testing.T, n float64) {
 	t.Helper()
 	requireCounts(t, r.met, outcomeCounts{expirySeries(expiryStreamRemoved): n, outcomeSeries(outcomeExpired): n})
 }
 
-// seqsFrom is n stream sequences from first on.
 func seqsFrom(first uint64, n int) []uint64 {
 	seqs := make([]uint64, n)
 	for i := range seqs {
@@ -206,7 +183,6 @@ func TestAnOwedIdentityBelowTheFirstSequenceExpiresWithNoRead(t *testing.T) {
 	if owed := rig.owedOf(sessionID); !slices.Equal(owed, []uint64{8}) {
 		t.Fatalf("after the cycle the relay owes %v, want 8 alone", owed)
 	}
-	// The oldest owed message is 8 now, the expired 5 being out of both owed gauges.
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, owedSeries(recipientUnresponsive): rig.fake.Now().Sub(presenceStoredAt(8)).Seconds()})
 	rig.cycle(t)
 	rig.requireReads(t, "a second cycle over the same stream")
@@ -249,8 +225,6 @@ func TestAnInteriorOwedSequenceRemovedFromTheStreamExpiresOnce(t *testing.T) {
 	}
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
 
-	// A copy of the removed message the relay framed after the removal, as a pull's buffer can
-	// hand it, finds the message settled.
 	rig.owe(sessionID, presenceStream, 8)
 	rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 2})
 	rig.cycle(t)
@@ -400,8 +374,6 @@ func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {
 		}
 		return heldStreamFront{}
 	}
-	// cycle moves the clock to the observer's next tick and returns once that tick's cycle has
-	// ended, which the observer marks by arming the tick after it.
 	cycle := func(what string) {
 		next := fake.Now().Add(presenceInterval)
 		fake.AwaitArmedAt(t, what+" to be armed", next)

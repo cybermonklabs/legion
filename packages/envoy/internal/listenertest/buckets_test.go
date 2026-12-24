@@ -25,7 +25,7 @@ func TestEachOpenerMakesItsBucketAsTheListenerDoes(t *testing.T) {
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 
-	const ciTTL = 7 * 24 * time.Hour // cmd/listener passes this age to cistore.Open.
+	const ciTTL = 7 * 24 * time.Hour
 	const sessionMaxAge = 72 * time.Hour
 	listenertest.OpenCIStore(t, conn, cistore.WithTTL(ciTTL))
 	listenertest.OpenRoleRegistry(t, conn)

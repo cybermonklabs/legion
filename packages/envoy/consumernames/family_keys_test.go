@@ -28,7 +28,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	consumer := func(name, logical string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: map[string]string{LogicalMetadataKey: logical}}}
 	}
-	// replace is an open replace of old by a fresh name of prefix.
 	replace := func(old, prefix string) Record {
 		return Record{Start: 3, Op: &Op{Kind: OpReplace, Old: old, Candidate: prefix + "~C", ReservedAt: testEpoch}}
 	}
@@ -113,8 +112,6 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 		cfg.StreamID = func(context.Context) (string, error) { return "stream-1", nil }
 		return New(cfg)
 	}
-	// plant puts a record of key holding an open replace of fixed with a saved start, while the
-	// server holds fixed.
 	plant := func(t *testing.T, key, fixed string) *harness {
 		t.Helper()
 		h := newHarness()
@@ -144,7 +141,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					h := plant(t, c.planted, c.plantedFixed)
 					naming, err := FamilyNaming(c.family, c.planted)
 					if err == nil {
-						_, err = reader(h, naming).Cleanup(ctx, c.planted)
+						_, _, err = reader(h, naming).Cleanup(ctx, c.planted)
 					}
 					refused(t, h, err)
 				})
@@ -156,7 +153,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, err = reader(h, naming).Cleanup(ctx, c.planted)
+					_, _, err = reader(h, naming).Cleanup(ctx, c.planted)
 					refused(t, h, err)
 				})
 			})
@@ -167,7 +164,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
+					if _, _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
 						t.Fatalf("control: the reader's Cleanup of its own %s = %v; deletes sent %v, the server still holds %s: %t; want %s deleted",
 							c.own, err, h.server.deletes, c.ownFixed, h.server.holds(c.ownFixed), c.ownFixed)
 					}

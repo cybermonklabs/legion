@@ -123,11 +123,9 @@ type LeaderEntry struct {
 func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritten }
 
 // ReadFromLeader reads key's newest message from the bucket's stream leader (NewestFromLeader) and
-// classifies it (LeaderEntry): a key the stream holds no message for is LeaderAbsent at revision 0,
-// a delete or purge marker is LeaderMarker, a put the server wrote is LeaderServerWritten, and a
-// writer's put is LeaderPut with its value, each marker and put at the sequence it is stored at. A
-// read the leader refused or did not answer is the error, not a kind: no caller may decide a delete
-// or a write over a key it could not read.
+// classifies it (LeaderEntryOf): a key the stream holds no message for is LeaderAbsent at revision
+// 0. A read the leader refused or did not answer is the error, not a kind: no caller may decide a
+// delete or a write over a key it could not read.
 func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry, error) {
 	newest, err := kv.NewestFromLeader(ctx, key)
 	switch {
@@ -135,12 +133,23 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case err != nil:
 		return LeaderEntry{}, err
+	}
+	return LeaderEntryOf(newest), nil
+}
+
+// LeaderEntryOf classifies newest, a key's newest message as a read of the bucket's stream leader
+// answered it (NewestFromLeader, GetFromLeader): a delete or purge marker is LeaderMarker, a put
+// the server wrote is LeaderServerWritten, and a writer's put is LeaderPut with its value, each at
+// the sequence it is stored at. An entry a direct get answered carries none of the headers that
+// tell the server's put from a writer's, so it is no entry to classify here.
+func LeaderEntryOf(newest nats.KeyValueEntry) LeaderEntry {
+	switch {
 	case newest.Operation() != nats.KeyValuePut:
-		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
+		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}
 	case isServerWritten(newest):
-		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
+		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}, nil
+		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}
 	}
 }
 

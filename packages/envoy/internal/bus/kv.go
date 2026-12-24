@@ -1504,7 +1504,8 @@ func (kv KeyValue) CountingSends(sent Sent) KeyValue {
 // writer's put the leader answers can still be no record of key - a writer of the bucket can store
 // a copy of another key's value under it, another session's manifest among them - so a caller acts
 // on the value only behind a guard of its own (store's deleteInterest deletes chunks only for a
-// cached row of the same generation; session's Delete reads only the revision).
+// cached row of the same generation; session's Delete writes its end line only for a value
+// DecodeEntry binds to the key).
 //
 // A key the read finds missing, or holding a delete or purge marker, is deleted at no revision at
 // all, which fences nothing: nats.go sends no expected-last-subject-sequence header for revision

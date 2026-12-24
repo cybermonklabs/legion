@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// createOnlyRow is a one-copy stream row with one declared pull durable, as a server of its own
-// holds them.
 func createOnlyRow() topology.Store {
 	return topology.Store{
 		Stream: &nats.StreamConfig{
@@ -34,8 +32,6 @@ func createOnlyRow() topology.Store {
 	}
 }
 
-// A store the hub lacks is made with exactly its row's configuration, its stream and its declared
-// consumer, so Check then finds no difference.
 func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -51,8 +47,6 @@ func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
 	}
 }
 
-// A stream and a consumer the hub holds at other settings than their rows are left as they are:
-// CreateOnly returns each difference and sends no update.
 func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -106,9 +100,6 @@ func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) 
 	}
 }
 
-// A consumer's limit of deliveries not yet acknowledged is compared with its row: one declared at
-// 10,000 that CreateOnly made reads as no difference, and one the hub holds at nats-server's
-// default of 1,000 against a declared 10,000 is a max_ack_pending difference.
 func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testing.T) {
 	t.Parallel()
 	row := createOnlyRow()
@@ -151,9 +142,6 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 	})
 }
 
-// laggingMember answers the first info request of each subject in missing with the "not found"
-// error of its kind, as a member that has not applied the store's create does, or every such
-// request where always, and passes every other request to the hub.
 type laggingMember struct {
 	reconcile.Requester
 	missing map[string]string
@@ -170,14 +158,11 @@ func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, 
 	return l.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// The "not found" answers a lagging member gives to the row's reads.
 const (
 	streamNotFound   = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
 	consumerNotFound = `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`
 )
 
-// holdAtOtherSettings makes, on the hub conn is connected to, the row's stream with twice its byte
-// limit and its consumer with twice its ack wait, and returns the row.
 func holdAtOtherSettings(t *testing.T, conn *nats.Conn) topology.Store {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -198,10 +183,6 @@ func holdAtOtherSettings(t *testing.T, conn *nats.Conn) topology.Store {
 	return row
 }
 
-// A "not found" answer to the first read of a stream and of a consumer that the hub holds at other
-// settings, as a lagging member gives, does not end CreateOnly: the create the hub refuses because
-// the store exists is followed by a second read, and CreateOnly returns each difference of the
-// store the hub holds and makes nothing.
 func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -266,8 +247,6 @@ func TestASecondReadThatFindsNoStoreWritesItsLine(t *testing.T) {
 	}
 }
 
-// answeredCreate answers the create of the row's consumer with answer, and passes every other
-// request to the hub.
 type answeredCreate struct {
 	reconcile.Requester
 	answer func(subject string) (*nats.Msg, error)
@@ -280,12 +259,6 @@ func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string,
 	return a.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// A create that may have reached JetStream's meta leader with no answer from it ends CreateOnly
-// with an *UnansweredCreate naming the store it asked for, with the request's own error or answer
-// inside it: no answer, an answer that is no JSON, and a member's "temporarily unavailable". A
-// create the server refuses with any other error answer, and one that cannot have reached
-// JetStream (no responder, a denied publish), ends it with that error, which is no
-// UnansweredCreate.
 func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the request was lost with its connection")
@@ -298,10 +271,8 @@ func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 		name       string
 		answer     func(string) (*nats.Msg, error)
 		unanswered bool
-		// holds is an error CreateOnly's error must hold (errors.Is), and errCode the code of the
-		// error answer it must hold (errors.As *reconcile.APIError); nil and 0 check nothing.
-		holds   error
-		errCode uint16
+		holds      error
+		errCode    uint16
 	}{
 		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
 		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {

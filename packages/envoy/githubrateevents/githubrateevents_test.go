@@ -721,6 +721,59 @@ func TestARunStopsByItsStopByAndCountsWhatItDidNotSend(t *testing.T) {
 	}
 }
 
+// FirstAfter moves the first pass of Run alone: it comes that long after Run begins, wherever that
+// falls in the minute, and every pass after it at a whole minute, as every pass of a Pass without
+// it comes.
+func TestFirstAfterMovesOnlyTheFirstPassOfRun(t *testing.T) {
+	start := time.Date(2026, 12, 19, 3, 42, 10, 0, time.UTC)
+	minute := func(m int) time.Time { return time.Date(2026, 12, 19, 3, m, 0, 0, time.UTC) }
+	for _, row := range []struct {
+		name       string
+		firstAfter time.Duration
+		passes     []time.Time
+	}{
+		{"a first pass a second after the start", time.Second, []time.Time{start.Add(time.Second), minute(43), minute(44)}},
+		{"control: no first pass of its own", 0, []time.Time{minute(43), minute(44), minute(45)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(start)
+			var read []time.Time
+			pass := NewPass(Config{
+				Identity:    Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: start.Add(-time.Hour)},
+				Accumulator: githubrate.NewAccumulator(),
+				Scopes:      func() []Scope { return []Scope{NoneScope(ProgramDispatch)} },
+				Publish: func(_ context.Context, item listenerwire.Envelope) error {
+					var payload Payload
+					if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+						return err
+					}
+					if !payload.Leaving {
+						read = append(read, payload.ReadAt)
+					}
+					return nil
+				},
+				Log: slog.New(slog.DiscardHandler), Clock: fake, FirstAfter: row.firstAfter,
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			ran := make(chan struct{})
+			go func() {
+				defer close(ran)
+				pass.Run(ctx)
+			}()
+			for i, at := range row.passes {
+				fake.AwaitArmedAt(t, fmt.Sprintf("pass %d of Run", i+1), at)
+				fake.Set(at)
+			}
+			fake.AwaitArmed(t, "the pass after the last the row reads", 1)
+			cancel()
+			<-ran
+			if !slices.EqualFunc(read, row.passes, time.Time.Equal) {
+				t.Fatalf("Run's passes read at %v, want %v", read, row.passes)
+			}
+		})
+	}
+}
+
 // seqGaps is each seq the stored messages lack, by the stream a reader keys seq by: (program,
 // deployment, process, process start, scope kind, scope id), from 1 to that stream's last seq. It
 // is the completeness rule of the store's sequences view.

@@ -64,8 +64,6 @@ func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	return func(o *connectOpts) { o.credential = credential }
 }
 
-// connectCredential is the credential every connection of a client presents: WithCredential's
-// when the client was given one, and otherwise the one environment names (credential).
 func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {
 	if o.credential != nil {
 		return o.credential, nil

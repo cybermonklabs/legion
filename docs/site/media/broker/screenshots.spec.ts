@@ -32,10 +32,6 @@ test("the pages a person approves broker requests on", async ({ browser }) => {
   await expect(dispatch.machineLoginApproved(page)).toBeVisible();
   expect((await login.done).code).toBe(0);
 
-  // A secret request from a session on that machine: its Inbox row, its page on the broker, its
-  // approval there. The operator signs in to the broker first, as one who approved anything that
-  // day has, so the row opens the page at once: the rig's issuer signs her in with no page to
-  // fill in and returns her to the page.
   const request = await startSecretRequest(rig.agentExec);
   await page.goto(request.approveUrl);
   await expect(broker.signedIn(page)).toBeVisible();
@@ -53,8 +49,6 @@ test("the pages a person approves broker requests on", async ({ browser }) => {
   await waitForOutput(request, printed.keyReached, "the command's output");
   await page.screenshot({ path: join(assets, "credential-request-approved.png") });
 
-  // The grant that approval made, approved by alice, under Settings' Live grants: live while the
-  // session that asked is open.
   await page.goto("/settings");
   const grants = dispatch.liveGrants(page);
   await expect(grants.getByText("DEMO_API_KEY")).toBeVisible();

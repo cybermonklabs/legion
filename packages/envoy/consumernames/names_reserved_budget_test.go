@@ -30,11 +30,11 @@ func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 			}
 			candidate = op.Candidate
 			synctest.Sleep(3 * time.Second)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Errorf("the second process's Cleanup over the open create = %v", err)
 			}
 			synctest.Sleep(testCreateBound + testSettleAge + time.Second)
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Errorf("the third process's Cleanup past the candidate's until = %v", err)
 			}
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, candidate) {
@@ -53,7 +53,6 @@ func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 		if h.server.holds(candidate) && rec.Current != candidate && !slices.Contains(rec.Retired, candidate) {
 			t.Fatalf("the server holds %s, which its create made after the candidate's until, and the record %+v names it nowhere: an orphan", candidate, rec)
 		}
-		// Control: a reservation whose hook returns at once creates its candidate within the bound.
 		h2 := newHarness()
 		quick := h2.names("p1")
 		if sel, _, err := quick.Ensure(ctx, key, CreateRequest{Create: h2.server.create(key), First: first(1)}); err != nil || !h2.server.holds(sel.Record.Current) {

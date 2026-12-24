@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The probe's state table (P0 to P13 but P11, the executable's own row), each row on a probe whose
-// clock is a clocktest.Fake, whose listener is a stub that records each send and answers it as the
-// row says, and whose frames the row hands it as the session's relay subject would. P11 is
-// TestTheProbeOnAListenerProcessTimesEachStop, on the built probe and a listener process.
-
-// stateStart is where every row's clock starts.
 var stateStart = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 const (
@@ -40,15 +34,6 @@ const (
 	stateRole    = "probe-state-role"
 )
 
-// stubListener is the listener a row's probe calls: it records the text of each message sent on
-// each path, and each role release, and answers a send or a publish with the status the row set
-// (200 until it sets one), or a redirect to the URL the row set, after calling during with the
-// message, when set, while the probe waits for the answer. It records each registration and each
-// claim, and answers the registrations the row has it refuse (refuseRegistrations) and the claims
-// it has it refuse (refuseClaims) 503. It answers the role's lookup (GET /v1/roles/<role>), which
-// it counts, from its own state: 200 naming the session and client instance of the newest claim it
-// granted while that claim stands, and 404 before any, after a release it answered 200, and after
-// the row drops the claim (dropClaim).
 type stubListener struct {
 	server *httptest.Server
 
@@ -65,7 +50,6 @@ type stubListener struct {
 	standing      *listenerwire.RoleSetRequest
 	lookups       int
 	during        func(path int, text string)
-	// These hooks hold a request before it changes the standing claim, with mu released.
 	beforeClaim   func()
 	beforeRelease func()
 }
@@ -205,44 +189,36 @@ func newStubListener(t *testing.T) *stubListener {
 	return stub
 }
 
-// answer makes the stub answer each later send of path with status.
 func (s *stubListener) answer(path, status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status[path] = status
 }
 
-// refuseRegistrations makes the stub answer the next n registrations 503 service starting, as a
-// listener whose /v1 gate is still closed answers them.
 func (s *stubListener) refuseRegistrations(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refusals = n
 }
 
-// refuseClaims makes the stub answer the next n role claims 503 service starting.
 func (s *stubListener) refuseClaims(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.claimRefusals = n
 }
 
-// dropClaim makes the stub lose its standing claim, as a listener that reaped the holder's record
-// or whose claim another release freed: the role's lookup answers 404 until the next claim.
 func (s *stubListener) dropClaim() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.standing = nil
 }
 
-// sent is the text of each message the probe sent on path, in order.
 func (s *stubListener) sent(path int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.texts[path])
 }
 
-// last is the text of the probe's last message on path.
 func (s *stubListener) last(t *testing.T, path int) string {
 	t.Helper()
 	texts := s.sent(path)
@@ -252,14 +228,12 @@ func (s *stubListener) last(t *testing.T, path int) string {
 	return texts[len(texts)-1]
 }
 
-// stateRig is one row's probe, its clock, its stub listener and its standard output.
 type stateRig struct {
 	clock    *clocktest.Fake
 	listener *stubListener
 	probe    *Probe
 	out      *logtest.Buffer
-	// sends is how many sends the probe made so far, by its own grid.
-	sends int
+	sends    int
 }
 
 func newStateRig(t *testing.T) *stateRig {
@@ -288,8 +262,6 @@ func newStateRig(t *testing.T) *stateRig {
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}
 }
 
-// tick moves the clock to the next send, once it is armed, and answers its moment: both paths are
-// sent, and answered, when it returns.
 func (r *stateRig) tick(t *testing.T) time.Time {
 	t.Helper()
 	r.sends++
@@ -299,7 +271,6 @@ func (r *stateRig) tick(t *testing.T) time.Time {
 	return at
 }
 
-// moveTo moves the clock to at, firing the sends due on the way, which it counts.
 func (r *stateRig) moveTo(at time.Time) {
 	for next := stateStart.Add(time.Duration(r.sends+1) * DefaultInterval); !next.After(at); next = next.Add(DefaultInterval) {
 		r.sends++
@@ -307,8 +278,6 @@ func (r *stateRig) moveTo(at time.Time) {
 	r.clock.Set(at)
 }
 
-// stateFrame is a relay frame of the session carrying text as a session's plugin gets it, with
-// headers that place it at seq of the stream.
 func stateFrame(t *testing.T, text string, seq uint64, header nats.Header) ([]byte, nats.Header) {
 	t.Helper()
 	raw, err := json.Marshal(listenerwire.Envelope{
@@ -326,15 +295,12 @@ func stateFrame(t *testing.T, text string, seq uint64, header nats.Header) ([]by
 	return raw, header
 }
 
-// deliver hands the probe a frame carrying text and answers the words the probe replied to it.
 func (r *stateRig) deliver(t *testing.T, text string) []string {
 	t.Helper()
 	data, header := stateFrame(t, text, uint64(r.sends), nil)
 	return r.deliverFrame(data, header)
 }
 
-// copyOf hands the probe a frame carrying text and answers the reply it will answer through, whose
-// words the row reads once it expects them.
 func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
 	t.Helper()
 	data, header := stateFrame(t, text, uint64(r.sends), nil)
@@ -358,12 +324,9 @@ func (r *stateRig) deliverFrame(data []byte, header nats.Header) []string {
 	return words
 }
 
-// value is series, with its labels, as the probe's registry serves it; a series it does not serve
-// fails the row.
 func (r *stateRig) value(t *testing.T, series string) float64 {
 	t.Helper()
 	name, _, _ := strings.Cut(series, "{")
-	// A histogram's _bucket, _sum and _count series are written under the histogram's own name.
 	histogram := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_sum"), "_count")
 	text := string(r.probe.registry.Text(name, histogram))
 	if value, ok := bodySeriesValue(text, series); ok {
@@ -373,7 +336,6 @@ func (r *stateRig) value(t *testing.T, series string) float64 {
 	return 0
 }
 
-// expect fails the row for each series that does not read what want says.
 func (r *stateRig) expect(t *testing.T, want map[string]float64) {
 	t.Helper()
 	for _, series := range slices.Sorted(func(yield func(string) bool) {
@@ -389,7 +351,6 @@ func (r *stateRig) expect(t *testing.T, want map[string]float64) {
 	}
 }
 
-// bodySeriesValue is series as a /metrics body renders it, and whether the body holds it.
 func bodySeriesValue(body, series string) (float64, bool) {
 	for line := range strings.Lines(body) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
@@ -402,7 +363,6 @@ func bodySeriesValue(body, series string) (float64, bool) {
 	return 0, false
 }
 
-// on is series of name for path.
 func on(name, path string) string { return name + `{path="` + path + `"}` }
 
 func seconds(at time.Time) float64 { return float64(at.Unix()) }
@@ -439,9 +399,6 @@ func TestTheProbeStateTable(t *testing.T) {
 		})
 	})
 
-	// P2, P3 and P4 run in one probe: the message sent at t and never received is overdue at t+60
-	// s, not before, and its late receipt at t+62 s lowers the gauge and not the counter. The role
-	// message of t is received, so the role path counts nothing of t.
 	t.Run("P2, P3, P4: a message unreceived until t+62 s is overdue from t+60 s, once", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)

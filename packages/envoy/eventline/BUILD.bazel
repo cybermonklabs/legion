@@ -20,15 +20,18 @@ go_library(
 
 go_test(
     name = "eventline_test",
+    size = "small",
     srcs = [
         "apierror_test.go",
         "eventline_test.go",
         "families_test.go",
         "lines_test.go",
+        "stop_test.go",
     ],
     deps = [
         ":eventline",
         "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

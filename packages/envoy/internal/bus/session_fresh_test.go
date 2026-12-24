@@ -1092,11 +1092,6 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
-	// owing creates session's consumer, has a pull take the two messages stored for it and
-	// acknowledge none, and stores one more, so the consumer owes all three: the two delivered,
-	// awaiting an ack, and the third, yet to be delivered or awaiting an ack too where the stopped
-	// pull's request was still open. It answers the consumer's name and its info once it counts
-	// all three.
 	owing := func(t *testing.T, session string) (string, *jetstream.ConsumerInfo) {
 		t.Helper()
 		agent := contracts.LegacyAgentSubject(session)
@@ -1159,7 +1154,6 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		t.Parallel()
 		const session = "ses_fresh_delete_owed_open"
 		name, _ := owing(t, session)
-		// The fault is this consumer's alone: the other rows share the handle.
 		consumers.SetDeleteSendFault(func(consumer string) error {
 			if consumer == name {
 				return errors.New("the delete's request was lost")

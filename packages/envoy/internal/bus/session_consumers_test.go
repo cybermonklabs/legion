@@ -820,7 +820,6 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 		}
 	}
 	streamID := streamIDOf(t, consumers)
-	// Each consumer as the restarts find it, which no delivery moves before they run.
 	before := make([]*jetstream.ConsumerInfo, sessions)
 	for i := range ids {
 		before[i] = consumerInfo(t, consumers, ids[i])
@@ -1082,7 +1081,6 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	// Every message the consumer delivered was acked and none waited for it, so it owed nothing.
 	if want := (SessionConsumerDelete{Floor: last, Deleted: true}); deleted != want {
 		t.Fatalf("the delete answered %+v, want %+v: the floor recorded is everything the session acked, and the consumer owed nothing", deleted, want)
 	}
@@ -2890,8 +2888,6 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 	}
 }
 
-// deleteOnceBack is consumers.Delete, made again once the connection is back where its request
-// went unsent (madeAgainOnceBack).
 func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, err error) {
 	err = madeAgainOnceBack(ctx, func() (err error) {
 		deleted, err = consumers.Delete(ctx, sessionID, listed)

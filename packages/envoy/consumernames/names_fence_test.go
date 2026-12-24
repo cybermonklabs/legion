@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// testEpoch is when the rows of this file reserved an operation they write by hand.
 var testEpoch = time.Unix(1_700_000_000, 0)
 
 // A record names only its own family's consumers: its current, each retired name and an open
@@ -66,8 +65,6 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				names.cfg.Prefix = func(string) string { return tc.prefix }
 				names.cfg.Fixed = func(logical string) string { return "s-" + logical }
 				creates := len(h.server.creates)
-				// Each call is bounded: a record taken as served can leave a call waiting on its open
-				// operation.
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				_, err = names.Select(ctx, key, h.server.create(key))
@@ -80,7 +77,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				if !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Select of %+v = %v, want ErrMalformedRecord", record, err)
 				}
-				if _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
+				if _, _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Cleanup of %+v = %v, want ErrMalformedRecord", record, err)
 				}
 				if _, err := names.Delete(ctx, key, nil); !errors.Is(err, ErrMalformedRecord) {
@@ -102,8 +99,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 	const key, other = "ses-1", "ses-2"
 	for _, tc := range []struct {
-		name string
-		// owner is the key the named consumer's metadata names.
+		name   string
 		owner  string
 		record Record
 		call   func(ctx context.Context, names *Names, h *harness) error
@@ -115,7 +111,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "a candidate Step 0 would adopt", owner: other, record: Record{Start: 3, Op: &Op{Kind: OpCreate, Candidate: "session~X", ReservedAt: testEpoch}}, call: selectCall},
 		{name: "a retired name", owner: other, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 		{name: "a listed current on Delete", owner: other, record: Record{Current: "session~X", Start: 3}, call: func(ctx context.Context, names *Names, h *harness) error {
@@ -128,7 +124,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "control: its own current", owner: key, record: Record{Current: "session~X", Start: 3}, call: selectCall},
 		{name: "control: its own retired name", owner: key, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 	} {
@@ -166,7 +162,6 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 	}
 }
 
-// selectCall is Select of ses-1, which reads the record's current.
 func selectCall(ctx context.Context, names *Names, h *harness) error {
 	_, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
 	return err

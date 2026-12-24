@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamExists reads the notification stream's info once. A stream with no leader still exists.
-// Only a not-found answer means absence; a denied read, a lost connection or a server without
-// JetStream leaves presence unknown and returns an error.
-//
-// Both JS and the request can wait for locks, so they run off the caller's goroutine. If ctx ends
-// before the caller takes the answer, the caller returns its error without waiting for the locks.
-//
-// The read follows its own connection for the loss (streamReadWatch). Its listener is registered
-// before the request goes out and takes nats.go's report of the drop itself, so no goroutine of the
-// bus's, and no lock nats.go holds, is between the drop and the answer.
 func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -124,10 +114,6 @@ func (c *Client) streamReadStepForTest(step streamReadStep) {
 	}
 }
 
-// AwaitConnected reports whether c becomes connected before ctx ends. It takes the change signal
-// before each status read, so a connection made between the read and the wait still wakes it.
-// Both reads can wait for a lock held through a reconnect's handshake, so the caller waits only
-// for the answer or for ctx, with no minimum wait after ctx ends.
 func (c *Client) AwaitConnected(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false

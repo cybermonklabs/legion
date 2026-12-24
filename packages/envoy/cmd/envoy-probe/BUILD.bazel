@@ -38,7 +38,6 @@ go_test(
         "//packages/envoy:listener_go_srcs",  # keep
     ] + glob(["testdata/**"]),
     embed = [":envoy-probe_lib"],
-    # These process tests build the probe and listener with host Go in the checkout.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -63,14 +62,12 @@ go_test(
     ],
 )
 
-# The process tests build the probe with host Go; its imported sources are inputs too.
 # keep
 go_srcs(
     name = "probe_go_srcs",
     deps = [":envoy-probe"],
 )
 
-# The rules harness checks its selectors against the actual probe series inventory.
 # keep
 exports_files(
     ["testdata/served-series.txt"],

@@ -58,7 +58,6 @@ type delegationBaseEvidence struct {
 func newDelegationBaseEvidence(t *testing.T) *delegationBaseEvidence {
 	t.Helper()
 	evidence := &delegationBaseEvidence{dir: evidenceDirectory(t), logs: map[string]*cmdtest.Process{}}
-	// Capture after the child cleanups so a refusal that exits late keeps its last log line too.
 	t.Cleanup(func() {
 		for name, process := range evidence.logs {
 			evidence.write(t, name+".log", []byte(process.Output.String()))
@@ -83,7 +82,6 @@ func (e *delegationBaseEvidence) json(t *testing.T, name string, value any) {
 
 func (e *delegationBaseEvidence) refusal(t *testing.T, name, method, path, tokenDigest string, answer httpAnswer) {
 	t.Helper()
-	// A regression may answer successfully; never archive its unrestricted response body.
 	var refusal struct {
 		Code        string `json:"code,omitempty"`
 		Error       string `json:"error,omitempty"`

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -51,10 +52,11 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 // With its Log's output taking nothing, a receiver stopped by a signal exits from half a second
 // before Cloud Run's kill until the kill, 10 seconds after the signal, whether its drain ends in
 // time or at its limit, and whether the signal came while it served or while its start read its
-// settings: the kill is stamped as the signal arrives (killAfter), and the Log's write ends half a
-// second before it (eventline.StopBefore). The receiver runs in a copy of this test binary with the
-// Log's writer blocked (receiverWithItsLinesHeld). A start is held in its settings read by a FIFO
-// as its GitHub secret's file, which the row writes heldStart after the signal.
+// settings: the kill goes into the receiver's stop window as the signal arrives (stopWindowOf), and
+// the Log's write ends half a second before it (eventline.StopWindow). The receiver runs in a copy
+// of this test binary with the Log's writer blocked (receiverWithItsLinesHeld). A start is held in
+// its settings read by a FIFO as its GitHub secret's file, which the row writes heldStart after the
+// signal.
 //
 //nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
 func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
@@ -90,7 +92,7 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			// eventline.StopBefore keeps half a second of the grace for the exit.
+			// eventline.StopWindow keeps half a second of the grace for the exit.
 			if from := stopGrace - 500*time.Millisecond; took < from || took >= stopGrace {
 				t.Fatalf("receiver exited %s after its signal, want from %s to %s: %s", took, from, stopGrace, process.Output.String())
 			}
@@ -101,6 +103,82 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 				require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 				require.Contains(t, process.Output.String(), receiver.StoppedLine)
 			}
+		})
+	}
+}
+
+// failedStopWrite is how long the Log's write of a stop no signal began may last from that stop's
+// start (eventline.StopWindow.Begin).
+const failedStopWrite = 5 * time.Second
+
+// With its Log's output taking nothing, a receiver whose stop a failure began writes its Log's queue
+// until failedStopWrite after the failure at the latest, and a SIGTERM a second later does not give
+// the write the window to Cloud Run's kill that a stop the signal began would have. A start that
+// finds no intake stores fails at once. A listener fails once the receiver serves, as the copy's
+// SIGUSR2 closes the socket it is served on (serveFailureBuild), while a delivery whose
+// acknowledgement the proxy withholds holds the drain until heldDrain after the failure, past the
+// signal, so the write's end is the failure's only where the failure opened the window. The
+// receiver runs in a copy of this test binary with the Log's writer blocked
+// (receiverWithItsLinesHeld), so the write runs to its end. The failure's time is the one the
+// receiver's line of it carries.
+//
+//nolint:paralleltest // it asserts a real process's exit against its stop window, so it runs beside no other test.
+func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows(t *testing.T) {
+	const heldDrain = 2 * time.Second
+	for _, row := range []struct {
+		name, line string
+		// fail starts the receiver and makes it fail, and answers what lets its drain end.
+		fail func(t *testing.T) (*cmdtest.Process, func())
+	}{
+		{name: "a failed start", line: "receiver start failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
+			_, url := testnats.Start(t)
+			process, _, _ := receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
+			return process, func() {}
+		}},
+		{name: "a listener that failed while a delivery held its drain", line: "receiver listener failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
+			rig := intaketest.NewRig(t)
+			proxy := testnats.StartProxy(t, rig.URL)
+			process, public, observations := receiverProcessOf(t, receiverCopy(t), proxy.URL(), false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
+			awaitCLIHealth(t, process, observations, "/readyz", 200)
+			held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
+			t.Cleanup(held.Release)
+			req := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-failure", []byte(`{}`), nil)
+			go func() {
+				client := &http.Client{Timeout: 20 * time.Second}
+				if resp, err := client.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+			}()
+			testwait.Receive(t, "JetStream to acknowledge the stored delivery at the proxy", held.Held())
+			if err := process.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
+				t.Fatalf("send the receiver SIGUSR2: %v", err)
+			}
+			return process, held.Release
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			process, release := row.fail(t)
+			line := testwait.Next(t, "the receiver's line "+row.line, process.Output.Stream(), func(line string) bool {
+				return strings.Contains(line, `"msg":"`+row.line+`"`)
+			})
+			var logged struct {
+				Time time.Time `json:"time"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &logged), line)
+			failed := logged.Time
+			const stopping = "the drain and the write of the Log's queue after the failure run behind the held delivery and the held writer, which mark no moment of them"
+			testwait.Quiet(t, "the receiver's exit", process.Exited, time.Until(failed.Add(time.Second)), stopping)
+			signalled := process.Terminate(t)
+			testwait.Quiet(t, "the receiver's exit", process.Exited, time.Until(failed.Add(heldDrain)), stopping)
+			release()
+			testwait.Receive(t, "the receiver to exit after its failure and SIGTERM", process.Exited)
+			took := time.Since(failed)
+			t.Logf("receiver exited %s after its failure and %s after SIGTERM", took, time.Since(signalled))
+			if took < failedStopWrite || took >= failedStopWrite+500*time.Millisecond {
+				t.Fatalf("receiver exited %s after its failure, want from %s to %s: %s", took, failedStopWrite, failedStopWrite+500*time.Millisecond, process.Output.String())
+			}
+			require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 		})
 	}
 }
@@ -176,7 +254,8 @@ func copyGORACE() string {
 // with the Log's output held: os.Stderr, which eventline.Start writes the Log to, is a pipe that is
 // full and that nothing reads, so the Log's writer waits in its first mark's write from the start,
 // and every line after it, a mark every tenth of a second among them, queues behind it. The
-// receiver's own log goes to the copy's standard error, which the test reads.
+// receiver's own log goes to the copy's standard error, which the test reads, and SIGUSR2 closes the
+// socket it is served on (serveFailureBuild).
 func receiverWithItsLinesHeld() int {
 	logs := os.Stderr
 	read, held, err := eventlinetest.FullPipe()
@@ -186,6 +265,7 @@ func receiverWithItsLinesHeld() int {
 	}
 	os.Stderr = held
 	eventMarkIntervalBuild = "100ms"
+	serveFailureBuild = "on"
 	// The receiver refuses a setting it does not own, and these two are the copy's, not its.
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")

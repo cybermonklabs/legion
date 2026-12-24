@@ -42,6 +42,7 @@ go_test(
         "names_abandon_test.go",
         "names_check_test.go",
         "names_fence_test.go",
+        "names_finished_delete_test.go",
         "names_fixed_delete_test.go",
         "names_inflight_test.go",
         "names_refused_bound_test.go",
@@ -55,8 +56,7 @@ go_test(
         "store_write_check_test.go",
     ],
     embed = [":consumernames"],
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
+    shards = 6,
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames/consumernamestest",
