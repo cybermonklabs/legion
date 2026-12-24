@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -107,17 +108,41 @@ func TestASweepRecordLargerThanTheServersMaxPayloadStillRecordsEveryHeldCopy(t *
 			}
 		}
 	}
-	recorded, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// TestEachCompletedPassWritesTheRecord runs two passes over a lane whose held copy does not
+// change. Each must write the record, so a listener that starts reads at most one pass interval of
+// kept messages again. The control is a pass whose context ended before it began: it completes
+// nothing and must write no record.
+func TestEachCompletedPassWritesTheRecord(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	ctx := testwait.Context(t)
+	keepUnended(t, harness.client, "sweep-record-every-pass")
+	recorded := func() uint64 {
+		t.Helper()
+		seq, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	sweep := newKeptRoleSweep()
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	sweepPassEnded(ended, cfg, sweep)
+	if got := recorded(); got != 0 {
+		t.Fatalf("control: a pass whose context had ended wrote the record at %d, want none", got)
 	}
 	sweepAgain(t, cfg, sweep)
-	again, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
-	if err != nil {
-		t.Fatal(err)
+	first := recorded()
+	if first == 0 {
+		t.Fatal("the first completed pass wrote no record")
 	}
-	if again != recorded {
-		t.Errorf("a pass whose held state did not change wrote the record again (at %d, after %d), want no write", again, recorded)
+	sweepAgain(t, cfg, sweep)
+	if again := recorded(); again <= first {
+		t.Errorf("the second completed pass, whose held state did not change, left the record at %d, want a new write past %d", again, first)
 	}
 }
 
