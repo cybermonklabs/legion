@@ -22602,7 +22602,12 @@ describe("envoy OMP extension", () => {
         label: string,
         seq: number,
         forParent = false,
-        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+        fields?: {
+          event_id?: string;
+          dedupe_key?: string;
+          source_event_id?: string;
+          recipient_attempt?: unknown;
+        }
       ) => {
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("parent has no relay");
@@ -22617,7 +22622,7 @@ describe("envoy OMP extension", () => {
             issued_at: 1,
             payload_summary: label,
             trace_id: `trace-${label}`,
-            ...identity,
+            ...fields,
           }),
           ack,
           {
@@ -22692,9 +22697,14 @@ describe("envoy OMP extension", () => {
       await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
       expect(child.messages.join("\n")).toContain("named-stream-shared");
 
+      await publish(childOnly, "malformed-typed-child-topic", 13, false, {
+        recipient_attempt: null,
+      });
+      expect(child.messages.join("\n")).not.toContain("malformed-typed-child-topic");
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 13);
+      await publish(childOnly, "late-child-delivery", 14);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {
@@ -23046,7 +23056,7 @@ describe("envoy OMP extension", () => {
     }
   );
 
-  test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
+  test("a subagent reply copy cannot acknowledge an outstanding child write or take a typed turn", async () => {
     const fixture = transcriptFixture();
     const standIn = rowFetch();
     const writing = Promise.withResolvers<void>();
@@ -23076,16 +23086,17 @@ describe("envoy OMP extension", () => {
         expect(identity?.details.sessionID).toBe(alias);
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("no parent relay");
-        const send = (seq: number) => {
+        const send = (seq: number, recipientAttempt?: string) => {
           const inbox = `_INBOX.pending.${seq}`;
           relay.push(
             JSON.stringify({
-              event_id: "evt-pending",
+              event_id: recipientAttempt === undefined ? "evt-pending" : "evt-typed-child",
               source: "agent",
               source_session: "ses_peer",
               topic,
               payload: "a direct reply still being written",
               issued_at: 1,
+              ...(recipientAttempt !== undefined && { recipient_attempt: recipientAttempt }),
             }),
             inbox,
             {
@@ -23120,6 +23131,20 @@ describe("envoy OMP extension", () => {
         );
         expect(await settledAs(original)).toBe("done");
         expect(await settledAs(send(13))).toBe("done");
+        expect(writes).toBe(1);
+
+        const inbox = send(14, "00000000-0000-4000-8000-000000000013");
+        const result = await until(
+          "a typed turn for the child alias settles without writing",
+          () =>
+            writes > 1
+              ? "wrote a second card"
+              : natsState.published
+                  .filter(({ subject }) => subject === inbox)
+                  .map(({ data }) => new TextDecoder().decode(data))
+                  .find((value) => value === "done" || value.startsWith("nak"))
+        );
+        expect(result).toBe("done");
         expect(writes).toBe(1);
       } finally {
         writing.resolve();
@@ -25365,11 +25390,13 @@ describe("envoy OMP extension", () => {
     ).toContain("received");
   });
 
-  for (const local of ["replacement", "missing"] as const) {
-    test(`fences stale engine turns on a reused transcript (${local})`, async () => {
+  for (const local of ["replacement", "missing", "malformed"] as const) {
+    test(`fences typed engine turns on a reused transcript (${local})`, async () => {
       const retired = "00000000-0000-4000-8000-000000000012";
       const replacement = "00000000-0000-4000-8000-000000000013";
+      const malformed = `${replacement}\n`;
       if (local === "replacement") process.env.LEGION_SESSION_ATTEMPT = replacement;
+      else if (local === "malformed") process.env.LEGION_SESSION_ATTEMPT = malformed;
       else delete process.env.LEGION_SESSION_ATTEMPT;
       const session = "ses_reused_engine_transcript";
       const subject = `notifications.agent.${session}`;
@@ -25384,41 +25411,61 @@ describe("envoy OMP extension", () => {
         id: string,
         key: string,
         summary: string,
-        sender = daemon,
-        recipient = session
+        fields: Record<string, unknown> = {}
       ) => {
         agent.push(
           JSON.stringify({
             event_id: id,
             source: "agent",
-            source_session: sender,
+            source_session: daemon,
             source_event_id: `sent-${id}`,
             topic: subject,
-            dedupe_key: `agent.${recipient}.${key}`,
+            dedupe_key: key,
             issued_at: 1,
             payload_summary: summary,
             trace_id: `trace-${id}`,
+            ...fields,
           }),
           `_INBOX.${id}`
         );
       };
-      direct("stale-first", `engine-first-turn:${retired}`, firstText);
-      direct("stale-wake", `engine-wait:${retired}:after:report`, wakeText);
-      direct("matching-first", `engine-first-turn:${replacement}`, firstText);
-      direct("matching-wake", `engine-wait:${replacement}:after:report`, wakeText);
-      direct(
-        "peer",
-        `engine-wait:${retired}:after:report`,
-        "the peer's direct message",
-        "ses_peer"
-      );
-      direct(
-        "lookalike",
-        `engine-first-turn:${retired}`,
-        "a sender with a similar name",
-        "legion-daemon:TEST:peer"
-      );
-      direct("other-key", `engine-first-turn:${retired}`, "a different key", daemon, "ses_other");
+      direct("stale-first", "changed.first", firstText, { recipient_attempt: retired });
+      direct("stale-wake", "changed.wake", wakeText, { recipient_attempt: retired });
+      direct("matching-first", "changed.matching.first", firstText, {
+        recipient_attempt: replacement,
+      });
+      direct("matching-wake", "changed.matching.wake", wakeText, {
+        recipient_attempt: replacement,
+      });
+      direct("malformed-empty", "changed.empty", "an empty attempt cannot turn ordinary", {
+        recipient_attempt: "",
+      });
+      direct("malformed-null", "changed.null", "a null attempt cannot turn ordinary", {
+        recipient_attempt: null,
+      });
+      direct("malformed-object", "changed.object", "an object attempt cannot turn ordinary", {
+        recipient_attempt: { id: replacement },
+      });
+      direct("malformed-id", "changed.id", "a malformed ID cannot turn ordinary", {
+        recipient_attempt: malformed,
+      });
+      direct("wrong-topic", "changed.topic", "a mistargeted envelope cannot turn ordinary", {
+        recipient_attempt: replacement,
+        topic: "notifications.agent.ses_other",
+      });
+      direct("role-marked", "changed.role", "a role envelope cannot turn ordinary", {
+        recipient_attempt: replacement,
+        role: "legion-controller",
+      });
+      const oldKey = `agent.${session}.engine-wait:${retired}:after:report`;
+      direct("peer", oldKey, "the peer's direct message", {
+        source_session: "ses_peer",
+        payload: '{"recipient_attempt":"ordinary peer body"}',
+      });
+      direct("lookalike", `${oldKey}:lookalike`, "a sender with a similar name", {
+        source_session: "legion-daemon:TEST:peer",
+      });
+      direct("other-key", `${oldKey}:daemon`, "an ordinary message with a familiar key");
       direct("ordinary", "daemon-note", "the ordinary message after all engine turns");
       await until("the ordinary message after the engine turns", () =>
         fixture.messages.some((message) =>
@@ -25426,6 +25473,7 @@ describe("envoy OMP extension", () => {
         )
       );
 
+      const handedBeforeWrite = fixture.deliveries.length;
       const cards = fixture.deliveries
         .map(({ options, ...card }) => ({ message: { role: "custom", ...card }, options }))
         .filter(({ message }) => writtenCardIdentity(message) !== undefined);
@@ -25439,26 +25487,71 @@ describe("envoy OMP extension", () => {
       const settledWithoutWriting = natsState.published
         .filter(({ data }) => new TextDecoder().decode(data) === "done")
         .map(({ subject }) => subject);
+      const timers: (() => void | Promise<void>)[] = [];
+      const writingContext: SessionContext = {
+        ...context,
+        setTimeout: (callback) => {
+          timers.push(callback);
+        },
+      };
+      const wakeNotices = [];
       for (const { message } of cards) {
-        await fixture.handlers.get("message_end")?.({ message }, context);
+        const beforeWrite = fixture.deliveries.length;
+        await fixture.handlers.get("message_end")?.({ message }, writingContext);
+        for (const timer of timers.splice(0)) await timer();
+        wakeNotices.push(fixture.deliveries.slice(beforeWrite));
       }
       const recorded = fixture.entries
         .filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
         .map((entry) => entry.data);
       expect(recorded).toContainEqual(expect.objectContaining({ event_id: "ordinary" }));
-      expect(cards.map(({ message }) => writtenCardIdentity(message)?.event_id)).toEqual(accepted);
+      expect(
+        cards.map(({ message, options }) => ({
+          id: writtenCardIdentity(message)?.event_id,
+          display: message.display,
+          options,
+        }))
+      ).toEqual(
+        accepted.map((id) => ({
+          id,
+          display: true,
+          options: { deliverAs: "aside", triggerTurn: true },
+        }))
+      );
+      expect(handedBeforeWrite).toBe(accepted.length);
+      expect(wakeNotices).toEqual(
+        accepted.map(() => [
+          {
+            content:
+              "1 Envoy message above arrived with no turn to read it: read it and act on it.",
+            customType: "envoy-message",
+            details: LOCAL_ENVOY_NOTICE,
+            display: false,
+            options: { deliverAs: "nextTurn", triggerTurn: true },
+          },
+        ])
+      );
       expect(fixture.userMessages).toEqual([]);
-      const skipped =
-        local === "replacement"
-          ? ["stale-first", "stale-wake"]
-          : ["stale-first", "stale-wake", "matching-first", "matching-wake"];
+      const skipped = [
+        "stale-first",
+        "stale-wake",
+        "malformed-empty",
+        "malformed-null",
+        "malformed-object",
+        "malformed-id",
+        "wrong-topic",
+        "role-marked",
+        ...(local === "replacement" ? [] : ["matching-first", "matching-wake"]),
+      ];
       for (const id of skipped) expect(settledWithoutWriting).toContain(`_INBOX.${id}`);
       expect(recorded).toEqual(accepted.map((id) => expect.objectContaining({ event_id: id })));
+      expect(
+        cards.find(({ message }) => writtenCardIdentity(message)?.event_id === "peer")?.message
+          .content
+      ).toContain("ordinary peer body");
       if (local === "replacement") {
         expect(cards[0]?.message.content).toContain(firstText);
         expect(cards[1]?.message.content).toContain(wakeText);
-        expect(cards[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-        expect(cards[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
       }
     });
   }

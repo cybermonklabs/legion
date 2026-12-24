@@ -35,7 +35,9 @@ package listenerwire
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"regexp"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -229,13 +231,30 @@ type MessageBody struct {
 	Handoff        *bool           `json:"handoff,omitempty"`
 }
 
+type RecipientAttempt string
+
+var recipientAttemptPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func (attempt *RecipientAttempt) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	if !recipientAttemptPattern.MatchString(value) {
+		return errors.New("recipient_attempt must be a canonical UUID")
+	}
+	*attempt = RecipientAttempt(value)
+	return nil
+}
+
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
-	TargetSession string `json:"target_session,omitempty"`
-	ConnectedOnly bool   `json:"connected_only,omitempty"`
-	Role          string `json:"role,omitempty"`
-	KeepFor       string `json:"keep_for,omitempty"`
+	TargetSession    string           `json:"target_session,omitempty"`
+	RecipientAttempt RecipientAttempt `json:"recipient_attempt,omitempty"`
+	ConnectedOnly    bool             `json:"connected_only,omitempty"`
+	Role             string           `json:"role,omitempty"`
+	KeepFor          string           `json:"keep_for,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no

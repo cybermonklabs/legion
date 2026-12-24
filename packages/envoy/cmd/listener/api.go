@@ -591,7 +591,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
+		if request.RecipientAttempt != "" && (request.Role != "" || aliasTarget || (body.Source != "" && body.Source != "agent")) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "recipient_attempt requires a direct agent message to a session", "recipient_attempt")
+			return
+		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
+		item.RecipientAttempt = string(request.RecipientAttempt)
 		item.Role = request.Role
 		record.item = &item
 		if err := item.Validate(); err != nil {

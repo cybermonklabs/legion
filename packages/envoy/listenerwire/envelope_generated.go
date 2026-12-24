@@ -20,6 +20,7 @@ type Envelope struct {
 	SourceSession     string                     `json:"source_session,omitempty"`
 	SourceDedupeKey   string                     `json:"source_dedupe_key,omitempty"`
 	Topic             string                     `json:"topic"`
+	RecipientAttempt  string                     `json:"recipient_attempt,omitempty"`
 	DedupeKey         string                     `json:"dedupe_key"`
 	IssuedAt          int64                      `json:"issued_at"`
 	ExpiresAt         *int64                     `json:"expires_at,omitempty"`
@@ -93,6 +94,9 @@ func (e Envelope) Validate() error {
 	}
 	if e.SourceDedupeKey != "" && strings.TrimSpace(e.SourceDedupeKey) == "" {
 		return fmt.Errorf("source_dedupe_key must not be empty")
+	}
+	if e.RecipientAttempt != "" && strings.TrimSpace(e.RecipientAttempt) == "" {
+		return fmt.Errorf("recipient_attempt must not be empty")
 	}
 	if e.Role != "" && strings.TrimSpace(e.Role) == "" {
 		return fmt.Errorf("role must not be empty")
@@ -243,6 +247,8 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"source_dedupe_key": {kind: "string",
 			minLength: 1},
 		"topic": {kind: "string",
+			minLength: 1},
+		"recipient_attempt": {kind: "string",
 			minLength: 1},
 		"dedupe_key": {kind: "string",
 			minLength: 1},

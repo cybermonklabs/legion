@@ -373,13 +373,14 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 }
 
 type Message struct {
-	Target         string
-	SourceSession  string
-	Text           string
-	InReplyTo      string
-	IdempotencyKey string
-	LiveOnly       bool
-	ConnectedOnly  bool
+	Target           string
+	RecipientAttempt string
+	SourceSession    string
+	Text             string
+	InReplyTo        string
+	IdempotencyKey   string
+	LiveOnly         bool
+	ConnectedOnly    bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -387,8 +388,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target,
-		ConnectedOnly: m.ConnectedOnly,
+		TargetSession:    m.Target,
+		RecipientAttempt: listenerwire.RecipientAttempt(m.RecipientAttempt),
+		ConnectedOnly:    m.ConnectedOnly,
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo

@@ -38,6 +38,11 @@
       "description": "The dedupe key the sender gave the message this one reports on. Envoy sets it only on its reports to a sender that asked for receipts, a Legion daemon's role publish under its own session: the dead letter of a kept copy of the message that no session took, and the receipt that a holder's session took it. Both go on the daemon's report subject, notifications.legion.<project>.reports, where the daemon's notice core maps each report to its notice by this key without reading the report's text; source_event_id names the same message by the event id the listener assigned."
     },
     "topic": { "type": "string", "minLength": 1 },
+    "recipient_attempt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "For a direct session message, the Legion attempt ID required at the recipient. This field restricts delivery; it does not authenticate the sender."
+    },
     "dedupe_key": { "type": "string", "minLength": 1 },
     "issued_at": { "type": "integer" },
     "expires_at": { "type": "integer" },
