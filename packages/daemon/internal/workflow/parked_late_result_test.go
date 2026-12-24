@@ -14,10 +14,12 @@ func TestALateResultThatCameWhileParkedOpensItsLookOnceTheIssueResumes(t *testin
 	for _, tc := range []struct {
 		name    string
 		verdict string
-		read    dispatch.CheckBlock
+		reads   []dispatch.CheckBlock
 	}{
-		{name: "a failing result", verdict: "fail", read: failing("c-after", waitChildMerge)},
-		{name: "a passing result", verdict: "pass", read: passing("c-after", waitChildMerge)},
+		{name: "a failing result", verdict: "fail", reads: []dispatch.CheckBlock{failing("c-after", waitChildMerge)}},
+		{name: "a passing result", verdict: "pass", reads: []dispatch.CheckBlock{passing("c-after", waitChildMerge)}},
+		{name: "a passing result beside a check with no result", verdict: "pass",
+			reads: []dispatch.CheckBlock{passing("c-after", waitChildMerge), noResult("c-live", waitChildMerge)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -34,13 +36,13 @@ func TestALateResultThatCameWhileParkedOpensItsLookOnceTheIssueResumes(t *testin
 
 			rig.controllerMoves("todo", 3)
 			rig.stands(waitChild, phase.Verifying, "testing")
-			rig.runQueuedRead(waitChild, answerOf(waitChild, nil, tc.read))
-			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-				t.Fatalf("look starts of %s after its resume = %d, want %d: the result that came while it was parked is owed one look (R20.1, no work is lost)",
-					waitChild, got, looks+1)
+			if check := rig.check(waitChild); !check.Open() || !check.LookOpen || check.Looks != 3 || !check.Last || check.RelookSeq != 50 {
+				t.Fatalf("the check of %s at its resume = %+v, want its last look 3 open, owed by the result at seq 50", waitChild, check)
 			}
-			if check := rig.check(waitChild); !check.Open() || !check.LookOpen {
-				t.Fatalf("the check of %s after its resume = %+v, want it open with its look running", waitChild, check)
+			rig.runQueuedRead(waitChild, answerOf(waitChild, nil, tc.reads...))
+			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
+				t.Fatalf("look starts of %s after its resume and the resume's read = %d, want %d: the result that came while it was parked is owed one look, and the read opens no second",
+					waitChild, got, looks+1)
 			}
 		})
 	}

@@ -84,6 +84,18 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		})
 	})
 
+	t.Run("the check's bound that comes due while its look is open", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		rig.stands(waitChild, phase.Verifying, "backlog")
+		check := rig.check(waitChild)
+		rig.now = check.BoundAt.Add(time.Second)
+		rig.startsNoLookWhileParked("its check's bound while look 1 is open", "check_bound", func() {
+			rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+		})
+	})
+
 	t.Run("a result after the check closed as not run", func(t *testing.T) {
 		t.Parallel()
 		rig := parkedCheckRig(t)
@@ -143,6 +155,30 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		}
 		if got := len(rig.lookStarts(waitChild)); got != looks+1 {
 			t.Fatalf("look starts of %s after its resume past the bound = %d, want %d", waitChild, got, looks+1)
+		}
+	})
+
+	t.Run("a bound that came due while parked with its look open", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		check := rig.check(waitChild)
+		rig.now = check.BoundAt.Add(time.Second)
+		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+		bounds, looks := len(issueOutboxOf(t, rig.pool, waitChild, "check_bound")), len(rig.lookStarts(waitChild))
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		rows := issueOutboxOf(t, rig.pool, waitChild, "check_bound")
+		if len(rows) != bounds+1 || rows[len(rows)-1].nextAt.After(rig.now) {
+			t.Fatalf("check_bound rows of %s after its resume with look 1 open = %d, want %d due now: the resume names the bound its park dropped", waitChild, len(rows), bounds+1)
+		}
+		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: 1, Cause: "look bound", OpenedAt: check.OpenedAt})
+		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+		if got := rig.check(waitChild); got.Looks != 2 || !got.LookOpen || !got.Last || got.LastWakeKind != wakeBound {
+			t.Fatalf("the resumed check of %s after look 1 ended past its bound = %+v, want its last look 2 open, woken by the bound", waitChild, got)
+		}
+		if got := len(rig.lookStarts(waitChild)); got != looks+1 {
+			t.Fatalf("look starts of %s after its resume and its bound = %d, want %d", waitChild, got, looks+1)
 		}
 	})
 }
