@@ -165,6 +165,8 @@ type Service struct {
 	afterReadWarm               func(room string)
 	afterMarkMiss               func(room string)
 	afterCaptureAuthorsTake     func(room string)
+	afterForkAuthorsTake        func(room string)
+	beforeCaptureMeasure        func(room string)
 	afterCaptureFork            func(room string)
 	afterForkRead               func(room string)
 	afterAnchorRefresh          func(artifactID string, refreshed int)
@@ -1232,10 +1234,13 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+		if at != nil {
+			at()
+		}
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
@@ -1283,11 +1288,12 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 	return settlementRead{tree: tree, point: point, through: through}, nil
 }
 
-func settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
+func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
+	bound := s.readCreditBound(ctx, room, read.through, read.point)
 	recorded, recordedKept, err := readSettlementEditSource(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
@@ -1298,23 +1304,20 @@ func settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room str
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return settlementAuthors(state, owed, recorded, recordedKept, durableLatest, read.through), nil
+	return settlementAuthors(state, owed, recorded, recordedKept, durableLatest, bound), nil
 }
 
-func settlementAuthors(state *roomState, owed map[string]model.Actor, recorded *model.Actor, recordedKept bool, durableLatest *model.Actor, through uint64) settlementVersionCredit {
-	capture := captureAuthors(state, owed, durableLatest, nil, nil, through)
+func settlementAuthors(state *roomState, owed map[string]model.Actor, recorded *model.Actor, recordedKept bool, durableLatest *model.Actor, bound creditBound) settlementVersionCredit {
+	capture := captureAuthors(state, owed, durableLatest, nil, nil, bound)
 	credit := settlementVersionCredit{capture: capture, state: state, authors: actorSlice(capture.authors)}
-	latest := recorded
-	var newest uint64
+	latest := owedUpdates{lastActor: recorded}
 	for _, record := range capture.inflight {
-		if record.seq > newest {
-			newest, latest = record.seq, record.lastActor
-		}
+		latest.fold(record.lastActor, record.authors)
 	}
-	if latest != nil {
-		if _, found := capture.authors[actorKey(*latest)]; found || len(credit.authors) == 0 {
-			credit.actor = *latest
-			credit.kept = !found && newest == 0 && recordedKept
+	if latest.lastActor != nil {
+		if _, found := capture.authors[actorKey(*latest.lastActor)]; found || len(credit.authors) == 0 {
+			credit.actor = *latest.lastActor
+			credit.kept = !found && !latest.credited && recordedKept
 			return credit
 		}
 	}
@@ -1680,7 +1683,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err

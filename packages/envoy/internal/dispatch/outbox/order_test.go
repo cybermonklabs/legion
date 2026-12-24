@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -1627,7 +1628,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -1649,7 +1650,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
 
@@ -1688,8 +1689,19 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	}
 	defer conn.Release()
 	rowsRead, seqRead, blocks, kept := claimReads(t, conn, claim)
-	if rowsRead == 0 {
-		t.Errorf("the claim read 0 rows from events: track_counts must be on for pg_stat_xact_user_tables to count a row")
+	secondRowsRead, _, secondBlocks, _ := claimReads(t, conn, claim)
+	if rowsRead != secondRowsRead {
+		t.Errorf("the claim read %d rows from events on the first run and %d on the second, want one figure twice: a measurement that reads pg_stat_xact_user_tables' counter rather than its difference across the claim gives the second run as twice the first",
+			rowsRead, secondRowsRead)
+	}
+	// The blocks are as steady as the rows once the vacuum above has removed the dead entries the
+	// scan's publish left, and no reset of this backend's caches reaches them (claimReads).
+	if blocks != secondBlocks {
+		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran in the first measurement and %d in the second, want one figure twice: claimReads says why no reset of this backend's caches reaches the figure, so two figures differ only where the claim's own reads do",
+			blocks, secondBlocks)
+	}
+	if rowsRead == 0 && secondRowsRead == 0 {
+		t.Errorf("the claim read 0 rows from events on both runs: track_counts must be on for pg_stat_xact_user_tables to count a row")
 	}
 
 	return claimCost{

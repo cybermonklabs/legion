@@ -40,7 +40,7 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := accesslog.HandlerOn("/r", ok, nil, discard)
+	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
 	observed := newHTTPServer(h, time.Now, observer)
 	bare := newHTTPServer(h, time.Now, nil)
@@ -64,6 +64,13 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 			bare.Handler.ServeHTTP(bareWriter, bareRequest)
 			observedAllocs := allocs(func() { observed.Handler.ServeHTTP(observedWriter, observedRequest) })
 			bareAllocs := allocs(func() { bare.Handler.ServeHTTP(bareWriter, bareRequest) })
+			perRequest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bare.Handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
+			})
+			wrappedAllocs := allocs(func() { perRequest.ServeHTTP(bareWriter, bareRequest) })
+			if wrappedAllocs < bareAllocs+1 {
+				t.Fatalf("the control: a per-request wrapper serves a request in %v allocations, %v bare, so the comparison cannot see one", wrappedAllocs, bareAllocs)
+			}
 			if observedAllocs > bareAllocs {
 				t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
 			}

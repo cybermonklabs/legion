@@ -241,7 +241,8 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	all := sent.Statements()
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
-		if strings.TrimSpace(stmt.SQL) == storetest.PoolPing {
+		sql := strings.TrimSpace(stmt.SQL)
+		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
 		out = append(out, stmt)
@@ -291,6 +292,24 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		documentClock: clocktest.Held(),
 	})
 	_ = readArtifactVersionStats(t, single.Pool)
+
+	t.Run("control count(*) exceeds bound", func(t *testing.T) {
+		deep := byName["deep"]
+		before := readArtifactVersionStats(t, single.Pool)
+		var count int
+		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+			t.Fatalf("control count(*): %v", err)
+		}
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
+		if count != 1000 {
+			t.Fatalf("control count(*) = %d, want 1000", count)
+		}
+		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
+			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
+				delta.indexEntries, delta.tableRows)
+		}
+	})
 
 	type costRow struct {
 		name            string

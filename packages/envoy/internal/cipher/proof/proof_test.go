@@ -47,9 +47,6 @@ func fixture(t *testing.T) (*Verifier, string, string) {
 	return v, compact, tp
 }
 
-// TestValidProofPasses: a valid proof verifies as the enrollment it names, and the subject carries
-// that enrollment's row as Lookup read it, the session the enrollment recorded among it, so a
-// caller reads the row no second time.
 func TestValidProofPasses(t *testing.T) {
 	v, compact, tp := fixture(t)
 	sub, err := v.Verify(context.Background(), compact, "POST", "https://secrets.test/v1/requests", time.Now())
