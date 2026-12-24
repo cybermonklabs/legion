@@ -20,7 +20,7 @@ private theorem reverseFinishExcludesLegacyOwner (r : Runner Original) (b : Boun
   · obtain ⟨_, _, _, _, _, _, _, active, _, _⟩ := legacy.1
     exact OpaqueModeDrain.Phase.noConfusion (active.symm.trans (phase owned after earlier))
   · have continues := tenure (settled + 1) (by have := Nat.min_le_right entry n; omega) (by omega)
-    exact continues.2.2.1 finish.2.2.2.2.2.1
+    exact continues.2.2 finish.2.2.2.2.2.1
 
 noncomputable section
 
