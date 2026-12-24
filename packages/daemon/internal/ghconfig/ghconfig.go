@@ -94,6 +94,9 @@ func Render(token, app string, expiresAt time.Time) Rendered {
 	return Rendered{Hosts: Hosts(token), Config: Config, App: app, ExpiresAt: expiresAt}
 }
 
+// GitPushCredentialEnv carries the destination branch to the credential helper for one Git push.
+const GitPushCredentialEnv = "LEGION_GIT_PUSH_CREDENTIAL"
+
 const branchPreparationPrefix = "# legion-branch-preparation "
 
 // BranchCredential holds the alternate credential for the task branch that the worker prepares.

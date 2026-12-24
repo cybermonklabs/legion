@@ -84,8 +84,8 @@ It reaches every repository that installation holds.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
 That is what makes it and an implement role's own token two different leases.
-A claim preparing a task branch without an implementation step also holds the implement App's token for the task's repository.
-Legion uses it for the branch push, branch creation and pull request creation, not for reads or other writes.
+A claim preparing a task branch without an implementation step also holds the implement App's token for the repository owner's whole installation.
+Legion uses it only to create and push the task's branch in that repository and open its pull request, not for reads or other writes.
 The review App still does not resolve threads on an implement-App pull request, so the reviewer names those threads to its author.
 That split keeps each role's tokens out of a sibling's own reads.
 It is not a boundary against code an agent of the same issue plants:

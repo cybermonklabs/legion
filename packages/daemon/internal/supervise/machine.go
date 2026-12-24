@@ -2601,11 +2601,14 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
+	m.claim.SessionRun.PrepareBranch = spec.PrepareBranch
 	if plan.ReviewWorker(m.claim.Role, commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}
 		}
+	} else {
+		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = "", 0
 	}
 	return spec, nil
 }

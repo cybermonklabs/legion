@@ -67,11 +67,14 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 			var branch string
 			if r.branchPreparation != nil {
-				branch, err = r.branchPreparation(ctx, issue, role, token)
+				var readErr error
+				branch, readErr = r.branchPreparation(ctx, issue, role, token)
+				if readErr != nil {
+					refreshFailed(fmt.Errorf("read the branch preparation: %w", readErr))
+					branch = ""
+				}
 			}
-			if err == nil {
-				bundle, err = bundles.BundleForPreparation(ctx, issue, role, repo, branch)
-			}
+			bundle, err = bundles.BundleForPreparation(ctx, issue, role, repo, branch)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue

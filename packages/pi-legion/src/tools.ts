@@ -843,6 +843,7 @@ export function createLegionTool(deps: {
         "Its other implementation steps come before the `implementer`, and its `tester`, `reviewer` and `acceptance:owner` steps come after it. " +
         "A task that needs other tasks and has no step of the type implementation may omit the `implementer`. " +
         "If such a task is the one that merges, or needs two or more tasks, the agent of its first step prepares the branch, merges the input commits and opens the pull request. " +
+        "A task that needs exactly one other task and is not the one that merges opens no pull request unless it has `implementer`: give such a task only custom pass/fail steps, or add `implementer`. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +

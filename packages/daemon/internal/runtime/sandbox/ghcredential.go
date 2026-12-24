@@ -409,18 +409,24 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return slotCredential{}, role, err
 		}
+		branch := write.branch
+		if launcher != claim.RoleController && write.launched == nil && write.holder != "" && r.branchPreparation != nil {
+			reading, done := call(ctx)
+			var readErr error
+			branch, readErr = r.branchPreparation(reading, secret.Annotations[annotationIssue], role, write.holder)
+			done()
+			if readErr != nil {
+				r.log.Warn("sandbox runtime: could not read branch preparation while refreshing the github credential",
+					"sandbox", pod.Name, "slot", slot, "role", role, "err", readErr)
+				branch = ""
+			}
+		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			branch := write.branch
-			if write.launched == nil && write.holder != "" && r.branchPreparation != nil {
-				branch, err = r.branchPreparation(minting, secret.Annotations[annotationIssue], role, write.holder)
-			}
-			if err == nil {
-				bundle, err = bundles.BundleForPreparation(minting, secret.Annotations[annotationIssue], role, repo, branch)
-			}
+			bundle, err = bundles.BundleForPreparation(minting, secret.Annotations[annotationIssue], role, repo, branch)
 		}
 		cancel()
 		if err != nil {

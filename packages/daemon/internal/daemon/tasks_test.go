@@ -7,16 +7,18 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // D begins its work with A's and C's final commits as ancestors. E's implementer starts after D
@@ -186,10 +188,7 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 	for _, first := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(first), func(t *testing.T) {
 			t.Parallel()
-			r := newTasksRig(t, false, func(r *tasksRig) {
-				r.appReviews = &githubReviews{}
-				r.appTokens = map[appauth.AppRole]string{appauth.Implement: "agent-of-join-implement", appauth.Review: "agent-of-join-review"}
-			})
+			r := newTasksRig(t, false)
 			steps := "reviewer:r"
 			if first == claim.RoleTester {
 				steps = "tester reviewer"
@@ -211,6 +210,9 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 					t.Fatalf("joining task started in %s/%s, want the reviewer of the first input in %s/%s",
 						preparer.token, preparer.session, earlier.token, earlier.session)
 				}
+				if strings.Contains(step.text, reviewround.LaunchHeadLabel) {
+					t.Fatal("the branch preparation brief names the preceding task's recorded review head")
+				}
 			}
 			launch := lastLaunch(t, r.rt, preparer.token)
 			if !launch.PhaseCommits.Commits || launch.ReviewHead != "" || r.openPullOf(step.branch) != 0 {
@@ -227,14 +229,26 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 					t.Fatalf("joining branch %s at %s lacks %s at %s", step.branch, joined, input, r.lasts[input])
 				}
 			}
-			r.workStep(preparer, step)
+			reviewer, review := preparer, step
 			if first == claim.RoleTester {
-				reviewer, review := r.nextStep("the review of the joined branch")
+				r.workStep(preparer, step)
+				reviewer, review = r.nextStep("the review of the joined branch")
 				if review.task != "join" || review.branch != step.branch || reviewer.role != claim.RoleReviewer {
 					t.Fatalf("the next step went to %s: %+v; want review of %s", reviewer.token, review, step.branch)
 				}
-				r.workStep(reviewer, review)
 			}
+			if !r.taskRows()[step.task].open {
+				t.Fatal("the opened event did not bind the pull request to the joining task")
+			}
+			answer := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Head: joined, Body: "The joined inputs are present."})
+			if answer.Head != joined {
+				t.Fatalf("the review recorded head %s, want the join at %s", answer.Head, joined)
+			}
+			testwait.Eventually(t, "the join's attestation read to settle after approval", func() bool {
+				task, found := r.taskRows()[review.task]
+				return found && task.wait == record.StepWaitNone
+			})
+			r.completeReview(reviewer, review, joined)
 		})
 	}
 }
@@ -345,28 +359,28 @@ func (r *tasksRig) preparedByItsFirstStep(c *stepClaimant, step taskStep) {
 	if remote := r.repo.Head(r.t, step.branch); remote != head {
 		r.t.Fatalf("GitHub holds %s at %s after %s pushed %s", step.branch, remote, c.token, head)
 	}
-	opener := string(c.token)
-	wantOpener := "agent-of-" + opener
-	if r.appReviews != nil {
-		opener = r.prepOpener(lastLaunch(r.t, r.rt, c.token))
-		wantOpener = r.appTokens[appauth.Implement]
-	}
-	if r.openPullOf(step.branch) == 0 {
-		r.hub(opener, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
+	wantOpener := "agent-of-" + string(c.token)
+	opened := r.openPullOf(step.branch) == 0
+	if opened {
+		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	var seen int
+	var seen, number int
 	for _, pull := range r.repo.PullRequests() {
 		if pull.Head != step.branch || pull.State != "open" {
 			continue
 		}
 		seen++
+		number = pull.Number
 		if pull.Base != "main" || pull.OpenedWith != wantOpener {
 			r.t.Fatalf("the pull request #%d of %s is against %s, opened with %q: want against main, opened by %s", pull.Number, step.task, pull.Base, pull.OpenedWith, wantOpener)
 		}
 	}
 	if seen != 1 {
 		r.t.Fatalf("GitHub holds %d open pull requests on %s, want one opened by %s", seen, step.branch, wantOpener)
+	}
+	if opened {
+		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, number))
 	}
 }
 

@@ -4,12 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/cgi"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,23 +18,16 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
-	claimpkg "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	runtimefake "github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	workspacepkg "github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func sentWithoutCredentials(requests []capturedRequest) string {
@@ -831,171 +820,6 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		}
 	}
 
-	t.Run("branch preparation", func(t *testing.T) {
-		const writeToken = "ghs_branch_preparer"
-		const branch = "legion/ACME-9.join"
-		const joinRef = "refs/heads/" + branch
-		dir := workspace([][]string{origin, {"checkout", "-q", "-b", branch}})
-		mustRun := func(at, tool string, args ...string) string {
-			t.Helper()
-			code, out := runIn(at, nil, tool, args...)
-			if code != 0 {
-				t.Fatalf("%s %q = exit %d: %s", tool, args, code, out)
-			}
-			return strings.TrimSpace(out)
-		}
-		commit := func(text string) string {
-			t.Helper()
-			if err := os.WriteFile(filepath.Join(dir, "join.txt"), []byte(text+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			mustRun(dir, git, "add", "join.txt")
-			mustRun(dir, git, "-c", "user.name=Legion test", "-c", "user.email=legion-test@example.invalid", "commit", "-q", "-m", text)
-			return mustRun(dir, git, "rev-parse", "HEAD")
-		}
-		baseHead := commit("Base")
-		gitRoot := t.TempDir()
-		bare := filepath.Join(gitRoot, "acme", "widgets")
-		mustRun(dir, git, "init", "-q", "--bare", "--initial-branch=main", bare)
-		mustRun(dir, git, "push", bare, "HEAD:refs/heads/main")
-		mustRun(bare, git, "config", "http.receivepack", "true")
-		backend := &cgi.Handler{Path: filepath.Join(mustRun(dir, git, "--exec-path"), "git-http-backend"), Root: "/",
-			Env: []string{"GIT_PROJECT_ROOT=" + gitRoot, "GIT_HTTP_EXPORT_ALL=1"}}
-
-		roleRoot := writePreparingPaneCredential(t, gh, branch, tokens["acme"], writeToken)
-		roleEnv := []string{
-			"GH_CONFIG_DIR=" + ghconfig.Dir(roleRoot, "acme"),
-			"LEGION_GH_OWNERS_DIR=" + roleRoot,
-		}
-		proxy.answer("graphql RepositoryInfo", repositoryInfo)
-		proxy.answer("graphql PullRequestForBranch", `{"data":{"repository":{"pullRequests":{"nodes":[]}}}}`)
-		author := ""
-		proxy.mu.Lock()
-		proxy.handle = func(w http.ResponseWriter, req *http.Request, body []byte) bool {
-			token := strings.TrimPrefix(strings.TrimPrefix(req.Header.Get("Authorization"), "token "), "Bearer ")
-			if req.Host == "api.github.com" {
-				w.Header().Set("Content-Type", "application/json")
-			}
-			switch {
-			case req.Host == "github.com" && strings.HasPrefix(req.URL.Path, "/acme/widgets/"):
-				_, password, _ := req.BasicAuth()
-				if password == "" {
-					w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
-					w.WriteHeader(http.StatusUnauthorized)
-					return true
-				}
-				if (req.URL.Query().Get("service") == "git-receive-pack" || strings.HasSuffix(req.URL.Path, "/git-receive-pack")) && password != writeToken {
-					http.Error(w, "the branch push did not use the implement App", http.StatusForbidden)
-					return true
-				}
-				req.Body = io.NopCloser(bytes.NewReader(body))
-				backend.ServeHTTP(w, req)
-				return true
-			case req.Method == "POST" && req.URL.Path == "/repos/acme/widgets/git/refs":
-				var create struct{ Ref, SHA string }
-				if json.Unmarshal(body, &create) != nil || create.Ref != joinRef || create.SHA != baseHead {
-					http.Error(w, "wrong ref", http.StatusUnprocessableEntity)
-					return true
-				}
-				if token != writeToken {
-					t.Error("branch creation did not use the implement App")
-				}
-				cmd := exec.Command(git, "--git-dir="+bare, "update-ref", joinRef, baseHead)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Errorf("create the branch in the fake GitHub: %v: %s", err, out)
-					w.WriteHeader(http.StatusInternalServerError)
-					return true
-				}
-				w.WriteHeader(http.StatusCreated)
-				_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, joinRef, baseHead)
-				return true
-			case req.Method == "POST" && req.URL.Path == "/graphql" && bytes.Contains(body, []byte("createPullRequest(")):
-				proxy.mu.Lock()
-				author = token
-				proxy.mu.Unlock()
-				_, _ = io.WriteString(w, `{"data":{"createPullRequest":{"pullRequest":{"id":"PR_17","url":"https://github.com/acme/widgets/pull/17"}}}}`)
-				return true
-			case req.Method == "POST" && req.URL.Path == "/repos/acme/widgets/pulls/17/reviews":
-				proxy.mu.Lock()
-				selfReview := author == "" || author == token
-				proxy.mu.Unlock()
-				if selfReview {
-					w.WriteHeader(http.StatusUnprocessableEntity)
-					_, _ = io.WriteString(w, `{"message":"Cannot approve your own pull request"}`)
-					return true
-				}
-				_, _ = io.WriteString(w, `{"id":18,"state":"APPROVED"}`)
-				return true
-			}
-			return false
-		}
-		proxy.mu.Unlock()
-		defer func() {
-			proxy.mu.Lock()
-			proxy.handle = nil
-			proxy.mu.Unlock()
-			proxy.clearAnswers()
-		}()
-		ghCall := func(args ...string) (int, string) {
-			t.Helper()
-			return runIn(dir, append(slices.Clone(ghEnv), roleEnv...), legionCopy(t), append([]string{"gh"}, args...)...)
-		}
-		if code, out := ghCall("api", "--method", "POST", "repos/{owner}/{repo}/git/refs", "-f", "ref="+joinRef, "-f", "sha="+baseHead); code != 0 {
-			t.Errorf("create the task branch: exit %d: %s", code, out)
-		}
-		for _, args := range [][]string{{"config", "credential.helper", workspacepkg.GitHubCredentialHelper}, {"config", "credential.useHttpPath", "true"}} {
-			mustRun(dir, git, args...)
-		}
-		gitShim := filepath.Join(bin, "git")
-		if err := execfile.Write(gitShim, []byte("#!/bin/sh\nexec legion git --real "+shellprefix.Literal(git)+" -- \"$@\"\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		head := commit("First input")
-		if code, out := runIn(dir, roleEnv, gitShim, "push", "origin", "HEAD:"+joinRef); code != 0 {
-			t.Errorf("git push of join: exit %d: %s", code, out)
-		}
-		if got := mustRun(bare, git, "rev-parse", joinRef); got != head {
-			t.Errorf("git push left origin at %s, want %s", got, head)
-		}
-		second := commit("Second input")
-		jj := fixturegit.PinnedJJ(t)
-		mustRun(dir, jj, "git", "init", "--colocate")
-		jjShim := filepath.Join(bin, "jj")
-		if err := execfile.Write(jjShim, []byte("#!/bin/sh\nexec legion jj --real "+shellprefix.Literal(jj)+" -- "+shellprefix.Literal("--config=git.executable-path="+strconv.Quote(gitShim))+" \"$@\"\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if code, out := runIn(dir, roleEnv, jjShim, "-R", dir, "git", "push", "--remote", "origin", "--bookmark", branch); code != 0 {
-			t.Errorf("jj git push of join: exit %d: %s", code, out)
-		}
-		if got := mustRun(bare, git, "rev-parse", joinRef); got != second {
-			t.Errorf("jj push left origin at %s, want %s", got, second)
-		}
-		proxy.take()
-		if code, out := ghCall("pr", "create", "--head", branch, "--base", "main", "--title", "Join inputs", "--body", "Join the two input commits."); code != 0 || !strings.Contains(out, "/pull/17") {
-			t.Errorf("gh pr create: exit %d: %s", code, out)
-		}
-		proxy.mu.Lock()
-		openedByImplement := author == writeToken
-		proxy.mu.Unlock()
-		if !openedByImplement {
-			t.Error("the App that authored the pull request was not the implement App")
-		}
-		for _, req := range proxy.take() {
-			if req.auth == "" || req.auth == "token "+tokens["acme"] || req.auth == "token "+writeToken && req.path == "/graphql" {
-				continue
-			}
-			t.Errorf("the PR command sent an unexpected credential to %s", req.path)
-		}
-		if code, out := ghCall("api", "--method", "POST", "repos/acme/widgets/pulls/17/reviews", "-f", "event=APPROVE"); code != 0 || !strings.Contains(out, "APPROVED") {
-			t.Errorf("review App approval of join: exit %d: %s", code, out)
-		}
-		wantSent("approval of the prepared branch", "acme", false)
-		if code, out := runIn(dir, roleEnv, git, "ls-remote", "origin"); code != 0 {
-			t.Errorf("git ls-remote of join: exit %d: %s", code, out)
-		}
-		wantSent("git ls-remote of the prepared branch's repository", "acme", true)
-	})
-
 	hostsBefore, err := os.ReadFile(filepath.Join(ghconfig.Dir(root, "acme"), ghconfig.HostsFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1008,77 +832,4 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	if hostsAfter, err := os.ReadFile(filepath.Join(ghconfig.Dir(root, "acme"), ghconfig.HostsFile)); err != nil || !bytes.Equal(hostsAfter, hostsBefore) {
 		t.Errorf("acme's hosts.yml changed under the refused auth commands: %q, %v", hostsAfter, err)
 	}
-}
-
-var errPaneCredentialReached = errors.New("tmux launch reached the agent command after writing the pane's credential")
-
-type credentialCaptureLauncher struct{ tmux.Launcher }
-
-func (credentialCaptureLauncher) Launch(runtime.SpawnSpec, tmux.Host, string) (string, []string, error) {
-	return "", nil, errPaneCredentialReached
-}
-
-func writePreparingPaneCredential(t *testing.T, gh, branch, reviewToken, implementToken string) string {
-	t.Helper()
-	const issue = "ACME-9"
-	const project = "acme"
-	repo := ghrepo.MustParse("acme/widgets")
-	state := t.TempDir()
-	at, err := tmux.WorkspaceDir(state, repo, issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(at, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	prompt := filepath.Join(state, "role.md")
-	if err := os.WriteFile(prompt, []byte("# Tester\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bundle := func(_ context.Context, _ string, role claimpkg.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, appauth.Planned{})
-		if err != nil {
-			return ghconfig.Bundle{}, err
-		}
-		token := reviewToken
-		if app == appauth.Implement {
-			token = implementToken
-		}
-		return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
-			"acme": ghconfig.Render(token, string(app), time.Now().Add(time.Hour)),
-		}}, nil
-	}
-	rt, err := tmux.New(tmux.Options{
-		Project: project, StateDir: state, StreamAddress: "unix:///unused",
-		DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2",
-		TmuxPath: filepath.Join(state, "unused-tmux"), Environ: []string{"PATH=/usr/bin:/bin", "HOME=" + state},
-		Conns: runtimefake.NewConns(), StopGrace: time.Second, ProbeInterval: time.Second,
-		Launchers: map[runtime.Backend]tmux.Launcher{
-			runtime.BackendOmp: credentialCaptureLauncher{tmux.NewOmpLauncher(nil, "omp")},
-		},
-		Executable:      func() (string, error) { return legionCopy(t), nil },
-		GitHubBundles:   appauth.BundlesOf(bundle),
-		GH:              gh,
-		ClaimRepository: func(context.Context, claimpkg.Token) (ghrepo.Repository, error) { return repo, nil },
-		ClaimRole:       func(context.Context, claimpkg.Token) (claimpkg.Role, error) { return claimpkg.RoleTester, nil },
-		ControllerCredential: func(context.Context, string) (ghconfig.Bundle, error) {
-			return ghconfig.Bundle{}, runtime.ErrNoGitHubOwner
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := claimpkg.NewToken(project, issue, claimpkg.RoleTester)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = rt.Spawn(testwait.Context(t), runtime.SpawnSpec{
-		Claim: token, Project: project, Tree: issue, Issue: issue, Role: claimpkg.RoleTester,
-		BootToken: "test-boot-token", Generation: 1, Repository: repo, DefaultBranch: "main",
-		PrepareBranch: branch, Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
-	})
-	if !errors.Is(err, errPaneCredentialReached) {
-		t.Fatalf("tmux spawn stopped before writing the role's credentials: %v", err)
-	}
-	return runtime.GHConfigDir(state, token)
 }

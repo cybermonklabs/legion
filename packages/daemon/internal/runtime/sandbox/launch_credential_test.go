@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -113,9 +114,10 @@ func TestALaunchIntoAKeptPodWaitsForTheBranchPreparationCredential(t *testing.T)
 	t.Parallel()
 	branch := "legion/LEGION-208.join"
 	lease := "first"
+	var readErr error
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.GitHubBundles = func() *appauth.Bundles { return appauth.BundlesOf(namedAppBundle(lease))() }
-		o.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) { return branch, nil }
+		o.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) { return branch, readErr }
 	}))
 	root := g.spawn(rootSpec(t))
 	spec := workerSpec(t)
@@ -147,6 +149,12 @@ func TestALaunchIntoAKeptPodWaitsForTheBranchPreparationCredential(t *testing.T)
 	lease = "second"
 	g.r.refreshGitHubCredentials(g.ctx)
 	check("ghs_implement_second")
+	readErr, lease = errors.New("the branch preparation record is unavailable"), "third"
+	g.r.refreshGitHubCredentials(g.ctx)
+	check("")
+	readErr = nil
+	g.r.refreshGitHubCredentials(g.ctx)
+	check("ghs_implement_third")
 	branch = ""
 	g.r.refreshGitHubCredentials(g.ctx)
 	check("")

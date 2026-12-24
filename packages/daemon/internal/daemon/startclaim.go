@@ -56,19 +56,7 @@ func (r *outbox) needsBranchPreparationLaunch(ctx context.Context, issue record.
 		if err != nil || planned == nil {
 			return err
 		}
-		if preparationOfRun(planned, after) != "" {
-			relaunch = true
-			return nil
-		}
-		if entry := held.GivenEntryOf(payload.Role); entry > 0 {
-			before, ok, err := r.records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, held.Token, payload.Role, entry)
-			if err != nil {
-				return err
-			}
-			if ok {
-				relaunch = preparationOfRun(planned, before) != ""
-			}
-		}
+		relaunch = preparationOfRun(planned, after) != held.SessionRun.PrepareBranch
 		return nil
 	})
 	return relaunch, err

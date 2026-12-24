@@ -31,8 +31,6 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
 
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
-const gitPushCredentialVar = "LEGION_GIT_PUSH_CREDENTIAL"
-
 func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
@@ -41,8 +39,8 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	sub := gitSubcommand(gitArgs)
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
-	if os.Getenv(gitPushCredentialVar) != "" {
-		env = withVariable(env, gitPushCredentialVar, "")
+	if os.Getenv(ghconfig.GitPushCredentialEnv) != "" {
+		env = withVariable(env, ghconfig.GitPushCredentialEnv, "")
 	}
 	if args[0] == "--real" {
 		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
@@ -117,13 +115,17 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 			if _, to, explicit := strings.Cut(arg, ":"); explicit {
 				arg = to
 			}
+			if arg == "HEAD" || arg == "@" {
+				branch = arg
+				continue
+			}
 			if arg != credential.Branch && arg != "refs/heads/"+credential.Branch {
 				return env
 			}
 			branch = credential.Branch
 		}
 	}
-	if branch == "" {
+	if branch == "" || branch == "HEAD" || branch == "@" {
 		cmd := exec.CommandContext(ctx, git, append(slices.Clone(args[:sub]), "symbolic-ref", "--short", "HEAD")...)
 		cmd.Env = env
 		if out, err := cmd.Output(); err == nil {
@@ -133,7 +135,7 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 	if branch != credential.Branch {
 		return env
 	}
-	return withVariable(env, gitPushCredentialVar, branch)
+	return withVariable(env, ghconfig.GitPushCredentialEnv, branch)
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {

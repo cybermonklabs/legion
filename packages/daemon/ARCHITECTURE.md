@@ -266,8 +266,9 @@ The daemon is one pipeline, and each stage has one home:
 
 - The daemon serves a repository only where both role Apps are installed.
   Legion's implementer and merger use the implement App and the other built-in roles use the review App.
-  When a task without implementation needs its branch prepared, only the claim of its first step receives a second lease for its repository.
-  Legion uses that lease for the branch push, branch creation and pull request creation, and uses the role's usual App for its other acts, including a review of that pull request.
+  When a task without implementation needs its branch prepared, only the claim of its first step receives a second lease, from the implement App for the repository owner's whole installation.
+  Legion uses that lease only to create and push the task's branch in that repository and to open its pull request.
+  The role uses its usual App for every other act, including submitting a review of that pull request.
   Credential separation is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.

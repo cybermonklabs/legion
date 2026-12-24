@@ -24,15 +24,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -59,8 +56,7 @@ type tasksRig struct {
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
-	appReviews                *githubReviews
-	appTokens                 map[appauth.AppRole]string
+	appReviews                githubReviews
 
 	queue           []takenPrompt
 	prompts         []string
@@ -119,10 +115,10 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
 	text: map[string]string{"e": prepareTaskText}}
 
-func newTasksRig(t *testing.T, conflicting bool, configure ...func(*tasksRig)) *tasksRig {
+func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting, configure...)
+	r := newTasksPodRig(t, &proof, conflicting)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
@@ -133,7 +129,7 @@ func newTasksRig(t *testing.T, conflicting bool, configure ...func(*tasksRig)) *
 	return r
 }
 
-func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool, configure ...func(*tasksRig)) *tasksRig {
+func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
 	t.Helper()
 	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
@@ -146,9 +142,6 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool, configure 
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
-	for _, setup := range configure {
-		setup(r)
-	}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
 	t.Cleanup(func() {
@@ -173,7 +166,7 @@ func (r *tasksRig) boot() {
 	o.clock = nil
 	o.outboxSweep = time.Second
 	o.podLoadSettle = tasksRigLoadSettle
-	o.workflowTokens = &workflowTokenRecorder{roleTokens: r.appTokens}
+	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
@@ -435,33 +428,10 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-	case r.appReviews != nil && ofRepo && strings.HasSuffix(rest, "/reviews"):
-		if req.Method == http.MethodPost {
-			number, _ := strconv.Atoi(strings.TrimSuffix(pull, "/reviews"))
-			token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-			var create struct{ Event string }
-			body, err := io.ReadAll(req.Body)
-			if err != nil || json.Unmarshal(body, &create) != nil {
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				return
-			}
-			req.Body = io.NopCloser(bytes.NewReader(body))
-			for _, pr := range r.repo.PullRequests() {
-				if pr.Number == number && pr.OpenedWith == token && (create.Event == "APPROVE" || create.Event == "REQUEST_CHANGES") {
-					http.Error(w, `{"message":"Cannot approve your own pull request"}`, http.StatusUnprocessableEntity)
-					return
-				}
-			}
-			if token != r.appTokens[appauth.Review] {
-				http.Error(w, `{"message":"The review did not use the review App"}`, http.StatusForbidden)
-				return
-			}
-		}
+	case ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
 		r.appReviews.serve(w, req)
 	case req.Method == http.MethodGet && ofRepo && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 		_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-	case req.Method == http.MethodGet && ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
-		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
@@ -589,37 +559,6 @@ func (r *tasksRig) hub(agent, method, path string, body any, want int, into any)
 			r.t.Fatalf("decode %s %s: %v", method, path, err)
 		}
 	}
-}
-
-func (r *tasksRig) prepOpener(spec runtime.SpawnSpec) string {
-	r.t.Helper()
-	ctx := context.Background()
-	bundles := appauth.BundlesOf(func(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, appauth.Planned{})
-		if err != nil {
-			return ghconfig.Bundle{}, err
-		}
-		return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
-			"acme": ghconfig.Render(r.appTokens[app], string(app), time.Now().Add(time.Hour)),
-		}}, nil
-	})()
-	bundle, err := bundles.BundleForPreparation(ctx, spec.Issue, spec.Role, spec.Repository, spec.PrepareBranch)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	root := r.t.TempDir()
-	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
-		r.t.Fatal(err)
-	}
-	dir := ghconfig.Dir(root, bundle.Default)
-	token := ghconfig.BranchCredentialIn(dir).Token
-	if token == "" {
-		token, err = ghconfig.DirToken(dir)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	return strings.TrimPrefix(token, "agent-of-")
 }
 
 func (r *tasksRig) openPullOf(branch string) int {
@@ -1217,17 +1156,13 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
 	head := r.repo.Head(t, step.branch)
-	if r.appReviews != nil && step.task == "join" {
-		testwait.Eventually(t, "the joining task's pull request to be recorded", func() bool {
-			return r.taskRows()[step.task].open
-		})
-		answer := r.d.submitReview(api.ReviewSubmitRequest{GrantID: c.grant(), Event: record.ReviewApprove, Head: head, Body: "The joined inputs are present."})
-		if answer.Head != head {
-			t.Fatalf("the review recorded head %s, want the join at %s", answer.Head, head)
-		}
-	} else {
-		r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	}
+	r.waitProcessed(r.personReviews(number, "APPROVED", head))
+	r.completeReview(c, step, head)
+}
+
+func (r *tasksRig) completeReview(c *stepClaimant, step taskStep, head string) {
+	t := r.t
+	t.Helper()
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
 	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
