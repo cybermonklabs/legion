@@ -16,11 +16,17 @@ test("an issue keeps its board place and links to the issue that lends it delive
   await patchIssue(blocker.key, { rank: { after: middle.key } });
   await patchIssue(lender.key, { blocked_by: [blocker.key] });
 
-  const response = await page.request.post("/api/v2/delivery-rank", {
-    data: { issues: [lender.key, middle.key, blocker.key] },
-  });
-  expect(response.status()).toBe(200);
-  const rank = await response.json();
+  await page.goto("/issues");
+  const response = await page.evaluate(async (issues) => {
+    const answer = await fetch("/api/v2/delivery-rank", {
+      body: JSON.stringify({ issues }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    return { status: answer.status, body: await answer.json() };
+  }, [lender.key, middle.key, blocker.key]);
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
+  const rank = response.body;
   expect(rank.order).toContainEqual(
     expect.objectContaining({
       inherits: true,
@@ -30,7 +36,6 @@ test("an issue keeps its board place and links to the issue that lends it delive
     })
   );
 
-  await page.goto("/issues");
   const table = page.getByRole("table", { name: "Issues across projects" });
   const rows = table.locator('[data-list-part="issue-row"]');
   await expect(rows.nth(0)).toHaveAccessibleName(`${lender.key} Launch report`);
