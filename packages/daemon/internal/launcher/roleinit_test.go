@@ -646,11 +646,12 @@ func runStage(t *testing.T, plan stagePlan) error {
 	}
 	siblingConfig := filepath.Join(rolesDir, RoleHomesDir, plan.Sibling, RoleConfigHomeDir)
 	siblingState := filepath.Join(rolesDir, plan.Sibling, RoleStateDir)
+	upper := filepath.Join(homeLayers, plan.Role, "upper")
 	for link, target := range map[string]string{"deep": siblingConfig, "other": siblingState} {
-		if err := os.RemoveAll(filepath.Join(homes, "upper", link)); err != nil {
+		if err := os.RemoveAll(filepath.Join(upper, link)); err != nil {
 			return err
 		}
-		if err := os.Symlink(target, filepath.Join(homes, "upper", link)); err != nil {
+		if err := os.Symlink(target, filepath.Join(upper, link)); err != nil {
 			return err
 		}
 	}
