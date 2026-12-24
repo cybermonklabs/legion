@@ -7,6 +7,7 @@ go_library(
         "refusing.go",
         "silent.go",
         "swappable.go",
+        "t104_kit.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest",
     visibility = ["//packages/envoy:__subpackages__"],
