@@ -3,7 +3,6 @@ package handle
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -24,9 +23,6 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 	if spec.Session.RuntimeHandle == "" {
 		return Work{}, nil
 	}
-	if s.Resolver == nil {
-		return Work{}, errors.New("set dispatch.runtime_token_file for runtime handle reads")
-	}
 	work, err := s.Resolver.Resolve(ctx, spec.Session)
 	if err != nil {
 		return Work{}, err
@@ -43,9 +39,6 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 
 func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work Work) error {
 	start := spec.Session
-	if start.Mode != "a2" && start.RuntimeHandle == "" {
-		return nil
-	}
 	composer := s.Prompts.ForMode(start.Mode)
 	role := spec.Role
 	if start.Role != "" {
@@ -53,9 +46,6 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 	}
 	var overlay prompts.RepositoryRole
 	if work.Checkout != nil && work.Checkout.Base != nil {
-		if s.ReadRole == nil {
-			return errors.New("no configured role overlay reader")
-		}
 		text, err := s.ReadRole(ctx, spec.Repository, *work.Checkout.Base, string(role))
 		if err != nil {
 			return err
@@ -73,7 +63,7 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 	if err != nil {
 		return err
 	}
-	spec.Prompt.RolePromptPaths = parts.RolePromptPaths
+	spec.Prompt.RolePromptPaths = append(parts.RolePromptPaths, spec.Prompt.RolePromptPaths...)
 	spec.Prompt.RepositoryRole = overlay.Text
 	spec.Prompt.Work = workInstructions(work)
 	return nil

@@ -378,11 +378,29 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	engineWork := spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != ""
-	if engineWork {
+	var marker string
+	if spec.Session.AttemptID != "" && spec.Session.SessionID != "" {
+		var err error
+		marker, err = engineLaunchMarker(runtime.EngineLaunch{Claim: spec.Claim, Generation: spec.Generation,
+			AttemptID: spec.Session.AttemptID, SessionID: spec.Session.SessionID})
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+	}
+	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
+		issueRepo := spec.Repository
 		work, err := r.sessionWork.Resolve(ctx, &spec)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		if !strings.EqualFold(issueRepo.String(), spec.Repository.String()) {
+			if r.prepareEngineWorkspace == nil {
+				return runtime.Locator{}, fmt.Errorf("spawn %s: no workspace provisioner for the requested repository %s", spec.Claim, spec.Repository)
+			}
+			spec.DefaultBranch, err = r.prepareEngineWorkspace(ctx, spec.Issue, spec.Repository)
+			if err != nil {
+				return runtime.Locator{}, fmt.Errorf("spawn %s: prepare the checkout's workspace: %w", spec.Claim, err)
+			}
 		}
 		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -431,7 +449,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		identity = &made
 	}
-	credential, err := r.mintGitHubCredential(ctx, spec, engineWork)
+	credential, err := r.mintGitHubCredential(ctx, spec)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -479,19 +497,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
-	command := shimShellCommand(shimCommand{
+	command := marker + shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
-	if spec.Session.AttemptID != "" && spec.Session.SessionID != "" {
-		marker, err := engineLaunchMarker(runtime.EngineLaunch{Claim: spec.Claim, Generation: spec.Generation,
-			AttemptID: spec.Session.AttemptID, SessionID: spec.Session.SessionID})
-		if err != nil {
-			return runtime.Locator{}, err
-		}
-		command = marker + command
-	}
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -510,7 +520,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		DispatchBroker: broker,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), engineWork)
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
@@ -527,7 +537,7 @@ type launchGitHubCredential struct {
 	noOwner bool
 }
 
-func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, engineWork bool) (launchGitHubCredential, error) {
+func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
 	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
 	}
@@ -535,8 +545,6 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	var err error
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
-	} else if engineWork {
-		bundle, err = r.newGitHubBundles().BundleForEngine(ctx, spec.Issue, spec.Role, spec.Repository)
 	} else {
 		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, spec.Role, spec.Repository)
 	}
@@ -568,7 +576,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string, engineWork bool) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -600,7 +608,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
 		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
 	}
-	r.trackWithWorkMode(loc, key, spec.Repository, ghDefault, spec.Role, engineWork)
+	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
 	return loc, nil
 }
 

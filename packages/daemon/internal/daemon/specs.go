@@ -95,6 +95,10 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	return s.finishSpawnSpec(c, spec)
+}
+
+func (s specs) finishSpawnSpec(c supervise.Claim, spec runtime.SpawnSpec) (runtime.SpawnSpec, error) {
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
@@ -115,7 +119,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 func (s specs) EngineSpawnSpec(ctx context.Context, c supervise.Claim, start runtime.SessionStart) (runtime.SpawnSpec, error) {
 	s.copies.refresh(ctx)
 	spec := runtime.SpawnSpec{
-		Session: start, Env: map[string]string{runtime.RoleProfileVariable: runtime.RebuiltRoleProfile},
+		Session: start, Env: map[string]string{},
 		Secrets: maps.Clone(s.secrets), PhaseCommits: runtime.PhaseCommits{Known: true, Commits: c.Role == claim.RoleImplementer},
 		Prompt: runtime.PromptParts{DeploymentInstructionsPath: s.instructions},
 	}
@@ -138,11 +142,7 @@ func (s specs) EngineSpawnSpec(ctx context.Context, c supervise.Claim, start run
 			}
 		}
 	}
-	if s.gitBase != "" {
-		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
-	}
-	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	return spec, nil
+	return s.finishSpawnSpec(c, spec)
 }
 
 func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (prompts.RepositoryRole, error) {

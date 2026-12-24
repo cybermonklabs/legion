@@ -478,6 +478,58 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
+func TestHandleLaunchKeepsConfiguredStallLimits(t *testing.T) {
+	t.Setenv("LEGION_STALL_CALL_BOUND_MS", "22000")
+	t.Setenv("LEGION_STALL_STEP_MS", "33000")
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := supervise.Claim{Project: "legion", Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
+	builder := specs{project: c.Project, stateDir: t.TempDir(), prompts: composer}
+	start := runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", RuntimeHandle: "rh_fixture"}
+	a1, err := builder.SpawnSpec(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := builder.EngineSpawnSpec(t.Context(), c, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, spec := range map[string]runtime.SpawnSpec{"a1": a1, "a2": a2} {
+		if bound, step := spec.Env["LEGION_STALL_CALL_BOUND_MS"], spec.Env["LEGION_STALL_STEP_MS"]; bound != "22000" || step != "33000" {
+			t.Errorf("%s pane receives tool-call bound %q and step gap %q, want 22000 and 33000", mode, bound, step)
+		}
+	}
+}
+
+func TestHandleLaunchKeepsItsConfiguredBackendPrompt(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := supervise.Claim{Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
+	start := runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", RuntimeHandle: "rh_fixture"}
+	for _, row := range []struct {
+		backend runtime.Backend
+		want    []string
+	}{
+		{runtime.BackendOmp, nil},
+		{runtime.BackendClaude, []string{composer.Part("claude-mechanics.md")}},
+	} {
+		builder := specs{prompts: composer, backendFor: func(claim.Role) runtime.Backend { return row.backend }}
+		spec, err := builder.EngineSpawnSpec(t.Context(), c, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.Backend != row.backend || !slices.Equal(spec.Prompt.RolePromptPaths, row.want) {
+			t.Errorf("%s launch supplies backend %q and prompt paths %v, want only backend paths %v",
+				row.backend, spec.Backend, spec.Prompt.RolePromptPaths, row.want)
+		}
+	}
+}
+
 func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

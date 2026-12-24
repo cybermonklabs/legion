@@ -65,11 +65,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			if issue == "" {
 				issue, _ = token.IssueKey()
 			}
-			if entry.engineWork {
-				bundle, err = bundles.BundleForEngine(ctx, issue, role, repo)
-			} else {
-				bundle, err = bundles.Bundle(ctx, issue, role, repo)
-			}
+			bundle, err = bundles.Bundle(ctx, issue, role, repo)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue

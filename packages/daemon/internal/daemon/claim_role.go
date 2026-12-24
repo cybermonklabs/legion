@@ -95,6 +95,30 @@ func roleApps(read planRoleReader) appauth.RoleApps {
 	}}
 }
 
+func leaseRoleApps(pool *store.Pool) appauth.RoleApps {
+	records := record.NewStore()
+	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		var planned appauth.Planned
+		err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+			engine, err := record.EngineOwnsIssue(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if engine {
+				planned.EngineOwned = true
+				return nil
+			}
+			row, found, err := records.PlanRoleOf(ctx, tx, issue, string(role))
+			planned.Defines, planned.Type = found, row.Type
+			return err
+		})
+		if err != nil {
+			return appauth.Planned{}, fmt.Errorf("read the credential role %s of %s: %w", role, issue, err)
+		}
+		return planned, nil
+	}}
+}
+
 func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
 	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
 		row, found, err := read.of(ctx, issue, role)

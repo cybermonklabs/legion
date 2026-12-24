@@ -25,7 +25,7 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 	mint := mintAs(source, served, renames, installed, left, log)
 	names := leaseRoleNames(source)
 	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, leaseRole, readOnly, err := apps.lease(ctx, issue, role, false, names)
+		app, leaseRole, readOnly, err := apps.lease(ctx, issue, role, names)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -107,15 +107,7 @@ type bundleKey struct {
 }
 
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	return b.bundle(ctx, issue, role, repo, false)
-}
-
-func (b *Bundles) BundleForEngine(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	return b.bundle(ctx, issue, role, repo, true)
-}
-
-func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, engineWork bool) (ghconfig.Bundle, error) {
-	app, leaseRole, readOnly, err := b.apps.lease(ctx, issue, role, engineWork, b.names)
+	app, leaseRole, readOnly, err := b.apps.lease(ctx, issue, role, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}

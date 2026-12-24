@@ -77,9 +77,13 @@ type Options struct {
 	Now                     func() time.Time
 	Clock                   clock.Clock
 	Log                     *slog.Logger
+
+	PrepareEngineWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository) (defaultBranch string, err error)
 }
 
 type Runtime struct {
+	prepareEngineWorkspace func(context.Context, string, ghrepo.Repository) (string, error)
+
 	socket                  string
 	stateDir                string
 	sessionWork             handle.SessionWork
@@ -141,7 +145,6 @@ type trackedProcess struct {
 	ghRepo            ghrepo.Repository
 	ghDefault         string
 	role              claim.Role
-	engineWork        bool
 	paneUserConfirmed bool
 }
 
@@ -247,6 +250,7 @@ func New(opts Options) (*Runtime, error) {
 			Prompts:  opts.PromptComposer,
 			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, opts.OverlayReadToken),
 		},
+		prepareEngineWorkspace:  opts.PrepareEngineWorkspace,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
@@ -323,7 +327,18 @@ func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons
 	return nil, nil
 }
 
-func (r *Runtime) PodRepository(context.Context, runtime.Known) (string, error) { return "", nil }
+func (r *Runtime) PodRepository(_ context.Context, known runtime.Known) (string, error) {
+	if known.Locator == nil {
+		return "", nil
+	}
+	r.trackedMu.Lock()
+	defer r.trackedMu.Unlock()
+	entry := r.tracked[known.Locator.Incarnation]
+	if entry == nil || entry.locator.Claim != known.Claim {
+		return "", nil
+	}
+	return entry.ghRepo.StringOrEmpty(), nil
+}
 
 func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
 	return nil

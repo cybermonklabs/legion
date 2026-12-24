@@ -9,17 +9,12 @@ import (
 )
 
 func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role) {
-	r.trackWithWorkMode(loc, issue, ghRepo, ghDefault, role, false)
-}
-
-func (r *Runtime) trackWithWorkMode(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role, engineWork bool) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	if existing, ok := r.tracked[loc.Incarnation]; ok && existing.issue != "" {
 		issue, ghRepo, ghDefault, role = existing.issue, existing.ghRepo, existing.ghDefault, existing.role
-		engineWork = existing.engineWork
 	}
-	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role, engineWork: engineWork}
+	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role}
 }
 
 func (r *Runtime) untrack(loc runtime.Locator) {
