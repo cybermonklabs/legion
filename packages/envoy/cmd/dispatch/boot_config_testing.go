@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -117,6 +118,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 				if value > githubrate.LastMinute {
 					return fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)", raw, githubrate.LastMinute)
 				}
+			case "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":
+				if value > githubrateevents.Interval {
+					return fmt.Errorf("DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD=%q (expected at most %s)", raw, githubrateevents.Interval)
+				}
 			case "DISPATCH_TEST_OIDC_DISCOVERY_RETRY":
 				if value > oidcDiscoveryRetryBound {
 					return fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)", raw, oidcDiscoveryRetryBound)
@@ -145,6 +150,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		name   string
 		target *clock.Deadline
 	}{
+		{"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", &boot.DeliveryReconcilePassDeadline},
 		{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline},
 		{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline},
 		{"DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline},
