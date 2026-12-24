@@ -173,11 +173,7 @@ function completedAsk(id: string, ask: Partial<Ask>): Conversation {
     last_reply: null,
     multiple: false,
     opened_event_id: 2,
-    options: [
-      { label: "Ship" },
-      { description: "Hold until the review lands.", label: "Hold" },
-      { label: "Rewrite the parser" },
-    ],
+    options: [{ label: "Ship" }],
     question: "Which way?",
     state: "open",
     thread: {
@@ -203,9 +199,15 @@ test("an unvisited answered or resolved ask exposes every option it shows, so Fi
   shown.push(
     completedAsk("answered", {
       answer: { at, selected: ["Ship"], text: null, user: "alice" },
+      options: [
+        { label: "Ship" },
+        { description: "Hold until the review lands.", label: "Hold" },
+        { label: "Rewrite the parser" },
+      ],
       state: "answered",
     }),
     completedAsk("resolved", {
+      options: [{ label: "Ship" }, { label: "Retire the old reader" }],
       resolution: {
         actor: { id: "session-1", kind: "session" },
         at,
@@ -217,16 +219,28 @@ test("an unvisited answered or resolved ask exposes every option it shows, so Fi
   );
   const view = render(drawTurns(client, propsForTurn, shown, STATIC_TURNS));
   try {
-    for (const id of ["ask:answered", "ask:resolved"]) {
+    const unchosen = {
+      "ask:answered": "Rewrite the parser",
+      "ask:resolved": "Retire the old reader",
+    };
+    for (const [id, label] of Object.entries(unchosen)) {
       await waitFor(() =>
         expect(view.container.querySelector(`[data-turn="${id}"]`)).not.toBeNull()
       );
       const preview = view.container.querySelector(`[data-turn="${id}"]`);
       expect(preview).toHaveAttribute("data-turn-deferred", "");
-      expect(preview).toHaveTextContent("Rewrite the parser");
-      expect(preview).toHaveTextContent("Hold until the review lands.");
+      expect(preview).toHaveTextContent(label);
+      expect(
+        Array.from(view.container.querySelectorAll("[data-turn]")).filter((turn) =>
+          turn.textContent?.includes(label)
+        ),
+        `"${label}" is in one turn only`
+      ).toEqual([preview]);
       expect(preview?.querySelector("button, form")).toBeNull();
     }
+    expect(view.container.querySelector('[data-turn="ask:answered"]')).toHaveTextContent(
+      "Hold until the review lands."
+    );
   } finally {
     view.unmount();
     client.clear();
