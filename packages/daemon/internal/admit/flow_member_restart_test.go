@@ -148,8 +148,9 @@ func TestFlowReenteredDeferredMemberStartsItsFirstPhase(t *testing.T) {
 	}
 	apply(t, db, a, "member-todo", intake.DispatchIssue{Key: rmImplementing, ResolvedRepo: flowRepoA, Seq: 4, Type: "issue.updated",
 		Status: "todo", Title: rmImplementing, Parent: rmRoot, Rank: "1"}, a.engine)
-	if got := issue(t, db, rmImplementing); got.Generation <= before.Generation || got.Phase != phase.Admitted {
-		t.Fatalf("member set back to todo: got generation %d in %s, want newer than %d in admitted", got.Generation, got.Phase, before.Generation)
+	if got := issue(t, db, rmImplementing); got.Generation <= before.Generation || got.Phase != phase.Admitted || got.FlowRestartOwed {
+		t.Fatalf("member set back to todo: got generation %d in %s with obligation %t, want newer than %d in admitted with no obligation",
+			got.Generation, got.Phase, got.FlowRestartOwed, before.Generation)
 	}
 	if entry, stands := lineEntryOf(t, db, rmImplementing); !stands || entry.Kind != record.LineFirstPhase {
 		t.Errorf("re-entered member at the flow limit: got line entry %q (listed %t), want %q", entry.Kind, stands, record.LineFirstPhase)
