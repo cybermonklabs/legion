@@ -931,7 +931,11 @@ func (s *server) storeArtifact(
 		}
 	}
 	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	var body *string
+	if kind == "doc" {
+		body = &documentMarkdown
+	}
+	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, body, diff, documentChanges)
 	if created {
 		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
@@ -1605,7 +1609,7 @@ func (s *server) commitArtifactVersionEvent(
 	event, err := s.queueStampedEvent(ledger, eventOwner.event(
 		"artifact.version",
 		actor,
-		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
+		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, &written.Markdown, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
 		return nil, err
