@@ -165,10 +165,8 @@ func (s *servedFence) fenceChecks(t *testing.T) map[string]int64 {
 func (s *servedFence) requireChecksMoved(t *testing.T, what string, before, moved map[string]int64) {
 	t.Helper()
 	after := s.fenceChecks(t)
-	series := maps.Clone(moved)
-	for name := range after {
-		series[name] += 0
-	}
+	series := maps.Clone(after)
+	maps.Copy(series, moved)
 	for _, name := range slices.Sorted(maps.Keys(series)) {
 		if got := after[name] - before[name]; got != moved[name] {
 			t.Errorf("%s: envoy_dispatch_legion_fence_checks_total %s moved by %d, want %d", what, name, got, moved[name])

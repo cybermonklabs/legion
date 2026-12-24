@@ -1899,10 +1899,6 @@ type trackedTx struct {
 	steps   BeforeCommit
 }
 
-// Commit takes the fence's step and then the others (beforeCommitOf), while the transaction is in
-// its block and not failed (TxStatus 'T'), and then commits. A step's error is handed to the call
-// ctx carries (WithStepRefused), then rolls the transaction back, stops the steps after it, and is
-// returned as a *BeforeCommitError.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	if (t.fence != nil || t.steps != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {

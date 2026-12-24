@@ -330,9 +330,10 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 // declaration (fenceRoute): no GET, not the raise, and no route an outer layer refuses a daemon's
 // credential on first. Each call that fails is named by its file, its line and its route, and each
 // send of the client the reader cannot read by its file and line. A call that no route of the
-// table serves meets the router's catch-all, 404 NO_ROUTE, before any route's layers, and so has no
-// effect to fence: such a call stands in daemonClientWritesBeforeTheirRoute, and fails once any
-// route serves it as the server's http.ServeMux matches it, or once no write call names it.
+// table serves meets the router's catch-all, a 404 (NOT_FOUND under /api/v1, NO_ROUTE under
+// /api/v2), before any route's layers, and so has no effect to fence: such a call stands in
+// daemonClientWritesBeforeTheirRoute, and fails once any route serves it as the server's
+// http.ServeMux matches it, or once no write call names it.
 func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 	t.Parallel()
 	writes := daemonClientWrites(t, (&server{}).routes())

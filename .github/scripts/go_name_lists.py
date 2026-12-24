@@ -63,19 +63,24 @@ scenarios), which only the wrapper's public test runs, so it is no target here: 
 by its own label, read as its inner (the inner's package, race and build) with the arguments it
 passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
 test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
-(bazel/sh:checkout.sh, named in its args or LEGION_WRAPPED_TEST), is tests/models/matrix-leg.sh,
-and which names the inner it holds in neither (formal_model_dispatch_fence): the models command
-runs the inner's package itself, as the executable its env's MODELS_GO_TEST_BINARY declares or
-with go test, so the step passes the inner no arguments of its own to read. A step that declares
-MODELS_GO_TEST_BINARY holds that executable as its one inner beside its faults' executables, and
-the converter, for a CI Go test of its package in the model manifest (tests/models/manifest.json,
-check_model_inner); one that runs go test needs its model's manifest entry to list that package
-under go_tests, or the inner runs nowhere and the check fails. Where the declaration has a
-`faults` object, even an empty one, it maps each Go fault of the declared package, and nothing
-else, to the executable that fault runs (fault_binaries): a go_test the leg's data holds, built
-from one go_patched_library of the fault's own patch and no other, which no other fault and not
-the declared go test runs; and each such go_test the leg's data holds is one a fault maps. Any
-other step that holds an inner and names it nowhere fails.
+(bazel/sh:checkout.sh, named in its args or LEGION_WRAPPED_TEST), is `bash
+tests/models/matrix-leg.sh run <models> <leg id> [ci|deep]`, whose model is the leg's id up to
+its first / (models_leg), and which names the inner it holds in neither
+(formal_model_dispatch_fence): the models command runs the inner's package itself, as the
+executable its env's MODELS_GO_TEST_BINARY declares or with go test, so the step passes the inner
+no arguments of its own to read. A MODELS_GO_TEST_BINARY that is no JSON object fails once. A step
+that declares one holds that executable as its one inner, beside its faults' executables where
+the step is a model's leg, and the converter, for a CI Go test of its package in the model
+manifest (tests/models/manifest.json, check_model_inner); one that runs go test needs its model's
+manifest entry to list that package under go_tests, or the inner runs nowhere and the check
+fails. Where a leg's declaration has a `faults` object, even an empty one, it names the leg's
+model and a go test of that model as the models command matches them (the model and the module
+as written, the package cleaned), since the command ignores any other declaration, and it maps
+each Go fault of the declared package, and nothing else, to the executable that fault runs
+(fault_binaries): a go_test the leg's data holds, built from one go_patched_library of the
+fault's own patch and no other, which no other fault and not the declared go test runs; and each
+such go_test the leg's data holds is one a fault maps. Any other step that holds an inner and
+names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -351,18 +356,20 @@ def label_of(word: str, package: str):
 
 def models_leg(args: list, package: str, env: dict):
     """The model a step runs as a model's leg: its command in the checkout, the words after the
-    launcher's first --, is `bash tests/models/matrix-leg.sh run ...`, and its last word is the
-    model's id. None for any other wrapper, such as one whose command passes bash an option or runs
-    another program first, which runs no model.
+    launcher's first --, is `bash tests/models/matrix-leg.sh run <models> <leg id> [ci|deep]`, and
+    the model's id is the leg's id up to its first /, as matrix-leg.sh reads them. None for any
+    other wrapper, such as one whose command passes bash an option, runs another program first or
+    gives matrix-leg.sh another word, which runs no model.
     The checkout runner may be named in args or wrapped (LEGION_WRAPPED_TEST); step_test
     shell-quotes each command word ('tests/models/matrix-leg.sh')."""
     words = [word.strip("'") for word in args]
     command = words[words.index("--") + 1:] if "--" in words else []
-    if (command[:3] != ["bash", MODELS_LEG, "run"]
+    if (command[:3] != ["bash", MODELS_LEG, "run"] or len(command) < 5
+            or command[5:] not in ([], ["ci"], ["deep"])
             or (label_of(env.get("LEGION_WRAPPED_TEST", ""), package) != CHECKOUT_RUNNER
                 and CHECKOUT_RUNNER not in (label_of(word, package) for word in args))):
         return None
-    return words[-1]
+    return command[4].partition("/")[0]
 
 
 def manifest_entries(model: str) -> list:
@@ -379,53 +386,68 @@ def unlisted_inners(model: str, entries: list, held: list) -> list:
             "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed]
 
 
+def patched_libraries(graph, label: str) -> list:
+    return [item for item in graph.dependencies.get(label, ())
+            if item in graph.rules and graph.rules[item].kind == PATCHED_LIBRARY]
+
+
 def patched_go_test(graph, label: str) -> bool:
     """Whether label is a go_test whose direct inputs hold a go_patched_library: a fault's replay."""
-    return label in graph.rules and graph.rules[label].kind == "go_test" and any(
-        dependency in graph.rules and graph.rules[dependency].kind == PATCHED_LIBRARY
-        for dependency in graph.dependencies.get(label, ()))
+    return label in graph.rules and graph.rules[label].kind == "go_test" and bool(patched_libraries(graph, label))
 
 
 def declaration_of(raw: str):
-    """The MODELS_GO_TEST_BINARY declaration `raw` decodes to, or None where it is no JSON."""
+    """The MODELS_GO_TEST_BINARY declaration `raw` decodes to, or None where it is no JSON object."""
     try:
-        return json.loads(raw)
+        declared = json.loads(raw)
     except ValueError:
         return None
+    return declared if isinstance(declared, dict) else None
 
 
-def fault_inners(declared, held: list, graph) -> set:
-    """The inners of `held` that check_model_inner leaves out where the MODELS_GO_TEST_BINARY
-    declaration holds a `faults` object: each fault's replay (patched_go_test), which
-    fault_binaries checks, whether or not a fault maps it."""
-    if not isinstance(declared, dict) or "faults" not in declared:
+def fault_inners(declared: dict, held: list, graph) -> set:
+    """The inners of `held` that check_model_inner leaves out of a model's leg (models_leg) whose
+    MODELS_GO_TEST_BINARY declaration holds a `faults` object: each fault's replay
+    (patched_go_test), which fault_binaries checks, whether or not a fault maps it."""
+    if "faults" not in declared:
         return set()
     return {item for item in held if patched_go_test(graph, item)}
 
 
-def fault_binaries(model: str, entries: list, package: str, data: list, declared, graph) -> list:
+def fault_binaries(model: str, entries: list, package: str, data: list, declared: dict, graph) -> list:
     """The problems of the executables a model's leg gives the faults of the model's manifest
     entries. The leg's MODELS_GO_TEST_BINARY declares the go test the models command runs in place
     of go test of its package, and its `faults` object maps a Go fault of that package (one whose
     property a go test of the package checks) to the executable the fault runs in place of go test
-    of its patched tree. A leg with such an object, even an empty one, maps each Go fault of the
-    package, and nothing else, or the fault left out builds its patched tree within the leg's
-    deadline. Each executable must be named by one make variable, a go_test the leg's data holds,
-    whose direct inputs hold one go_patched_library that applies the fault's own patch and no other.
+    of its patched tree. The models command uses the declaration only where it names the leg's
+    model and a go test of that model whose module is the declared one as written and whose package
+    is the declared one once both are cleaned (tools/models/internal/runner/go.go's declaredGoTest),
+    so a declaration with such an object that names no such go test runs none of its executables. A
+    leg with such an object, even an empty one, maps each Go fault of the package, and nothing else,
+    or the fault left out builds its patched tree within the leg's deadline. Each executable must be
+    named by one make variable, a go_test the leg's data holds, whose direct inputs hold one
+    go_patched_library that applies the fault's own patch and no other.
     A fault that ran the declared go test's executable would test no change, and one that ran
     another fault's would be caught by that fault's change, not its own. A fault's replay the leg's
     data holds that no fault maps runs nowhere."""
-    faults = declared.get("faults", {}) if isinstance(declared, dict) else None
+    faults = declared.get("faults", {})
     if not isinstance(faults, dict) or not all(isinstance(value, str) for value in faults.values()):
         return [f"its {DECLARED_GO_TEST} is no JSON object whose faults map each fault's name to a string, so what "
                 "the faults run cannot be read: set it to json.encode of the declaration with faults = "
                 "{fault: \"$(rlocationpath ...)\"}"]
     if "faults" not in declared:
         return []
-    module, go_package = str(declared.get("module", "")), str(declared.get("package", ""))
-    declared_package = os.path.normpath(os.path.join(module, go_package))
+    declared_model, module, go_package = (str(declared.get(key, "")) for key in ("model", "module", "package"))
     tests = {test["name"] for entry in entries for test in entry.get("go_tests", [])
-             if os.path.normpath(os.path.join(test["module"], test["package"])) == declared_package}
+             if declared_model == model and test["module"] == module
+             and os.path.normpath(test["package"]) == os.path.normpath(go_package)}
+    if not tests:
+        return [f'its {DECLARED_GO_TEST} declares the model "{declared_model}", the module "{module}" and the package '
+                f'"{go_package}", which name no go test of {model} as the models command matches them (the model '
+                "and the module as written, the package cleaned), so the models command ignores the declaration "
+                f"and runs none of the executables it declares: name {model} and the module and package of one of "
+                f"its go tests as {MANIFEST} writes them"]
+    declared_package = os.path.normpath(os.path.join(module, go_package))
     checked = {prop["name"] for entry in entries for prop in entry.get("properties", [])
                if prop.get("go_test") in tests}
     go_faults = {fault["name"]: fault for entry in entries for fault in entry.get("faults", [])
@@ -461,8 +483,7 @@ def fault_binaries(model: str, entries: list, package: str, data: list, declared
         if target not in graph.rules or graph.rules[target].kind != "go_test":
             found.append(f"{maps} {target}, which is no go_test, so it runs no patched replay: {build}")
             continue
-        libraries = [item for item in graph.dependencies.get(target, ())
-                     if item in graph.rules and graph.rules[item].kind == PATCHED_LIBRARY]
+        libraries = patched_libraries(graph, target)
         if len(libraries) != 1:
             found.append(f"{maps} {target}, whose direct inputs hold {len(libraries) or 'no'} {PATCHED_LIBRARY} "
                          f"rules, not one, so it does not build the fault's own patched code: build it from one "
@@ -593,9 +614,14 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if DECLARED_GO_TEST in env:
             declared = declaration_of(env[DECLARED_GO_TEST])
-            faulted = fault_inners(declared, held, graph)
+            if declared is None:
+                problems.append(f"{label}: its {DECLARED_GO_TEST} is no JSON object, so what it declares cannot be "
+                                "read: set it to json.encode of the declaration")
+                continue
+            model = models_leg(args, package, env)
+            faulted = fault_inners(declared, held, graph) if model is not None else set()
             check_model_inner(label, package, data, [item for item in held if item not in faulted], inners, declared)
-            if (model := models_leg(args, package, env)) is not None:
+            if model is not None:
                 problems.extend(f"{label}: {problem}"
                                 for problem in fault_binaries(model, manifest_entries(model), package, data, declared,
                                                               graph))

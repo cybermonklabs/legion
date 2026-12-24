@@ -307,7 +307,7 @@ func (st *settlement) storeStampAlone(refusal error) settleOutcome {
 	if err := st.service.lockSettlementCursor(ctx, st.tx, st.room); err != nil {
 		return st.abandon(err)
 	}
-	if step, outcome := st.catchUpToHead(ctx, ctx, st.abandon); step != settleOn {
+	if step, outcome := st.catchUpToHead(ctx, ctx); step != settleOn {
 		return outcome
 	}
 	if stored, outcome := st.commitStamp(ctx); !stored {
