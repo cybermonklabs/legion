@@ -21,7 +21,7 @@ const (
 	Bookkeeping = sqlclass.Bookkeeping
 )
 
-const classCacheBound = max(4096, 2*24915)
+const classCacheBound = max(4096, 2*24930)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
