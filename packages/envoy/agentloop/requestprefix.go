@@ -334,6 +334,7 @@ func inlineImage(mediaType string, data provider.DataContent) bool {
 func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	at, tail, ok := promptArray(body, w.field, w.shape != shapeTurns)
 	if ok {
+		learned := 0
 		for i := w.shared; i < len(w.groups); i++ {
 			g := &w.groups[i]
 			start, end, ok := tail.take(g.items)
@@ -341,8 +342,17 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 				w.groups = w.groups[:i]
 				break
 			}
-			// Keep only the group's bytes; a subslice would retain the repeated system and tools.
-			g.json = bytes.Clone(body[start:end])
+			g.json = body[start:end:end]
+			learned += end - start
+		}
+		// When the new groups are most of the body, as on the call that first learns a long
+		// history, the body itself is the cache: a copy beside it would hold the history twice
+		// while the call sends. Otherwise keep only the groups' bytes, so the cache does not hold
+		// each call's repeated system prompt, tools and newest message.
+		if learned*4 < len(body)*3 {
+			for i := w.shared; i < len(w.groups); i++ {
+				w.groups[i].json = bytes.Clone(w.groups[i].json)
+			}
 		}
 		// There must be a suffix after the last learned group. A change in the
 		// SDK's item expansion must not warm the cache using a final message.
