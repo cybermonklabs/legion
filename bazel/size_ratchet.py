@@ -23,6 +23,9 @@ IMAGE_TARGET = re.compile(r"([A-Z_]+_TARGET)=(//\S+)")
 TARGET_WORD = re.compile(r"\$\{?([A-Z_]+_TARGET)\}?")
 TIMEOUT_FLAG = re.compile(r"--test_timeout(\S*)")
 TIMEOUT_MENTION = re.compile(r"test_timeout(?!_filters=)")
+GITHUB_TIMEOUT_VALUE = re.compile(
+    r"(?<![\w-])--test_timeout(?:=|\s+)([+-]?[0-9]+(?:,[+-]?[0-9]+)*)(?![\w.])"
+)
 BAZEL_FILE = re.compile(
     r"(?:^|/)(?:BUILD|BUILD\.bazel|MODULE\.bazel|MODULE\.bazel\.lock|REPO\.bazel"
     r"|WORKSPACE|WORKSPACE\.bazel|WORKSPACE\.bzlmod|\.bazelrc|\.bazelversion|\.bazelignore)$"
@@ -507,6 +510,29 @@ def compare_image_timeouts(current, previous, problems):
         )
 
 
+def compare_replacement_timeouts(base_caps, problems):
+    for path in sorted(Path(".github").rglob("*")):
+        if not path.is_file():
+            continue
+        content = path.read_bytes()
+        if b"\0" in content:
+            continue
+        text = content.decode("utf-8", errors="surrogateescape")
+        commands = re.sub(r"[\"'\\]", "", "\n".join(shell_lines(text)))
+        for match in GITHUB_TIMEOUT_VALUE.finditer(commands):
+            values = tuple(map(seconds, match[1].split(",")))
+            if len(values) == 1:
+                values *= len(TIMEOUTS)
+            if len(values) != len(TIMEOUTS):
+                raise ValueError(f"{path}: --test_timeout={match[1]} must name one or four values")
+            for category, value in zip(TIMEOUTS, values):
+                cap = base_caps[category]
+                if value > cap:
+                    problems.append(
+                        f"{path}: --test_timeout={value} exceeds the base's {category} timeout ({cap} s)"
+                    )
+
+
 def same_rules(base):
     """Whether the tree's rules are the change base's: no file Bazel reads rules from differs, and
     no file is added, deleted or renamed, since a glob can make a new file a new target."""
@@ -608,13 +634,12 @@ def check(graph, scratch, *, check_cases=None):
                     relative.append(
                         f"{RC}: CI {category} timeout rose from {old_caps[category]} to {caps[category]}"
                     )
-            compare_image_timeouts(
-                image_test_timeouts(CI_LEG) if CI_LEG.is_file() else {},
-                image_test_timeouts(files / CI_LEG)
-                if (files / CI_LEG).is_file()
-                else {},
-                relative,
-            )
+            base_leg = files / CI_LEG
+            if CI_LEG.is_file():
+                previous = image_test_timeouts(base_leg) if base_leg.is_file() else {}
+                compare_image_timeouts(image_test_timeouts(CI_LEG), previous, relative)
+            elif base_leg.is_file():
+                compare_replacement_timeouts(old_caps, relative)
             before, source = base_exceptions(base, files)
             earlier, graph_source = earlier_state(
                 base, graph, budgets, before, caps, scratch

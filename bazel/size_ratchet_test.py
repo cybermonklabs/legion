@@ -470,6 +470,47 @@ class SizeRatchetTest(unittest.TestCase):
                 leg.write_text(targets + text)
                 self.check([rule(deadline=180)], row(), errors=diagnostics)
 
+    def test_ci_leg_deletion_bounds_replacement_timeouts_by_the_base_categories(self):
+        base_leg = self.base_files / size_ratchet.CI_LEG
+        base_leg.parent.mkdir(parents=True, exist_ok=True)
+        base_leg.write_text(
+            "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\n"
+            'build_image A "a" "$r" --test_timeout=1200 "$SMOKE_IMAGE_TARGET"\n'
+            'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
+        )
+        self.addCleanup(base_leg.unlink)
+        workflow = Path(".github/workflows/ci.yaml")
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(workflow.unlink)
+        for value, errors in (
+            ("60", ()),
+            ("61", (".github/workflows/ci.yaml: --test_timeout=61 exceeds the base's short timeout (60 s)",)),
+            ("60,300,900,4200", ()),
+            (
+                "60,300,1200,4200",
+                (".github/workflows/ci.yaml: --test_timeout=1200 exceeds the base's long timeout (900 s)",),
+            ),
+        ):
+            with self.subTest(value=value):
+                workflow.write_text(f"steps:\n  - run: bazel test --test_timeout={value} //tests:all\n")
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+        workflow.write_text("steps:\n  - run: bazel test --test_timeout=60 //tests:all\n")
+        script = Path(".github/scripts/nested/test-driver.sh")
+        script.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(script.unlink)
+        script.write_text(
+            "# bazel test --test_timeout=3600\n"
+            "bazel test --test_time\\\nout '60,300,900,4200' //tests:all\n"
+        )
+        self.check([rule(deadline=180)], row())
+        script.write_text(script.read_text().replace("300,900", "300,1200"))
+        self.check(
+            [rule(deadline=180)],
+            row(),
+            errors=(".github/scripts/nested/test-driver.sh: --test_timeout=1200 exceeds the base's long timeout (900 s)",),
+        )
+
     def test_only_a_tree_bazel_reads_the_same_rules_from_keeps_its_graph(self):
         with (
             tempfile.TemporaryDirectory(dir=self.work) as directory,
