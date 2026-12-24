@@ -294,7 +294,7 @@ func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) 
 func (rr *replayRun) waitStackOutbox(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, rr.outboxBound)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, rr.pg)
+	conn, err := connectHarness(ctx, rr.pg)
 	if err != nil {
 		rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
 		rr.lg.Printf("replay: outbox wait: postgres: %v; nothing was waited for", err)
@@ -338,7 +338,7 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	rr := &replayRun{setup: rs, futures: map[replayRef]*replayFuture{}, pid: st.cfg.ep.pids["dispatch"], pprof: st.cfg.ep.pprof, pg: st.cfg.ep.pg,
 		out: st.cfg.out, lg: st.lg, writes: map[string]*replayWriteCount{}, skipped: map[string]int{}, endRead: make(chan struct{}),
 		wrote: map[string]bool{}, outboxPoll: replayOutboxPollEvery, outboxQuiet: replayOutboxQuietFor, outboxBound: rs.opt.outboxWait}
-	conn, err := pgx.Connect(ctx, st.cfg.ep.pg)
+	conn, err := connectHarness(ctx, st.cfg.ep.pg)
 	if err != nil {
 		return fmt.Errorf("replay: postgres: %w", err)
 	}

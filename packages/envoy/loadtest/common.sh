@@ -10,6 +10,10 @@ die() {
 
 note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
 
+# The server's role starts every session in its database at a statement bound meant for Dispatch's
+# requests (store.RoleStatementTimeout); the harness's own vacuums and template copies run longer.
+harness_pgoptions='--client-min-messages=warning -c statement_timeout=0'
+
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"
   printf '%s/%s\n' "$(cd -- "$(dirname -- "$2")" && pwd -P)" "$(basename -- "$2")"
@@ -94,7 +98,7 @@ sql_dispatch() {
   check_pg_data "$bin"
   psql=$(pg_tool "$bin" psql) || return 1
   port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
-  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS="$harness_pgoptions" \
     "$psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
 }
 

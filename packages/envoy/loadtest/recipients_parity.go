@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
@@ -744,7 +743,7 @@ func runRecipientsParity(args []string) error {
 		if err != nil {
 			return err
 		}
-		conn, err := pgx.Connect(ctx, u)
+		conn, err := connectHarness(ctx, u)
 		if err != nil {
 			return fmt.Errorf("database %s: %w", side.db, err)
 		}

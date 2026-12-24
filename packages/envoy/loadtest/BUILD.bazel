@@ -3,6 +3,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:build_tags bazel
+# gazelle:exclude harness_session_db_test.go
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
@@ -310,6 +311,7 @@ go_test(
     name = "loadtest_seed_db_test",
     size = "small",
     srcs = [
+        "harness_session_db_test.go",
         "loopseed_db_test.go",
         "replay_seed_db_test.go",
         "seed_db_fixture_test.go",
