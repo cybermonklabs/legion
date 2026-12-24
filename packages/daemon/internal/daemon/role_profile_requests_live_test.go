@@ -26,21 +26,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
-const roleProfileModel = "role-profile-model"
+const (
+	roleProfileModel        = "role-profile-model"
+	roleProfileControlModel = "role-profile-control"
+)
 
 const roleProfileAnswer = "Role profile proof: the request is recorded."
 
 type roleProfileRequest struct {
-	seq  int
-	at   time.Time
-	path string
-
-	kind string
-	body []byte
-	req  roleProfileMessages
-
-	claim *roleProfileClaim
-
+	seq        int
+	at         time.Time
+	path       string
+	kind       string
+	body       []byte
+	req        roleProfileMessages
+	claim      *roleProfileClaim
+	control    string
 	personaFor *roleProfileClaim
 	main       bool
 	toolUse    string
@@ -118,6 +119,26 @@ func (m roleProfileMessages) ompTaskCatalog() (string, error) {
 		return "", fmt.Errorf("the actual request offers no task tool")
 	}
 	return foldSpace(task.Description + " " + strings.ReplaceAll(string(task.InputSchema), `\n`, " ")), nil
+}
+
+func (m roleProfileMessages) withoutCanonicalAgents(agents []roleProfileAgent) error {
+	catalog, err := m.ompTaskCatalog()
+	if err != nil {
+		return err
+	}
+	if len(agents) == 0 {
+		return fmt.Errorf("the unchanged checkout supplied no expected canonical agents")
+	}
+	var retained []string
+	for _, agent := range agents {
+		if agent.namedIn(catalog) || agent.describes() != "" && strings.Contains(catalog, agent.describes()) {
+			retained = append(retained, agent.name)
+		}
+	}
+	if len(retained) > 0 {
+		return fmt.Errorf("the task tool still offers canonical agents %v", retained)
+	}
+	return nil
 }
 
 func (m roleProfileMessages) userText() string {

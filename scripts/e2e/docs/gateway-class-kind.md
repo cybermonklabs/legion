@@ -9,7 +9,7 @@ bash scripts/e2e/gateway-class-kind.sh     # → "gateway class kind e2e: PASS i
 ```
 
 Check `c-kind-mark`: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
-Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd`, `sha256sum`, `sha512sum` and a tar that supports `--zstd`;
+Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd`, `sha256sum`, `sha512sum` and a tar that supports `--zstd`.
 It installs kind as [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh) does.
 Before running the proof, make the checkout's worker image available by digest.
 Its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-gateway-class-<pid>`, deleted on any exit with the Postgres (the CI's pinned pgvector, `max_connections=300`, a database for the driver) and the NATS server ([`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image) it starts beside it on the kind network.

@@ -138,6 +138,10 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	})
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
 	r.check("no-deployment-file-or-setting-names-the-repository-role-files", func(c *roleProfileCheck) { r.noDeploymentPointer(c, booted) })
+	if r.tmux {
+		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
+		r.check("a-session-with-pi-legion-removed-offers-no-canonical-agent", r.packageRemoved)
+	}
 }
 
 type roleProfileRun struct {
@@ -186,6 +190,8 @@ type roleProfileRun struct {
 	registered      map[string]*roleProfileClaim
 	controller      *roleProfileClaim
 	controllerTexts []string
+	controlName     string
+	controlRequests map[string][]*roleProfileRequest
 	results         []*roleProfileResult
 	pulls           map[int]string
 }
@@ -206,6 +212,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r := &roleProfileRun{
 		t: t, runtime: kind, tmux: kind == "tmux", evidence: filepath.Dir(daemonLog), work: t.TempDir(),
 		control: os.Getenv(roleProfileControlEnv), registered: map[string]*roleProfileClaim{},
+		controlRequests: map[string][]*roleProfileRequest{},
 	}
 	if r.root = os.Getenv(testbuild.RootEnv); r.root == "" {
 		r.root = proofCheckoutRoot(t)
@@ -486,13 +493,14 @@ providers:
     apiKey: role-profile-stand-in-key
     models:
       - {id: %s, name: Role profile stand-in, input: [text], contextWindow: 200000, maxTokens: 8192}
-`, url, roleProfileModel)
+      - {id: %s, name: Role profile control, input: [text], contextWindow: 200000, maxTokens: 8192}
+`, url, roleProfileModel, roleProfileControlModel)
 }
 
 func roleProfileOverlay(model string) string {
 	var body strings.Builder
-	fmt.Fprintf(&body, "# Written by packages/daemon/internal/daemon/role_profile_live_test.go.\nenabledModels:\n  - anthropic/%s\n",
-		roleProfileModel)
+	fmt.Fprintf(&body, "# Written by packages/daemon/internal/daemon/role_profile_live_test.go.\nenabledModels:\n  - anthropic/%s\n  - anthropic/%s\n",
+		roleProfileModel, roleProfileControlModel)
 	body.WriteString("disabledProviders: [amazon-bedrock, bedrock-mantle, google, ollama, llama.cpp, lm-studio, openai]\nretry:\n  enabled: false\nmodelRoles:\n")
 	for _, role := range []string{"default", "smol", "slow", "vision", "plan", "commit", "tiny", "task", "advisor", "review", "oracle", "deep"} {
 		fmt.Fprintf(&body, "  %s: anthropic/%s\n", role, model)
@@ -1917,6 +1925,252 @@ func (r *roleProfileRun) otherSkills(c *roleProfileCheck) {
 	}
 }
 
+func (r *roleProfileRun) controls(c *roleProfileCheck) {
+	t := r.t
+	overlay := filepath.Join(r.work, "control.yml")
+	writeProofFile(t, overlay, roleProfileOverlay(roleProfileControlModel))
+	extension := filepath.Join(r.expect.superpowers, ".pi", "extensions", "superpowers.ts")
+	environ := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "PI_CONFIG_FILES=" + overlay,
+		"TMPDIR=" + r.work, "OMP_SKIP_SETUP=1", "TERM=xterm-256color",
+	}
+
+	r.setControl("superpowers-session")
+	mark := r.standin.last()
+	sessions := t.TempDir()
+	cmd := exec.Command(r.omp, "--mode", "rpc", "--no-extensions", "-e", extension, "--no-title", "--no-lsp", "--cwd", sessions, "--session-dir", sessions)
+	cmd.Env = environ
+	log := evidenceFile(t, filepath.Join(r.evidence, "control-superpowers-session.log"))
+	cmd.Stdout, cmd.Stderr = log, log
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the superpowers control's Oh My Pi: %v", err)
+	}
+	_, _ = io.WriteString(stdin, `{"type":"prompt","message":"Role profile control: end your turn."}`+"\n")
+	if request := r.awaitControl("superpowers-session", mark); request == nil {
+		c.fail("the ordinary session with superpowers' extension sent no request within 3m; its output is %s", filepath.Join(r.evidence, "control-superpowers-session.log"))
+	} else if !strings.Contains(string(request.body), r.expect.superpowersMarker) {
+		c.fail("the ordinary session with superpowers' extension sent request #%d without that package's start text, so the read that finds none in a role's is blind", request.seq)
+	} else {
+		c.note("an ordinary session with superpowers' extension holds its start text in request #%d (%s)", request.seq, request.file)
+	}
+	_ = stdin.Close()
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+
+	r.setControl("default-tools-session")
+	mark = r.standin.last()
+	script := filepath.Join(r.work, "control-terminal.sh")
+	var line strings.Builder
+	line.WriteString("exec env -i")
+	for _, pair := range environ {
+		line.WriteString(" " + strconv.Quote(pair))
+	}
+	fmt.Fprintf(&line, " %s --no-extensions --no-title --no-lsp --cwd %s --session-dir %s %s\n", strconv.Quote(r.omp), sessions, sessions,
+		strconv.Quote("Role profile control: end your turn."))
+	writeProofFile(t, script, line.String())
+	start := r.tmuxCommand("rp-ctrl", "new-session", "-d", "-x", "200", "-y", "50", "sh "+script)
+	if out, err := start.CombinedOutput(); err != nil {
+		t.Fatalf("start the default-tools control in a terminal: %v\n%s", err, out)
+	}
+	defer r.killTmux("rp-ctrl")
+	if request := r.awaitControl("default-tools-session", mark); request == nil {
+		c.fail("the session with the default tools in a terminal sent no request within 3m")
+	} else if !slices.Contains(request.req.toolNames(), "ask") {
+		c.fail("the session with the default tools in a terminal offers %v, no ask, so the read that finds none in a role's is blind", request.req.toolNames())
+	} else {
+		c.note("a session with the default tools in a terminal offers ask in request #%d (%s)", request.seq, request.file)
+	}
+	r.setControl("")
+}
+
+func (r *roleProfileRun) packageRemoved(c *roleProfileCheck) {
+	t := r.t
+	const packageName = "@sjawhar/pi-legion"
+	expected := r.expect.canonicalAgents()
+	observation := map[string]any{"package": packageName, "profile": r.profile}
+	defer func() {
+		observation["failures"] = c.failed
+		body, err := json.MarshalIndent(observation, "", "  ")
+		if err == nil {
+			err = os.WriteFile(filepath.Join(r.evidence, "package-removal.json"), body, 0o644)
+		}
+		if err != nil {
+			c.fail("write package-removal.json: %v", err)
+		}
+	}()
+	var canonical []map[string]string
+	for _, agent := range expected {
+		canonical = append(canonical, map[string]string{"name": agent.name, "description": agent.description, "path": agent.path})
+	}
+	observation["expectedCanonicalAgents"] = canonical
+	cwd, sessions := t.TempDir(), t.TempDir()
+	entries, err := os.ReadDir(cwd)
+	if err != nil || len(entries) != 0 {
+		c.fail("the package-removal session has no empty scratch cwd: %v (%d entries)", err, len(entries))
+		return
+	}
+	observation["cwd"], observation["cwdEntriesBefore"], observation["sessionDir"] = cwd, len(entries), sessions
+	environ := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile}
+	if mark := os.Getenv(rigRunEnv); mark != "" {
+		environ = append(environ, rigRunEnv+"="+mark)
+	}
+	type plugin struct {
+		Name    string `json:"name"`
+		Path    string `json:"path"`
+		Enabled bool   `json:"enabled"`
+	}
+	list := func(stage string) (map[string]plugin, bool) {
+		cmd := exec.Command(r.omp, "plugin", "list", "--json")
+		cmd.Dir, cmd.Env = cwd, environ
+		out, err := cmd.Output()
+		if err != nil {
+			c.fail("read the proof-owned profile's plugins %s removal: %v", stage, err)
+			return nil, false
+		}
+		var listing struct {
+			NPM []plugin `json:"npm"`
+		}
+		if err := json.Unmarshal(out, &listing); err != nil {
+			c.fail("decode the native plugin listing %s removal: %v", stage, err)
+			return nil, false
+		}
+		observation["plugins"+stage] = json.RawMessage(out)
+		plugins := map[string]plugin{}
+		for _, installed := range listing.NPM {
+			plugins[installed.Name] = installed
+		}
+		return plugins, true
+	}
+	before, ok := list("Before")
+	if !ok {
+		return
+	}
+	legion, envoy := before[packageName], before["@sjawhar/pi-envoy"]
+	unpacked := filepath.Join(r.work, "pi-legion")
+	target, targetErr := filepath.EvalSymlinks(legion.Path)
+	expectedTarget, expectedErr := filepath.EvalSymlinks(unpacked)
+	home, homeErr := filepath.EvalSymlinks(r.home)
+	installedDir, installedErr := filepath.EvalSymlinks(filepath.Dir(legion.Path))
+	pathErr := errors.Join(targetErr, expectedErr, homeErr, installedErr)
+	if pathErr != nil || !legion.Enabled || !strings.HasPrefix(installedDir+string(os.PathSeparator), home+string(os.PathSeparator)) || target != expectedTarget {
+		c.fail("native pi-legion path %q resolves to %q (%v), not installProofPlugins' proof-owned %s", legion.Path, target, pathErr, unpacked)
+		return
+	}
+	if !envoy.Enabled || envoy.Path == "" {
+		c.fail("the proof-owned profile has no enabled pi-envoy to retain")
+		return
+	}
+	observation["installedPath"], observation["unpackedPath"], observation["retainedEnvoyPath"] = legion.Path, unpacked, envoy.Path
+	uninstall := exec.Command(r.omp, "plugin", "uninstall", packageName, "--json")
+	uninstall.Dir, uninstall.Env = cwd, environ
+	out, err := uninstall.CombinedOutput()
+	observation["uninstallCommand"], observation["uninstallOutput"] = uninstall.Args, string(out)
+	if err != nil {
+		c.fail("native plugin uninstall of %s failed: %v: %s", packageName, err, out)
+		return
+	}
+	if err := os.RemoveAll(unpacked); err != nil {
+		c.fail("physically remove installProofPlugins' unpacked %s: %v", unpacked, err)
+		return
+	}
+	absent := true
+	for field, path := range map[string]string{"installedPathAbsent": legion.Path, "unpackedPathAbsent": unpacked} {
+		_, err := os.Lstat(path)
+		missing := errors.Is(err, fs.ErrNotExist)
+		observation[field] = missing
+		if !missing {
+			c.fail("%s still exists or its absence cannot be read after native uninstall: %v", path, err)
+			absent = false
+		}
+	}
+	after, ok := list("After")
+	if !ok {
+		return
+	}
+	if _, retained := after[packageName]; retained {
+		c.fail("the native plugin listing still contains %s after uninstall", packageName)
+		return
+	}
+	kept := after["@sjawhar/pi-envoy"]
+	if _, err := os.Stat(kept.Path); err != nil || !kept.Enabled || kept.Path != envoy.Path {
+		c.fail("pi-envoy was not retained at its actual installed path %s: %v", envoy.Path, err)
+		return
+	}
+	observation["envoyRetained"] = true
+	if !absent {
+		return
+	}
+	overlay := filepath.Join(r.work, "package-removal-model.yml")
+	writeProofFile(t, overlay, roleProfileOverlay(roleProfileControlModel))
+	r.setControl("pi-legion-package-removed")
+	defer r.setControl("")
+	mark := r.standin.last()
+	cmd := exec.Command(r.omp, "--mode", "rpc", "--no-title", "--no-lsp", "--cwd", cwd, "--session-dir", sessions)
+	cmd.Dir = cwd
+	cmd.Env = append(environ, "PI_CONFIG_FILES="+overlay, "TMPDIR="+r.work, "OMP_SKIP_SETUP=1", "TERM=xterm-256color",
+		"ENVOY_URL="+r.listener, "ENVOY_TOKEN_FILE="+r.envoyTokenFile, "ENVOY_NATS_URL="+r.natsURL)
+	logPath := filepath.Join(r.evidence, "control-pi-legion-package-removed.log")
+	log := evidenceFile(t, logPath)
+	cmd.Stdout, cmd.Stderr = log, log
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		c.fail("open the package-removal session's input: %v", err)
+		return
+	}
+	observation["argv"], observation["modelOverlay"], observation["log"] = cmd.Args, overlay, logPath
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		c.fail("start the actual package-removal session: %v", err)
+		return
+	}
+	defer func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if _, err := io.WriteString(stdin, `{"type":"prompt","message":"Role profile package-removal control: end your turn."}`+"\n"); err != nil {
+		c.fail("prompt the actual package-removal session: %v", err)
+		return
+	}
+	request := r.awaitControl("pi-legion-package-removed", mark)
+	if request == nil {
+		c.fail("the actual package-removal session sent no request within 3m; absence is unproved; see %s", logPath)
+		return
+	}
+	observation["request"], observation["tools"] = request.file, request.req.toolNames()
+	_, taskOffered := request.req.tool("task")
+	observation["taskToolOffered"] = taskOffered
+	if err := request.req.withoutCanonicalAgents(expected); err != nil {
+		c.fail("the actual package-removal request cannot prove agent absence: %v", err)
+		return
+	}
+	observation["canonicalAgentsAbsent"] = true
+	c.note("native uninstall removed %s at %s and %s, retaining pi-envoy; fresh ordinary request #%d offers task and none of the unchanged %d canonical IDs/descriptions (%s)",
+		packageName, legion.Path, unpacked, request.seq, len(expected), request.file)
+}
+
+func (r *roleProfileRun) setControl(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.controlName = name
+}
+
+func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest {
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		for _, request := range r.controlRequests[name] {
+			if request.seq > mark {
+				r.mu.Unlock()
+				return request
+			}
+		}
+		r.mu.Unlock()
+		time.Sleep(time.Second)
+	}
+	return nil
+}
+
 func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1924,7 +2178,13 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 	if request.kind == "count" || request.kind == "unreadable" {
 		return nil
 	}
-
+	if request.req.Model == roleProfileControlModel {
+		request.control = r.controlName
+		if request.kind == "turn" && r.controlName != "" {
+			r.controlRequests[r.controlName] = append(r.controlRequests[r.controlName], request)
+		}
+		return nil
+	}
 	if request.kind == "turn" && len(request.req.Tools) > 0 {
 		user, parsed := "", false
 		for _, parent := range r.registered {
@@ -2018,6 +2278,8 @@ func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 		who = "simplification-" + request.personaFor.leg.spec.name + "-" + request.personaFor.slug
 	case request.claim != nil:
 		who = request.claim.leg.spec.name + "-" + request.claim.slug
+	case request.control != "":
+		who = "control-" + request.control
 	}
 	request.file = filepath.Join(r.evidence, "requests", fmt.Sprintf("%05d-%s-%s.json", request.seq, who, request.kind))
 	_ = os.WriteFile(request.file, request.body, 0o644)

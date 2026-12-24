@@ -94,8 +94,6 @@ func run() error {
 	if !ok || len(in.Tokens) == 0 || in.AccountToken == "" || releaseCommit == "" || releaseVersion == "" {
 		return errors.New("probe input or release stamp is incomplete")
 	}
-	// The probe builds inside an archived release, whose test helpers sit wherever that release
-	// put them, so it takes its loopback listener from the standard library alone.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err

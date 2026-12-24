@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1902,6 +1903,18 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			"--title", "An issue of the other project, retitled by a role of "+rigP),
 	}
 	withP = append(withP, onQ...)
+	daemonRows := map[string]bool{}
+	for _, write := range withP {
+		if write.client == "the daemon's client" {
+			daemonRows[write.write] = true
+		}
+	}
+	methods := reflect.TypeOf(daemonClient)
+	for i := range methods.NumMethod() {
+		if name := methods.Method(i).Name; !daemonRows[name] {
+			t.Errorf("K4: the daemon's script makes no call of (*dispatch.HTTPClient).%s, so the table proves no %s under the broker; add it to daemonScript", name, name)
+		}
+	}
 
 	r.documentsOfP = map[string]bool{}
 	for _, issue := range []string{r.pIssue, r.pDaemon} {

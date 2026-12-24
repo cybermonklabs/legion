@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +96,73 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
+	t.Helper()
+	types := map[string]pmdoc.BlockTypeSchema{}
+	for _, typ := range schema.Types {
+		types[typ.Name] = typ
+	}
+	decision, reading := types["decision"], types["reading"]
+	if decision.Since == 0 || reading.Since != decision.Since || reading.CreatableSince != decision.CreatableSince {
+		t.Errorf("reading and decision must share their reader and writer bumps: decision=%d/%d reading=%d/%d", decision.Since, decision.CreatableSince, reading.Since, reading.CreatableSince)
+	}
+	owned := map[int]bool{}
+	add := func(since, creates int) {
+		if since > 1 {
+			owned[since] = true
+		}
+		if creates > 1 {
+			owned[creates] = true
+		}
+	}
+	for _, typ := range []pmdoc.BlockTypeSchema{decision, reading} {
+		add(typ.Since, typ.CreatableSince)
+		for _, attr := range typ.Attributes {
+			add(attr.Since, attr.CreatableSince)
+			for _, versions := range attr.ChoiceVersions {
+				add(versions.Since, versions.CreatableSince)
+			}
+		}
+	}
+	shaped, declared := types["ask"].Attributes.Lookup("shaped")
+	if !declared {
+		t.Fatal("the schema does not declare ask.shaped")
+	}
+	add(shaped.Since, shaped.CreatableSince)
+	for name, creates := range map[string]int{"size": 19, "skills": 16, "docs": 16} {
+		attr, declared := types["plan_task"].Attributes.Lookup(name)
+		if !declared {
+			t.Fatalf("the schema does not declare plan_task.%s", name)
+		}
+		if attr.Since != 16 || attr.CreatableSince != creates {
+			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/%d", name, attr.Since, attr.CreatableSince, creates)
+		}
+		for _, versions := range attr.ChoiceVersions {
+			add(versions.Since, versions.CreatableSince)
+		}
+		if name == "size" {
+			add(attr.Since, attr.Since)
+			continue
+		}
+		add(attr.Since, attr.CreatableSince)
+	}
+	versions := make([]int, 0, len(owned))
+	for version := range owned {
+		versions = append(versions, version)
+	}
+	sort.Ints(versions)
+	t.Logf("tree-owned schema versions: %v; installed version: %d", versions, schema.Version)
+	if len(versions) > 3 {
+		t.Fatalf("fourth tree-owned schema version: %v; at most three are allowed", versions)
+	}
+	if !slices.Equal(versions, []int{12, 15, 16}) {
+		t.Errorf("tree-owned schema versions=%v, want [12 15 16]", versions)
+	}
+	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
+		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
 	}
 }
 
