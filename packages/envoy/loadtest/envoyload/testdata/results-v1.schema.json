@@ -350,7 +350,16 @@
     "consumer_page": {
       "$comment": "One accepted CONSUMER.LIST reply, stored byte-for-byte after the timed read. Missing/offline names remain evidence, never healthy consumer infos. raw is null only when storage failed, with error naming that failure.",
       "type": "object",
-      "required": ["request", "total", "offset", "limit", "consumer_infos", "missing", "offline", "raw"],
+      "required": [
+        "request",
+        "total",
+        "offset",
+        "limit",
+        "consumer_infos",
+        "missing",
+        "offline",
+        "raw"
+      ],
       "properties": {
         "request": { "type": "string", "minLength": 1 },
         "total": { "type": "integer" },
@@ -404,7 +413,10 @@
                   },
                   "allOf": [
                     {
-                      "if": { "properties": { "answered_at": { "type": "null" } }, "required": ["answered_at"] },
+                      "if": {
+                        "properties": { "answered_at": { "type": "null" } },
+                        "required": ["answered_at"]
+                      },
                       "then": { "properties": { "raw": { "type": "null" } } },
                       "else": {
                         "if": { "properties": { "raw": { "type": "null" } }, "required": ["raw"] },
@@ -470,7 +482,11 @@
           "type": "object",
           "required": ["killed", "started_at", "ended_at"],
           "properties": {
-            "killed": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "killed": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
             "started_at": { "$ref": "#/$defs/time" },
             "ended_at": { "$ref": "#/$defs/nullable_time" },
             "restarted": {
@@ -506,7 +522,11 @@
                     "name": { "type": "string", "minLength": 1 },
                     "num_pending": { "type": "null" },
                     "num_waiting": { "type": "null" },
-                    "cluster": { "type": "object", "required": ["leader"], "properties": { "leader": { "type": "null" } } }
+                    "cluster": {
+                      "type": "object",
+                      "required": ["leader"],
+                      "properties": { "leader": { "type": "null" } }
+                    }
                   }
                 }
               }
@@ -515,7 +535,9 @@
         },
         {
           "if": { "properties": { "source": { "const": "api" } }, "required": ["source"] },
-          "then": { "properties": { "jsz_reads": false, "restart_reads": false, "kill_window": false } }
+          "then": {
+            "properties": { "jsz_reads": false, "restart_reads": false, "kill_window": false }
+          }
         }
       ]
     },
@@ -1352,11 +1374,20 @@
     "nats_container": {
       "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
       "type": "object",
-      "required": ["read_at", "memory_current", "memory_max", "memory_events", "gomemlimit", "lost_at"],
+      "required": [
+        "read_at",
+        "memory_current",
+        "memory_max",
+        "memory_events",
+        "gomemlimit",
+        "lost_at"
+      ],
       "properties": {
         "read_at": { "$ref": "#/$defs/nullable_time" },
         "memory_current": { "$ref": "#/$defs/nullable_count" },
-        "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
+        "memory_max": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }]
+        },
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
