@@ -97,7 +97,7 @@ func TestTheFakeHostTakesOnlyTheOutstandingRecoverysReportInTheSessionRig(t *tes
 		sent := tails()
 		r.answerTopic(r.requestOf(listenerwire.CatchupVerbUnfollow, i+1), listenerwire.CatchupVerbUnfollow, refusalOf(listenerwire.CatchupRefusalUnknown))
 		tail := r.requestOf(listenerwire.CatchupVerbTail, sent+1)
-		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 		reg := r.requestOf(listenerwire.CatchupVerbRegister, i+1)
 		answerOn(r, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	}
@@ -185,7 +185,7 @@ func TestTheFakeHostTakesNoReportUnderAChallengeTheMachineRefused(t *testing.T) 
 	r.frame(r.liveCopyFor(4, 3))
 	r.answerTopic(r.requestOf(listenerwire.CatchupVerbUnfollow, 1), listenerwire.CatchupVerbUnfollow, refusalOf(listenerwire.CatchupRefusalUnknown))
 	challenge := func(tail published, b native.ContextBinding) {
-		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	}
 	first := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
 	challenge(r.requestOf(listenerwire.CatchupVerbTail, 2), first)

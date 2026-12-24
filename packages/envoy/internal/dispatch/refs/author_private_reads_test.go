@@ -456,7 +456,7 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 		who  model.Actor
 		held bool
 	}{{privateReader, false}, {privateAuthor, true}} {
-		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply})
+		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil)
 		if err != nil {
 			t.Fatalf("read the reply's block as %s: %v", read.who.ID, err)
 		}

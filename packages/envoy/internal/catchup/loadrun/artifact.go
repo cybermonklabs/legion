@@ -1,0 +1,356 @@
+//go:build catchupload
+
+package loadrun
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+type Offer struct {
+	Kind      string
+	PerSecond float64
+	Contexts  int
+}
+
+type Run struct {
+	Name             string
+	Replicas         int
+	Offers           []Offer
+	Rollout          bool
+	RolloutSteps     int
+	Producers        float64
+	Duration, WarmUp time.Duration
+}
+
+type Counts struct {
+	Offered         uint64            `json:"offered"`
+	Admitted        uint64            `json:"admitted"`
+	Tokens          uint64            `json:"tokens"`
+	Refused         uint64            `json:"refused"`
+	Unavailable     uint64            `json:"unavailable"`
+	Reasons         map[string]uint64 `json:"reasons"`
+	ServiceRefusals map[string]uint64 `json:"service_refusals"`
+}
+
+type Measure struct {
+	Count              uint64            `json:"count"`
+	Unavailable        uint64            `json:"unavailable"`
+	UnavailableReasons map[string]uint64 `json:"unavailable_reasons"`
+	P95Seconds         float64           `json:"p95_seconds"`
+	P99Seconds         float64           `json:"p99_seconds"`
+}
+
+type Request struct {
+	ID             string    `json:"id"`
+	Kind           string    `json:"kind"`
+	Context        string    `json:"context"`
+	Second         int       `json:"second"`
+	OfferedAt      time.Time `json:"offered_at"`
+	SentAt         time.Time `json:"sent_at"`
+	AnsweredAt     time.Time `json:"answered_at"`
+	LatencySeconds float64   `json:"latency_seconds"`
+	Outcome        string    `json:"outcome"`
+	Refusal        string    `json:"refusal,omitempty"`
+	RetryAfterMs   uint64    `json:"retry_after_ms,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+type ReplicaSample struct {
+	Replica     int               `json:"replica"`
+	At          time.Time         `json:"at"`
+	Slots       int               `json:"slots"`
+	Admitted    map[string]uint64 `json:"admitted"`
+	Refused     map[string]uint64 `json:"refused"`
+	Unavailable map[string]uint64 `json:"unavailable"`
+}
+
+type Edge struct {
+	At           time.Time          `json:"at"`
+	CPU          map[string]float64 `json:"process_cpu_seconds_total"`
+	Leaders      map[string]string  `json:"leaders"`
+	StorageBytes map[string]uint64  `json:"storage_bytes"`
+	Replicas     []ReplicaSample    `json:"replicas"`
+}
+
+type Second struct {
+	Index              int               `json:"second"`
+	Kinds              map[string]Counts `json:"kinds"`
+	Start, End         Edge
+	ReplicaTokens      map[int]map[string]uint64 `json:"replica_tokens"`
+	UnavailableReasons map[string]uint64         `json:"unavailable_reasons"`
+	Latency            Measure                   `json:"latency"`
+	Receipts           Measure                   `json:"receipts"`
+}
+
+type PagePass struct {
+	Number int  `json:"number"`
+	Short  bool `json:"short"`
+}
+
+type Page struct {
+	Replica       int        `json:"replica"`
+	Stream        string     `json:"stream"`
+	Filter        string     `json:"filter"`
+	StartSequence uint64     `json:"start_sequence"`
+	At            time.Time  `json:"at"`
+	Passes        []PagePass `json:"passes"`
+}
+
+type StreamCall struct {
+	At            time.Time `json:"at"`
+	Operation     string    `json:"operation"`
+	Stream        string    `json:"stream"`
+	Filter        string    `json:"filter,omitempty"`
+	StartSequence uint64    `json:"start_sequence,omitempty"`
+	LastBySubject string    `json:"last_by_subject,omitempty"`
+	Reply         string    `json:"reply"`
+	Listed        bool      `json:"listed"`
+	ResponseAt    time.Time `json:"response_at"`
+	Guard         int       `json:"guard,omitempty"`
+}
+
+type Replacement struct {
+	Old, Successor                             int
+	Started, Ready, OldStopStarted, OldStopped time.Time
+	OverlapStarted, OverlapEnded               time.Time
+}
+
+type Guard struct {
+	Replica int          `json:"replica"`
+	Kind    string       `json:"kind"`
+	Subject string       `json:"subject"`
+	At      time.Time    `json:"at"`
+	Calls   []StreamCall `json:"calls"`
+}
+
+type SlotChange struct {
+	Replica int       `json:"replica"`
+	At      time.Time `json:"at"`
+	Held    int       `json:"held"`
+	Order   uint64    `json:"order"`
+}
+
+type Report struct {
+	Parameters              Run               `json:"parameters"`
+	SinglePageRead          bool              `json:"single_page_read"`
+	Started                 time.Time         `json:"started"`
+	MeasuredUntil           time.Time         `json:"measured_until"`
+	RolloutCompletedAt      time.Time         `json:"rollout_completed_at,omitzero"`
+	StoreRoomRequestedBytes uint64            `json:"store_room_requested_bytes"`
+	StoreRoomBasis          string            `json:"store_room_basis"`
+	Seconds                 []Second          `json:"seconds"`
+	Requests                []Request         `json:"requests"`
+	Pages                   []Page            `json:"pages"`
+	ThirdPassPages          []Page            `json:"third_pass_pages"`
+	StreamCalls             []StreamCall      `json:"stream_calls"`
+	Guards                  []Guard           `json:"guards"`
+	SlotChanges             []SlotChange      `json:"slot_changes"`
+	Replacements            []Replacement     `json:"replacements"`
+	Members                 any               `json:"members"`
+	Latency                 Measure           `json:"latency"`
+	Receipts                Measure           `json:"receipts"`
+	Unavailable             map[string]uint64 `json:"unavailable"`
+	SlotsHeldAtStart        bool              `json:"slots_held_at_start"`
+	ProducerOffered         uint64            `json:"producer_offered"`
+	ProducerStored          uint64            `json:"producer_stored"`
+	ProducerErrors          []string          `json:"producer_errors,omitempty"`
+	ProducerInput           string            `json:"producer_input,omitempty"`
+}
+
+func artifactName(name string) string {
+	return strings.NewReplacer("/", "-", "\\", "-", " ", "-").Replace(name) + ".json"
+}
+
+func (l *Load) Artifact(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("load artifact directory is empty")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	file, err := os.Create(filepath.Join(dir, artifactName(l.Report.Parameters.Name)))
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	encodeErr := encoder.Encode(l.Report)
+	closeErr := file.Close()
+	if encodeErr != nil {
+		return encodeErr
+	}
+	return closeErr
+}
+
+func measure(requests []Request, reasons map[string]uint64) Measure {
+	m := Measure{Count: uint64(len(requests)), UnavailableReasons: reasons}
+	latencies := make([]float64, len(requests))
+	for i, request := range requests {
+		latencies[i] = request.LatencySeconds
+		if request.Outcome == "unavailable" {
+			m.Unavailable++
+		}
+	}
+	slices.Sort(latencies)
+	if len(latencies) > 0 {
+		m.P95Seconds = latencies[int(math.Ceil(float64(len(latencies))*.95))-1]
+		m.P99Seconds = latencies[int(math.Ceil(float64(len(latencies))*.99))-1]
+	}
+	return m
+}
+
+func (r *Report) CheckAccounting() error {
+	seconds := int(r.measuredDuration() / time.Second)
+	if len(r.Seconds) != seconds {
+		return fmt.Errorf("artifact has %d seconds, want %d", len(r.Seconds), seconds)
+	}
+	if r.Parameters.Rollout && (r.MeasuredUntil.Before(r.Started.Add(r.Parameters.Duration)) || r.MeasuredUntil.Before(r.RolloutCompletedAt.Add(time.Second))) {
+		return fmt.Errorf("rollout measurement ended before offered arrivals or a full second after the rollout completed")
+	}
+	for i, second := range r.Seconds {
+		for _, offer := range r.Parameters.Offers {
+			if _, ok := second.Kinds[offer.Kind]; !ok {
+				return fmt.Errorf("second %d omits caller kind %s", i, offer.Kind)
+			}
+		}
+		if second.Index != i {
+			return fmt.Errorf("artifact second %d has index %d", i, second.Index)
+		}
+		for kind, count := range second.Kinds {
+			if count.Offered != count.Admitted+count.Refused {
+				return fmt.Errorf("second %d kind %s: offered %d != admitted %d + refused %d", i, kind, count.Offered, count.Admitted, count.Refused)
+			}
+		}
+		if second.Latency.Count != second.Receipts.Count || second.Latency.Unavailable != second.Receipts.Unavailable {
+			return fmt.Errorf("second %d has different p99 and receipt populations", i)
+		}
+	}
+	if r.Latency.Count != uint64(len(r.Requests)) || r.Receipts.Count != r.Latency.Count {
+		return fmt.Errorf("artifact p99 population does not include every request")
+	}
+	unavailable := uint64(0)
+	for _, request := range r.Requests {
+		if request.Error != "" {
+			return fmt.Errorf("request %s failed: %s", request.ID, request.Error)
+		}
+		if request.Outcome == "unavailable" {
+			unavailable++
+		}
+	}
+	if r.Latency.Unavailable != unavailable || r.Receipts.Unavailable != unavailable {
+		return fmt.Errorf("p99 or receipt population omits an unavailable answer")
+	}
+	if len(r.ProducerErrors) != 0 || r.ProducerStored != r.ProducerOffered {
+		return fmt.Errorf("producers stored %d of %d: %v", r.ProducerStored, r.ProducerOffered, r.ProducerErrors)
+	}
+	return nil
+}
+
+func (r *Report) measuredDuration() time.Duration {
+	if r.Parameters.Rollout {
+		return r.MeasuredUntil.Sub(r.Started)
+	}
+	return r.Parameters.Duration
+}
+
+func (r *Report) CheckRollout() error {
+	want := r.Parameters.RolloutSteps
+	if want == 0 {
+		want = r.Parameters.Replicas
+	}
+	if len(r.Replacements) != want {
+		return fmt.Errorf("rollout replaced %d replicas, want %d", len(r.Replacements), want)
+	}
+	old := make(map[int]bool)
+	for _, replacement := range r.Replacements {
+		if old[replacement.Old] || replacement.Ready.Before(replacement.Started) || replacement.OldStopStarted.Before(replacement.Ready) || replacement.OldStopped.Before(replacement.OldStopStarted) {
+			return fmt.Errorf("rollout stopped an old replica before its successor was ready or replaced one twice: %+v", replacement)
+		}
+		if replacement.OverlapStarted.Before(replacement.Ready) || replacement.OverlapEnded.Sub(replacement.OverlapStarted) < time.Second || replacement.OldStopStarted.Before(replacement.OverlapEnded) {
+			return fmt.Errorf("rollout omitted a whole second with the ready successor before stopping its predecessor: %+v", replacement)
+		}
+		if !r.MeasuredUntil.IsZero() && replacement.OldStopped.After(r.MeasuredUntil) {
+			return fmt.Errorf("rollout replacement falls outside the measured seconds: %+v", replacement)
+		}
+		if len(r.SlotChanges) > 0 {
+			changes := slices.Clone(r.SlotChanges)
+			slices.SortFunc(changes, func(a, b SlotChange) int {
+				if order := a.At.Compare(b.At); order != 0 {
+					return order
+				}
+				if a.Replica != b.Replica {
+					return a.Replica - b.Replica
+				}
+				if a.Order < b.Order {
+					return -1
+				}
+				if a.Order > b.Order {
+					return 1
+				}
+				return 0
+			})
+			held := map[int]int{}
+			for _, change := range changes {
+				if change.At.After(replacement.OverlapStarted) {
+					break
+				}
+				held[change.Replica] = change.Held
+			}
+			checkHolders := func() bool {
+				holders, slots := 0, 0
+				for _, count := range held {
+					if count > 0 {
+						holders++
+					}
+					slots += count
+				}
+				return holders == r.Parameters.Replicas+1 && slots == 72
+			}
+			if !checkHolders() {
+				return fmt.Errorf("rollout overlap started without all replicas holding the 72 slots: %+v", replacement)
+			}
+			for _, change := range changes {
+				if !change.At.After(replacement.OverlapStarted) || !change.At.Before(replacement.OverlapEnded) {
+					continue
+				}
+				held[change.Replica] = change.Held
+				if !checkHolders() {
+					return fmt.Errorf("rollout lost the extra slot holder during its overlap at %s: %+v", change.At, replacement)
+				}
+			}
+		}
+		old[replacement.Old] = true
+	}
+	return nil
+}
+
+func (r *Report) CheckPages() error {
+	if len(r.Pages) == 0 {
+		return fmt.Errorf("no leader page passes were recorded")
+	}
+	for _, page := range r.Pages {
+		want := 1
+		if !r.SinglePageRead && page.Stream == "ENVOY_NOTIFICATIONS" {
+			want = 2
+		}
+		if len(page.Passes) < want || len(page.Passes) > 3 {
+			return fmt.Errorf("page %s/%s/%d has %v, want %d passes or a short-second third", page.Stream, page.Filter, page.StartSequence, page.Passes, want)
+		}
+		for i, pass := range page.Passes {
+			if pass.Number != i+1 {
+				return fmt.Errorf("page %s/%s/%d pass order is %v", page.Stream, page.Filter, page.StartSequence, page.Passes)
+			}
+		}
+		if len(page.Passes) > want && (want != 2 || len(page.Passes) != 3 || !page.Passes[1].Short) {
+			return fmt.Errorf("page %s/%s/%d has an extra pass without a short second: %v", page.Stream, page.Filter, page.StartSequence, page.Passes)
+		}
+	}
+	return nil
+}

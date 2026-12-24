@@ -124,7 +124,7 @@ func recordKeyOf(t *testing.T, b native.ContextBinding) string {
 func (r *rig) challengeTail(ctx, id string, b native.ContextBinding) []nativeclient.Effect {
 	r.t.Helper()
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: ctx, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: id, Challenge: &native.ContextChallenge{Change: id, Challenge: b},
+		RequestID: id, Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: id, Challenge: b}},
 	}})
 }
 

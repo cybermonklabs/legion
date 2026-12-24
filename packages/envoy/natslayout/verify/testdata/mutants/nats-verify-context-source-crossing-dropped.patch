@@ -1,0 +1,18 @@
+# nats-verify-context-source-crossing-dropped: the verifier runs no context-source-crossing, so a row of the context-source crossing exported to any account but Notifications passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachContextSourceCrossingOutsideNotifications
+# must fail: TestTheVerifierRefuses/context-source-subject-to-clients
+# must fail: TestTheVerifierRefuses/context-source-first-flow-control-to-clients
+# must fail: TestTheVerifierRefuses/context-source-second-flow-control-to-clients
+# must fail: TestTheVerifierRefuses/context-source-info-to-clients
+# must fail: TestTheVerifierRefuses/context-source-reset-to-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -45,7 +45,6 @@
+ 	jetStreamAccountImport,
+ 	streamConfigCut,
+ 	freeNameDeny,
+-	contextSourceCrossing,
+ 	doubleDelivery,
+ 	disjointPair,
+ 	jsapiAlias,

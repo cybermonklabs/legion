@@ -544,13 +544,7 @@ func visibleMarks(marks []Mark) []Mark {
 		out = slices.Clone(out)
 	}
 	sortMarks(out)
-	for i := range out {
-		for j := i + 1; j < len(out); j++ {
-			if renderMarkRank(out[j].Type) < renderMarkRank(out[i].Type) {
-				out[i], out[j] = out[j], out[i]
-			}
-		}
-	}
+	orderByRank(out)
 	return out
 }
 
@@ -580,20 +574,31 @@ func containsSameMark(marks []Mark, mark Mark) bool {
 	return false
 }
 
+// The ranks renderMarkRank gives, outermost first, and markRanks, how many there are.
+const (
+	linkRank = iota
+	strongRank
+	emphasisRank
+	strikeThroughRank
+	codeRank
+	otherRank
+	markRanks
+)
+
 func renderMarkRank(markType string) int {
 	switch markType {
 	case "link":
-		return 0
+		return linkRank
 	case "strong":
-		return 1
+		return strongRank
 	case "emphasis":
-		return 2
+		return emphasisRank
 	case "strike_through":
-		return 3
+		return strikeThroughRank
 	case "inlineCode":
-		return 4
+		return codeRank
 	default:
-		return 5
+		return otherRank
 	}
 }
 

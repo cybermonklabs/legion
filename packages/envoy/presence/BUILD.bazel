@@ -14,7 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -32,12 +32,13 @@ go_test(
         "stop_test.go",
         "write_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/presence/presence_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
     ],
     deps = [
         ":presence",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

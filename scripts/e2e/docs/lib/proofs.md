@@ -1,10 +1,11 @@
 # lib/proofs.bzl
 
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
-`scripts/BUILD.bazel` calls `live_proofs()`, which declares one test in `//scripts` for each entry script the file lists, named for the script (`conflict-retro.sh` is `//scripts:conflict_retro_test`).
+`scripts/BUILD.bazel` calls `live_proofs()`.
+The targets are named for the scripts (`conflict-merger.sh` is `//scripts:conflict_merger_test`).
 
 ```sh
-bazel test //scripts:conflict_retro_test
+bazel test //scripts:conflict_merger_test
 ```
 
 `daemon_proof_test` makes such a test of an entry script that ends in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s run.
@@ -25,6 +26,6 @@ A script that names that copy as `LEGION_E2E_REPO_ROOT` (`left-issue-reads.sh`, 
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
-A proof is `medium`, under a 280-second deadline, unless its uncached run on the build cluster took over 120 seconds; then it is `large`, under 840 seconds.
+The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
 `fixture_proof_test` makes a test of an entry script that judges committed fixtures (`consumer-lag-judge-fixtures.sh`, `trees-in-flight-judge-fixtures.sh`): the judges it runs and its directory of `scripts/e2e/testdata`, with `jq`.

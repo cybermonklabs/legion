@@ -27,6 +27,8 @@ go_library(
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "role_chain.go",
+        "role_chain_generated.go",
         "rolereceiptrequest.go",
         "roles_generated.go",
         "scopepermits.go",
@@ -61,6 +63,7 @@ go_test(
         "presence_vectors_test.go",
         "publisher_source_vectors_test.go",
         "receipts_vectors_test.go",
+        "role_chain_vectors_test.go",
         "role_lease_read_vectors_test.go",
         "role_receipt_request_vectors_test.go",
         "scope_permits_vectors_test.go",
@@ -72,6 +75,7 @@ go_test(
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
@@ -88,6 +92,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
@@ -123,9 +128,21 @@ filegroup(
         "envelope_generated.go",
         "frames_generated.go",
         "records_generated.go",
+        "role_chain_generated.go",
         "roles_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The rules harness compiles the check module, which reads fan-out's series names here.
+# keep
+filegroup(
+    name = "alerts_srcs",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

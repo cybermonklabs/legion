@@ -111,6 +111,8 @@ func ReadHeadForTest(ctx context.Context, s *Service, sid, cid string) (uint64, 
 // EnsureKeyForTest stores value under key of context cid of session sid where the key holds none
 // or an old value, fenced on the head its read finds (ensureKey).
 func EnsureKeyForTest(ctx context.Context, s *Service, sid, cid, key string, value []byte) error {
+	ctx, request, _ := s.beginContextBudgetRequest(ctx, sid, cid)
+	defer func() { request.finish(time.Now()) }()
 	conn, err := s.pinned()
 	if err != nil {
 		return err

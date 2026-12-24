@@ -1,0 +1,754 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type budgetFaultRig struct {
+	t       *testing.T
+	r       *rig
+	a       *replica
+	c       *contextClient
+	clock   *testClock
+	logs    *logtest.Buffer
+	armed   atomic.Bool
+	mu      sync.Mutex
+	stores  func(*bus.Client, bus.StoredWrite, func() (bus.StoredAck, error)) (bus.StoredAck, error)
+	reads   func(context.Context, string, []byte, guardRequests) (*natsgo.Msg, error)
+	sending func(ctx context.Context, subject string)
+}
+
+type budgetFaultReads struct {
+	f    *budgetFaultRig
+	next guardRequests
+}
+
+func (r budgetFaultReads) RequestWithContext(ctx context.Context, subject string, body []byte) (*natsgo.Msg, error) {
+	r.f.mu.Lock()
+	fn := r.f.reads
+	r.f.mu.Unlock()
+	if r.f.armed.Load() && fn != nil {
+		return fn(ctx, subject, body, r.next)
+	}
+	return r.next.RequestWithContext(ctx, subject, body)
+}
+
+func newBudgetFaultRig(t *testing.T, env ...string) *budgetFaultRig {
+	t.Helper()
+	f := &budgetFaultRig{t: t, clock: &testClock{}, logs: &logtest.Buffer{}}
+	f.clock.set(time.Now())
+	f.r = newRig(t, rigConfig{})
+	f.a = f.r.start("a", 0, replicaConfig{env: env, logger: slog.New(slog.NewJSONHandler(f.logs, nil)), hooks: catchup.Hooks{
+		BudgetClock: f.clock.now,
+		GuardReads: func(api bus.JetStreamAPI) bus.JetStreamAPI {
+			api.Requests = budgetFaultReads{f: f, next: api.Requests}
+			return api
+		},
+		BucketSending: func(ctx context.Context, subject string, _ bool) error {
+			f.mu.Lock()
+			fn := f.sending
+			f.mu.Unlock()
+			if f.armed.Load() && fn != nil {
+				fn(ctx, subject)
+			}
+			return nil
+		},
+		ClientDialed: func(client *bus.Client) {
+			client.AnswerStoresForTest(func(write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				f.mu.Lock()
+				fn := f.stores
+				f.mu.Unlock()
+				if f.armed.Load() && fn != nil {
+					return fn(client, write, real)
+				}
+				return real()
+			})
+		},
+	}})
+	f.c = f.r.contextOf(1, rigSession, 0)
+	f.c.registered()
+	setBudget(t, f.r, f.c, 1000000, f.clock.now())
+	return f
+}
+
+func (f *budgetFaultRig) subject() string {
+	return "$KV." + native.ContextRecordsBucket + "." + budgetKey(f.t, f.c)
+}
+
+func (f *budgetFaultRig) arm(store func(*bus.Client, bus.StoredWrite, func() (bus.StoredAck, error)) (bus.StoredAck, error), reads func(context.Context, string, []byte, guardRequests) (*natsgo.Msg, error)) {
+	f.mu.Lock()
+	f.stores, f.reads = store, reads
+	f.mu.Unlock()
+	f.armed.Store(true)
+}
+
+func (f *budgetFaultRig) refund(charge int64) {
+	catchup.StartContextRefundForTest(f.a.service, f.c.sid, f.c.ctx, charge, time.Now())
+}
+
+func (f *budgetFaultRig) refunded() {
+	f.t.Helper()
+	testwait.Until(f.t, "the refund set to empty", func() (int, bool) {
+		n := catchup.PendingContextRefundsForTest(f.a.service)
+		return n, n == 0
+	})
+}
+
+func (f *budgetFaultRig) fault(kind string, want int64) {
+	f.t.Helper()
+	if got := counter(f.t, f.a.service, `envoy_catchup_budget_faults_total{kind="`+kind+`"}`); got != want {
+		f.t.Errorf("%s = %d, want %d", kind, got, want)
+	}
+}
+
+func (f *budgetFaultRig) part() collectionResponse {
+	f.t.Helper()
+	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: []byte("part")}}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return testwait.Receive(f.t, "the part request's answer", collectionAsync(f.c, listenerwire.CatchupVerbFollow, body))
+}
+
+func (f *budgetFaultRig) armSending(sending func(ctx context.Context, subject string)) {
+	f.mu.Lock()
+	f.sending = sending
+	f.mu.Unlock()
+}
+
+// textPart is an unfollow part of one topic text of f.c, whose store puts the text's key under the
+// head's revision alone, so a store of the key by another replica refuses none of it: its body, the
+// subject of the text's key and the charge of that store.
+func (f *budgetFaultRig) textPart() ([]byte, string, int64) {
+	f.t.Helper()
+	topic := "notifications.test.inflight"
+	text, err := listenerwire.EncodeCatchupTopicText(topic)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	digest, err := native.TopicDigest(topic)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	subject, err := native.ContextTopicKeySubject(f.c.sid, f.c.ctx, digest)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: text}}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return body, subject, int64(len(text)) + 2560
+}
+
+// timedAnswer is a request's answer, or why none came, and when it came.
+type timedAnswer struct {
+	body []byte
+	err  error
+	at   time.Time
+}
+
+// request sends body as f.c's request of verb and returns the channel its answer comes on.
+func (f *budgetFaultRig) request(verb listenerwire.CatchupVerb, body []byte) <-chan timedAnswer {
+	f.t.Helper()
+	ctx, subject := testnats.Context(f.t), f.c.subject(verb)
+	answers := make(chan timedAnswer, 1)
+	go func() {
+		msg, err := f.c.conn.RequestWithContext(ctx, subject, body)
+		if err != nil {
+			answers <- timedAnswer{err: err, at: time.Now()}
+			return
+		}
+		answers <- timedAnswer{body: msg.Data, at: time.Now()}
+	}()
+	return answers
+}
+
+// answerBy is the answer on answers where it comes by by, and otherwise fails the test and reports
+// none.
+func (f *budgetFaultRig) answerBy(what string, answers <-chan timedAnswer, by time.Time) (timedAnswer, bool) {
+	f.t.Helper()
+	late := time.NewTimer(time.Until(by))
+	defer late.Stop()
+	select {
+	case got := <-answers:
+		return got, true
+	case <-late.C:
+		f.t.Errorf("%s was not answered by %s", what, by.Format(time.RFC3339Nano))
+		return timedAnswer{}, false
+	}
+}
+
+// unavailable is got's refusal, which must be unavailable.
+func (f *budgetFaultRig) unavailable(what string, got timedAnswer) native.ContextRefusal {
+	f.t.Helper()
+	refusal, err := native.DecodeContextRefusal(got.body)
+	if got.err != nil || err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+		f.t.Errorf("%s was answered %q (%v, %v), want unavailable", what, got.body, got.err, err)
+	}
+	return refusal
+}
+
+// settled waits until s holds no charged store in flight and no pending refund.
+func (f *budgetFaultRig) settled(s *catchup.Service) {
+	f.t.Helper()
+	testwait.Until(f.t, "the stores in flight and the refunds to settle", func() (int, bool) {
+		n := catchup.InFlightStoresForTest(s) + catchup.PendingContextRefundsForTest(s)
+		return n, n == 0
+	})
+}
+
+// heldText is the first store of a text's key, which the seam holds from its send until release.
+type heldText struct {
+	sent    chan time.Time
+	ends    chan time.Time
+	release func()
+	sends   atomic.Int64
+}
+
+// holdText holds the first store of text at the seam until release, reporting its send on sent.
+// atRequestTime sets the replica's request_time to two seconds and makes that send wait until half
+// a second before request_time, which it reports on ends.
+func (f *budgetFaultRig) holdText(text string, atRequestTime bool) *heldText {
+	h := &heldText{sent: make(chan time.Time, 1), ends: make(chan time.Time, 1)}
+	gate := make(chan struct{})
+	h.release = sync.OnceFunc(func() { close(gate) })
+	f.t.Cleanup(h.release)
+	if atRequestTime {
+		catchup.SetRequestTimeForTest(f.a.service, 2*time.Second)
+		f.armSending(func(ctx context.Context, subject string) {
+			if subject != text {
+				return
+			}
+			ends := catchup.HeadWriteDeadlineForTest(ctx)
+			select {
+			case h.ends <- ends:
+				time.Sleep(time.Until(ends.Add(-500 * time.Millisecond)))
+			default:
+			}
+		})
+	}
+	f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		if write.Subject == text && h.sends.Add(1) == 1 {
+			h.sent <- time.Now()
+			<-gate
+		}
+		return real()
+	}, nil)
+	return h
+}
+
+// storeHeld is BF14's 4th row, atStop, and its 5th: the seam holds a change's charged store from its
+// send until two seconds after it, and the stop signal, or request_time, comes half a second after
+// the send. The change answers unavailable within a second of it, with the retry of a change whose
+// store is in flight, and sends nothing more; the store then lands and its charge is kept, or a
+// write of the head that landed first refuses it and its charge is refunded, at the stop before
+// Stop returns, with no refund dropped.
+func (f *budgetFaultRig) storeHeld(atStop, landed bool) {
+	t := f.t
+	t.Helper()
+	body, text, charge := f.textPart()
+	before := budgetValue(t, f.r, f.c)
+	held := f.holdText(text, !atStop)
+	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
+	sent := testwait.Receive(t, "the text's held store", held.sent)
+	stopped := make(chan error, 1)
+	var by time.Time
+	if atStop {
+		time.Sleep(time.Until(sent.Add(500 * time.Millisecond)))
+		by = time.Now().Add(time.Second)
+		go func() {
+			ctx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
+			defer cancel()
+			stopped <- f.a.service.Stop(ctx)
+		}()
+	} else {
+		by = testwait.Receive(t, "the change's request_time", held.ends).Add(time.Second)
+	}
+	got, answered := f.answerBy("the change held at its store", answers, by)
+	if !landed {
+		head := f.r.writer.Head(f.c.sid, f.c.ctx)
+		f.r.writer.WriteHead(f.c.sid, f.c.ctx, *head.Value, head.Revision)
+	}
+	time.Sleep(time.Until(sent.Add(2 * time.Second)))
+	held.release()
+	if !answered {
+		got = testwait.Receive(t, "the change held at its store", answers)
+	}
+	if refusal := f.unavailable("the change held at its store", got); refusal.RetryAfterMs != 4000 {
+		t.Errorf("the change held at its store answered retry_after_ms %d, want 4000 while its store is in flight", refusal.RetryAfterMs)
+	}
+	if atStop {
+		if err := testwait.Receive(t, "the stop", stopped); err != nil {
+			t.Errorf("stop = %v", err)
+		}
+	} else {
+		f.settled(f.a.service)
+	}
+	if n := held.sends.Load(); n != 1 {
+		t.Errorf("the change sent its store %d times, want once", n)
+	}
+	want, refunded := before.Balance-charge, int64(0)
+	if !landed {
+		want, refunded = before.Balance, 1
+	}
+	if got := budgetValue(t, f.r, f.c).Balance; got != want {
+		t.Errorf("balance = %d, want %d", got, want)
+	}
+	f.fault("refunded", refunded)
+	f.fault("refund_dropped", 0)
+	f.fault("store_unanswered", 0)
+}
+
+func budgetReadNames(body []byte, subject string) bool {
+	var request struct {
+		Filter string `json:"subjects_filter"`
+		Last   string `json:"last_by_subj"`
+	}
+	return json.Unmarshal(body, &request) == nil && (request.Filter == subject || request.Last == subject)
+}
+
+func TestTheBudgetsFaults(t *testing.T) {
+	t.Run("BF1", func(t *testing.T) {
+		for _, shape := range []string{"stays", "connection_ended", "reread_timeout"} {
+			t.Run(shape, func(t *testing.T) {
+				f := newBudgetFaultRig(t)
+				var dropped atomic.Bool
+				var chargeSends atomic.Int64
+				f.arm(func(client *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+					if write.Subject == f.subject() && !dropped.Load() {
+						chargeSends.Add(1)
+						ack, err := real()
+						if err == nil && dropped.CompareAndSwap(false, true) {
+							if shape == "connection_ended" {
+								client.Close()
+							}
+							return ack, bus.ErrUnacknowledged
+						}
+						return ack, err
+					}
+					return real()
+				}, func(ctx context.Context, api string, body []byte, next guardRequests) (*natsgo.Msg, error) {
+					if shape == "reread_timeout" && dropped.Load() && budgetReadNames(body, f.subject()) {
+						return nil, context.DeadlineExceeded
+					}
+					return next.RequestWithContext(ctx, api, body)
+				})
+				answer := f.part()
+				if answer.err != nil {
+					t.Fatal(answer.err)
+				}
+				if shape == "connection_ended" {
+					refusal, err := native.DecodeContextRefusal(answer.body)
+					if err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+						t.Fatalf("ended charge answered %s, %v", answer.body, err)
+					}
+					f.refunded()
+				} else if _, err := native.DecodeContextPartAnswer(answer.body); err != nil {
+					t.Fatalf("unanswered charge answered %s, %v", answer.body, err)
+				}
+				if chargeSends.Load() != 1 {
+					t.Errorf("charge sent %d times, want once", chargeSends.Load())
+				}
+				want := int64(0)
+				if shape == "reread_timeout" {
+					want = 1
+				}
+				f.fault("unanswered_counted", want)
+			})
+		}
+	})
+	for _, name := range []string{"BF2", "BF3"} {
+		t.Run(name, func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			if name == "BF3" {
+				stream, err := f.r.js.Stream(testnats.Context(t), catchuptest.ContextRecordsStream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(f.subject())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var lost atomic.Bool
+			f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				if write.Subject == f.subject() && lost.CompareAndSwap(false, true) {
+					if name == "BF2" {
+						setBudget(t, f.r, f.c, 900000, f.clock.now())
+					}
+					return bus.StoredAck{}, bus.ErrUnacknowledged
+				}
+				return real()
+			}, nil)
+			answer := f.part()
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			if _, err := native.DecodeContextPartAnswer(answer.body); err != nil {
+				t.Fatalf("lost charge answered %s, %v", answer.body, err)
+			}
+			f.fault("unanswered_counted", 1)
+		})
+	}
+	for _, name := range []string{"BF4", "BF8", "BF9", "BF11"} {
+		t.Run(name, func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			before := budgetValue(t, f.r, f.c)
+			var refused atomic.Bool
+			f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				if strings.Contains(write.Subject, ".staged.") && refused.CompareAndSwap(false, true) {
+					switch name {
+					case "BF8":
+						f.clock.set(f.clock.now().Add(6 * time.Hour))
+					case "BF9":
+						f.clock.set(f.clock.now().Add(-5 * time.Minute))
+					case "BF11":
+						time.Sleep(5 * time.Second)
+					}
+					return bus.StoredAck{}, bus.ErrStreamRefused
+				}
+				return real()
+			}, nil)
+			answer := f.part()
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			f.refunded()
+			got := budgetValue(t, f.r, f.c)
+			want := before.Balance
+			if name == "BF8" {
+				want = 20157440
+			}
+			if got.Balance != want || got.AtMs < before.AtMs {
+				t.Errorf("after refund = %+v, want balance %d and t >= %d", got, want, before.AtMs)
+			}
+			f.fault("refunded", 1)
+			f.fault("refund_late", 0)
+		})
+	}
+	t.Run("BF5", func(t *testing.T) {
+		f := newBudgetFaultRig(t)
+		var ended atomic.Bool
+		f.arm(func(client *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+			ack, err := real()
+			if write.Subject == f.subject() && err == nil && ended.CompareAndSwap(false, true) {
+				client.Close()
+			}
+			return ack, err
+		}, nil)
+		answer := f.part()
+		if answer.err != nil {
+			t.Fatal(answer.err)
+		}
+		refusal, err := native.DecodeContextRefusal(answer.body)
+		if err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+			t.Fatalf("ended attempt answered %s, %v", answer.body, err)
+		}
+		f.refunded()
+		if got := budgetValue(t, f.r, f.c).Balance; got != 1000000 {
+			t.Errorf("refunded balance = %d", got)
+		}
+		f.fault("refunded", 1)
+	})
+	t.Run("BF6", func(t *testing.T) {
+		f := newBudgetFaultRig(t)
+		var lost atomic.Bool
+		f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+			ack, err := real()
+			if strings.Contains(write.Subject, ".staged.") && err == nil && lost.CompareAndSwap(false, true) {
+				return ack, bus.ErrUnacknowledged
+			}
+			return ack, err
+		}, nil)
+		answer := f.part()
+		if answer.err != nil {
+			t.Fatal(answer.err)
+		}
+		f.refunded()
+		if got := budgetValue(t, f.r, f.c).Balance; got != 1000000 {
+			t.Errorf("unanswered store balance = %d", got)
+		}
+		f.fault("store_unanswered", 1)
+		f.fault("refunded", 1)
+	})
+	t.Run("BF7", func(t *testing.T) {
+		for _, landed := range []bool{true, false} {
+			t.Run(fmt.Sprint(landed), func(t *testing.T) {
+				f := newBudgetFaultRig(t)
+				var sends atomic.Int64
+				f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+					if write.Subject == f.subject() {
+						sends.Add(1)
+						if landed {
+							if _, err := real(); err != nil {
+								return bus.StoredAck{}, err
+							}
+						}
+						return bus.StoredAck{}, bus.ErrUnacknowledged
+					}
+					return real()
+				}, nil)
+				f.refund(100)
+				f.refunded()
+				if sends.Load() != 1 {
+					t.Errorf("refund sent %d times", sends.Load())
+				}
+				want, unknown := int64(1000100), int64(0)
+				if !landed {
+					want, unknown = 1000000, 1
+				}
+				if got := budgetValue(t, f.r, f.c).Balance; got != want {
+					t.Errorf("balance = %d, want %d", got, want)
+				}
+				f.fault("refund_unknown", unknown)
+			})
+		}
+	})
+	t.Run("BF10", func(t *testing.T) {
+		f := newBudgetFaultRig(t)
+		setBudget(t, f.r, f.c, 20157440-264448, f.clock.now())
+		entered, release := make(chan struct{}), make(chan struct{})
+		var first atomic.Bool
+		f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+			if write.Subject == f.subject() && first.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+			return real()
+		}, nil)
+		f.refund(264448)
+		testwait.Receive(t, "the delayed refund", entered)
+		f.clock.set(f.clock.now().Add(269 * time.Second))
+		setBudget(t, f.r, f.c, 20157440-3*264448, f.clock.now())
+		time.Sleep(1100 * time.Millisecond)
+		close(release)
+		f.refunded()
+		if got := budgetValue(t, f.r, f.c).Balance; got != 20157440-2*264448 {
+			t.Errorf("refund counted its refill twice: %d", got)
+		}
+		f.fault("refund_late", 1)
+	})
+	t.Run("BF12", func(t *testing.T) {
+		for _, shape := range []string{"read_timeout", "connection_ended"} {
+			t.Run(shape, func(t *testing.T) {
+				f := newBudgetFaultRig(t)
+				var failed atomic.Bool
+				f.arm(func(client *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+					if shape == "connection_ended" && write.Subject == f.subject() && failed.CompareAndSwap(false, true) {
+						client.Close()
+						return bus.StoredAck{}, bus.ErrConnectionEnded
+					}
+					return real()
+				}, func(ctx context.Context, api string, body []byte, next guardRequests) (*natsgo.Msg, error) {
+					if shape == "read_timeout" && budgetReadNames(body, f.subject()) && failed.CompareAndSwap(false, true) {
+						return nil, context.DeadlineExceeded
+					}
+					return next.RequestWithContext(ctx, api, body)
+				})
+				f.refund(100)
+				f.refunded()
+				f.fault("refund_unknown", 0)
+				f.fault("refunded", 1)
+			})
+		}
+	})
+	t.Run("BF13", func(t *testing.T) {
+		f := newBudgetFaultRig(t)
+		var sent atomic.Bool
+		f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+			if write.Subject == f.subject() {
+				if _, err := real(); err != nil {
+					return bus.StoredAck{}, err
+				}
+				sent.Store(true)
+				return bus.StoredAck{}, bus.ErrUnacknowledged
+			}
+			return real()
+		}, func(ctx context.Context, api string, body []byte, next guardRequests) (*natsgo.Msg, error) {
+			if sent.Load() && budgetReadNames(body, f.subject()) {
+				return nil, context.DeadlineExceeded
+			}
+			return next.RequestWithContext(ctx, api, body)
+		})
+		f.refund(100)
+		f.refunded()
+		f.fault("refund_unknown", 1)
+		logtest.AwaitLogged(t, f.logs, "the lost refund line", `"msg":"budget refund lost"`, `"kind":"refund_unknown"`, `"sid":"`+f.c.sid+`"`, `"ctx":"`+f.c.ctx+`"`, `"charge":100`, `"nonce":"`)
+		if line := f.logs.Lines("budget refund lost"); strings.Contains(line, `"nonce":""`) {
+			t.Errorf("unknown refund logged no nonce, though its write was sent: %s", line)
+		}
+	})
+	t.Run("BF14", func(t *testing.T) {
+		t.Run("refunds_at_the_stop", func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			entered := make(chan struct{})
+			var first atomic.Bool
+			f.arm(nil, func(ctx context.Context, api string, body []byte, next guardRequests) (*natsgo.Msg, error) {
+				if budgetReadNames(body, f.subject()) {
+					if first.CompareAndSwap(false, true) {
+						close(entered)
+					}
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return next.RequestWithContext(ctx, api, body)
+			})
+			landing := f.r.contextOf(1, rigSession, 1)
+			landing.registered()
+			f.refund(100)
+			catchup.StartContextRefundForTest(f.a.service, landing.sid, landing.ctx, 100, time.Now())
+			testwait.Receive(t, "the held refund's first read", entered)
+			ctx, cancel := context.WithTimeout(testnats.Context(t), time.Second)
+			defer cancel()
+			if err := f.a.service.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("stop = %v", err)
+			}
+			f.fault("refunded", 1)
+			f.fault("refund_dropped", 1)
+			logtest.AwaitLogged(t, f.logs, "the dropped refund's line before stop returns", `"msg":"budget refund lost"`, `"kind":"refund_dropped"`, `"nonce":""`)
+		})
+		for _, row := range []struct {
+			name   string
+			atStop bool
+		}{{"store_held_at_the_stop", true}, {"store_held_past_request_time", false}} {
+			t.Run(row.name, func(t *testing.T) {
+				for _, form := range []struct {
+					name   string
+					landed bool
+				}{{"lands", true}, {"refused", false}} {
+					t.Run(form.name, func(t *testing.T) {
+						newBudgetFaultRig(t).storeHeld(row.atStop, form.landed)
+					})
+				}
+			})
+		}
+		t.Run("store_unanswered_at_the_stop", func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			body, text, _ := f.textPart()
+			before := budgetValue(t, f.r, f.c)
+			sent := make(chan time.Time, 1)
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
+			var sends atomic.Int64
+			var refundSent atomic.Pointer[time.Time]
+			f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				switch {
+				case write.Subject == text && sends.Add(1) == 1:
+					sent <- time.Now()
+					<-gate
+					return bus.StoredAck{}, bus.ErrUnacknowledged
+				case write.Subject == f.subject() && sends.Load() > 0:
+					at := time.Now()
+					refundSent.CompareAndSwap(nil, &at)
+				}
+				return real()
+			}, nil)
+			answers := f.request(listenerwire.CatchupVerbUnfollow, body)
+			sentAt := testwait.Receive(t, "the text's held store", sent)
+			time.Sleep(time.Until(sentAt.Add(500 * time.Millisecond)))
+			stopped := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(testnats.Context(t), 20*time.Second)
+				defer cancel()
+				stopped <- f.a.service.Stop(ctx)
+			}()
+			f.unavailable("the change held at its store", testwait.Receive(t, "the change held at its store", answers))
+			within := sentAt.Add(4 * time.Second)
+			counted := false
+			for !counted && time.Now().Before(within) {
+				if counted = counter(t, f.a.service, `envoy_catchup_budget_faults_total{kind="store_unanswered"}`) == 1; !counted {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if !counted {
+				t.Error("store_unanswered was not counted within 4s of the store's send")
+			}
+			if err := testwait.Receive(t, "the stop", stopped); err != nil {
+				t.Errorf("stop = %v", err)
+			}
+			release()
+			switch at := refundSent.Load(); {
+			case at == nil:
+				t.Error("the unanswered store's refund was never sent")
+			case at.After(within):
+				t.Errorf("the unanswered store's refund was sent %s after the store's send, want within 4s", at.Sub(sentAt))
+			}
+			if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance {
+				t.Errorf("balance = %d, want %d", got, before.Balance)
+			}
+			f.fault("refunded", 1)
+			f.fault("store_unanswered", 1)
+			f.fault("refund_dropped", 0)
+		})
+		t.Run("retry_on_a_second_replica", func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			b := f.r.start("b", 1, replicaConfig{hooks: catchup.Hooks{BudgetClock: f.clock.now}})
+			catchup.StopContextEndpointsForTest(b.service)
+			body, text, charge := f.textPart()
+			before := budgetValue(t, f.r, f.c)
+			held := f.holdText(text, true)
+			answers := f.request(listenerwire.CatchupVerbUnfollow, body)
+			sent := testwait.Receive(t, "the text's held store", held.sent)
+			ends := testwait.Receive(t, "the change's request_time", held.ends)
+			landsAt := sent.Add(2 * time.Second)
+			got, answered := f.answerBy("the change held past its request_time", answers, ends.Add(time.Second))
+			if !answered {
+				time.Sleep(time.Until(landsAt))
+				held.release()
+				got = testwait.Receive(t, "the change held past its request_time", answers)
+			}
+			refusal := f.unavailable("the change held past its request_time", got)
+			if err := catchup.ServeContextEndpointsForTest(testnats.Context(t), b.service); err != nil {
+				t.Fatal(err)
+			}
+			catchup.StopContextEndpointsForTest(f.a.service)
+			retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
+			var retried <-chan timedAnswer
+			if retryAt.Before(landsAt) {
+				time.Sleep(time.Until(retryAt))
+				retried = f.request(listenerwire.CatchupVerbUnfollow, body)
+				time.Sleep(time.Until(landsAt))
+				held.release()
+			} else {
+				time.Sleep(time.Until(landsAt))
+				held.release()
+				time.Sleep(time.Until(retryAt))
+				retried = f.request(listenerwire.CatchupVerbUnfollow, body)
+			}
+			again := testwait.Receive(t, "the retry's answer", retried)
+			if _, err := native.DecodeContextPartAnswer(again.body); again.err != nil || err != nil {
+				t.Fatalf("the retry on the second replica was answered %q (%v, %v)", again.body, again.err, err)
+			}
+			f.settled(f.a.service)
+			f.settled(b.service)
+			if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance-charge {
+				t.Errorf("balance = %d, want %d: one charge for the key", got, before.Balance-charge)
+			}
+			f.fault("refunded", 0)
+		})
+	})
+}

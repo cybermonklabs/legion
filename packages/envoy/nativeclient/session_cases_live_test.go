@@ -30,9 +30,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1048,7 +1048,7 @@ func realPeriodWaits(t *testing.T, dir string, fields, values map[string]bool) (
 		}
 		timeName := importName(file, "time")
 		contextName := importName(file, "context")
-		clockName := importName(file, "github.com/sjawhar/envoy/internal/clock")
+		clockName := importName(file, "github.com/sjawhar/envoy/clock")
 		natsName := importName(file, "github.com/nats-io/nats.go")
 		packages := map[string]bool{}
 		for _, spec := range file.Imports {
@@ -1422,7 +1422,7 @@ var plantedWaits = map[string]string{
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/presence"
 )
 

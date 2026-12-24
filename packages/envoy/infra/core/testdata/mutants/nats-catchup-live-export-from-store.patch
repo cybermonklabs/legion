@@ -1,0 +1,13 @@
+# nats-catchup-live-export-from-store: the catch-up storage account exports catch-up's live subjects to CLIENTS beside the Serving account, so its frames reach a session.
+# package: ./infra/core/
+# must fail: TestOnlyServingsLiveFramesReachASession/catchup_store
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -271,6 +271,7 @@
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+ 	for _, live := range in.CatchupLiveSubjects {
+ 		b.stream(ServingAccount, ClientsAccount, live)
++		b.stream(CatchupStoreAccount, ClientsAccount, live)
+ 	}
+ 
+ 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}

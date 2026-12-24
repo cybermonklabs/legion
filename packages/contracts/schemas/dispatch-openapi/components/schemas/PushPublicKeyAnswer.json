@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "public_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "public_key"
+  ],
+  "type": "object"
+}

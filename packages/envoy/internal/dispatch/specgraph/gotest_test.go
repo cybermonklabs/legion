@@ -125,6 +125,43 @@ func TestStatedLimitsOfTheReader(t *testing.T) {
 	})
 }
 
+func TestMarkedOutputCanReportAWholeRunOfAnAbsentTest(t *testing.T) {
+	t.Parallel()
+	const start = `{"Action":"start","Package":"example.com/fixture"}
+{"Action":"run","Package":"example.com/fixture","Test":"TestPrinter"}
+{"Action":"output","Package":"example.com/fixture","Test":"TestPrinter","Output":"=== RUN   TestPrinter\n","OutputType":"frame"}
+`
+	const finish = `{"Action":"output","Package":"example.com/fixture","Test":"TestPrinter","Output":"--- PASS: TestPrinter (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"example.com/fixture","Test":"TestPrinter"}
+{"Action":"pass","Package":"example.com/fixture"}
+`
+	const plain = `{"Action":"output","Package":"example.com/fixture","Test":"TestPrinter","Output":"=== RUN   TestAbsent\n"}
+{"Action":"output","Package":"example.com/fixture","Test":"TestPrinter","Output":"--- PASS: TestAbsent (0.00s)\n"}
+`
+	const marked = `{"Action":"run","Package":"example.com/fixture","Test":"TestAbsent"}
+{"Action":"output","Package":"example.com/fixture","Test":"TestAbsent","Output":"=== RUN   TestAbsent\n","OutputType":"frame"}
+{"Action":"output","Package":"example.com/fixture","Test":"TestAbsent","Output":"--- PASS: TestAbsent (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"example.com/fixture","Test":"TestAbsent"}
+`
+	for _, tc := range []struct {
+		name, printed string
+		want          []string
+	}{
+		{"plain", plain, []string{"example.com/fixture TestPrinter pass"}},
+		{"marked", marked, []string{"example.com/fixture TestPrinter pass", "example.com/fixture TestAbsent pass"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := ReadGoTestJSON(strings.NewReader(start + tc.printed + finish))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := outcomes(report); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("outcomes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestASplitEndLineIsReadWhole(t *testing.T) {
 	t.Parallel()
 	long := acme + "splitlines TestLong" + strings.Repeat("X", 1178) + " pass"

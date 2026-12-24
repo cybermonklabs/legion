@@ -1,0 +1,13 @@
+package natsgrant
+
+// HeldEntryStream is heldEntryStream, the stream an entry of the held operator's grant names.
+var HeldEntryStream = heldEntryStream
+
+// OperatorHeldShared is operatorHeldShared, the held entries that name no stream.
+func OperatorHeldShared() []string {
+	return operatorHeldShared()
+}
+
+// OperatorGrant is operatorGrant, the operator's grant in a phase from a publish list of the
+// caller's, so a test can give a phase a row it does not hold.
+var OperatorGrant = operatorGrant

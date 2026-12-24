@@ -74,6 +74,10 @@ go_test(
             "-test.run",
             anchored(cases),
         ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/%s.tsv" % name if name in [
+            "event_jobs_code_survival_containers_test",
+            "event_jobs_git_facts_containers_test",
+        ] else None,
         deadline = 120,
         services = [
             "clickhouse",

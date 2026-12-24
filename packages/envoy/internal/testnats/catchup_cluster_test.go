@@ -174,16 +174,17 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	}
 
 	cluster.AwaitAccountInterest(t, CatchupStoreAccount, live)
-	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
-	if err := storage.Publish(live, []byte("frame")); err != nil {
-		t.Fatalf("publish on the session's live subject as the storage user: %v", err)
+	answer := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	if err := answer.Publish(live, []byte("frame")); err != nil {
+		t.Fatalf("publish on the session's live subject as the answering user: %v", err)
 	}
-	if err := storage.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the storage user's publish: %v", err)
+	if err := answer.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the answering user's publish: %v", err)
 	}
 	if frame := receive(t, boundOf(t), "the store-side publish on the session's live subject", frames); frame.Subject != live || string(frame.Data) != "frame" {
 		t.Fatalf("the session received %s %q on its live subject, want the store-side publish on %s", frame.Subject, frame.Data, live)
 	}
+	requireCatchupPublishRefused(t, cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser), live)
 
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream()
 	if err != nil {

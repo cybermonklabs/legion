@@ -1,0 +1,20 @@
+# nats-today-listener-exports-dropped-six: at the containment cut MAILBOXES, ROLELEASES, ROLESUCCESSION, PRESENCE, REDELIVERY and STORE export no listener's per-account prefix to CLIENTS, so a push consumer there that delivers under a listener's prefix reaches no client.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-mailboxes
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-roleleases
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-rolesuccession
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-presence
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-redelivery
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-store
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -294,6 +294,9 @@
+ 	}
+ 	if step == StepContainment {
+ 		for _, account := range storeAccounts {
++			if slices.Contains([]string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, PresenceAccount, RedeliveryAccount, StoreAccount}, account) {
++				continue
++			}
+ 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+ 		}
+ 	}

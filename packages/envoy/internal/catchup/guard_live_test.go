@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -206,12 +207,13 @@ type guardCase struct {
 	answered  func(t *testing.T, got asked[listenerwire.CatchupDeadLetterAnswer]) guardOutcome
 }
 
-// guardRow is one expect-empty kind of catch-up: its name, the stream its subject is in, whether
-// it answers a caller, whether its guard is the bus's own (senderbudget's call of
-// bus.CreateIfAbsent, which no hook of catch-up's guard sees), and prepare, which readies a fresh
-// rig and its replica a for one write.
+// guardRow is one expect-empty kind of catch-up: its kind, the name of its subtests where two rows
+// share that kind (the kind where empty), the stream its subject is in, whether it answers a caller,
+// whether its guard is the bus's own (senderbudget's call of bus.CreateIfAbsent, which no hook of
+// catch-up's guard sees), and prepare, which readies a fresh rig and its replica a for one write.
 type guardRow struct {
 	kind     string
+	name     string
 	stream   string
 	caller   bool
 	busGuard bool
@@ -239,7 +241,7 @@ func guardRig(t *testing.T, seam *guardSeam) (*rig, *replica, *collectionClock) 
 func passOutcome(a *replica) func(t *testing.T) guardOutcome {
 	return func(t *testing.T) guardOutcome {
 		t.Helper()
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		return guardOutcome{}
 	}
 }
@@ -257,6 +259,24 @@ func dueContext(t *testing.T, r *rig, clock *collectionClock) string {
 		t.Fatal(err)
 	}
 	return head
+}
+
+// fallbackSyncCase readies the fallback sync's row over the due head that head writes and answers
+// the key of: the clock moves past the head's 72 hours, and the pass's act drops the head subjects'
+// and the sync subject's records first, as their age does, so only the pass's fallback sync proves
+// that head.
+func fallbackSyncCase(head func(t *testing.T, r *rig) string) func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase {
+	return func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase {
+		due := head(t, r)
+		clock.advance(73 * time.Hour)
+		purgeSubject(t, r, catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
+		racer := encode(t, listenerwire.CatchupContextSync{Nonce: id.New()})
+		pass := passOutcome(a)
+		return guardCase{subject: native.ContextSyncKeySubject, racer: racer, due: due, act: func(t *testing.T) guardOutcome {
+			dropContextRecords(t, r)
+			return pass(t)
+		}}
+	}
 }
 
 var guardRows = []guardRow{
@@ -336,26 +356,28 @@ var guardRows = []guardRow{
 		}
 		return guardCase{subject: "$KV." + native.ContextRecordsBucket + "." + key, racer: []byte{}, due: dueContext(t, r, clock), act: passOutcome(a)}
 	}},
-	{kind: "fallback-sync", stream: catchuptest.ContextRecordsStream, prepare: func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase {
+	// The pass collects the due head by its kind's rule, a creation head by its own revision's age
+	// and a retired head by its retirement's dating, so the fallback sync proves a head of each kind.
+	{kind: "fallback-sync", stream: catchuptest.ContextRecordsStream, prepare: fallbackSyncCase(func(t *testing.T, r *rig) string {
+		cid, _ := abandonedCreation(t, r, 1)
+		r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
+		head, err := native.ContextHeadKey(rigSession, cid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head
+	})},
+	{kind: "fallback-sync", name: "fallback-sync-retired", stream: catchuptest.ContextRecordsStream, prepare: fallbackSyncCase(func(t *testing.T, r *rig) string {
 		c := r.contextOf(1, rigSession, 1)
 		c.registered()
 		c.retired()
 		landedHead(t, r, c)
-		clock.advance(73 * time.Hour)
-		purgeSubject(t, r, catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
 		head, err := native.ContextHeadKey(c.sid, c.ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		racer := encode(t, listenerwire.CatchupContextSync{Nonce: id.New()})
-		pass := passOutcome(a)
-		// With the head subjects' and the sync subject's records gone, only the pass's fallback
-		// sync proves the retired head.
-		return guardCase{subject: native.ContextSyncKeySubject, racer: racer, due: head, act: func(t *testing.T) guardOutcome {
-			dropContextRecords(t, r)
-			return pass(t)
-		}}
-	}},
+		return head
+	})},
 	{kind: "dead-letter", stream: bus.Stream, caller: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
 		c := r.contextOf(1, rigSession, 0)
 		seq, digest := r.letterCopy(c.ctx, "", "a refused message")
@@ -422,11 +444,11 @@ func catchupOutcome(refusal *listenerwire.CatchupRefusal) guardOutcome {
 	return out
 }
 
-// eachGuardRow runs test once for each row, as a subtest named by the row's kind, each on a fresh
-// rig and seam.
+// eachGuardRow runs test once for each row, as a subtest named by the row's name or else its kind,
+// each on a fresh rig and seam.
 func eachGuardRow(t *testing.T, test func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase)) {
 	for _, row := range guardRows {
-		t.Run(row.kind, func(t *testing.T) {
+		t.Run(cmp.Or(row.name, row.kind), func(t *testing.T) {
 			seam := &guardSeam{}
 			r, a, clock := guardRig(t, seam)
 			c := row.prepare(t, r, a, clock)
@@ -756,24 +778,30 @@ func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *test
 // after the guard's first read while the guard's read again finds the subject unlisted, is sent
 // once more, as an unacknowledged one is: that attempt's guard finds the other sync, the pass puts
 // none of its own and waits for that one, and the due head written before it is collected in the
-// pass.
+// pass, on each fallback-sync row's head.
 func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.T) {
-	row := guardRows[slices.IndexFunc(guardRows, func(row guardRow) bool { return row.kind == "fallback-sync" })]
-	seam := &guardSeam{}
-	r, a, clock := guardRig(t, seam)
-	c := row.prepare(t, r, a, clock)
-	var raced uint64
-	var raceErr error
-	race := guardStep{answer: notListedAnswer.answer, before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
-	seam.arm(c.subject, race, notListedAnswer)
-	c.act(t)
-	if raceErr != nil || raced == 0 {
-		t.Fatalf("the other replica's sync was not stored at the guard's first read: %v", raceErr)
+	for _, row := range guardRows {
+		if row.kind != "fallback-sync" {
+			continue
+		}
+		t.Run(cmp.Or(row.name, row.kind), func(t *testing.T) {
+			seam := &guardSeam{}
+			r, a, clock := guardRig(t, seam)
+			c := row.prepare(t, r, a, clock)
+			var raced uint64
+			var raceErr error
+			race := guardStep{answer: notListedAnswer.answer, before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
+			seam.arm(c.subject, race, notListedAnswer)
+			c.act(t)
+			if raceErr != nil || raced == 0 {
+				t.Fatalf("the other replica's sync was not stored at the guard's first read: %v", raceErr)
+			}
+			if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
+				t.Fatalf("the pass stored %+v on %s after the other replica's sync at %d, want nothing more", msg, c.subject, raced)
+			}
+			collectionDeleted(t, r, c.due, "72h")
+		})
 	}
-	if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
-		t.Fatalf("the pass stored %+v on %s after the other replica's sync at %d, want nothing more", msg, c.subject, raced)
-	}
-	collectionDeleted(t, r, c.due, "72h")
 }
 
 // A guard sends at most four requests, each answered by the stream's leader, before its write, and
@@ -826,7 +854,7 @@ func TestNoExpectEmptyWriteMakesMoreThanFourLeaderRequestsOrADirectGet(t *testin
 func TestCatchupExportsItsUnreadableSeriesAtZero(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
-	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream, native.MailboxStream} {
+	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream, native.MailboxStream, native.ControlStream} {
 		if value, served := unreadableSeries(t, a.service, stream); !served || value != 0 {
 			t.Errorf("after the start the replica serves envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} = %d (served %v), want the series at 0", stream, value, served)
 		}

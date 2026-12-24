@@ -202,15 +202,15 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if err != nil {
 			return refusedCopy{}, err
 		}
-		if seq > p.progress.value.SentThrough {
-			return refusedCopy{}, notFound
-		}
-		eligible, err := s.inheritable(ctx, in, frame.MailboxSession, p.floors, frame)
+		eligible, err := s.inheritable(ctx, in, frame.MailboxSession, p.floors, frame, msg.Data)
 		if err != nil {
 			return refusedCopy{}, err
 		}
 		if !eligible {
 			return refusedCopy{}, notFound
+		}
+		if seq > p.progress.value.SentThrough {
+			return refusedCopy{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		}
 	}
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}

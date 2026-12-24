@@ -122,7 +122,7 @@ func TestAChallengeStopsAStagedRegistration(t *testing.T) {
 	part := r.requestOf(listenerwire.CatchupVerbRegister, 1)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
-	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	if call := r.hostCall(1); call.gap == nil || call.gap.RecordKey != recordKeyOf(t, b) {
 		t.Fatalf("the host was given %+v, want the challenge's report", call)
 	}

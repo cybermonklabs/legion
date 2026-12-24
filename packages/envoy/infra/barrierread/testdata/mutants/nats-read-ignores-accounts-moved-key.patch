@@ -1,0 +1,14 @@
+# nats-read-ignores-accounts-moved-key: the barrier read under --role-lease-keys ignores $KV.envoy_role_leases.accounts.moved, so a hand-written user that admits it passes.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/accounts-moved/with-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -189,7 +189,7 @@
+ 	}
+ 	var keys []string
+ 	if in.RoleLeaseKeys {
+-		keys = natsgrant.RoleLeaseKeys()
++		keys = natsgrant.RoleLeaseKeys()[:2]
+ 		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
+ 			return Result{}, err
+ 		}

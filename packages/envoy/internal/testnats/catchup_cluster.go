@@ -64,13 +64,20 @@ const (
 	jetStreamInboxes = "_INBOX.>"
 )
 
-// CatchupIdentity is the catch-up identity the cluster's answering grant names, and
-// CatchupReplyPrefix the reply prefix of that identity's own requests, _INBOX_envoy.catchup.<identity>,
-// under which a sending connection reads its own user ($SYS.REQ.USER.INFO).
-const (
-	CatchupIdentity    = "catchup-rig"
-	CatchupReplyPrefix = "_INBOX_envoy.catchup." + CatchupIdentity
-)
+// CatchupIdentity is the catch-up identity the cluster's answering grant names.
+const CatchupIdentity = "catchup-rig"
+
+// CatchupReplyPrefix is the reply prefix of CatchupIdentity's own requests, which listenerwire/native
+// builds, under which a sending connection reads its own user ($SYS.REQ.USER.INFO).
+var CatchupReplyPrefix = mustCatchupReplyPrefix()
+
+func mustCatchupReplyPrefix() string {
+	prefix, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, CatchupIdentity)
+	if err != nil {
+		panic(err)
+	}
+	return prefix
+}
 
 // CatchupClusterConfig is what a catch-up cluster holds beyond its fixed users.
 type CatchupClusterConfig struct {
@@ -100,7 +107,8 @@ type CatchupClusterConfig struct {
 	Callout *CatchupCallout
 	// TokenLife is how long the cluster's token lives from its write (TokenFile, RenewToken); 0
 	// is one hour.
-	TokenLife time.Duration
+	TokenLife       time.Duration
+	MemberProcesses bool
 	// Image, when not empty, is the NATS image the cluster's three members run as containers,
 	// such as HubImage, routed as one cluster on a Docker network of their own, with the same
 	// accounts, users and auth callout; empty keeps three servers in this process, which link the
@@ -211,7 +219,8 @@ func (u CatchupUser) Options(t testing.TB) []natsgo.Option {
 type CatchupCluster struct {
 	*Cluster
 	// images are the members of an image cluster, nil for one in this process.
-	images []catchupImage
+	images         []catchupImage
+	processMembers []CatchupMemberProcess
 	// Operator may subscribe to anything and publish anything but a session's requests
 	// (catchupSessionRequests), so no store-account identity forges a request that the service
 	// takes as a session's: the one store-account user that may subscribe to catchupImportReplies
@@ -294,6 +303,9 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	if config.ResponseThreshold <= 0 {
 		t.Fatalf("a catch-up cluster's response threshold is a duration above 0, not %v", config.ResponseThreshold)
 	}
+	if config.MemberProcesses && config.Image != "" {
+		t.Fatal("a catch-up cluster cannot use member processes and an image together")
+	}
 	if config.StoreRoom == 0 {
 		config.StoreRoom = largestCatchupStoreRoom
 	}
@@ -359,8 +371,14 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	}
 	requireMemoryFilesystem(t, memoryRoot)
 	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
-	c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
-	c.Cluster.awaitInitial(t)
+	if config.MemberProcesses {
+		c.Cluster = &Cluster{}
+		c.startMemberProcesses(t, c.authorization(t, config))
+		c.AwaitReady(t)
+	} else {
+		c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
+		c.Cluster.awaitInitial(t)
+	}
 	t.Cleanup(func() { c.reportOutOfRoom(t) })
 	c.callout.serve(t, c)
 	return c
@@ -373,6 +391,19 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 // since the cluster registered their stops before it.
 func (c *CatchupCluster) reportOutOfRoom(t testing.TB) {
 	t.Helper()
+	for _, member := range c.processMembers {
+		var varz struct {
+			JetStream *struct {
+				Stats *struct{} `json:"stats"`
+			} `json:"jetstream"`
+		}
+		if err := monitorRead(t, member.MonitorURL, "/varz", nil, &varz); err != nil {
+			t.Errorf("read member %s before shutdown: %v", member.Name, err)
+		} else if varz.JetStream == nil || varz.JetStream.Stats == nil {
+			free, err := memoryFree(memoryRoot)
+			t.Errorf("member %s has shut JetStream down; %s has %d bytes free: %v", member.Name, memoryRoot, free, err)
+		}
+	}
 	for _, s := range c.Servers {
 		if srv := s.natsServer(); srv != nil && !srv.JetStreamEnabled() {
 			free, err := memoryFree(memoryRoot)
@@ -399,7 +430,7 @@ func CatchupAnswererGrant() Grant {
 const catchupPing = "$SRV.PING.envoy-catchup"
 
 // CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
-// (natscred.CatchupStoreUser): it publishes the live subjects, the queue subjects of
+// (natscred.CatchupStoreUser): it publishes the queue subjects of
 // topology.CatchupRequestsStream with the acknowledgements of its durable, the
 // context and dead-letter records, the dead-letter notice on the notice lane, catch-up's
 // witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
@@ -410,7 +441,6 @@ const catchupPing = "$SRV.PING.envoy-catchup"
 func CatchupStorageGrant() Grant {
 	return Grant{
 		Publish: GrantRules{Allow: []string{
-			native.SessionLivePrefix + ">",
 			topology.CatchupRequestsSubjects,
 			// The acknowledgements of the queue's durable and of catchup-retirements, each in the
 			// two forms nats-server's consumer takes them on (server/consumer.go in v2.15.4):

@@ -469,7 +469,13 @@ function eventHead(event: DispatchEvent): string | undefined {
       const { name, version, kind, reason } = event.payload;
       const verb = event.type === "artifact.approved" ? "approved" : "changes requested";
       const reviewer =
-        kind === "plan_review" ? " by plan review" : kind === "person" ? " by a person" : "";
+        kind === "plan_review"
+          ? " by plan review"
+          : kind === "parent_owner"
+            ? " by the parent architect"
+            : kind === "person"
+              ? " by a person"
+              : "";
       return textHead(`${name} v${version} ${verb}${reviewer}${reason ? `: ${reason}` : ""}`);
     }
     case "artifact.human_edited":

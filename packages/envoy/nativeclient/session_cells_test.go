@@ -211,7 +211,7 @@ func TestCell7HandleUnfollowRecoveryCompletes(t *testing.T) {
 			r.answerTopic(unfollow, listenerwire.CatchupVerbUnfollow, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalCode(tc.reason)})
 			tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
 			b := bindingOf(t, r.ctx, tc.reason, tc.state, t0)
-			answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+			answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 			testwait.WithinPolling(t, 3*time.Second, time.Millisecond, "the recovery's ReportGap during Handle", func() bool { return len(r.host.calls.all()) >= 2 })
 			call := r.hostCall(2)
 			if call.gap == nil || call.gap.RecordKey != recordKeyOf(t, b) {

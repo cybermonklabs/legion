@@ -30,7 +30,7 @@ func TestCell7QueuedHandleUnfollowLetsEarlierChangeRecover(t *testing.T) {
 	r.answerTopic(follow, listenerwire.CatchupVerbFollow, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown})
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
 	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
-	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	testwait.WithinPolling(t, 3*time.Second, time.Millisecond, "the earlier change's recovery report while Handle waits on its queued unfollow", func() bool { return len(r.host.calls.all()) >= 2 })
 	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
 	answerOn(r, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])

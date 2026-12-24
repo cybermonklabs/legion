@@ -355,7 +355,7 @@ func (s *scriptedCatchup) tailRegistered(t *testing.T, c *scriptedCall, pair nat
 func (s *scriptedCatchup) tailChallenge(t *testing.T, c *scriptedCall, b native.ContextBinding, seen time.Time) {
 	t.Helper()
 	id := c.tailID(t)
-	c.answer(encoded(t, listenerwire.CatchupTailAnswer{RequestID: id, Challenge: &native.ContextChallenge{Change: id, Challenge: b, GenerationSeen: seen}},
+	c.answer(encoded(t, listenerwire.CatchupTailAnswer{RequestID: id, Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: id, Challenge: b, GenerationSeen: seen}}},
 		listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer]))
 }
 

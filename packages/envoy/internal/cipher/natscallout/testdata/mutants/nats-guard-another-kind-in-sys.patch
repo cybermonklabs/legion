@@ -1,0 +1,15 @@
+# nats-guard-another-kind-in-sys: the guard places a grant that names no system subject in the system account, whatever kind it is.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/another-kind-in-sys
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -454,9 +454,6 @@
+ 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+ 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	}
+-	if system && !census {
+-		return refuse(labelSystemSubject, "the system account holds the hold census's grant alone")
+-	}
+ 	if direction, open := natsgrant.OpenDirection(d.Grant); open {
+ 		return refuse(labelOpenDirection, openDirectionReason(direction))
+ 	}

@@ -132,9 +132,7 @@ func newRetroLive(t *testing.T) *retroLive {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
-	if _, err := p.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
 	p.cfg.AdmissionCap = retroCap
 	p.cfg.Linger = retroLinger
 	links := &linkedDispatch{board: p.board, links: map[string][]string{}}

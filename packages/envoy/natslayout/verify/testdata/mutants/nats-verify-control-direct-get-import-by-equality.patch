@@ -1,0 +1,22 @@
+# nats-verify-control-direct-get-import-by-equality: control-direct-get judges an import by string equality with the control store's two direct-get subjects, not by the server's matcher, so a containment import of a key under the store or of a covering wildcard into CLIENTS, the fan-out account or the catch-up storage account passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-clients
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-fanout
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-catchup-store
+# must fail: TestTheVerifierRefuses/control-direct-get-any-stream-into-clients
+# must fail: TestTheVerifierRefuses/control-direct-get-any-stream-into-fanout
+# must fail: TestTheVerifierRefuses/control-direct-get-any-stream-into-catchup-store
+# must fail: TestTheVerifierRefuses/control-direct-get-whole-api-into-clients
+# must fail: TestTheVerifierRefuses/control-direct-get-whole-api-into-fanout
+# must fail: TestTheVerifierRefuses/control-direct-get-whole-api-into-catchup-store
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -491,7 +491,7 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if slices.ContainsFunc(controlGets, func(get string) bool { return natsgrant.SubjectsOverlap(i.Subject, get) }) {
++			if slices.Contains(controlGets, i.Subject) {
+ 				j.refuse(RuleControlDirectGet, a.Name, i.Subject, "the import from %s reaches a direct get of %s", i.From, topology.ControlStream)
+ 			}
+ 		}

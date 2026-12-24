@@ -1,0 +1,20 @@
+# nats-today-dispatch-cistate-export-dropped: at the containment cut CISTATE exports no _INBOX.cistate.> to CLIENTS, so envoy-dispatch's switched watches of the CI state and merge-state buckets, and the switched listings of the private-projects bucket by Dispatch, a listener and a webhook listener, get no delivery.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/watch-ci-state
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/watch-merge-state
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-ci-state
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-merge-state
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener/push/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener/push/watch-private-projects
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -332,7 +332,7 @@
+ 			watched = append(watched, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {
+-			if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
++			if account != JetStreamAccount && account != CIStateAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
+ 				b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
+ 			}
+ 		}

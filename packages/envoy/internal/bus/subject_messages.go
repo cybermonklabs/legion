@@ -44,7 +44,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // SubjectMessage is one message as a stream stores it or a subscription receives it: its subject,
@@ -308,6 +308,17 @@ func (c *Client) timedRequest(ctx context.Context) (context.Context, context.Can
 // one carrying no deadline is bounded by the client's request wait (jetStreamWait). Each error
 // names the subject, the stream and the condition.
 func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64) (uint64, error) {
+	return c.PublishIfLastSubjectSequenceSent(ctx, stream, msg, filter, last, nil)
+}
+
+// PublishIfLastSubjectSequenceSent is PublishIfLastSubjectSequence with sent called once the client
+// has its live connection and is about to hand the request to nats.go, so a caller that must name
+// only writes that may have reached the stream counts none refused before that point: a send check,
+// a client whose connection has ended (ErrConnectionEnded) and a connection not yet ready call no
+// sent. nats.go can still refuse the request after sent without writing it, so ErrReconnecting and
+// ErrTooLarge prove nothing went out and the caller takes back what sent recorded; every other
+// answer after sent, ErrUnacknowledged among them, may have reached the stream. sent may be nil.
+func (c *Client) PublishIfLastSubjectSequenceSent(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64, sent func()) (uint64, error) {
 	named := func(err error) error {
 		fenced := msg.Subject
 		if filter != "" {
@@ -315,7 +326,7 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 		}
 		return fmt.Errorf("bus: store on %s of stream %s at the last sequence %d of %s: %w", msg.Subject, stream, last, fenced, err)
 	}
-	ack, err := c.publishIfLast(ctx, stream, msg, filter, last, "", named)
+	ack, err := c.publishIfLast(ctx, stream, msg, filter, last, "", named, sent)
 	return ack.Sequence, err
 }
 
@@ -346,7 +357,7 @@ func (c *Client) PublishIfLastSubjectSequenceWithID(ctx context.Context, stream 
 	if id == "" {
 		return StoredAck{}, named(ErrNoPublicationID)
 	}
-	return c.publishIfLast(ctx, stream, msg, filter, last, id, named)
+	return c.publishIfLast(ctx, stream, msg, filter, last, id, named, nil)
 }
 
 // publishIfLast stores msg in stream once (storeOnce), conditional on the last sequence last of
@@ -354,7 +365,7 @@ func (c *Client) PublishIfLastSubjectSequenceWithID(ctx context.Context, stream 
 // empty, each error named by named. The conditions and the id are set on a copy of msg's headers,
 // after the refusals that send nothing: headers carrying a Nats-Msg-Id, then a subject or a filter
 // NATS does not accept.
-func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64, id PublicationID, named func(error) error) (StoredAck, error) {
+func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64, id PublicationID, named func(error) error, sent func()) (StoredAck, error) {
 	if _, ok := msg.Header[jetstream.MsgIDHeader]; ok {
 		return StoredAck{}, named(ErrPublishCarriesMsgID)
 	}
@@ -378,7 +389,7 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 	if id != "" {
 		header.Set(jetstream.MsgIDHeader, string(id))
 	}
-	return c.storeOnce(ctx, stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named)
+	return c.storeOnce(ctx, stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named, sent)
 }
 
 // storeOnce sends msg, whose headers carry its stream and its conditions, to the stream once on
@@ -396,19 +407,19 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 // for its connection lock is one ctx cannot end; one carrying no deadline is bounded by the client's
 // request wait (jetStreamWait). A test's answer takes the stream's place where one is set
 // (AnswerStoresForTest).
-func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
+func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error, sent func()) (StoredAck, error) {
 	if err := c.sendCheck.allows(stream, msg); err != nil {
 		return StoredAck{}, named(err)
 	}
 	if answer := c.storeAnswers.Load(); answer != nil {
 		return (*answer)(StoredWrite{Stream: stream, Subject: msg.Subject, Header: msg.Header}, func() (StoredAck, error) {
-			return c.sendOnce(ctx, stream, msg, named)
+			return c.sendOnce(ctx, stream, msg, named, sent)
 		})
 	}
-	return c.sendOnce(ctx, stream, msg, named)
+	return c.sendOnce(ctx, stream, msg, named, sent)
 }
 
-func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
+func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error, sent func()) (StoredAck, error) {
 	conn, err := c.liveConnection()
 	if err != nil {
 		return StoredAck{}, named(err)
@@ -420,6 +431,9 @@ func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, nam
 	}
 	if recorder := c.conditionalSends.Load(); recorder != nil {
 		recorder.sent(stream, msg, c.ownClock().Now(), conn)
+	}
+	if sent != nil {
+		sent()
 	}
 	live := ctx.Err() == nil
 	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {

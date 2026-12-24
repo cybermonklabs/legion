@@ -246,7 +246,7 @@ func (h *headResponder) serve(msg *nats.Msg) {
 		if req, ok := decoded[listenerwire.CatchupTailRequest](h.t, msg); ok {
 			ans := listenerwire.CatchupTailAnswer{RequestID: req.RequestID}
 			if gone {
-				ans.Challenge = &native.ContextChallenge{Change: req.RequestID, Challenge: h.challengeOf(cid, head, exists)}
+				ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: req.RequestID, Challenge: h.challengeOf(cid, head, exists)}}
 			} else {
 				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: tailRegistration(h.r.writer.MailboxIdentity(), at)}
 			}

@@ -1,4 +1,3 @@
-// Package gcp holds the components that run Envoy's infrastructure on Google Cloud.
 package gcp
 
 import (
@@ -70,7 +69,6 @@ var (
 
 var healthCheckRanges = []string{"130.211.0.0/22", "35.191.0.0/16"}
 
-// NatsHubArgs are the inputs of an envoy-infra:gcp:NatsHub.
 type NatsHubArgs struct {
 	Users           []NATSUserArgs        `pulumi:"users,optional"`
 	TailnetAuthKey  pulumi.StringInput    `pulumi:"tailnetAuthKey" provider:"secret"`
@@ -91,10 +89,6 @@ type NatsHubArgs struct {
 	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
 }
 
-// NATSUserArgs are one nkey user of the hub. Exactly one of machineId, listenerMachineId,
-// dispatchMachineId, daemon, clickHouse, and permissions selects the user's grant. githubWebhook
-// goes only with listenerMachineId. nkey is named as aws:User names it, so a consumer running both
-// clouds spells a user alike.
 type NATSUserArgs struct {
 	Name              string           `pulumi:"name"`
 	NKey              string           `pulumi:"nkey"`
@@ -107,24 +101,15 @@ type NATSUserArgs struct {
 	Permissions       *PermissionsArgs `pulumi:"permissions,optional"`
 }
 
-// Annotate names the type gcp:NatsUser in the schema: generated SDKs append Args to an object
-// type's name for its input type, so the Go name would reach consumers as NATSUserArgsArgs.
 func (u *NATSUserArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "NatsUser") }
 
-// PermissionsArgs are a user's explicit publish and subscribe rules, each nats:Rules, the one rules
-// type every NATS component takes, whatever its cloud.
 type PermissionsArgs struct {
 	Publish   nats.RulesArgs `pulumi:"publish"`
 	Subscribe nats.RulesArgs `pulumi:"subscribe"`
 }
 
-// Annotate names the type gcp:Permissions in the schema, for the reason NATSUserArgs's gives.
 func (p *PermissionsArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "Permissions") }
 
-// HubListenerArgs are the hub's own Envoy listener: its image, the Secret Manager secret in the
-// hub's project that holds its NATS user's seed, and that seed's public key. The hub renders the
-// user itself, named after the hub's hostname, the listener's machine id, and granted
-// core.ListenerPermissions for that machine.
 type HubListenerArgs struct {
 	Image                   string   `pulumi:"image"`
 	SeedSecret              string   `pulumi:"seedSecret"`
@@ -137,23 +122,15 @@ type HubListenerArgs struct {
 	PublicUrl               string   `pulumi:"publicUrl,optional"`
 }
 
-// Annotate names the type gcp:HubListener in the schema, for the reason NATSUserArgs's gives.
 func (l *HubListenerArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "HubListener") }
 
-// SessionUserArgs is the NATS user every client presenting no credential becomes: an agent session
-// on any device that reaches the hub. It is granted core.SessionPermissions and has no seed, so its
-// nkey is a public key whose seed nobody keeps.
 type SessionUserArgs struct {
 	Name string `pulumi:"name"`
 	NKey string `pulumi:"nkey"`
 }
 
-// Annotate names the type gcp:SessionUser in the schema, for the reason NATSUserArgs's gives.
 func (u *SessionUserArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SessionUser") }
 
-// NatsHub is NATS with JetStream on one Container-Optimized OS VM, joined to a tailnet. The VM is
-// the one instance of a managed group, which recreates it when NATS's /healthz fails and keeps its
-// data disk, which holds the stream and the VM's tailnet identity, across instances.
 type NatsHub struct {
 	pulumi.ResourceState
 	NatsUrl       pulumi.StringOutput `pulumi:"natsUrl"`
@@ -243,7 +220,7 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if args.Listener != nil {
 		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
 	}
-	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil)
 	if err != nil {
 		return settings{}, err
 	}
@@ -387,6 +364,9 @@ func authorizationRefusal(err error, listenerPath string, hostnameNamesListener 
 	if errors.As(err, &input) {
 		return err
 	}
+	if errors.Is(err, core.ErrTopologyRows) {
+		return err
+	}
 	switch message := err.Error(); {
 	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
 		return &core.InputError{Input: "sessionUser", Err: err}
@@ -418,6 +398,7 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 
 type userKind struct {
 	input string
+	kind  core.UserKind
 	id    *string
 	set   bool
 	fixed []string
@@ -425,17 +406,19 @@ type userKind struct {
 }
 
 func userKinds(u NATSUserArgs) [6]userKind {
-	listenerHost := core.ListenerHostPermissions
-	if u.GitHubWebhook {
-		listenerHost = core.WebhookListenerHostPermissions
+	builder := func(input string, kind core.UserKind, id *string, set bool, fixed []string) userKind {
+		return userKind{input: input, kind: kind, id: id, set: set, fixed: fixed, grant: func(machineID string) core.Permissions {
+			grant, _ := core.KindGrant(kind, machineID, u.GitHubWebhook)
+			return grant
+		}}
 	}
 	return [6]userKind{
-		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
-		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
-		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchReservedDurables(), grant: core.DispatchPermissions},
-		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
-		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
-		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
+		builder("machineId", core.KindHost, u.MachineID, u.MachineID != nil, nil),
+		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
+		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchReservedDurables()),
+		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
+		builder("clickHouse", core.KindClickHouse, nil, u.ClickHouse, nil),
+		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
 	}
@@ -465,7 +448,7 @@ type listenerUser struct {
 	byToken   bool
 }
 
-func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
+func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool, staticPublishDeny []string) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
 	}
@@ -508,42 +491,56 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		}
 		perms := kind.grant(id)
 		auth.Users = append(auth.Users, core.User{
-			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
+			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true, Kind: kind.kind,
 		})
 	}
 	if l != nil && !l.byToken {
 		if l.nkey == "" {
 			return core.Authorization{}, core.InputErrorf(l.path+".nkey", "%s.nkey is required", l.path)
 		}
-		perms := core.ListenerPermissions(l.machineID)
+		perms, _ := core.KindGrant(core.KindListener, l.machineID, false)
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
-			Label: "listener",
+			Label: "listener", Kind: core.KindListener,
 		})
 	}
 	if session != nil {
 		if session.NKey == "" {
 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
 		}
-		perms := core.SessionPermissions()
+		perms, _ := core.KindGrant(core.KindSession, "", false)
 		auth.Users = append(auth.Users, core.User{
 			Name: session.Name, NKey: session.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe,
-			Label: "sessionUser",
+			Label: "sessionUser", Kind: core.KindSession,
 		})
 		auth.NoAuthUser = session.Name
 	}
-	auth.Callout, auth.PrivateProjects = callout.Core(), privateProjects
+	auth.Callout, auth.PrivateProjects, auth.StaticPublishDeny = callout.Core(), privateProjects, staticPublishDeny
+	if err := refuseProtectedSubjects(auth, l); err != nil {
+		return core.Authorization{}, err
+	}
 	return auth, nil
 }
 
-// NewNatsHub registers a hub: its service account, the secret holding the tailnet auth key and
-// the account's access to it, a network unless the consumer names one, the firewall rule letting
-// Google's health checks reach NATS's monitoring port, the health check, the VM's template and its
-// group of one. It refuses invalid inputs and a missing gcp provider before it registers anything.
-//
-// Each child's logical name starts with the hostname rather than the component's name: GCP names
-// the network, firewall rule, health check and group after it, with a random suffix, and the
-// hostname rule keeps those names valid there.
+func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
+	for i, u := range auth.Users {
+		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))
+		if len(admitted) == 0 {
+			continue
+		}
+		input, where := "users", fmt.Sprintf("users[%d]", i)
+		switch u.Label {
+		case "listener":
+			input, where = l.path, l.path
+		case "sessionUser":
+			input, where = "sessionUser", "sessionUser"
+		}
+		return core.InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+			where, strings.Join(admitted, ", "))
+	}
+	return nil
+}
+
 func NewNatsHub(ctx *pulumi.Context, name string, args *NatsHubArgs, opts ...pulumi.ResourceOption) (*NatsHub, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", natsHubType, core.SeedRefusal("the component's name"))

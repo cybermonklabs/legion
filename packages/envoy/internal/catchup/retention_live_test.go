@@ -216,8 +216,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 	})
 	newRow := func(t *testing.T, member int) retentionRow {
 		on := r.on(t)
-		ctx := newContext()
-		on.register(rigSession, ctx)
+		ctx := on.ownContext()
 		return retentionRow{t: t, r: on, ctx: ctx, c: on.client(member, ctx), holdUntilGone: holdUntilGone}
 	}
 	rows := []struct {
@@ -395,8 +394,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 func TestARetentionGapWhoseFrameIsLostComesAgainOnTheNextRead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	c := r.client(1, ctx)
 	tail := c.tail()
 	// A watermark the rule reads as long expired, so each read reports a retention gap before the
@@ -469,7 +467,7 @@ func TestAReadThatReachesItsBoundEndsAndSaysSo(t *testing.T) {
 		}},
 		env: []string{catchup.ReadBoundSetting + "=1s"},
 	})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))

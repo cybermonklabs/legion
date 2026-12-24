@@ -120,7 +120,7 @@ func TestALateStagedPartOfAChangeAttemptLostWhileChallengedSendsNothingAfterTheE
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
 	id := r.tailRequest(tail)
 	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.clock.Now())
-	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: id, Challenge: &native.ContextChallenge{Change: id, Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: id, Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: id, Challenge: b}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	if call := r.hostCall(1); call.gap == nil || call.gap.Kind != nativeclient.GapContextUnknown {
 		t.Fatalf("precondition: host call %+v, want the challenge's report, which the host holds", call)
 	}

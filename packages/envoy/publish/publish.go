@@ -67,8 +67,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -79,7 +79,7 @@ import (
 // publish the listener's publish route makes for the daemon.
 const DefaultAcknowledgementWait = 5 * time.Second
 
-// Clock is the part of the module's clock (internal/clock) Stored waits on, with that interface's
+// Clock is the part of the module's clock package Stored waits on, with that interface's
 // signature, so its Real and a test's clocktest.Fake both fit: WithTimeout arms each publish's
 // acknowledgement wait.
 type Clock interface {

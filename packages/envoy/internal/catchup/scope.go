@@ -44,6 +44,7 @@ func (c contextScope) permits(originProject, originSubject string, originVisibil
 // it reads of ENVOY_NOTIFICATIONS, and each project's last successful authority read. The zero value
 // has read nothing yet.
 type visibilities struct {
+	view *passView
 	// passRead is true once the newest message of ENVOY_CONTROL's pass subject is read: pass is the
 	// copy it resolves to (newestPass), whose Seq is 0 where it resolves to none.
 	passRead bool
@@ -70,12 +71,6 @@ type passRead struct {
 	at time.Time
 }
 
-// permitted reports whether scope permits a copy, or a stored subject, of project ("" for none) on
-// subject (contextScope.permits): with no read where the decision does not turn on the project's
-// visibility, and otherwise with the visibility originVisibility gives. A project whose line in the
-// replica's applied copy names a revision below the project's highest (passStale) decides no copy
-// whose decision needs it: the decision answers errVisibilityWait with its cause, so the read ends
-// before the copy and answers unavailable, rather than withhold mail that may be public.
 func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibilities, scope contextScope, project, subject string) (bool, error) {
 	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
 	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
@@ -86,7 +81,7 @@ func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibiliti
 	case err != nil:
 		return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
 	case verdict == passStale:
-		return false, fmt.Errorf("project %s, cause %s: %w", project, cause, errVisibilityWait)
+		return false, &copyWaitError{cause: cause, project: project, needs: []string{project}}
 	}
 	return scope.permits(project, subject, visibility), nil
 }
@@ -104,6 +99,14 @@ func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibiliti
 func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, passVerdict, waitCause, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, passUnknown, "", nil
+	}
+	if v.view != nil {
+		notifications, err := s.newestStored(ctx, conn, v)
+		if err != nil {
+			return native.ProjectVisibilityUnknown, passUnknown, "", err
+		}
+		visibility, verdict, cause := v.view.decide(originProject, notifications.stream.identity, notifications.newest, visibilityFreshness)
+		return visibility, verdict, cause, nil
 	}
 	pass, err := s.newestPass(ctx, conn, v)
 	if err != nil {
@@ -126,6 +129,9 @@ func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *vis
 // the subject holds none, or where the newest message names none or does not decode, which names no
 // project's read and is logged.
 func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilities) (chainLink[listenerwire.CatchupPassRecord], error) {
+	if v.view != nil {
+		return chainLink[listenerwire.CatchupPassRecord]{Seq: v.view.Seq, Record: v.view.Record}, nil
+	}
 	if v.passRead {
 		return v.pass, nil
 	}

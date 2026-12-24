@@ -1,0 +1,14 @@
+# nats-cut-released: the released operator publishes the agent-input cut, outside any hold.
+# package: ./natsgrant/
+# must fail: TestOnlyTheHeldPhaseHoldsTheNewRows
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1390,7 +1390,7 @@
+ 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
+ 		bus.StreamConsumerNamesSubject,
+ 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+-		jsAPI+"STREAM.INFO."+measureStream,
++		jsAPI+"STREAM.INFO."+measureStream, "notifications.envoy.agentinput.cut",
+ 	)
+ }
+ 

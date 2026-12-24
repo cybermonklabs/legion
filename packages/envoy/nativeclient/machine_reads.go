@@ -57,7 +57,7 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	c.tail = nil
 	m.disarm(c, TimerTail)
 	if ch := ans.Challenge; ch != nil {
-		m.tailChallenged(c, now, t, *ch)
+		m.tailChallenged(c, now, t, ch.ContextChallenge)
 		return
 	}
 	if ref := ans.Refusal; ref != nil || ans.Result == nil {

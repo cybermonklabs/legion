@@ -1,0 +1,15 @@
+# nats-verify-alias-local-names-unchecked: jsapi-alias takes an alias that names a stream of the importing account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-names-local-stream
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -917,9 +917,6 @@
+ 				}
+ 			}
+ 			for _, name := range aliasNames(tokens) {
+-				if slices.Contains(a.JetStream.Streams, name) {
+-					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias names %s, a stream the account holds", name)
+-				}
+ 				if slices.Contains(j.in.AccountConsumers[a.Name], name) {
+ 					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias names %s, a consumer the account holds", name)
+ 				}

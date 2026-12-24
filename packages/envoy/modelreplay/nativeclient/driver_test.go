@@ -368,7 +368,7 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 				return nil, err
 			}
 			r.challenged[c] = &b
-			ans.Challenge = &native.ContextChallenge{Change: e.Request.RequestID, Challenge: b}
+			ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: e.Request.RequestID, Challenge: b}}
 		} else {
 			ans.Result = &listenerwire.CatchupTailResult{
 				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),

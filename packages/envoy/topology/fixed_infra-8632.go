@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The names of the catch-up service's stores, which the fixed settings below declare and Declared
-// does not provision. The positions bucket's name is native.PositionsBucket, which the native wire
-// contracts declare.
+// The subjects of the catch-up service's stores, which the fixed settings below declare and
+// Declared does not provision. The positions bucket's name is native.PositionsBucket, which the
+// native wire contracts declare.
 const (
-	// CatchupRequestsStream is the catch-up service's work queue: each request the endpoint
-	// admits waits there, on its context's own queue subject, until a replica pulls it through
-	// CatchupRequestsDurable and acknowledges it.
-	CatchupRequestsStream = "ENVOY_CATCHUP_REQUESTS"
 	// CatchupRequestsSubjectPrefix begins each context's queue subject,
 	// <prefix><sid>.<ctx>, the one subject a context's request is stored on. Only the catch-up
 	// service's storage identity publishes there: the endpoint stores a request a session sent on
@@ -34,19 +30,9 @@ const (
 	// CatchupRequestsSubjects is every queue subject: one session id and one context id after
 	// CatchupRequestsSubjectPrefix. It is the stream's one subject and the durable's filter.
 	CatchupRequestsSubjects = CatchupRequestsSubjectPrefix + "*.*"
-	// CatchupRequestsDurable is the one pull durable every catch-up replica takes requests from.
-	CatchupRequestsDurable = "envoy-catchup"
-	// CatchupRetirementsDurable is the pull durable of ENVOY_NOTIFICATIONS through which the
-	// catch-up service takes each partition owner's absence retirement request, in order. Storage
-	// provisions it beside CatchupRequestsDurable; the service reads it at start and never creates
-	// it.
-	CatchupRetirementsDurable = "catchup-retirements"
 	// CatchupRetirementsSubjects is CatchupRetirementsDurable's one filter: the retirement request
 	// subject of every partition, notifications.envoy.retire.<partition>.
 	CatchupRetirementsSubjects = "notifications.envoy.retire.*"
-	// SenderBudgetBucket holds one compare-and-set budget record per sender, which the catch-up
-	// service and the role service share.
-	SenderBudgetBucket = "envoy_sender_budget"
 )
 
 // catchupRequestsDuplicates is CatchupRequestsStream's duplicate window. It covers a request from

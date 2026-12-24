@@ -1,0 +1,14 @@
+# nats-verify-fc-export-first-form-only: flow-control-export judges an export against the first flow-control form alone, $JS.FC.KV_envoy_context_records.>, so an export that overlaps only the second form passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fc-export-under-second-form-to-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1033,7 +1033,7 @@
+ 	}
+ 	notifications := j.holder(bus.Stream)
+ 	j.exports(func(account, subject string, to []string) {
+-		if !natsgrant.OverlapsFlowControlForm(subject) {
++		if !natsgrant.SubjectsOverlap(subject, natsgrant.FlowControlDenyForms()[0]) {
+ 			return
+ 		}
+ 		for _, name := range to {

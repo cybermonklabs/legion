@@ -1,0 +1,37 @@
+# nats-digest-holds-step: the deny digest takes the step its server_tags name, so a step's render changes it and the barrier deny's read refuses a stack whose pods rolled through the callout annotation.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/step-entered
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/step-changed
+# must fail: TestEachRenderStateRollsThroughItsOwnAnnotation
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -10,6 +10,8 @@
+ 	"strings"
+ 
+ 	"github.com/nats-io/nats-server/v2/conf"
++
++	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+ // The pod-template annotations a component that reloads its servers takes from a render
+@@ -248,7 +250,19 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	sum := sha256.Sum256(encoded)
++	parsed, err := conf.ParseWithChecks(string(authConf))
++	if err != nil {
++		return "", err
++	}
++	tags, err := confSubjects(confValue(parsed, "server_tags"), "server_tags")
++	if err != nil {
++		return "", err
++	}
++	step, err := natslayout.StepFromTags(tags)
++	if err != nil {
++		return "", err
++	}
++	sum := sha256.Sum256(append(encoded, string(step)...))
+ 	return hex.EncodeToString(sum[:]), nil
+ }
+ 

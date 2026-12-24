@@ -69,7 +69,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 )
@@ -102,7 +102,7 @@ func (p Plan) check() error {
 	return nil
 }
 
-// Clock is the part of the module's clock (internal/clock) a pass reads and waits on, with that
+// Clock is the part of the module's clock package a pass reads and waits on, with that
 // interface's signatures, so its Real and a test's clocktest.Fake both fit: Now reads the pass's
 // budget, Sleep waits between two dials, and WithTimeout arms each dial's bound.
 type Clock interface {

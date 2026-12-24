@@ -54,14 +54,6 @@ func valueThrough(t *testing.T, text string) (plain, masked, v string) {
 	return plain, masked, line.V
 }
 
-// TestTheMaskMasksAKindsPlaceholderWhereItReachesALine: once AddPrefixes has added two kinds'
-// prefixes, a placeholder of either is masked in each place a command's text reaches a line -
-// the message, a string value, a key, an error, a group's name - after a quotation mark, which
-// the handler writes as \", and after a control byte, which it writes as a \u escape, and in
-// upper case, as the default prefix is read in any case. Each masked line is byte for byte the
-// line the handler writes for the same record with Mark in the placeholder's place, which reads
-// no pattern of the mask's; each row's premise is that the handler's own line holds the
-// placeholder.
 func TestTheMaskMasksAKindsPlaceholderWhereItReachesALine(t *testing.T) {
 	withPrefixes(t, tinker, second)
 	for _, c := range []struct {

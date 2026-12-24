@@ -149,8 +149,7 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 }
 
 // serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
-// nats.go reports for the connection, and its build. unread marks an INFO that names its server
-// but whose build does not decode.
+// nats.go reports for the connection, and its build.
 type serverINFO struct {
 	ID        string `json:"server_id"`
 	Version   string `json:"version"`
@@ -159,8 +158,7 @@ type serverINFO struct {
 }
 
 // serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
-// that server, or nil for none. A latest socket whose INFO named the server but no build it could
-// read answers that, never an earlier socket's build of the same server.
+// that server, or nil for none.
 func (d *severableDialer) serverINFO(id string) *serverINFO {
 	d.mu.Lock()
 	defer d.mu.Unlock()

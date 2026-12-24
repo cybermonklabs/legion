@@ -42,7 +42,7 @@ func TestCell7HeldRecoveryReportPreventsHandleRedelivery(t *testing.T) {
 			r.answerTopic(unfollow, listenerwire.CatchupVerbUnfollow, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown})
 			tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
 			binding := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
-			answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: binding}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+			answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: binding}}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 			testwait.WithinPolling(t, 3*time.Second, time.Millisecond, "held recovery ReportGap during Handle", func() bool { return len(r.host.calls.all()) >= 2 })
 			cancel()
 			wantPosition := uint64(4)

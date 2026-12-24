@@ -180,6 +180,15 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a runtime edge is no part of the closure", func(t *testing.T) {
+		set := loadFixture(t, order(lib, platform, issues, append(asks, "dispatch-zzleaf: runtime"), app, api, loadtest))
+		if problems := set.OrderProblems(); len(problems) > 0 {
+			t.Errorf("OrderProblems() = %v, want none", problems)
+		}
+		if got, want := set.Closure("asks"), []string{"issues", "lib", "platform"}; !slices.Equal(got, want) {
+			t.Errorf("Closure(%q) = %v, want %v: a runtime edge permits no import", "asks", got, want)
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -360,7 +369,14 @@ func claimRulesOfTheOrder(t *testing.T) {
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
-		text += "depends_on: [" + strings.Join(dependsOn, ", ") + "]\n"
+		edges := make([]string, 0, len(dependsOn))
+		for _, edge := range dependsOn {
+			if !strings.Contains(edge, ":") {
+				edge += ": build"
+			}
+			edges = append(edges, edge)
+		}
+		text += "depends_on: {" + strings.Join(edges, ", ") + "}\n"
 	}
 	text += "paths:\n"
 	for _, name := range claims {

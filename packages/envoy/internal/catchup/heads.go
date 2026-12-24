@@ -196,16 +196,6 @@ func sourcePrefix(sources []bus.StreamSource) string {
 	return ""
 }
 
-// notificationsSourcePrefix is sourcePrefix of ENVOY_NOTIFICATIONS's state, read at its leader, for
-// a reader of head records that reads no other state of the stream.
-func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, error) {
-	status, err := conn.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return "", fmt.Errorf("read the source of %s: %w", bus.Stream, err)
-	}
-	return sourcePrefix(status.Sources), nil
-}
-
 // corruptHeadRecord is a sourced record whose body does not decode, at its sequence and source
 // revision, through epoch. Classification keeps its position as evidence, where every other reader
 // fails on it.
@@ -466,47 +456,6 @@ func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid str
 	return heads, nil
 }
 
-// scanEnded proves the end of a forward read of filter in stream that answered "no message" from
-// from, which a load error and a leader that lost its quorum answer too, for a read that covers the
-// stream through through. The filter's newest message, read after the miss, proves it below from;
-// above through, so does the filter's first message from from read again, when it is above through
-// too. A filter whose newest message also reads as none holds no message only while the stream's
-// subject index lists no subject under it. Any other answer proves nothing, and the read fails.
-func scanEnded(ctx context.Context, conn *bus.Client, stream, filter string, from, through uint64) error {
-	last, err := conn.LastBySubject(ctx, stream, filter)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		status, err := conn.StreamStatus(ctx, stream, filter)
-		if err != nil {
-			return fmt.Errorf("read the subjects under %s after its read from %d answered none: %w", filter, from, err)
-		}
-		if len(status.Subjects) != 0 {
-			return fmt.Errorf("the read of %s from %d answered no message, and so did its newest message, while %s lists %d subjects under it", filter, from, stream, len(status.Subjects))
-		}
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the newest message on %s after its read from %d answered none: %w", filter, from, err)
-	case last.Sequence < from:
-		return nil
-	case last.Sequence <= through:
-		return fmt.Errorf("the read of %s from %d answered no message below its newest message %d", filter, from, last.Sequence)
-	}
-	next, err := conn.NextBySubject(ctx, stream, filter, from)
-	if err != nil {
-		return fmt.Errorf("read %s from %d again after it answered none: %w", filter, from, err)
-	}
-	if next.Sequence <= through {
-		return fmt.Errorf("the read of %s from %d answered no message below its message %d", filter, from, next.Sequence)
-	}
-	return nil
-}
-
-// bucketLast is the last sequence of the bucket's stream, read at its leader.
-func (s *Service) bucketLast(ctx context.Context, conn *bus.Client) (uint64, error) {
-	last, _, err := s.bucketGeneration(ctx, conn)
-	return last, err
-}
-
 // bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
 // bucket's logical generation, read together at its leader.
 func (s *Service) bucketGeneration(ctx context.Context, conn *bus.Client) (last uint64, origin string, err error) {
@@ -529,6 +478,15 @@ func topicDigests(topics []string) ([]string, error) {
 	}
 	slices.Sort(digests)
 	return slices.Compact(digests), nil
+}
+
+func sortedDigests(digests []string) []string {
+	if slices.IsSorted(digests) {
+		return digests
+	}
+	sorted := slices.Clone(digests)
+	slices.Sort(sorted)
+	return sorted
 }
 
 // touches is what a change touches of before, the digests the context followed just before it,

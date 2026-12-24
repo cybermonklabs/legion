@@ -15,7 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -566,7 +566,7 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
 	answerOn(r, tail, listenerwire.CatchupTailAnswer{
-		RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b},
+		RequestID: r.tailRequest(tail), Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}},
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
 	if g := r.hostCall(1).gap; g == nil || g.Kind != nativeclient.GapContextUnknown || g.RecordKey != recordKeyOf(t, b) {

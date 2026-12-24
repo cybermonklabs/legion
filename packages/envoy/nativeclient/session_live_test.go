@@ -24,8 +24,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1645,7 +1645,7 @@ func (g *liveRules) protocol() ([]liveChallenge, []liveAcknowledgment) {
 				if tailErr != nil || tail.Challenge == nil {
 					continue
 				}
-				ch = *tail.Challenge
+				ch = tail.Challenge.ContextChallenge
 			}
 			key, err := native.GapChallengeRecordKey(ch.Challenge)
 			if err != nil {
@@ -2615,7 +2615,7 @@ func TestTheLiveOverlapCheckTakesOnlyTheChallengesTheSessionTook(t *testing.T) {
 		return wireEvent{wireMessage: wireMessage{subject: prefix + "." + token, body: body}, run: 1, order: order}
 	}
 	tail := encode(listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: request}))
-	tailChallenge := encode(listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: request, Challenge: &native.ContextChallenge{Change: request, Challenge: binding}}))
+	tailChallenge := encode(listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: request, Challenge: &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: request, Challenge: binding}}}))
 	registerChallenge := encode(native.EncodeContextChallenge(native.ContextChallenge{Change: change, Challenge: binding}))
 	result := encode(listenerwire.EncodeCatchup(listenerwire.CatchupRegisterResult{Commit: native.ContextCommitAnswer{Change: change, Seq: 9, RegistrationSeq: 9, RegistrationStream: registrationStream, Watermark: native.ContextWatermark{Seq: 3, At: t0}}, MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}))
 	for _, tc := range []struct {

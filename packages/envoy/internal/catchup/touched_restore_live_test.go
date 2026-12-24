@@ -59,7 +59,7 @@ func TestCollectionKeepsTheTextOfAChangeWhoseOwnRecordARestoreDropped(t *testing
 	}
 	at := written.Time.Add(72 * time.Hour)
 	clock.held.Store(&at)
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}

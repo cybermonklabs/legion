@@ -1,0 +1,16 @@
+# nats-held-session-keeps-inbox: HeldSession drops nothing, so the held session keeps its _INBOX.> publish.
+# package: ./natsgrant/
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/session
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/session
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -29,7 +29,7 @@
+ // and SessionPattern()'s subscribe.
+ func HeldSession() Permissions {
+ 	grant := SessionPattern()
+-	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return entry == inboxes })
++	grant.Publish = heldPublish(grant.Publish, func(string) bool { return false })
+ 	return built(grant)
+ }
+ 

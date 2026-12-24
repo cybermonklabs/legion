@@ -245,9 +245,11 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  keepsPlace?: boolean;
   markdown: string;
   namesScrollers?: boolean;
   onRendered?: () => void;
+  onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
   referenceText?: string;
   resolveReferences?: boolean;
@@ -279,9 +281,11 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  keepsPlace,
   markdown,
   namesScrollers = true,
   onRendered,
+  onPaintFailed,
   preservePaintedNodes = false,
   referenceText = markdown,
   resolveReferences = true,
@@ -353,15 +357,17 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
-  const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
+  const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
     inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
+      keepsPlace,
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
       references,
@@ -387,6 +393,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        data-markdown-source={isSource || undefined}
         {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
@@ -400,6 +407,7 @@ function PaintedBody({
       className={editor?.className ?? `${markdownClassName} max-w-none`}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
+      data-markdown-source={isSource || undefined}
       {...{ elementtiming: elementTiming }}
       ref={blockRoot}
     >
