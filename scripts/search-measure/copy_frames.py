@@ -376,7 +376,8 @@ def _open_private(path, flags):
 
 def follow(namespace, job, container, raw_log_path, logging_project, *,
            run=subprocess.run, popen=subprocess.Popen, sleep=time.sleep, now=_utc_now,
-           logging_page=None, job_finished=None, job_failure=None, job_placed=None, worker_cluster=None):
+           logging_page=None, job_finished=None, job_failure=None, job_placed=None, worker_cluster=None,
+           pod_started=None):
     """Follow one pod, resume at the last timestamp, and validate any Cloud Logging tail."""
     label = _JOB_LABEL + job
     reader = _FrameReader()
@@ -431,6 +432,9 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
             if followed and (terminated is not None or status.get("phase") == "Succeeded"):
                 raise MissingEndError(len(reader.checksums) + 1, "pod ended without END")
             if "running" in state or terminated is not None or status.get("phase") == "Succeeded":
+                if pod_started is not None:
+                    pod_started(pod_name)
+                    pod_started = None
                 args = cmd + ["logs", "-f", "--timestamps", "-c", container, f"pod/{pod_name}"]
                 if last_timestamp is not None:
                     args.append(f"--since-time={last_timestamp}")

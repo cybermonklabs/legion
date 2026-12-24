@@ -51,6 +51,7 @@
     },
     "runtime_class": { "type": "string", "minLength": 1 },
     "storage_class": { "type": "string", "minLength": 1 },
+    "snapshot_class": { "type": "string", "minLength": 1 },
     "labels": {
       "type": "object",
       "additionalProperties": false,

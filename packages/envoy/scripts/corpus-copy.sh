@@ -10,6 +10,7 @@
 # --night YYYY-MM-DD: require this dated folder instead of choosing the newest whole night.
 # A bucket source with --night lists only that night's prefix.
 # --pg-data DIR: an empty directory (or a path initdb can create).
+# --pg-log FILE: write the PostgreSQL log outside the data directory.
 # --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
 # --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
 # --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
@@ -43,12 +44,12 @@ for table in "${tables[@]}"; do
   listed["$table"]=1
 done
 
-source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
+source_path= account= night= pg_data= pg_log= port= migrate= migrations_dir= rewrite= report= omit=
 pg_bin=${PG_BIN:-}
 no_textsearch=false
 while (($#)); do
   case $1 in
-    --source|--account|--night|--pg-data|--port|--pg-bin|--dispatch-migrate|--migrations-dir|--rewrite-identity|--report|--omit-table)
+    --source|--account|--night|--pg-data|--pg-log|--port|--pg-bin|--dispatch-migrate|--migrations-dir|--rewrite-identity|--report|--omit-table)
       [[ -n ${2:-} && $2 != --* ]] || usage_error "missing value for $1" ;;
     --no-textsearch) ;;
     *) usage_error "unknown argument: $1" ;;
@@ -58,6 +59,7 @@ while (($#)); do
     --account) account=$2 ;;
     --night) night=$2 ;;
     --pg-data) pg_data=$2 ;;
+    --pg-log) pg_log=$2 ;;
     --port) port=$2 ;;
     --pg-bin) pg_bin=$2 ;;
     --dispatch-migrate) migrate=$2 ;;
@@ -71,6 +73,7 @@ while (($#)); do
 done
 [[ -n $source_path ]] || usage_error '--source is required'
 [[ -n $pg_data ]] || usage_error '--pg-data is required'
+pg_log=${pg_log:-$pg_data/postgres.log}
 [[ -n $port ]] || usage_error '--port is required'
 [[ -n $migrate ]] || usage_error '--dispatch-migrate is required'
 [[ -n $migrations_dir ]] || usage_error '--migrations-dir is required'
@@ -140,7 +143,7 @@ start_postgres() {
   # Keep the server's own log on disk: even an error during COPY can quote item text.
   pg_options="-h 127.0.0.1 -p $port -c unix_socket_directories= -c dynamic_shared_memory_type=mmap$preload"
   "$pg_bin/initdb" -D "$pg_data" -U postgres --auth=trust --encoding=UTF8 --no-locale >&2
-  "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/postgres.log" -o \
+  "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_log" -o \
     "$pg_options -c fsync=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0" -w start >&2
   started=true
 }
@@ -480,6 +483,12 @@ BEGIN
       IF key_fields IS NULL THEN
         RAISE EXCEPTION 'foreign key % on % has no primary key for the deletion report', k.name, k.child;
       END IF;
+      -- A version's primary key names the version, not the document that owned it.
+      IF k.child = 'public.artifact_versions'::regclass THEN
+        key_fields := key_fields || ', ''artifact_id'', d.artifact_id, ''document'', d.markdown IS NOT NULL';
+      ELSIF k.child = 'public.artifacts'::regclass THEN
+        key_fields := key_fields || ', ''kind'', d.kind';
+      END IF;
       EXECUTE format(
         'WITH gone AS (DELETE FROM %s d WHERE %s AND NOT EXISTS (SELECT FROM %s p WHERE %s)
            RETURNING jsonb_build_object(%s) AS row_key)
@@ -577,7 +586,7 @@ restart_postgres() {
   started=false
   # Writes made with fsync disabled must reach disk before durability is restored.
   "$pg_bin/initdb" -D "$pg_data" --sync-only
-  "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/postgres.log" -o "$pg_options" -w start
+  "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_log" -o "$pg_options" -w start
   started=true
 }
 

@@ -28,6 +28,7 @@ from urllib.parse import quote
 import copy_cache
 import copy_frames
 import copy_rates
+import copy_snapshot
 import quality_judge
 import quality_run
 from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SET_PART, TABLES,
@@ -113,9 +114,11 @@ def _check_profile(value, rule, field):
         for key, item in value.items():
             _string(item, f"{field}.{key}", empty=True)
     else:
-        _object(value, field, required=rule["required"])
+        required = rule["required"]
+        _object(value, field, required=required, optional=properties.keys() - set(required))
         for key, check in properties.items():
-            _check_profile(value[key], check, f"{field}.{key}")
+            if key in value:
+                _check_profile(value[key], check, f"{field}.{key}")
 
 
 def load_profile(path):
@@ -635,7 +638,12 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         "accessModes": ["ReadWriteOnce"], "storageClassName": profile["storage_class"],
         "resources": {"requests": {"storage": "500Gi" if export else "50Gi"}},
     }}}}]
-    mounts = [{"name": "scratch", "mountPath": "/scratch"}]
+    if snapshot := plan["source"].get("snapshot"):
+        volumes[0]["name"] = copy_snapshot.CLONE_VOLUME
+        volumes[0]["ephemeral"]["volumeClaimTemplate"]["spec"]["dataSource"] = {
+            "apiGroup": copy_snapshot.API_GROUP, "kind": "VolumeSnapshot", "name": snapshot,
+        }
+    mounts = [{"name": volumes[0]["name"], "mountPath": "/scratch"}]
     pod_labels = labels(profile["pod_labels"])
     if gateway:
         if _uses_metadata_token(spec):
@@ -696,7 +704,8 @@ def estimate_run(spec, builds, tree, runner, client):
     else:
         items = 0
     artifacts = SetArtifacts(spec["rates_issue"], client=client()) if spec["rates_issue"] else None
-    restore = copy_rates.restore_seconds(artifacts) if artifacts else copy_rates.DEFAULT_RESTORE_SECONDS
+    restore = (copy_rates.restore_seconds(artifacts, snapshot=bool(source.get("snapshot")))
+               if artifacts else copy_rates.DEFAULT_RESTORE_SECONDS)
     return copy_rates.estimate(builds, "copy" if kind == "export" else "seeded", items=items,
                                restore_seconds=restore if kind != "probe" else 0, test=spec["test"],
                                rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
@@ -712,6 +721,20 @@ def _local_cluster(run):
     if not cluster:
         raise Refused("the metadata server returned an empty worker name")
     return cluster
+
+
+def select_snapshot(profile, source, runner):
+    if (source["kind"] != "export" or source.get("list_only")
+            or not (snapshot_class := profile.get("snapshot_class"))):
+        return None
+    local = _local_cluster(runner.run)
+    if local != profile["cluster"]:
+        raise Refused(f"cannot read snapshots on {local}: profile worker is {profile['cluster']}")
+    try:
+        rows = copy_snapshot.snapshots(profile["namespace"], run=runner.run)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"could not list copy snapshots in {profile['namespace']} on {local}") from None
+    return copy_snapshot.newest(rows, snapshot_class, source.get("night"), now=datetime.now(timezone.utc))
 
 
 def _last_stderr_line(stderr):
@@ -795,6 +818,16 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                 placed(placement)
         return placement is not None
 
+    snapshot = manifest["spec"]["template"]["spec"]["volumes"][0]["ephemeral"]["volumeClaimTemplate"]["spec"].get("dataSource")
+    seconds = None
+
+    def read_provision_time(pod):
+        nonlocal seconds
+        try:
+            seconds = copy_snapshot.provision_seconds(namespace, pod, run=runner.run)
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+            out(f"No snapshot provisioning time: could not read disk events for {pod}")
+
     try:
         if len(created) != 2:
             raise Refused(f"kubectl create did not return a UID for Job {job}")
@@ -804,7 +837,10 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
         records = copy_frames.follow(namespace, job, CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
                                      popen=runner.popen, job_finished=job_finished, job_failure=job_failure,
-                                     job_placed=job_placed, worker_cluster=profile["cluster"])
+                                     job_placed=job_placed, worker_cluster=profile["cluster"],
+                                     pod_started=read_provision_time if snapshot else None)
+        if snapshot and seconds is not None:
+            records.append({"kind": "snapshot_provision", "seconds": seconds})
         if any(record["kind"] == "error" for record in records):
             details = []
             for record in records:
@@ -1013,6 +1049,14 @@ def _write_json(publish, issue, name, row, scratch):
 def record_restore_time(spec, record, scratch, publish):
     if spec["source"]["kind"] != "export" or spec["source"].get("list_only"):
         return
+    if spec["source"].get("snapshot"):
+        samples = record.get("snapshot_provision", ())
+        if samples:
+            value = {"version": 1, "snapshot_seconds": samples[0]["seconds"], "snapshot": record["snapshot"],
+                     "export_night": record["export_night"], "job": record["job"],
+                     "tool_commit": record["tool_commit"], "measured_at": record["finished_at"]}
+            _write_json(publish, spec["rates_issue"], "copy-run-times.json", value, scratch)
+        return
     restore = record["restore"]
     totals = [row["seconds"] for row in record.get("copy_ready", ())]
     parts = {row["part"]: row["seconds"] for row in restore
@@ -1047,7 +1091,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits",
-             "search_indexes", "answers_indexed", "restored_search_items"}
+             "search_indexes", "answers_indexed", "restored_search_items", "snapshot_provision", "skewed_items"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":
@@ -1055,6 +1099,12 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         if kind in kinds:
             target = builds[row["build"]] if row.get("build") in builds else record
             target.setdefault(kind, []).append(row)
+    if snapshot := spec["source"].get("snapshot"):
+        record["snapshot"] = snapshot
+        refresh = [row["record"] for row in records if row["kind"] == "snapshot_record"]
+        if len(refresh) != 1 or refresh[0]["snapshot"] != snapshot or refresh[0]["export_night"] != night:
+            raise Refused("copy Job did not return the selected snapshot's refresh record")
+        record["refresh"] = refresh[0]
     if spec["source"]["kind"] == "export" and paths:
         main = plan["main_build"]
         if main is not None:
@@ -1080,11 +1130,16 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
                                    seeded=query_set is not None and spec["source"]["kind"] == "seeded")
         record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
         for (build, mode), path in paths.items():
-            record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
+            artifact = _answer_artifact(plan, path)
+            record["builds"][build].setdefault("answers", {})[mode] = artifact
+            record.setdefault("answer_sha256", {})[artifact] = hashlib.sha256(path.read_bytes()).hexdigest()
         name = f"copy-run-{plan['run_id']}.json"
         _write_json(publish, spec["record_issue"], name, record, scratch)
         out(f"Run record: {spec['record_issue']} / {name}")
         record_restore_time(spec, record, scratch, publish)
+        if record.get("refresh"):
+            _write_json(publish, REFERENCE_SET_ISSUE, f"copy-refresh-{record['snapshot']}.json",
+                        record["refresh"], scratch)
         for path in paths.values():
             publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
         return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
@@ -1223,6 +1278,8 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     except (SetRefused, DispatchRefused) as exc:
         raise Refused(str(exc)) from None
 
+    if snapshot := select_snapshot(profile, spec["source"], runner):
+        spec["source"]["snapshot"] = snapshot
     estimate = estimate_run(spec, builds, tree, runner, read_dispatch)
     out(copy_rates.format_estimate(estimate))
     if estimate.answer == "refused":

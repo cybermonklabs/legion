@@ -123,6 +123,13 @@ class Runner:
         records = [{"kind": "start"}]
         if plan["source"]["kind"] == "export" and not plan["source"].get("list_only"):
             records.extend(restore_records())
+        if snapshot := plan["source"].get("snapshot"):
+            night = snapshot.removeprefix("dispatch-eval-copy-")[:10]
+            reports = [row["report"] for row in records if row["kind"] == "restore"]
+            reports[0]["night"] = night
+            records = [row for row in records if row["kind"] != "copy_ready"]
+            records.append({"kind": "snapshot_record", "record": {
+                "version": 1, "snapshot": snapshot, "export_night": night, "restore": reports}})
         if plan["set"]:
             header, *queries = map(json.loads, gzip.decompress(manifest_set(manifest)).splitlines())
             records.extend(saved_record(build, mode, header["meta"]["version"], [query["id"] for query in queries])
@@ -178,7 +185,8 @@ class Runner:
             assert argv[:len(prefix)] == prefix, argv
             operation = argv[len(prefix):]
             assert on_worker == (operation[:2] in (
-                ["get", "pod"], ["get", "pods"], ["get", "volumesnapshots.snapshot.storage.k8s.io"])), argv
+                ["get", "pod"], ["get", "pods"], ["get", "events"],
+                ["get", "volumesnapshots.snapshot.storage.k8s.io"])), argv
             self.kube.append(operation)
             if not on_worker and operation[0] == "get" and (reads := self.manager_reads.get(operation[1])):
                 result = reads.pop(0)
@@ -194,6 +202,12 @@ class Runner:
                     output = f"example-copy-run-abcde {JOB_UID}\n"
             elif operation[:2] == ["get", "volumesnapshots.snapshot.storage.k8s.io"]:
                 status, output = self.snapshot_status, json.dumps({"items": self.snapshots})
+            elif operation[:2] == ["get", "events"]:
+                assert "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=example-pod-search-copy" in operation
+                output = json.dumps({"items": [
+                    {"involvedObject": {"name": "example-pod-search-copy"}, "reason": reason, "firstTimestamp": stamp}
+                    for reason, stamp in (("Provisioning", "2026-01-01T00:00:00Z"),
+                                          ("ProvisioningSucceeded", "2026-01-01T00:01:33Z"))]})
             elif operation[:2] == ["get", "pods"]:
                 items = []
                 if self.empty_pod_lists:
@@ -378,6 +392,14 @@ class SnapshotCommandTest(CommandTest):
         manifest = self.manifest(spec("export"))
         self.assertEqual(self.claim(manifest)["dataSource"],
                          {"apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot", "name": wanted})
+        self.assertEqual(pod(manifest)["volumes"][0]["name"], "search-copy")
+        self.assertIn({"name": "search-copy", "mountPath": "/scratch"}, container(manifest)["volumeMounts"])
+        refresh = next((issue, json.loads(data)) for issue, name, data in self.uploads
+                       if name == f"copy-refresh-{wanted}.json")
+        self.assertEqual((refresh[0], refresh[1]["export_night"]), (REFERENCE_SET_ISSUE, "2026-01-02"))
+        [times] = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"]
+        self.assertEqual(times["snapshot_seconds"], 93)
+        self.assertNotIn("restore_seconds", times)
 
     def test_no_snapshot_for_requested_night_uses_empty_claim(self):
         self.snapshot("2026-01-02", 1)
@@ -390,6 +412,31 @@ class SnapshotCommandTest(CommandTest):
         self.assertEqual(self.invoke(spec("export")), 1)
         self.assertFalse(self.runner.manifests)
         self.assertIn("snapshot", self.error)
+
+    def test_estimate_with_snapshot_does_not_use_old_export_restore_time(self):
+        self.snapshot("2026-01-02", 1)
+        self.assertEqual(self.invoke(spec("export"), "--estimate", manager=False), 0, self.error)
+        self.assertIn("Restore seconds: 7200", self.out[0])
+        self.assertFalse(self.runner.manifests)
+
+    def test_estimate_uses_last_matching_timing_not_last_artifact_version(self):
+        class Times(Dispatch):
+            def get(self, path):
+                result = super().get(path)
+                if path.endswith("/artifacts"):
+                    for file in result:
+                        if file["name"] == "copy-run-times.json":
+                            file["versions"].insert(0, {"number": 2})
+                return result
+
+            def get_bytes(self, path):
+                if path.endswith("/copy-run-times-json/versions/2"):
+                    return b'{"version":1,"snapshot_seconds":93}'
+                return super().get_bytes(path)
+
+        self.snapshot("2026-01-02", 1)
+        self.assertEqual(self.invoke(spec("export"), "--estimate", manager=False, client=Times()), 0, self.error)
+        self.assertIn("Restore seconds: 93", self.out[0])
 
 
 class ManifestTest(CommandTest):

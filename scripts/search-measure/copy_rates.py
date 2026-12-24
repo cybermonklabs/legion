@@ -272,10 +272,11 @@ def format_estimate(result):
     return "\n".join(lines)
 
 
-def _read_json_artifact(artifacts, name):
+def _read_json_artifact(artifacts, name, version=None):
     if artifacts.files.get(name) not in artifacts.versions:
         return None
-    data = artifacts.read_file(artifacts.files[name])
+    slug = artifacts.files[name]
+    data = artifacts.read_file(slug) if version is None else artifacts.read_file(slug, version)
     try:
         record = json.loads(data)
     except ValueError:
@@ -293,12 +294,17 @@ def read_rate_record(artifacts):
     return record
 
 
-def restore_seconds(artifacts):
-    """Read restore seconds from the newest copy-run-times.json, or use 7,200 if absent."""
-    record = _read_json_artifact(artifacts, "copy-run-times.json")
-    if record is None:
-        return DEFAULT_RESTORE_SECONDS
-    return _number(record.get("restore_seconds"), "copy-run-times.json restore_seconds")
+def restore_seconds(artifacts, *, snapshot=False):
+    name = "copy-run-times.json"
+    field = "snapshot_seconds" if snapshot else "restore_seconds"
+    for version in reversed(artifacts.file_versions(name)):
+        record = _read_json_artifact(artifacts, name, version["number"])
+        if field in record:
+            return _number(record[field], f"{name} {field}")
+        other = "restore_seconds" if snapshot else "snapshot_seconds"
+        if other not in record:
+            raise ValueError(f"{name} lacks a restore_seconds or snapshot_seconds sample")
+    return DEFAULT_RESTORE_SECONDS
 
 
 def _item_count(value, field):

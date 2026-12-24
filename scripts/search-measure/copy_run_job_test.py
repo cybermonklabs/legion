@@ -933,9 +933,21 @@ class SearchIndexesTest(JobFixture):
         run = self.job()
         calls, kept = [], [SavedRun(header={"mode": "keywords_only"}, lines=[])]
         note = lambda name: (lambda *a, **k: calls.append(name))
+        def restore(*args, **kwargs):
+            calls.append("restore")
+            return [{"kind": "night", "status": "selected", "night": "2026-01-02"},
+                    {"kind": "restore_seconds", "seconds": 600}]
+
+        def psql(sql, **variables):
+            if sql == job.RESTORED_COVERAGE_SQL:
+                return '{"items": 0, "current": 0, "not_current": 0}'
+            if sql == job.copy_skew.SKEW_SQL:
+                return ""
+            raise AssertionError(sql)
+
         with (patch.object(run, "inventory"), patch.object(run, "build", return_value=self.server),
-              patch.object(run, "restore", side_effect=note("restore")),
-              patch.object(run, "psql", return_value='{"items": 0, "current": 0, "not_current": 0}'),
+              patch.object(run, "restore", side_effect=restore),
+              patch.object(run, "psql", side_effect=psql),
               patch.object(run, "restored_search_items", side_effect=note("restored_search_items")),
               patch.object(run, "start_services"), patch.object(run, "prepare_identity"),
               patch.object(job, "set_file", return_value=self.scratch / "set.jsonl.gz"),
@@ -1094,6 +1106,63 @@ class SnapshotJobTest(JobFixture):
         self.assertEqual(operations, [("pg_ctl", "stop"), ("kubectl", "create"), ("kubectl", "get"),
                                      ("kubectl", "get"), ("kubectl", "get"), ("kubectl", "delete")])
         self.assertEqual(json.loads((pg.parent / "copy-refresh.json").read_text()), self.record)
+
+    def test_failed_shutdown_never_creates_snapshot(self):
+        run = self.job()
+        with (patch.object(run, "command", side_effect=job.JobError("pg_ctl failed")),
+              patch.object(job.subprocess, "run") as kubectl):
+            with self.assertRaisesRegex(job.JobError, "pg_ctl failed"):
+                run.snapshot_disk(self.corpus / "pg", self.record, "example-pod", "example-copy", "builds")
+        kubectl.assert_not_called()
+        self.assertFalse((self.corpus / "copy-refresh.json").exists())
+
+    def test_sweep_deletes_expired_snapshots_without_a_replacement(self):
+        old = self.name.replace("2026-01-02", "2026-01-01")
+        objects = {"items": [
+            {"metadata": {"name": old, "creationTimestamp": "2026-01-01T00:00:00Z"}},
+            {"metadata": {"name": "unrelated", "creationTimestamp": "2026-01-01T00:00:00Z"}},
+            {"metadata": {"name": self.name, "creationTimestamp": job.datetime.now(job.timezone.utc).isoformat()}},
+        ]}
+        with patch.object(job.subprocess, "run", return_value=Mock(stdout=json.dumps(objects))) as kubectl:
+            self.job().prune_snapshots("builds")
+        deletes = [call.args[0] for call in kubectl.call_args_list if "delete" in call.args[0]]
+        self.assertEqual(len(deletes), 1)
+        self.assertIn(old, deletes[0])
+
+    def test_refresh_entry_uses_scheduled_night_and_resolves_main_once(self):
+        profile = self.scratch / "profile.json"
+        profile.write_text(json.dumps(self.profile | {"snapshot_class": "example-copy"}))
+        with (patch.dict(os.environ, {"POD_NAME": "dispatch-eval-copy-refresh-test",
+                                      "POD_UID": "12345678-1234-1234-1234-123456789abc"}),
+              patch.object(job.subprocess, "check_output",
+                           side_effect=[self.commit + "\n", self.other + "\trefs/heads/main\n"]) as git):
+            plan, refresh = job.refresh_plan(["--profile", str(profile), "--night", "2026-01-02"], self.tool)
+        self.assertEqual(plan["source"], {"kind": "export", "night": "2026-01-02"})
+        self.assertEqual((plan["tool_commit"], plan["main_commit"]), (self.commit, self.other))
+        self.assertEqual(refresh, (self.name, "dispatch-eval-copy-refresh-test", "example-copy", "builds"))
+        self.assertEqual([call.args[0][1] for call in git.call_args_list], ["rev-parse", "ls-remote"])
+
+    def test_skew_file_records_deleted_item_owners_and_deduplicates_against_sql(self):
+        run = self.job()
+        report = [{"kind": "night", "status": "selected", "night": "2026-01-02"},
+                  {"kind": "restore_seconds", "seconds": 600},
+                  {"kind": "deleted", "table": "comment_blocks", "row_key": {"comment_id": "c1"}},
+                  {"kind": "deleted", "table": "artifact_versions", "row_key": {"artifact_id": "d1", "document": True}}]
+
+        def sql(statement, **variables):
+            if statement == job.RESTORED_COVERAGE_SQL:
+                return json.dumps(self.record["restored_coverage"])
+            if statement == job.RESTORED_SEARCH_ITEMS_SQL:
+                return json.dumps(self.record["restored_search_items"])
+            self.assertEqual(variables, {"window_start": "2026-01-01T23:00:00+00:00"})
+            return "comment:c1\nissue:ACME-1"
+
+        with (patch.object(run, "restore", return_value=report), patch.object(run, "psql", side_effect=sql)):
+            run.restore_export(self.tool / "migrate", None)
+        self.assertEqual(json.loads(run.skew_file.read_text()), {
+            "items": ["comment:c1", "doc:d1", "issue:ACME-1"], "count": 3,
+            "window_start": "2026-01-01T23:00:00+00:00",
+        })
 
 
 class RestoreTest(JobFixture):

@@ -5,11 +5,13 @@ The Job restores the export with corpus-copy.sh as the evaluation account.
 A seeded Job that does not call a model service runs as build-no-identity.
 """
 
+import argparse
 import base64
 import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -24,7 +26,8 @@ import threading
 import time
 import zlib
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -32,6 +35,8 @@ from urllib.parse import quote, urlencode, urlsplit
 import copy_cache
 import copy_coverage
 import copy_token
+import copy_skew
+import copy_snapshot
 import quality_run
 import quality_score
 from copy_frames import FrameWriter, start_heartbeat
@@ -49,6 +54,8 @@ CGROUP = Path("/sys/fs/cgroup")
 TOOL_TREE = Path(__file__).resolve().parents[2]
 PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
+PG_COPY_OPTIONS = (f"-h 127.0.0.1 -p {PG_PORT} -c unix_socket_directories= -c dynamic_shared_memory_type=mmap"
+                   " -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off")
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
 # The degraded mark a search of the present carries while it reads around search indexes still
 # being built (Dispatch's contracts.SearchDegradedIndexesBuilding).
@@ -61,7 +68,7 @@ INHERITED_JOB_ENV = ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
 SCRIPT_ENV_ROWS = frozenset((*INHERITED_JOB_ENV, *"""
     HOME TMPDIR GOCACHE GOPATH GOTOOLCHAIN DATABASE_URL FIXTURE_DATABASE_URL
     DISPATCH_BENCH_DATABASE_URL DISPATCH_SIGNING_KEY COPY_RUN_URL COPY_RUN_TOKEN_FILE
-    DISPATCH_TOKEN_FILE
+    DISPATCH_TOKEN_FILE COPY_RUN_SKEWED_ITEMS_FILE
 """.split()))
 PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
@@ -618,6 +625,8 @@ class CopyJob:
         self.env = {key: os.environ[key] for key in INHERITED_JOB_ENV if key in os.environ}
         self.env.update(HOME=str(tool_tree.parent / "home"), TMPDIR=str(self.work),
                         GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
+        self.scratch = scratch
+        self.skew_file = None
         self.log = self.work / "commands.log"
 
     def emit(self, kind, **fields):
@@ -770,9 +779,9 @@ class CopyJob:
         with self.stage("seed"):
             self.command([binary, "--database-url", self.database, "--scale", scale])
 
-    def restore(self, source, migrate, rewrite, *, port=PG_PORT):
+    def restore(self, source, migrate, rewrite, *, port=PG_PORT, data=None):
         profile = self.plan["profile"]
-        data = self.work / "restore-pg"
+        data = self.work / "restore-pg" if data is None else data
         report = self.work / "restore.jsonl"
         self.pg_data.append(data)
         main = self.checkout(self.plan["main_commit"])
@@ -780,6 +789,8 @@ class CopyJob:
                 "--source", source, "--pg-data", data, "--port", str(port), "--pg-bin", PG_BIN,
                 "--dispatch-migrate", migrate, "--migrations-dir",
                 main / "packages/envoy/internal/dispatch/store/migrations", "--report", report]
+        if data.parent != self.work:
+            args += ["--pg-log", self.work / "postgres.log"]
         if not self.seeded:
             args += ["--account", profile["google_account"]]
             if self.source.get("night"):
@@ -791,6 +802,7 @@ class CopyJob:
         if self.test.get("no_textsearch"):
             args.append("--no-textsearch")
         log = self.work / "restore.log"
+        reports = []
         with self.stage("restore"):
             refusal = None
             try:
@@ -800,6 +812,7 @@ class CopyJob:
                     with report.open(encoding="utf-8") as lines:
                         for row in lines:
                             record = json.loads(row)
+                            reports.append(record)
                             self.emit("restore", report=record)
                             if record["kind"] == "refused":
                                 refusal = record["message"]
@@ -812,6 +825,141 @@ class CopyJob:
                 raise JobError("Restore did not return its loopback database URL")
             self.database = expected
             self.emit("copy_ready", seconds=job_elapsed())
+        return reports
+
+    def write_skew(self, skew):
+        self.skew_file = self.work / "skewed-items.json"
+        self.skew_file.write_text(json.dumps(skew) + "\n", encoding="utf-8")
+        self.emit("skewed_items", **skew)
+
+    def restore_export(self, migrate, rewrite, *, data=None):
+        profile = self.plan["profile"]
+        restore = self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, rewrite, data=data)
+        night = next(row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected")
+        with self.stage("restored-coverage"):
+            coverage = json.loads(self.psql(RESTORED_COVERAGE_SQL))
+            self.emit("restored_coverage", **coverage)
+        counts = self.restored_search_items()
+        with self.stage("skewed-items"):
+            skew = copy_skew.collect(self.psql, night, restore)
+            self.write_skew(skew)
+        return {"version": 1, "export_night": night, "main_commit": self.plan["main_commit"],
+                "restore": restore, "restored_coverage": coverage, "restored_search_items": counts,
+                "restore_seconds": next(row["seconds"] for row in restore if row["kind"] == "restore_seconds"),
+                "skewed_items": skew}
+
+    def start_snapshot(self, disk):
+        snapshot = self.source["snapshot"]
+        try:
+            record = json.loads((disk / copy_snapshot.RECORD).read_bytes())
+            night = copy_snapshot.export_night(snapshot)
+            if (record["version"] != 1 or record["snapshot"] != snapshot or night is None
+                    or record["export_night"] != night or self.source.get("night") not in (None, night)):
+                raise ValueError
+            seconds = record["restore_seconds"]
+            if (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0
+                    or not re.fullmatch(r"[0-9a-f]{40}", record["main_commit"])):
+                raise ValueError
+            counts, coverage, restore, skew = (record[k] for k in (
+                "restored_search_items", "restored_coverage", "restore", "skewed_items"))
+            if [row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"] != [night]:
+                raise ValueError
+            expected_start = datetime.fromisoformat(night).replace(tzinfo=timezone.utc) - timedelta(hours=1)
+            if (datetime.fromisoformat(skew["window_start"]) != expected_start
+                    or not isinstance(skew["items"], list) or skew["count"] != len(skew["items"])
+                    or not all(isinstance(key, str) and key.partition(":")[2] for key in skew["items"])
+                    or sorted(set(skew["items"])) != skew["items"]):
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            raise JobError(f"Missing or invalid refresh record for snapshot {snapshot}") from None
+        self.check_restored_search_items(counts)
+        self.emit("restored_search_items", **counts)
+        self.emit("restored_coverage", **coverage)
+        for row in restore:
+            self.emit("restore", report=row)
+        self.write_skew(skew)
+        self.emit("snapshot_record", record=record)
+        data = disk / "pg"
+        self.pg_data.append(data)
+        self.database = local_database(PG_PORT, "dispatch_corpus")
+        with self.stage("snapshot-postgres"):
+            self.command([PG_BIN / "pg_ctl", "-D", data, "-l", self.work / "postgres.log",
+                          "-o", PG_COPY_OPTIONS, "-w", "start"])
+
+    def snapshot_disk(self, data, record, pod, snapshot_class, namespace):
+        self.command([PG_BIN / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
+        snapshot = record["snapshot"]
+        with (data.parent / copy_snapshot.RECORD).open("x", encoding="utf-8") as file:
+            json.dump(record, file, allow_nan=False)
+            file.flush()
+            os.fsync(file.fileno())
+        directory = os.open(data.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        shutil.rmtree(self.work)
+        manifest = {"apiVersion": copy_snapshot.API_GROUP + "/v1", "kind": "VolumeSnapshot",
+                    "metadata": {"name": snapshot}, "spec": {"volumeSnapshotClassName": snapshot_class,
+                                                           "source": {"persistentVolumeClaimName": pod + "-scratch"}}}
+        kubectl = ["kubectl", "-n", namespace]
+        subprocess.run(kubectl + ["create", "-f", "-"], input=json.dumps(manifest), text=True,
+                       capture_output=True, check=True, timeout=30)
+        try:
+            while True:
+                self.check()
+                result = subprocess.run(kubectl + ["get", copy_snapshot.RESOURCE, snapshot, "-o", "json"],
+                                        text=True, capture_output=True, check=True, timeout=30)
+                status = json.loads(result.stdout).get("status", {})
+                if status.get("readyToUse") is True:
+                    break
+                if status.get("error"):
+                    raise JobError(f"Snapshot controller could not prepare {snapshot}")
+                time.sleep(5)
+        except BaseException:
+            with suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(kubectl + ["delete", copy_snapshot.RESOURCE, snapshot,
+                                          "--ignore-not-found", "--wait=false"],
+                               capture_output=True, check=False, timeout=30)
+            raise
+        self.emit("snapshot_record", record=record)
+        self.prune_snapshots(namespace, keep=snapshot)
+
+    @staticmethod
+    def prune_snapshots(namespace, *, keep=None):
+        now = datetime.now(timezone.utc)
+        for row in copy_snapshot.snapshots(namespace, run=subprocess.run):
+            meta = row["metadata"]
+            name = meta["name"]
+            if (copy_snapshot.export_night(name) is None or name == keep or meta.get("deletionTimestamp")):
+                continue
+            if keep is not None or now - copy_snapshot.timestamp(meta["creationTimestamp"]) >= copy_snapshot.MAX_AGE:
+                subprocess.run(["kubectl", "-n", namespace, "delete", copy_snapshot.RESOURCE, name,
+                                "--ignore-not-found", "--wait=false"], capture_output=True, check=True, timeout=30)
+
+    def refresh(self, name, pod, snapshot_class, namespace):
+        self.prune_snapshots(namespace)
+        commit = self.plan["main_commit"]
+        home = self.work / "home"
+        home.mkdir()
+        self.env.update(HOME=str(home), GOPATH=str(self.work / "go"), GOCACHE=str(self.work / "go-cache"))
+        binary = self.build(commit, "dispatch", "envoy-dispatch")
+        data = self.scratch / "pg"
+        record = self.restore_export(self.build(commit, "dispatch-migrate"), None, data=data) | {"snapshot": name}
+        build = {"name": "main", "commit": commit,
+                 "rows": {"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EMBEDDER_OFF": "1"}}
+        directory = self.work / "index"
+        directory.mkdir()
+        try:
+            url = self.boot(build, directory, self.trees[commit], binary, directory / "server.log")
+            self.wait_for_search_indexes(build, url)
+            self.healthz(build, url)
+        finally:
+            if self.server is not None:
+                stop_child(self.server)
+                self.server = None
+        self.psql("DELETE FROM public.server_processes;")
+        self.snapshot_disk(data, record, pod, snapshot_class, namespace)
 
     def round_trip(self, options, builds, migrate, rewrite):
         if options.get("prepare_vectors"):
@@ -1002,6 +1150,8 @@ class CopyJob:
                           "DISPATCH_BENCH_DATABASE_URL": self.database,
                           "DISPATCH_SIGNING_KEY": self.signing_key, "COPY_RUN_URL": url,
                           "COPY_RUN_TOKEN_FILE": str(self.token_file), "DISPATCH_TOKEN_FILE": str(self.token_file)}
+        if self.skew_file is not None:
+            env["COPY_RUN_SKEWED_ITEMS_FILE"] = str(self.skew_file)
         if self.bun is not None:
             env["PATH"] = os.pathsep.join((str(self.bun.parent), env.get("PATH", os.defpath)))
         args = [path, *(expand_placeholders(arg, values) for arg in script["args"])]
@@ -1126,20 +1276,18 @@ class CopyJob:
             self.build(commit, "dispatch", "envoy-dispatch")
         if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
             self.checkout(main)
-        # The restore applies main's migration files, and only main's runner reads their format
-        # (baselines, replaces lines) as main's server will.
-        migrate = self.build(main, "dispatch-migrate")
         restore_identity = next((build["identity"] for build in builds
                                  if build["production_model"] and not build["mark"]), None)
-        if self.seeded:
-            seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
-            self.seed(seed, migrate)
+        if self.source.get("snapshot"):
+            self.start_snapshot(self.scratch)
+            restore_identity = None
         else:
-            profile = self.plan["profile"]
-            self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
-            with self.stage("restored-coverage"):
-                self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
-            self.restored_search_items()
+            migrate = self.build(main, "dispatch-migrate")
+            if self.seeded:
+                seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
+                self.seed(seed, migrate)
+            else:
+                self.restore_export(migrate, restore_identity)
         self.start_services()
         if "round_trip" in self.source:
             self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
@@ -1167,14 +1315,24 @@ class CopyJob:
         with self.stage("restored-search-items"):
             restored = json.loads(self.psql(RESTORED_SEARCH_ITEMS_SQL))
             self.emit("restored_search_items", **restored)
-            if restored["fill"] != [True]:
-                raise JobError(f"search_items_fill holds {restored['fill']}, not one row with done: "
-                               "every search of the copy would refuse with 503")
-            empty = sorted(kind for kind, rows in restored["sources"].items()
-                           if rows and not restored["items"].get(kind))
-            if empty:
-                raise JobError(f"search_items holds no row of {', '.join(empty)}, whose source tables "
-                               "hold rows: the keyword half would miss them")
+            self.check_restored_search_items(restored)
+            return restored
+
+    @staticmethod
+    def check_restored_search_items(restored):
+        if restored["fill"] != [True]:
+            raise JobError(f"search_items_fill holds {restored['fill']}, not one row with done: "
+                           "every search of the copy would refuse with 503")
+        if any(type(n) is not int or n < 0 for counts in (restored["items"], restored["sources"])
+               for n in counts.values()):
+            raise JobError("restored_search_items contains an invalid count")
+        if set(restored["sources"]) != set(quality_run.SEARCH_KINDS):
+            raise JobError("restored_search_items lacks source counts for a search kind")
+        empty = sorted(kind for kind, rows in restored["sources"].items()
+                       if rows and not restored["items"].get(kind))
+        if empty:
+            raise JobError(f"search_items holds no row of {', '.join(empty)}, whose source tables "
+                           "hold rows: the keyword half would miss them")
 
     def keyword_hits_present(self, runs):
         # The keyword half of the comparison must have found something on the restored copy, or it
@@ -1228,6 +1386,30 @@ class CopyJob:
                                    stdout=log, stderr=log, env=self.env, timeout=20, check=False)
 
 
+def refresh_plan(argv, tool_tree):
+    from copy_run import load_profile
+
+    parser = argparse.ArgumentParser(prog="copy_run_job.py refresh")
+    parser.add_argument("--profile", required=True, type=Path)
+    parser.add_argument("--night", required=True)
+    args = parser.parse_args(argv)
+    profile = load_profile(args.profile)
+    if "snapshot_class" not in profile:
+        raise JobError("profile.snapshot_class is required for refresh")
+    pod = os.environ.get("POD_NAME", "")
+    name = f"dispatch-eval-copy-{args.night}-{os.environ.get('POD_UID', '')}"
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", pod) or copy_snapshot.export_night(name) != args.night:
+        raise JobError("refresh requires a dated export and the Pod's name and UID")
+    tool = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tool_tree, text=True).strip()
+    main, ref = subprocess.check_output(["git", "ls-remote", "--exit-code", PUBLIC_REPOSITORY, "refs/heads/main"],
+                                        cwd=tool_tree, text=True).split()
+    if ref != "refs/heads/main" or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (tool, main)):
+        raise JobError("refresh could not resolve the tool commit and main")
+    plan = {"tool_commit": tool, "main_commit": main, "run_id": name, "profile": profile,
+            "source": {"kind": "export", "night": args.night}, "test": {}}
+    return plan, (name, pod, profile["snapshot_class"], profile["namespace"])
+
+
 def main(argv=None, *, out=None, scratch=SCRATCH):
     with MEMORY:
         return _main(argv, out=out, scratch=scratch)
@@ -1240,22 +1422,26 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
     job = None
     step = "run-plan"
     try:
-        from copy_run import decode_run_plan
+        refresh = None
+        if argv[:1] == ["refresh"]:
+            plan, refresh = refresh_plan(argv[1:], TOOL_TREE)
+        else:
+            from copy_run import decode_run_plan
 
-        if len(argv) != 1:
-            raise JobError("The copy Job needs one encoded run plan argument")
-        plan = decode_run_plan(argv[0])
+            if len(argv) != 1:
+                raise JobError("The copy Job needs one encoded run plan argument")
+            plan = decode_run_plan(argv[0])
         stop_heartbeat = start_heartbeat(writer)
         kind = plan["source"]["kind"]
         writer.write({"kind": "start", "tool_commit": plan["tool_commit"],
-                      "run_id": plan["run_id"], "source": kind})
+                      "run_id": plan["run_id"], "source": "refresh" if refresh else kind})
         step = "bootstrap"
         versions = installed_versions(plan)
         if kind != "probe":
             step = "source"
             job = CopyJob(plan, writer, scratch)
         try:
-            if job is not None:
+            if job is not None and refresh is None:
                 bun = job.prepare_scripts()
                 if bun is not None:
                     versions["bun"] = bun
@@ -1264,6 +1450,8 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
             if job is None:
                 step = "probe"
                 run_probe(plan, writer, scratch)
+            elif refresh is not None:
+                job.refresh(*refresh)
             else:
                 job.run()
         finally:

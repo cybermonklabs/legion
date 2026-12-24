@@ -409,10 +409,14 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 A Job that runs as the evaluation account is created by a Legion worker account or by the person's own developer box; on any other account the build manager refuses it.
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
-Use `--estimate` to print the same admission calculation without contacting Kubernetes.
+Use `--estimate` to print the same admission calculation without submitting a Job.
+On a snapshot-enabled deployment, this reads the worker's snapshot list even in estimate mode.
 
-A run on the export restores the night's tables, `search_items` and `search_items_fill` among them: a search of the present reads its keywords from `search_items` alone, and refuses with 503 until the fill is done.
-Before any build boots, the Job refuses a copy whose `search_items_fill` is not one row with `done`, or whose `search_items` holds no row of a kind whose source table holds rows (`restored_search_items`).
+An export run starts on a new disk from the newest ready snapshot younger than 36 hours, restricted to the specified night if the run names one.
+If there is no eligible snapshot, the Job restores the newest whole night, or refuses the requested night if it is not whole.
+An unreadable snapshot list is not an empty list.
+The Job refuses a restore whose `search_items_fill` is not one row with `done`, or whose `search_items` holds no row of a kind whose source table holds rows (`restored_search_items`).
+On the snapshot path, the Job checks these facts and the export night against the refresh record on the disk before PostgreSQL starts.
 Before each build that answers the set or runs a script, the Job waits until a keyword search of the present answers 200 with no `degraded` mark: the server builds its search indexes in the background after boot, and until then reads around them (`search_indexes`, one frame each 30 seconds).
 After the runs it refuses the run if any kept answer is marked `degraded=indexes_building` (`answers_indexed`), or if main's build's keyword-only answers hold no hit but issues, which the named-key arm answers without `search_items` (`keyword_hits`).
 A build script's output reaches the run record of an export run only when the script sets `"snippet_safe": true`, which says it prints no item text (`search-smoke.sh --no-snippets` is such a script); any other script reports its exit status and its line count.
@@ -441,6 +445,22 @@ It prints the count of each record kind, then the step and message of each error
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
+### Nightly refresh
+
+Run `python3 scripts/search-measure/copy_run_job.py refresh --profile /path/to/profile.json --night YYYY-MM-DD` in the worker's `builds/dispatch-eval-copy-refresh` CronJob after the export is whole.
+Use a pinned tool checkout outside `/scratch`, an empty 500 GiB ephemeral claim named `scratch`, and the Pod's name and UID in `POD_NAME` and `POD_UID`.
+The CronJob needs the snapshot admission policy, a `VolumeSnapshotClass` for the disk driver with `deletionPolicy: Delete`, and the refresh service account's read-only Workload Identity binding for the export.
+On the deployed worker, set `snapshot_class` to `dispatch-eval-copy` and allow the refresh Pod to reach the Kubernetes API server.
+Give the account `get`, `list`, `create`, and `delete` on `VolumeSnapshot` in `builds` and a projected Kubernetes API token, not a Dispatch credential.
+The copy submitter needs `list` on worker `builds` snapshots; it uses the worker connection it uses for pod logs, not the manager connection.
+
+The refresh uses the scheduled night's export and boots `main` with embedding off so that building keyword indexes cannot replace production's vectors.
+It writes `copy-refresh.json` to the disk with the export night, restore time and report, search item counts, and the skewed item keys, their count, and the start of the export window.
+It stops PostgreSQL before it takes the snapshot.
+It waits for the new snapshot to be ready before deleting the previous one, and sweeps snapshots at least 36 hours old when it starts.
+When a copy run uses the disk, its submitter saves the refresh record as `copy-refresh-<snapshot-name>.json` on the reference set issue.
+No refresh or copy Job writes to Dispatch.
+
 ### Profile
 
 Keep the deployment's JSON profile outside this repository.
@@ -452,6 +472,7 @@ The run record includes the local file's path and SHA-256, or the artifact refer
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
+- `snapshot_class` enables worker snapshot selection and is required by the refresh command.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.
   `session_title_annotation` names the title annotation on both objects.
@@ -482,7 +503,7 @@ The command leaves these placeholders for the Job:
 | --- | --- |
 | `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
 | `record_issue` | Issue key for the run record. |
-| `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
+| `rates_issue` | Issue holding `embedder-rates.json` and the versioned timing artifact `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
@@ -520,6 +541,7 @@ Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe` (default `false`), which lets an export run record the script's output.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+On an export run `COPY_RUN_SKEWED_ITEMS_FILE` names a JSON file with the keys, count, and window start from the refresh, or from the fallback restore if no snapshot was available.
 A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
 The Job checks the binary's SHA-256 digest against `.github/ci-tools.yaml` before installing it.
 Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
@@ -623,7 +645,10 @@ The manifest in the record replaces each encoded set or file part with its SHA-2
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.
-Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.
+An export run writes a version of `copy-run-times.json` on `rates_issue` for the measured disk provisioning or export restore, not both.
+The estimate uses the last measurement of the selected path, or 7,200 seconds if that path has no measurement.
+A snapshot run reads the worker's disk provisioner events without counting time in the build manager's queue.
+If the worker provides no matching events, the run does not record a new provisioning time.
 
 ### Keyword agreement
 
